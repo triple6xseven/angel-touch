@@ -153,10 +153,16 @@ struct StudioControls: View {
             }.pickerStyle(.segmented)
             HStack {
                 Button("Rotate", systemImage: "rotate.right") {
-                    session.change { $0.edit.quarterTurns += 1 }
+                    let delta = session.edit.mirrored ? -1 : 1
+                    session.change {
+                        $0.edit.quarterTurns += delta
+                        let oldX = $0.edit.offsetX
+                        $0.edit.offsetX = -$0.edit.offsetY
+                        $0.edit.offsetY = oldX
+                    }
                 }
                 Button("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
-                    session.change { $0.edit.mirrored.toggle() }
+                    session.change { $0.edit.mirrored.toggle(); $0.edit.offsetX.negate() }
                 }
                 Button("Center", systemImage: "scope") {
                     session.change { $0.edit.offsetX = 0; $0.edit.offsetY = 0 }

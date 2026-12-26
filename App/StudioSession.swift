@@ -36,6 +36,7 @@ final class StudioSession: ObservableObject {
     func cancel() {
         operation?.cancel()
         renderTask?.cancel()
+        rendering = false
     }
 
     private func run(_ title: String, work: @escaping @MainActor () async throws -> Void) {
@@ -82,6 +83,28 @@ final class StudioSession: ObservableObject {
         original = image
         preview = image
         thumbnails = (try? await lab.thumbnails()) ?? [:]
+#if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo") {
+            guard thumbnails.count == PhotoLook.allCases.count else { throw StudioIssue.input }
+            change { $0.edit.look = .chrome; $0.edit.crop = .square }
+            startGesture()
+            change { $0.edit.zoom = 1.2 }
+            change { $0.edit.zoom = 1.08 }
+            endGesture()
+            undo(redo: false)
+            guard edit.zoom == 1, edit.look == .chrome else { throw StudioIssue.input }
+            undo(redo: true)
+            await renderTask?.value
+            guard edit.zoom == 1.08, let preview, preview.width == preview.height, issue == nil else {
+                throw StudioIssue.input
+            }
+            let file = try await lab.export(recipe)
+            guard file.width == preview.width, file.height == preview.height else { throw StudioIssue.input }
+            let marker = FileManager.default.temporaryDirectory.appendingPathComponent("angel-photo-ready")
+            let folder = file.url.deletingLastPathComponent().lastPathComponent
+            try Data(folder.utf8).write(to: marker, options: .atomic)
+        }
+#endif
     }
 
     /// The selection is only committed once Vision returns a valid mask.

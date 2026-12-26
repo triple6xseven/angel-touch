@@ -1,6 +1,16 @@
 # Angel Touch
 
-Local-first AI video editor for iOS. The goal is a fast, touch-first, non-destructive editing workflow on everyday iPhones, with smart crop, multi-view vertical clips, and offline highlight suggestions.
+Free, local-first video and photo editor for iOS 18+. Open a local file and edit without an account, AI credits, subscriptions or an export watermark.
+
+## 0.3.0 — Photo studio and camera motion
+
+- Choose **Photo studio** from the start screen or Projects. You can also use the filters icon above a video preview. In **Frame**, open the selected original photo or extract a source frame from inside the selected video. Extraction reads the uncomposited source at the playhead, before timeline crops, motion and captions.
+- **Cutout → Magnet** uses Apple Vision on demand. Tap one subject, use **Add** to keep another, or choose **Remove background** for all detected subjects. **Erase** and **Restore** work even when Vision cannot find a subject. Use the clear, blurred or solid backdrops, edge adjustment and white outline.
+- **Looks** previews nine effects on your image. **Adjust** changes exposure, contrast, saturation, warmth and vignette. **Crop** supports five aspect options, rotation, mirroring, zoom and drag to reframe. Compare against **Original**, undo or redo edits and reset.
+- **PNG** creates a fresh sRGB file with alpha. Save to Photos, share to Files or add a new three-second still to the active timeline. Video uses a black background for transparency. Photo edits last for the current session, so save a copy before closing. Inputs are decoded up to 1600 pixels on the long side for preview and up to 4096 for output, before cropping. Vision runs on preview pixels. On export, the original helps refine the resized mask and the brush strokes are drawn at output resolution.
+- **Frame → Motion** adds push in, pull out, four drift directions and punch on forward-playing photos and videos with one view. Trimming and splitting preserve the original motion curve. Pick **None** to remove it. Motion projects use format v4 and require this build. Projects with no motion still use v1/v2.
+
+Editing and rendering run on device. iCloud-only originals may need to download through the system picker first. The app never sends an image to a server when recognition fails. Review [the design notes and device test plan](docs/RESEARCH.md#photo-studio-and-motion) before distribution.
 
 **Early development.** The first native editor includes Files import (video, still image and audio), Photos video import, non-destructive clip edits, undo/redo, canvas presets, local project persistence, AVFoundation preview and MP4 export. These are implemented in source; CI compiles the app, and real-device validation is still required.
 

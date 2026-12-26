@@ -67,3 +67,15 @@ The initial export-only Core Animation tool approach compiled for device and Sim
 ### Caption export frame-clock follow-up
 
 Two native runs with the dedicated 30 fps timing track still returned 0/1 followed by 3/30 for the 12 fps source fixture, instead of every output grid tick (20/600). The composition reader path is therefore rejected, not weakened with invented timestamps. The replacement renders a silent intermediate with the existing standard export session, then validates every decoded timestamp and overlays captions on the output grid. This intentionally trades a second picture encode and temporary disk usage for compatibility; audio is still mixed and encoded only once from the original graph. The native decoded-frame, OCR, color, audio and duration checks are unchanged. Actual device throughput and native qualification remain to be measured.
+
+## Photo studio and motion
+
+[CapCut's export help](https://www.capcut.com/help/capcut-pro-export-prompt-standard-user) describes a subscription prompt that can surface after editing. [Users looking for background removal](https://www.reddit.com/r/CapCut/comments/1wgko45/remove_bg_is_straught_up_missing/) and [manual mask controls](https://www.reddit.com/r/CapCut/comments/1tf8yc8/) describe difficulty finding or accessing them. These anecdotes inform the design. Feature availability can vary between versions and plans. Angel Touch puts the cutout first, offers manual corrections without recognition, and keeps export available without a subscription.
+
+[Pixelmator's selection tools](https://support.apple.com/guide/pixelmator-pro/modify-selections-pix6e781ba66/4.4/mac/26) and [iMovie's pan and zoom](https://support.apple.com/en-gb/guide/imovie-iphone/knac3eec39c6/ios) informed the brush and camera controls. [Apple's Vision walkthrough](https://developer.apple.com/videos/play/wwdc2023/10176/) describes instance labels and the scaled soft mask. A single foreground inference is reused across taps. The magnet searches up to 2% of the label grid's short side, capped at 32 label pixels. A background miss preserves the previous selection. Auto selection and brush actions target photos and frozen frames. They do not track objects through a movie.
+
+The simulator exercises synthetic instance labels, brush coverage, decoded PNG pixels, export protection, real source video frame decoding and motion across a split. Before release, test the following on an iPhone.
+
+1. Enable airplane mode with local JPEG, portrait HEIC and PNG inputs. Check rotated, mirrored and zoomed subject taps, two overlapping people, hair, foliage, low contrast and a scene with no foreground.
+2. Verify manual brush edits, undo, redo, clear and original comparison. Inspect transparency over both light and dark backgrounds in a second viewer. Test permission denial and Files export without Photos authorization.
+3. Check memory and cancellation on a large camera original, then add a copy to the timeline and reopen the saved project. Compare animation in the player with decoded MP4 frames, including a split, an audio lane and a fade. Keep a backup before opening a motion draft in a different build.

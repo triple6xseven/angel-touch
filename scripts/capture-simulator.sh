@@ -189,4 +189,18 @@ wait_file "$DATA/tmp/zxc-mix-demo-ready" 60
 sleep 2
 screenshot "$OUT/04-audio-mix.png"
 assert_alive
-printf '%s\n' "Captured empty, populated and audio mix iOS Simulator screens plus decoded captioned MP4 frame; app alive."
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+# Reopen the generated arcade movie in the actual photo editor. The marker
+# follows frame decode, effect swatches, grouped undo/redo and PNG export.
+launch --angel-photo-demo
+wait_file "$DATA/tmp/angel-photo-ready" 75
+sleep 2
+screenshot "$OUT/05-photo-studio.png"
+folder=$(cat "$DATA/tmp/angel-photo-ready")
+[[ "$folder" =~ ^Angel-Photo-[a-fA-F0-9-]{36}$ ]]
+photo="$DATA/tmp/$folder/Angel-Photo.png"
+[[ -s "$photo" ]]
+file -b "$photo" | grep -q '^PNG image data,'
+cp "$photo" "$OUT/06-studio-export.png"
+assert_alive
+printf '%s\n' "Captured the editor, audio mix and photo studio plus decoded MP4 and exported PNG."

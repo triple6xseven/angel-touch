@@ -1123,15 +1123,6 @@ struct EditorView: View {
             } else {
             VStack(spacing: 0) {
                 header
-                HStack(spacing: 7) {
-                    fileButton
-                    photosButton
-                    Button {
-                        desk.player.pause()
-                        studio = StudioRequest()
-                    } label: { importLabel("Studio", icon: "camera.filters") }.buttonStyle(.plain)
-                }
-                    .padding(.horizontal, 12).padding(.bottom, 5)
                 Rectangle().fill(EditorPalette.hairline).frame(height: 1)
                 ScrollView {
                     if wide {
@@ -1175,6 +1166,11 @@ struct EditorView: View {
 #if DEBUG
             await desk.loadDemoIfRequested()
             desk.markEmptyLaunchIfNeeded()
+            if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo"),
+               let asset = desk.project.assets.first(where: { $0.kind == .video && $0.filename.hasPrefix("Synthetic-Arcade-") }),
+               let url = try? MediaPipeline.mediaURL(for: asset) {
+                studio = StudioRequest(assetURL: url, frameTime: 1.5)
+            }
             if ProcessInfo.processInfo.arguments.contains("--zxc-smoke") {
                 await DebugRenderSmoke.run()
             }
@@ -1492,9 +1488,21 @@ struct EditorView: View {
     private func previewWorkspace(height: CGFloat, compactTransport: Bool, canResizePreview: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("PREVIEW", systemImage: "rectangle.on.rectangle")
-                    .font(.caption2.monospaced().weight(.semibold))
-                    .tracking(0.7).foregroundStyle(.secondary)
+                Menu {
+                    importOptions
+                } label: {
+                    Label("Add", systemImage: "plus").font(.subheadline.bold()).lineLimit(1)
+                        .padding(.horizontal, 11).frame(minHeight: 44)
+                        .foregroundStyle(EditorPalette.mint)
+                        .background(EditorPalette.mint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                }.buttonStyle(.plain).accessibilityLabel("Add media from Photos, Files or Photo studio")
+                Button {
+                    desk.player.pause()
+                    studio = StudioRequest()
+                } label: {
+                    Image(systemName: "camera.filters").foregroundStyle(EditorPalette.lavender)
+                        .frame(width: 44, height: 44)
+                }.buttonStyle(.plain).accessibilityLabel("Open photo studio")
                 Spacer(minLength: 4)
                 if canResizePreview {
                     Button {
@@ -1608,10 +1616,18 @@ struct EditorView: View {
         pickingPhotos = true
     }
 
+    @ViewBuilder private var importOptions: some View {
+        Button("Photos & video", systemImage: "photo.on.rectangle") { openPhotos() }
+        Button("Files", systemImage: "folder") { openFiles() }
+        Button("Photo studio", systemImage: "camera.filters") {
+            desk.player.pause()
+            studio = StudioRequest()
+        }
+    }
+
     private var emptyImportAction: some View {
         Menu {
-            Button("Photos & video", systemImage: "photo.on.rectangle") { openPhotos() }
-            Button("Files", systemImage: "folder") { openFiles() }
+            importOptions
         } label: {
             Label("Import media", systemImage: "plus")
                 .font(.subheadline.weight(.bold)).frame(minHeight: 44)
@@ -1727,24 +1743,6 @@ struct EditorView: View {
             }
         }.padding(11).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 16))
             .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(EditorPalette.hairline) }
-    }
-
-    private func importLabel(_ title: String, icon: String) -> some View {
-        Label(title, systemImage: icon).font(.caption.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 9))
-            .contentShape(RoundedRectangle(cornerRadius: 9))
-    }
-
-    private var fileButton: some View {
-        Button { openFiles() } label: { importLabel("Add files", icon: "folder.badge.plus") }
-            .buttonStyle(.plain).accessibilityHint("Import video, stills or audio")
-    }
-
-    private var photosButton: some View {
-        Button { openPhotos() } label: {
-            importLabel("Photos & video", icon: "photo.on.rectangle")
-        }.buttonStyle(.plain).accessibilityHint("Import photos and videos from your library")
     }
 
     private func startAnalysis(_ profile: EditingProfile) {
@@ -1863,7 +1861,8 @@ struct EditorView: View {
                 }
                 groupRail
                 if !collapsible || compactToolsOpen {
-                    if shownGroup == .edit && desk.asset(clip)?.kind != .audio && clip.track == 0 && !typeSize.isAccessibilitySize {
+                    if !typeSize.isAccessibilitySize && (shownGroup == .frame ||
+                        (shownGroup == .edit && asset.kind != .audio && clip.track == 0)) {
                         ScrollView(.horizontal, showsIndicators: true) {
                             HStack(spacing: 6) { tools(for: shownGroup, clip: clip) }
                         }
@@ -1893,7 +1892,7 @@ struct EditorView: View {
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
             ShelfTile(title: title, icon: icon, accent: accent)
-                .frame(minWidth: typeSize.isAccessibilitySize || shownGroup != .edit ? nil : 100)
+                .frame(minWidth: typeSize.isAccessibilitySize || ![ToolGroup.edit, .frame].contains(shownGroup) ? nil : 100)
         }.buttonStyle(.plain)
     }
 
@@ -1923,6 +1922,7 @@ struct EditorView: View {
                     studio = desk.studioRequest(for: clip)
                 }.disabled(!photo && desk.seekPending)
                 MotionMenu(clip: clip) { preset in Task { await desk.applyMotion(clip, preset: preset) } }
+                    .frame(minWidth: typeSize.isAccessibilitySize ? nil : 100)
             }
             tool("Smart crop", icon: "crop", accent: EditorPalette.mint) { Task { await desk.smartCrop() } }
             tool("Framing", icon: "rectangle.split.1x2") {

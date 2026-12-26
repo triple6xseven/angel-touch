@@ -57,6 +57,13 @@ struct PhotoStage: View {
                 }
                 .frame(width: size.width, height: size.height)
                 .clipped()
+                .overlay {
+                    if let tip = trail.last, brush != .select, tool == .cutout, !comparing {
+                        loupe(image, size: size, tip: tip)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .contentShape(Rectangle())
                 .gesture(interaction(size, original: original), isEnabled: !comparing && (tool == .crop || tool == .cutout))
                 .position(x: space.size.width / 2, y: space.size.height / 2)
@@ -66,6 +73,27 @@ struct PhotoStage: View {
         }
         .onChange(of: tool) { _, _ in trail = []; session.endGesture() }
         .onChange(of: brush) { _, _ in trail = [] }
+    }
+
+    /// Keep a magnified view of the edge opposite the fingertip. Both the
+    /// image and the diameter indicator have the same magnification.
+    private func loupe(_ image: CGImage, size: CGSize, tip: CGPoint) -> some View {
+        let side = min(116, size.width * 0.46, size.height * 0.55)
+        let diameter = brushSize * min(size.width, size.height)
+        let factor = max(1, min(3, side * 0.84 / max(1, diameter)))
+        return ZStack {
+            TransparencyGrid()
+            Image(decorative: image, scale: 1).resizable()
+                .frame(width: size.width * factor, height: size.height * factor)
+                .offset(x: (size.width / 2 - tip.x) * factor, y: (size.height / 2 - tip.y) * factor)
+            Circle().stroke(brush == .erase ? Color.pink : EditorPalette.mint, lineWidth: 2)
+                .frame(width: diameter * factor, height: diameter * factor)
+            Circle().fill(.white).frame(width: 3, height: 3)
+        }
+        .frame(width: side, height: side)
+        .clipShape(Circle()).overlay { Circle().strokeBorder(.white, lineWidth: 2) }
+        .shadow(radius: 6)
+        .position(x: tip.x > size.width / 2 ? side / 2 : size.width - side / 2, y: side / 2)
     }
 
     private func guides(_ size: CGSize) -> some View {

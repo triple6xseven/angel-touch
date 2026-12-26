@@ -55,7 +55,12 @@ struct PhotoStudio: View {
         }
         .preferredColorScheme(.dark)
         .tint(EditorPalette.mint)
-        .onAppear { session.open(request) }
+        .onAppear {
+#if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo") { tool = .looks }
+#endif
+            session.open(request)
+        }
         .onDisappear { session.cancel() }
         .onChange(of: photoItem) { _, item in
             if let item { session.open(item); photoItem = nil }
