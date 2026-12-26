@@ -162,6 +162,7 @@ struct PreparedMedia {
     fileprivate let audioMix: AVAudioMix?
     fileprivate let duration: CMTime
     fileprivate let hasAudio: Bool
+    fileprivate let hasPicture: Bool
     // AVAssetTrack references an owning asset; keep inputs alive through export.
     fileprivate let sources: [AVURLAsset]
     fileprivate let temporaryFiles: RenderTemporaryFiles?
@@ -659,7 +660,7 @@ enum MediaPipeline {
         }
         try Task.checkCancellation()
         return PreparedMedia(composition: comp, visuals: visuals, audioMix: audioMix, duration: end,
-                             hasAudio: !audioLanes.isEmpty, sources: Array(opened.values) + [backgroundAsset], temporaryFiles: temporaryFiles, highResolutionPreflight: preflight)
+                             hasAudio: !audioLanes.isEmpty, hasPicture: !layers.isEmpty, sources: Array(opened.values) + [backgroundAsset], temporaryFiles: temporaryFiles, highResolutionPreflight: preflight)
     }
 
     private static func requireHighResolutionEncoder(_ size: CanvasResolution) async throws {
@@ -784,7 +785,7 @@ enum MediaPipeline {
             defer { withExtendedLifetime(overlay) {} }
             try await CaptionBurnExport.export(composition: prepared.composition,
                                                visuals: prepared.visuals, audioMix: prepared.audioMix,
-                                               duration: prepared.duration, overlay: overlay, to: scratch)
+                                               duration: prepared.duration, overlay: overlay, blackOnly: !prepared.hasPicture, to: scratch)
             guard prepared.visuals.animationTool == nil else { throw PipelineIssue.cannotRender }
         } else if resolution.exceedsUHD {
             // iOS 18 lacks Apple's iOS 26 8K preset. Explicit reader/writer
