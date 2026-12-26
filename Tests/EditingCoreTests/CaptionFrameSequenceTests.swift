@@ -142,19 +142,46 @@ final class CaptionFrameSequenceTests: XCTestCase {
 
     func testNativeTimebaseRejectsCoarseClockAndWrongSequence() throws {
         var sequence = try XCTUnwrap(CaptionFrameSequence(durationTicks: 41))
-        for scale: Int32 in [Int32.min, -1, 0, 1, 29] {
+        let invalidScales: [Int32] = [Int32.min, -1, 0]
+        for scale in invalidScales {
             XCTAssertNil(sequence.acceptNative(value: 0, timescale: scale))
         }
-        XCTAssertEqual(sequence.acceptNative(value: 0, timescale: 1_000), 0)
+        // Exact observed native first-frame representation. A denominator
+        // of one for 0 seconds does not imply a one-Hz sampling cadence.
+        XCTAssertEqual(sequence.acceptNative(value: 0, timescale: 1), 0)
         let before = sequence
         XCTAssertNil(sequence.acceptNative(value: 0, timescale: 1_000)) // duplicate
         XCTAssertNil(sequence.acceptNative(value: 67, timescale: 1_000)) // skipped frame
+        XCTAssertNil(sequence.acceptNative(value: 0, timescale: 1)) // coarse duplicate
+        XCTAssertNil(sequence.acceptNative(value: 1, timescale: 29)) // coarse inexact timestamp
         XCTAssertNil(sequence.acceptNative(value: Int64.max, timescale: Int32.max))
         // 1/30 represented at 31 Hz differs by >half a 600 Hz tick.
         XCTAssertNil(sequence.acceptNative(value: 1, timescale: 31))
         XCTAssertEqual(sequence, before)
         XCTAssertEqual(sequence.acceptNative(value: 33, timescale: 1_000), 20)
         XCTAssertEqual(sequence.acceptNative(value: 2, timescale: 30), 40)
+        XCTAssertTrue(sequence.isComplete)
+    }
+
+    func testNativeReducedExactRationalsAndNoCoarseRounding() throws {
+        var sequence = try XCTUnwrap(CaptionFrameSequence(durationTicks: 1_201))
+        // A single native stream is free to reduce each PTS independently:
+        // 0/1, 1/30, 1/15, 1/10, ..., 1/1. This was the actual first-frame
+        // counterexample in the native 5.6-second caption fixture.
+        func gcd(_ a: Int64, _ b: Int64) -> Int64 {
+            var x = a, y = b
+            while y != 0 { let r = x % y; x = y; y = r }
+            return x
+        }
+        for i in Int64(0)..<sequence.frameCount {
+            let tick = i * 20
+            let divisor = gcd(tick, 600)
+            let value = tick / divisor, scale = Int32(600 / divisor)
+            let before = sequence
+            XCTAssertNil(sequence.acceptNative(value: value + 1, timescale: scale))
+            XCTAssertEqual(sequence, before)
+            XCTAssertEqual(sequence.acceptNative(value: value, timescale: scale), tick)
+        }
         XCTAssertTrue(sequence.isComplete)
     }
 

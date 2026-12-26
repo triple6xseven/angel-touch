@@ -39,7 +39,7 @@ public struct CaptionFrameSequence: Equatable, Sendable {
     /// never rounds arbitrary jitter, fills a missing frame, or advances a
     /// cursor for a duplicate; the writer still receives the exact 600Hz tick.
     public mutating func acceptNative(value: Int64, timescale: Int32) -> Int64? {
-        guard acceptedCount < frameCount, value >= 0, timescale >= 30 else { return nil }
+        guard acceptedCount < frameCount, value >= 0, timescale > 0 else { return nil }
         let expected = acceptedCount * CaptionBurnPlan.frameTicks
         let nativeScale = Int64(timescale)
         let projectScale = Int64(Project.timescale)
@@ -48,6 +48,16 @@ public struct CaptionFrameSequence: Equatable, Sendable {
         let numerator = expected * nativeScale
         let whole = numerator / projectScale
         let remainder = numerator % projectScale
+        // Core Media may reduce an exact rational timestamp, including the
+        // actual first composed frame observed as 0/1 instead of 0/600.
+        // Exact equality is safe at ANY positive timescale. A coarse clock
+        // may not approximate a different frame; rounding is restricted to
+        // clocks at least as fine as the 30fps grid and still uses the bound below.
+        if remainder == 0 {
+            guard value == whole, accept(tick: expected) else { return nil }
+            return expected
+        }
+        guard timescale >= 30 else { return nil }
         let nearest = whole + (remainder * 2 >= projectScale ? 1 : 0)
         guard value == nearest else { return nil }
         let error = abs(nearest * projectScale - numerator)
