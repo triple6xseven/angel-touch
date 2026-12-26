@@ -95,7 +95,22 @@ final class PacingPlannerTests: XCTestCase {
         XCTAssertEqual(result.map(\.end), [5.25, 180])
         XCTAssertTrue(result.contains { $0.start <= 6.5 && $0.end >= 7 })
         let missingMotion = values.filter { $0.time != 6.75 || $0.sceneActivity == nil }
-        XCTAssertEqual(try plan(missingMotion, duration: 180), result)
+        let motionResult = try plan(missingMotion, duration: 180)
+        guard result.count == 2, motionResult.count == 2 else {
+            XCTFail("Both incomplete coverage cases must retain exactly two windows.")
+            return
+        }
+        // Missing either channel protects exactly the same interval. The
+        // score reflects actual known activity, so observed .02 motion vs
+        // observed .01 audio in the 6.5–7.0s bin must differ by its weighted
+        // contribution, not magically become equal.
+        XCTAssertEqual(motionResult.map(\.start), result.map(\.start))
+        XCTAssertEqual(motionResult.map(\.end), result.map(\.end))
+        XCTAssertEqual(motionResult.map(\.peakTime), result.map(\.peakTime))
+        XCTAssertEqual(motionResult.map(\.evidence), result.map(\.evidence))
+        XCTAssertEqual(motionResult[0].score, result[0].score)
+        let expectedDifference = 0.5 * (0.02 - 0.01) / (180.0 - 6.25)
+        XCTAssertEqual(result[1].score - motionResult[1].score, expectedDifference, accuracy: 1e-12)
         // Missing motion or audio coverage both break the run; an explicit
         // unavailable row in its remaining earlier run prevents even that cut.
         XCTAssertTrue(try plan(missingQuarter + [.init(time: 5.75)], duration: 180).isEmpty)
