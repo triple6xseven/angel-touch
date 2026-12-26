@@ -4,7 +4,13 @@ DerivedData/
 build/
 *.xcuserstate
 xcuserdata/
-ZXCTouch.xcodeproj/
+AngelTouch.xcodeproj/
 *.ipa
 *.xcarchive
 .DS_Store
+
+# Legacy generated project from pre-rename clones
+ZXCTouch.xcodeproj/
+
+__pycache__/
+*.pyc

@@ -1308,7 +1308,7 @@ struct EditorView: View {
             if let busy = desk.busy {
                 HStack { ProgressView(); Text(busy + " · finishing safely").font(.caption) }
             }
-            if let releases = URL(string: "https://github.com/triple6xseven/zxc-touch/releases/latest") {
+            if let releases = URL(string: "https://github.com/triple6xseven/angel-touch/releases/latest") {
                 Link(destination: releases) {
                     Label("Check updates", systemImage: "arrow.down.app")
                         .font(.subheadline.weight(.semibold))

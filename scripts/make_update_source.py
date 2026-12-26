@@ -8,8 +8,8 @@ from pathlib import Path
 import re
 import zipfile
 
-BUNDLE = "io.github.triple6xseven.zxctouch"
-ROOT = "https://github.com/triple6xseven/zxc-touch"
+BUNDLE = "io.github.triple6xseven.angeltouch"
+ROOT = "https://github.com/triple6xseven/angel-touch"
 
 
 def source(ipa: Path, tag: str, commit: str) -> dict:
@@ -25,7 +25,8 @@ def source(ipa: Path, tag: str, commit: str) -> dict:
         info = plistlib.loads(z.read(matches[0]))
     version, build, minimum = (str(info[k]) for k in (
         "CFBundleShortVersionString", "CFBundleVersion", "MinimumOSVersion"))
-    if info["CFBundleIdentifier"] != BUNDLE or info["CFBundleDisplayName"] != "Angel Touch":
+    if (info["CFBundleIdentifier"] != BUNDLE or info["CFBundleDisplayName"] != "Angel Touch"
+            or info.get("CFBundleExecutable") != "AngelTouch"):
         raise ValueError("unexpected application identity")
     if build != tag.removeprefix("angel-build-"):
         raise ValueError("tag and embedded build number differ")
@@ -37,7 +38,7 @@ def source(ipa: Path, tag: str, commit: str) -> dict:
         raise ValueError("expected declared media permissions")
     with ipa.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    icon = f"https://raw.githubusercontent.com/triple6xseven/zxc-touch/{commit}/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
+    icon = f"https://raw.githubusercontent.com/triple6xseven/angel-touch/{commit}/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
     return {
         "name": "Angel Touch", "identifier": BUNDLE + ".source",
         "subtitle": "Local-first video editor",
