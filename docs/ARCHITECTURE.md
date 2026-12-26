@@ -16,3 +16,9 @@ Target: iOS 18, arm64, including iPhone XS Max. Fully local project editing by d
 0.3: local highlight scan and clip suggestions for recorded games; local or user-approved transcription; captions, edits and export templates.
 
 CI builds an unsigned IPA on a GitHub-hosted macOS runner. Device installation/signing is distinct, requires the user's own Apple account and supported tooling, and is not certified by the CI build. No Apple credentials are stored in the repository.
+
+## Native framing stage
+
+`ClipVisualLayout` is an optional persisted crop and synchronized two-region layout. A missing layout preserves existing v1 projects; opening a new layout project in v1 is not supported because older code ignores the new field. Source rectangles are normalized in upright display coordinates and mapped back to source clean-aperture coordinates before AVFoundation crop/transform. MultiView adds a separate picture lane only; the original clip's audio is inserted once. Unsupported square-pixel/orientation cases produce an explicit error rather than a misleading preview. Smart Crop samples at most seven selected video times or one image; it is conservative and cannot prove that unsampled content is absent. Large frames use bounded analysis with a protective margin.
+
+Debug-only Simulator builds can generate synthetic media on-device and run a real export check: a two-color test image checks the actual MP4 crop and both MultiView output positions. A generated demo clip is used solely for genuine app screenshots. The screenshot and render receipt are uploaded as artifacts even if the simulator smoke fails. Neither constitutes an iPhone performance or full-format compatibility test.

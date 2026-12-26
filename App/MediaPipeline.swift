@@ -205,25 +205,51 @@ enum MediaPipeline {
         }
     }
 
+    // A logical timeline lane may need two simultaneous pictures, so the
+    // AVFoundation track identity includes the picture index. Audio has its
+    // own map and is inserted only once even when the picture is duplicated.
+    private struct PictureLane: Hashable {
+        let track: Int
+        let layer: Int
+    }
+
     private struct Layer {
         var start: CMTime
         var end: CMTime
         var order: Int
+        var picture: Int
         var track: AVMutableCompositionTrack
+        var sourceCrop: CGRect?
         var transform: CGAffineTransform
     }
 
-    private static func fit(_ track: AVAssetTrack, to canvas: CGSize) async throws -> CGAffineTransform {
-        let size = try await track.load(.naturalSize)
-        let src = try await track.load(.preferredTransform)
-        let bounds = CGRect(origin: .zero, size: size).applying(src).standardized
-        guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0
-        else { throw PipelineIssue.cannotRender }
-        let scale = min(canvas.width / bounds.width, canvas.height / bounds.height)
-        let dx = (canvas.width - bounds.width * scale) / 2
-        let dy = (canvas.height - bounds.height * scale) / 2
-        return CGAffineTransform(a: src.a * scale, b: src.b * scale, c: src.c * scale, d: src.d * scale,
-                                 tx: (src.tx - bounds.minX) * scale + dx, ty: (src.ty - bounds.minY) * scale + dy)
+    private struct VideoMetadata {
+        let naturalSize: CGSize
+        let preferredTransform: CGAffineTransform
+        let supportsPixelCrop: Bool
+    }
+
+    private static func videoMetadata(_ track: AVAssetTrack) async throws -> VideoMetadata {
+        let naturalSize = try await track.load(.naturalSize)
+        let preferred = try await track.load(.preferredTransform)
+        let formats = try await track.load(.formatDescriptions)
+
+        // AVFoundation's built-in crop rectangle is expressed relative to the
+        // source buffer's clean aperture in square-pixel coordinates. For
+        // anamorphic/resized or varying-dimension media naturalSize alone does
+        // not identify that space; fail explicitly if an edit needs it.
+        func near(_ a: CGSize, _ b: CGSize) -> Bool {
+            abs(a.width - b.width) < 0.01 && abs(a.height - b.height) < 0.01
+        }
+        let supportsPixelCrop = !formats.isEmpty && formats.allSatisfy { format in
+            let aperture = CMVideoFormatDescriptionGetPresentationDimensions(
+                format, usePixelAspectRatio: false, useCleanAperture: true)
+            let presented = CMVideoFormatDescriptionGetPresentationDimensions(
+                format, usePixelAspectRatio: true, useCleanAperture: true)
+            return near(aperture, presented) && near(aperture, naturalSize)
+        }
+        return VideoMetadata(naturalSize: naturalSize,
+                             preferredTransform: preferred, supportsPixelCrop: supportsPixelCrop)
     }
 
     private static func blackSource() async throws -> AVURLAsset {
@@ -251,17 +277,33 @@ enum MediaPipeline {
         let canvas = CGSize(width: project.canvasWidth, height: project.canvasHeight)
         let assets = Dictionary(uniqueKeysWithValues: project.assets.map { ($0.id, $0) })
         var opened: [UUID: AVURLAsset] = [:]
-        var videoLanes: [Int: AVMutableCompositionTrack] = [:], audioLanes: [Int: AVMutableCompositionTrack] = [:]
+        var videoLanes: [PictureLane: AVMutableCompositionTrack] = [:]
+        var audioLanes: [Int: AVMutableCompositionTrack] = [:]
+        var metadata: [UUID: VideoMetadata] = [:]
+        var insertedEnds: [CMPersistentTrackID: CMTime] = [:]
         var layers: [Layer] = []
         let totalTicks = project.clips.map { $0.timelineStartTicks + $0.sourceDurationTicks }.max()!
         let end = tick(totalTicks)
         var cuts = [CMTime.zero, end]
-        func lane(_ number: Int, _ type: AVMediaType, in lanes: inout [Int: AVMutableCompositionTrack]) throws -> AVMutableCompositionTrack {
-            if let existing = lanes[number] { return existing }
+        func lane<Key: Hashable>(_ key: Key, _ type: AVMediaType,
+                                in lanes: inout [Key: AVMutableCompositionTrack]) throws -> AVMutableCompositionTrack {
+            if let existing = lanes[key] { return existing }
             guard let dest = comp.addMutableTrack(withMediaType: type, preferredTrackID: kCMPersistentTrackID_Invalid)
             else { throw PipelineIssue.cannotRender }
-            lanes[number] = dest
+            lanes[key] = dest
             return dest
+        }
+        // Never insert into a previously written segment: that would silently
+        // shift later samples on the same AVMutableCompositionTrack.
+        func append(_ portion: CMTimeRange, of source: AVAssetTrack,
+                    to destination: AVMutableCompositionTrack, at position: CMTime) throws {
+            let previous = insertedEnds[destination.trackID] ?? .zero
+            guard position >= previous else { throw PipelineIssue.malformed }
+            if position > previous {
+                destination.insertEmptyTimeRange(CMTimeRange(start: previous, end: position))
+            }
+            try destination.insertTimeRange(portion, of: source, at: position)
+            insertedEnds[destination.trackID] = position + portion.duration
         }
         for clip in project.clips.sorted(by: { $0.timelineStartTicks < $1.timelineStartTicks }) {
             try Task.checkCancellation()
@@ -286,43 +328,80 @@ enum MediaPipeline {
                 let portion = CMTimeRangeGetIntersection(source, otherRange: actual)
                 guard portion.isValid, portion.duration > .zero else { continue }
                 let position = at + (portion.start - source.start)
-                let dest: AVMutableCompositionTrack
-                if type == .video { dest = try lane(clip.track, type, in: &videoLanes) }
-                else { dest = try lane(clip.track, type, in: &audioLanes) }
-                try dest.insertTimeRange(portion, of: src, at: position)
-                if type == .video {
-                    let until = position + portion.duration
-                    let transform = try await fit(src, to: canvas)
-                    layers.append(Layer(start: position, end: until, order: clip.track, track: dest, transform: transform))
-                    cuts.append(contentsOf: [position, until])
+                if type == .audio {
+                    let dest = try lane(clip.track, type, in: &audioLanes)
+                    try append(portion, of: src, to: dest, at: position)
+                    continue
                 }
+
+                let info: VideoMetadata
+                if let cached = metadata[asset.id] { info = cached }
+                else {
+                    info = try await videoMetadata(src)
+                    metadata[asset.id] = info
+                }
+                let geometry = try ClipGeometry.layers(layout: clip.visualLayout,
+                    naturalSize: info.naturalSize, preferredTransform: info.preferredTransform,
+                    canvasSize: canvas)
+                guard !geometry.isEmpty, geometry.count <= 2 else { throw PipelineIssue.malformed }
+                if geometry.contains(where: { $0.sourceCrop != nil }), !info.supportsPixelCrop {
+                    throw PipelineIssue.unsupported("Cropping requires a video with stable square-pixel dimensions.")
+                }
+
+                // Both views use exactly the same source interval; splitting
+                // the visual never advances, repeats or doubles the soundtrack.
+                for (index, picture) in geometry.enumerated() {
+                    let key = PictureLane(track: clip.track, layer: index)
+                    let dest = try lane(key, .video, in: &videoLanes)
+                    try append(portion, of: src, to: dest, at: position)
+                    layers.append(Layer(start: position, end: position + portion.duration,
+                        order: clip.track, picture: index, track: dest,
+                        sourceCrop: picture.sourceCrop, transform: picture.transform))
+                }
+                cuts.append(contentsOf: [position, position + portion.duration])
             }
         }
         // Explicit black plate: leading gaps, gaps after a non-ripple trim, and
         // audio-only edits have real video frames rather than undefined pixels.
         let backgroundAsset = try await blackSource()
         guard let black = try await backgroundAsset.loadTracks(withMediaType: .video).first else { throw PipelineIssue.cannotRender }
-        let plate = try lane(-1, .video, in: &videoLanes)
+        let plate = try lane(PictureLane(track: -1, layer: 0), .video, in: &videoLanes)
         let blackRange = try await black.load(.timeRange)
         guard blackRange.duration > .zero else { throw PipelineIssue.invalidTime }
         try plate.insertTimeRange(blackRange, of: black, at: .zero)
         plate.scaleTimeRange(CMTimeRange(start: .zero, duration: blackRange.duration), toDuration: end)
-        let plateInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: plate)
         let blackSize = try await black.load(.naturalSize)
-        plateInstruction.setTransform(CGAffineTransform(scaleX: canvas.width / blackSize.width,
-                                                         y: canvas.height / blackSize.height), at: .zero)
+        guard blackSize.width.isFinite, blackSize.height.isFinite,
+              blackSize.width > 0, blackSize.height > 0 else { throw PipelineIssue.cannotRender }
+        let blackTransform = CGAffineTransform(scaleX: canvas.width / blackSize.width,
+                                               y: canvas.height / blackSize.height)
         let sorted = cuts.sorted(by: <)
         var instructions: [AVMutableVideoCompositionInstruction] = []
         for (start, until) in zip(sorted, sorted.dropFirst()) where until > start {
             let instruction = AVMutableVideoCompositionInstruction()
             instruction.timeRange = CMTimeRange(start: start, end: until)
-            let active = layers.filter { $0.start <= start && start < $0.end }.sorted { $0.order > $1.order }
+            let active = layers.filter { $0.start <= start && start < $0.end }.sorted {
+                $0.order == $1.order ? $0.picture < $1.picture : $0.order > $1.order
+            }
             var stack = active.map { layer -> AVVideoCompositionLayerInstruction in
                 let l = AVMutableVideoCompositionLayerInstruction(assetTrack: layer.track)
+                // Crop in raw-source coordinates (before display orientation),
+                // then map the visible pixels onto the canvas. A new
+                // instruction per interval prevents leaking one clip's crop
+                // into a following clip sharing the same native picture lane.
+                if let crop = layer.sourceCrop { l.setCropRectangle(crop, at: start) }
                 l.setTransform(layer.transform, at: start)
                 return l
             }
-            stack.append(plateInstruction)
+            // The built-in compositor's background is opaque black. Use
+            // the plate only in intervals without any picture, not as a
+            // third decoded layer during ordinary two-view playback.
+            instruction.backgroundColor = CGColor(gray: 0, alpha: 1)
+            if stack.isEmpty {
+                let plateInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: plate)
+                plateInstruction.setTransform(blackTransform, at: start)
+                stack.append(plateInstruction)
+            }
             instruction.layerInstructions = stack
             instructions.append(instruction)
         }

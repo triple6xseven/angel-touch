@@ -4,7 +4,9 @@ Local-first AI video editor for iOS. The goal is a fast, touch-first, non-destru
 
 **Early development.** The first native editor includes Files import (video, still image and audio), Photos video import, non-destructive clip edits, undo/redo, canvas presets, local project persistence, AVFoundation preview and MP4 export. These are implemented in source; CI compiles the app, and real-device validation is still required.
 
-The portable `EditingCore` contains conservative border detection, portrait multi-view layout, a chroma key matte reference, and multi-cue highlight ranking; these foundations are not yet connected to the native renderer or footage analysis UI. Reverse is supported in timeline metadata, not media rendering. Automatic transcription and captions are next-stage work. See the [architecture](docs/ARCHITECTURE.md).
+The next native stage adds Smart Crop (local image/video samples), manual source framing, and MultiView from two synchronized regions of the same original, with one shared audio track. These edits are persisted on individual clips, non-destructive, and use the same AVFoundation composition for preview and export. The simulator workflow exercises synthetic crop and two-view export and captures actual app screenshots. Physical-device speed and media-format coverage still need qualification.
+
+The portable `EditingCore` also contains a chroma key matte reference and multi-cue highlight ranking; they are not yet wired to actual native rendering or footage analysis. Reverse is supported in timeline metadata, not media rendering. Automatic transcription and captions are next-stage work. See the [architecture](docs/ARCHITECTURE.md).
 
 ## Develop
 

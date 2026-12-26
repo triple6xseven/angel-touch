@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Real simulator smoke/screenshot capture. Uses a newly created disposable iPhone,
+# never an existing device or personal Photos media. Requires Xcode and python3.
+set -euo pipefail
+
+if [[ $# -ne 2 ]]; then
+  echo "Usage: $0 /path/to/ZXCTouch.app /path/to/artifacts" >&2
+  exit 2
+fi
+APP="$1"
+OUT="$2"
+[[ -f "$APP/Info.plist" && -f "$APP/ZXCTouch" ]] || { echo "Missing built simulator app" >&2; exit 2; }
+mkdir -p "$OUT"
+BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
+
+# Choose the newest installed compatible runtime and prefer a common iPhone
+# display size. Use the existing definitions only as a template for a fresh VM.
+selection=$(xcrun simctl list devices available --json | python3 -c '
+import json, re, sys
+choices = []
+for runtime, devices in json.load(sys.stdin)["devices"].items():
+    m = re.search(r"\.iOS-(\d+(?:-\d+)*)$", runtime)
+    if not m:
+        continue
+    ver = tuple(map(int, m.group(1).split("-")))
+    if ver < (18,):
+        continue
+    for dev in devices:
+        name, kind = dev.get("name", ""), dev.get("deviceTypeIdentifier", "")
+        if dev.get("isAvailable") and name.startswith("iPhone") and kind:
+            preference = {"iPhone 16": 5, "iPhone 17": 5, "iPhone 16 Pro": 4, "iPhone 17 Pro": 4}.get(name, 0)
+            choices.append((ver, preference, name, runtime, kind))
+if not choices:
+    sys.exit("No available iPhone template for iOS 18+ simulator; install a compatible runtime in Xcode.")
+_, _, _, runtime, kind = max(choices)
+print(runtime, kind)
+')
+read -r RUNTIME DEVICE_TYPE <<< "$selection"
+[[ -n "$RUNTIME" && -n "$DEVICE_TYPE" ]] || exit 2
+DEVICE=$(xcrun simctl create "ZXC Touch CI ${RANDOM}" "$DEVICE_TYPE" "$RUNTIME")
+cleanup() {
+  # This UDID belongs only to the simulator created above.
+  xcrun simctl shutdown "$DEVICE" >/dev/null 2>&1 || true
+  xcrun simctl delete "$DEVICE" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+printf '%s\n' "Simulator runtime: $RUNTIME" "Device type: $DEVICE_TYPE"
+xcrun simctl boot "$DEVICE"
+xcrun simctl bootstatus "$DEVICE" -b
+xcrun simctl install "$DEVICE" "$APP"
+xcrun simctl status_bar "$DEVICE" override --time '9:41' --dataNetwork wifi \
+  --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 \
+  --batteryState unplugged --batteryLevel 100 || true
+launch() {
+  local result
+  result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" "$@"); echo "$result"
+  PID=$(printf '%s\n' "$result" | awk -F ': ' -v id="$BUNDLE_ID" '$1 == id {print $2}')
+  [[ "$PID" =~ ^[0-9]+$ ]] || { echo "simctl did not report an app PID" >&2; exit 1; }
+}
+assert_alive() {
+  kill -0 "$PID" 2>/dev/null || { echo "Simulator app exited (PID $PID)" >&2; exit 1; }
+}
+wait_file() {
+  local f="$1" seconds="$2" i
+  for ((i=0; i<seconds; i++)); do
+    assert_alive
+    [[ -s "$f" ]] && return 0
+    sleep 1
+  done
+  echo "No readiness/receipt file after ${seconds}s: ${f##*/}" >&2
+  return 1
+}
+screenshot() {
+  local path="$1"
+  assert_alive
+  xcrun simctl io "$DEVICE" screenshot "$path"
+  assert_alive
+  [[ -s "$path" ]] || return 1
+  file -b "$path" | grep -q '^PNG image data,'
+  # Capture the actual device-size PNG. Avoid accidental unbounded artifacts.
+  local size
+  size=$(stat -f '%z' "$path")
+  [[ "$size" -le 16000000 ]] || { echo 'Screenshot exceeds the 16 MB limit' >&2; rm -f "$path"; return 1; }
+}
+
+launch
+DATA=$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE_ID" data)
+wait_file "$DATA/tmp/zxc-empty-ready" 60
+sleep 2
+screenshot "$OUT/01-empty.png"
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --zxc-demo --zxc-smoke
+# Import readiness is written atomically by the DEBUG editor, after its real
+# media pipeline succeeds and a clip exists. A mere launch isn't sufficient.
+wait_file "$DATA/tmp/zxc-demo-ready" 100
+sleep 3
+screenshot "$OUT/02-demo.png"
+if cmp -s "$OUT/01-empty.png" "$OUT/02-demo.png"; then
+  echo 'Empty and populated screen PNGs are byte-identical' >&2
+  exit 1
+fi
+# Keep screenshots even if native render tests are unsupported or fail. The
+# simulator job is still red unless an independently produced receipt says ok.
+receipt="$DATA/Documents/ZXC-smoke-receipt.json"
+wait_file "$receipt" 120
+cp "$receipt" "$OUT/ZXC-smoke-receipt.json"
+python3 - "$OUT/ZXC-smoke-receipt.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as file:
+    receipt = json.load(file)
+if not isinstance(receipt, dict) or receipt.get("ok") is not True:
+    sys.exit("Native render smoke test did not pass; see ZXC-smoke-receipt.json")
+print("Native render smoke receipt passed")
+PY
+assert_alive
+printf '%s\n' "Captured empty and populated iOS Simulator screens; app alive."
