@@ -532,6 +532,21 @@ private final class CutDesk: ObservableObject {
         try await append(urls) { try await MediaPipeline.importFile($0) }
     }
     func importFiles(_ urls: [URL]) async { await run("Importing media") { [self] in try await append(urls) } }
+
+    /// Keep the photo editor alive until the media copy, preview composition
+    /// and project save all succeed. A failed import can be retried or shared.
+    func importStudioPhoto(_ url: URL, epoch: UUID) async throws {
+        guard isProjectOpen, workspaceEpoch == epoch, operation == nil else { throw DeskError.selectionChanged }
+        var outcome: Result<Void, Error> = .failure(CancellationError())
+        await run("Adding photo") { [self] in
+            do {
+                try await append([url])
+                outcome = .success(())
+            } catch { outcome = .failure(error) }
+        }
+        try outcome.get()
+    }
+
     func importPhotos(_ items: [PhotosPickerItem]) async {
         await run("Importing from Photos") { [self] in
             try await append(items) { item in
@@ -1285,15 +1300,10 @@ struct EditorView: View {
         } message: { Text(desk.note ?? "") }
     }
 
-    private var studioAppender: ((URL) -> Void)? {
+    private var studioAppender: ((URL) async throws -> Void)? {
         guard desk.isProjectOpen else { return nil }
         let epoch = desk.workspaceEpoch
-        return { url in
-            Task {
-                guard desk.workspaceEpoch == epoch else { return }
-                await desk.importFiles([url])
-            }
-        }
+        return { url in try await desk.importStudioPhoto(url, epoch: epoch) }
     }
 
     private var header: some View {

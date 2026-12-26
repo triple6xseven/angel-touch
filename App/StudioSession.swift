@@ -19,6 +19,7 @@ final class StudioSession: ObservableObject {
     @Published private(set) var busy: String?
     @Published private(set) var pickingMore = false
     @Published private(set) var rendering = false
+    @Published private(set) var previewFailed = false
     @Published var issue: String?
     @Published var result: StudioResult?
     private var operation: Task<Void, Never>?
@@ -33,8 +34,12 @@ final class StudioSession: ObservableObject {
     var changed: Bool { recipe != StudioRecipe() }
     var edit: PhotoEdit { recipe.edit }
 
-    func cancel() {
+    func cancelOperation() {
         operation?.cancel()
+    }
+
+    func close() {
+        cancelOperation()
         renderTask?.cancel()
         rendering = false
     }
@@ -79,10 +84,11 @@ final class StudioSession: ObservableObject {
 
     private func load(_ url: URL, owner: PickerOwnedFile?) async throws {
         let image = try await lab.open(url: url, owner: owner)
+        let swatches = try? await lab.thumbnails()
         try Task.checkCancellation()
         original = image
         preview = image
-        thumbnails = (try? await lab.thumbnails()) ?? [:]
+        thumbnails = swatches ?? [:]
 #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo") {
             guard thumbnails.count == PhotoLook.allCases.count else { throw StudioIssue.input }
@@ -208,10 +214,12 @@ final class StudioSession: ObservableObject {
                 let image = try await lab.display(snapshot)
                 try Task.checkCancellation()
                 preview = image
+                previewFailed = false
                 rendering = false
             } catch {
                 if !Task.isCancelled {
                     rendering = false
+                    previewFailed = true
                     issue = error.localizedDescription
                 }
             }

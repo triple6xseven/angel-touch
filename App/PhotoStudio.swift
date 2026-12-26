@@ -5,7 +5,7 @@ import EditingCore
 
 struct PhotoStudio: View {
     let request: StudioRequest
-    let addToTimeline: ((URL) -> Void)?
+    let addToTimeline: ((URL) async throws -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @StateObject private var session = StudioSession()
@@ -16,7 +16,7 @@ struct PhotoStudio: View {
     @State private var filePicker = false
     @State private var photoItem: PhotosPickerItem?
     @State private var confirmClose = false
-    @State private var timelineURL: URL?
+    @State private var addedToTimeline = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -48,7 +48,7 @@ struct PhotoStudio: View {
                     VStack(spacing: 14) {
                         ProgressView().tint(EditorPalette.mint)
                         Text(busy).font(.headline)
-                        Button("Cancel") { session.cancel() }.frame(minHeight: 44)
+                        Button("Cancel") { session.cancelOperation() }.frame(minHeight: 44)
                     }.padding(24).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 20))
                 }
             }
@@ -61,7 +61,7 @@ struct PhotoStudio: View {
 #endif
             session.open(request)
         }
-        .onDisappear { session.cancel() }
+        .onDisappear { session.close() }
         .onChange(of: photoItem) { _, item in
             if let item { session.open(item); photoItem = nil }
         }
@@ -79,14 +79,9 @@ struct PhotoStudio: View {
             Button("Close studio", role: .destructive) { dismiss() }
             Button("Keep editing", role: .cancel) {}
         } message: { Text("Photo edits are temporary. Save or share a PNG to keep a copy.") }
-        .sheet(item: $session.result, onDismiss: {
-            if let url = timelineURL {
-                dismiss()
-                addToTimeline?(url)
-            }
-        }) { result in
-            StudioShare(result: result, canAppend: addToTimeline != nil) { url in
-                timelineURL = url
+        .sheet(item: $session.result, onDismiss: { if addedToTimeline { dismiss() } }) { result in
+            StudioShare(result: result, append: addToTimeline) {
+                addedToTimeline = true
                 session.result = nil
             }.presentationDetents([.medium, .large])
         }
@@ -114,7 +109,8 @@ struct PhotoStudio: View {
                     Text("PNG").font(.subheadline.bold()).padding(.horizontal, 14).frame(minHeight: 44)
                         .foregroundStyle(EditorPalette.ground)
                         .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 13))
-                }.accessibilityLabel("Export a PNG").disabled(session.pickingMore)
+                }.accessibilityLabel("Export a PNG")
+                    .disabled(session.pickingMore || session.rendering || session.previewFailed)
             }
         }.buttonStyle(.plain).padding(.trailing, 12).padding(.vertical, 6)
     }
@@ -156,7 +152,7 @@ struct PhotoStudio: View {
                 }.foregroundStyle(comparing ? EditorPalette.mint : Color.white)
                 Spacer()
                 if session.rendering { ProgressView().controlSize(.small) }
-                Text(comparing ? "BEFORE" : (session.pickingMore ? "TAP TO ADD" : "PREVIEW"))
+                Text(session.previewFailed ? "RENDER FAILED" : comparing ? "BEFORE" : (session.pickingMore ? "TAP TO ADD" : "PREVIEW"))
                     .font(.caption2.monospaced().bold()).tracking(1).foregroundStyle(.secondary)
                 Spacer()
                 Button("Reset", systemImage: "arrow.counterclockwise") {
@@ -200,11 +196,12 @@ struct PhotoStudio: View {
 
 private struct StudioShare: View {
     let result: StudioResult
-    let canAppend: Bool
-    let append: (URL) -> Void
+    let append: ((URL) async throws -> Void)?
+    let onAdded: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var saving = false
     @State private var saved = false
+    @State private var adding: Task<Void, Never>?
     @State private var issue: String?
 
     var body: some View {
@@ -221,26 +218,43 @@ private struct StudioShare: View {
                     } label: {
                         Label(saved ? "Saved to Photos" : (saving ? "Saving…" : "Save to Photos"),
                               systemImage: saved ? "checkmark.circle.fill" : "photo.badge.plus")
-                    }.disabled(saving || saved)
+                    }.disabled(saving || saved || adding != nil)
                     ShareLink(item: result.url) {
                         Label("Share or save to Files", systemImage: "square.and.arrow.up")
-                    }
-                    if canAppend {
-                        Button { append(result.url) } label: {
+                    }.disabled(adding != nil)
+                    if let adding {
+                        HStack {
+                            ProgressView()
+                            Text("Adding photo…")
+                            Spacer()
+                            Button("Cancel") { adding.cancel() }
+                        }
+                    } else if let append {
+                        Button {
+                            issue = nil
+                            adding = Task {
+                                defer { adding = nil }
+                                do {
+                                    try await append(result.url)
+                                    onAdded()
+                                } catch is CancellationError {
+                                } catch { issue = error.localizedDescription }
+                            }
+                        } label: {
                             Label("Add a copy to timeline", systemImage: "rectangle.stack.badge.plus")
                         }.disabled(saving)
                     }
                 } header: {
                     Text("PNG • \(result.width) × \(result.height) px")
                 } footer: {
-                    Text(canAppend
+                    Text(append != nil
                          ? "The PNG keeps transparency. The video timeline fills transparent areas with black."
                          : "The PNG keeps transparency. Save a copy before closing the studio.")
                 }
                 if let issue { Text(issue).font(.footnote).foregroundStyle(.secondary) }
             }
             .navigationTitle("Export photo").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() }.disabled(saving) }
-        }.interactiveDismissDisabled(saving)
+            .toolbar { Button("Done") { dismiss() }.disabled(saving || adding != nil) }
+        }.interactiveDismissDisabled(saving || adding != nil)
     }
 }

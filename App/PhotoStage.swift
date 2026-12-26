@@ -65,7 +65,8 @@ struct PhotoStage: View {
                     }
                 }
                 .contentShape(Rectangle())
-                .gesture(interaction(size, original: original), isEnabled: !comparing && (tool == .crop || tool == .cutout))
+                .gesture(interaction(size, original: original), isEnabled: !comparing &&
+                         (tool == .crop || (tool == .cutout && !session.rendering && !session.previewFailed)))
                 .position(x: space.size.width / 2, y: space.size.height / 2)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(comparing ? "Original photo" : "Photo preview")
