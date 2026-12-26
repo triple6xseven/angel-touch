@@ -31,4 +31,28 @@ public struct CaptionFrameSequence: Equatable, Sendable {
         acceptedCount += 1
         return true
     }
+
+    /// Native readers may represent 1/30 s using a clock whose timescale is
+    /// not divisible by 30 (e.g. 1,000 or 1,000,000,000). Accept only the
+    /// unique nearest representation of the NEXT exact project tick, and
+    /// only when representation error is at most half a project tick. This
+    /// never rounds arbitrary jitter, fills a missing frame, or advances a
+    /// cursor for a duplicate; the writer still receives the exact 600Hz tick.
+    public mutating func acceptNative(value: Int64, timescale: Int32) -> Int64? {
+        guard acceptedCount < frameCount, value >= 0, timescale >= 30 else { return nil }
+        let expected = acceptedCount * CaptionBurnPlan.frameTicks
+        let nativeScale = Int64(timescale)
+        let projectScale = Int64(Project.timescale)
+        // Duration is limited to one hour and nativeScale is Int32; the
+        // product is well below Int64.max. Use integer arithmetic throughout.
+        let numerator = expected * nativeScale
+        let whole = numerator / projectScale
+        let remainder = numerator % projectScale
+        let nearest = whole + (remainder * 2 >= projectScale ? 1 : 0)
+        guard value == nearest else { return nil }
+        let error = abs(nearest * projectScale - numerator)
+        guard error * 2 <= nativeScale, accept(tick: expected) else { return nil }
+        return expected
+    }
+
 }
