@@ -13,9 +13,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: swift test
-  ios-device:
+  ios-native:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
@@ -53,21 +53,12 @@ jobs:
           path: ${{ runner.temp }}/ipa/ZXC-Touch-unsigned.ipa
           if-no-files-found: error
           retention-days: 7
-  ios-simulator:
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - name: Toolchain and simulator availability
+      # Use the same acquired macOS runner for both native targets. The
+      # device and simulator checks are unchanged; no second runner queue.
+      - name: Simulator availability
         run: |
-          xcodebuild -version
-          swift --version
           xcrun --sdk iphonesimulator --show-sdk-version
           xcrun simctl list devices available
-      - name: Generate project
-        run: |
-          brew install xcodegen
-          xcodegen generate
       - name: Build Debug simulator app
         run: |
           set -o pipefail
