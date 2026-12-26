@@ -195,6 +195,36 @@ enum DebugAudioMixSmoke {
             ratios.append(String(format: "%@ %.3f/%.3f", probe.name, ratio, probe.expected))
         }
 
+        // Composed captions and audio adjustments must survive the same
+        // streaming path. Reuse the identical PreparedMedia, with caption
+        // metadata added only to the project value used to build the plan.
+        DebugHighlightSmoke.stage("audio mix: captioned export with the same mix")
+        var captioned = mixed
+        guard let primaryIndex = captioned.assets.firstIndex(where: { $0.id == primary.id }) else {
+            throw Failure(detail: "Caption/audio integration fixture lost the source asset.")
+        }
+        captioned.assets[primaryIndex].captionCues = [CaptionCue(startTicks: 900, durationTicks: 300, text: "MIX TEST")]
+        guard let captionPlan = try CaptionBurnPlan.make(project: captioned, style: .classic) else {
+            throw Failure(detail: "Caption/audio integration fixture did not produce its source-timed plan.")
+        }
+        let captionedURL = root.appendingPathComponent("captioned-mix.mp4")
+        try await MediaPipeline.export(mixPrepared, to: captionedURL, captionPlan: captionPlan)
+        // The streaming writer explicitly emits stereo AAC, whereas the
+        // ordinary encoder may pick mono. Normalize by its own unity probe.
+        let captionedUnity = try await rms(captionedURL, start: 4.65)
+        let captionedHalf = try await rms(captionedURL, start: 1.25)
+        let captionedMute = try await rms(captionedURL, start: 3.10)
+        let captionedOther = try await rms(captionedURL, start: 3.65)
+        guard captionedUnity > 0.10,
+              abs(captionedHalf / captionedUnity - 0.5) <= 0.07,
+              captionedMute / captionedUnity <= 0.05,
+              abs(captionedOther / captionedUnity - sourceOther / sourceMain) <= 0.10 else {
+            throw Failure(detail: "Captioned MP4 did not preserve the same half-gain, mute, unity reset and independent overlapping audio lane.")
+        }
+        let captionedMixReceipt = String(format: "Captioned MP4 preserved half gain %.3f, mute %.3f, independent lane %.3f relative to its unity output.",
+                                        captionedHalf / captionedUnity, captionedMute / captionedUnity,
+                                        captionedOther / captionedUnity)
+
         // A cheap passthrough container with a delayed embedded audio
         // track exercises source/track intersection without a third full
         // video encode. Its actual native playback ramp is inspected below.
@@ -208,7 +238,7 @@ enum DebugAudioMixSmoke {
         }
         try Task.checkCancellation()
         return String(format: "Native audio mix: two actual 5s 320×180 MP4s, picture/audio tracks and source-offset baseline verified. Preview default nil and edited mix allocated for exactly one adjusted lane. Observed/expected decoded RMS ratios: %@. Split + non-ripple trim retain source-anchored fades; mute and adjacent unity tested with independent overlap. %@ Both original WAVs byte-identical. Edited export %.3f ms. Original diagnostic PCM only; no music/device performance claim.",
-                      ratios.joined(separator: "; "), delayedReceipt, exportMS)
+                      ratios.joined(separator: "; "), captionedMixReceipt + " " + delayedReceipt, exportMS)
     }
 
     /// Build a small actual delayed embedded audio source without re-encoding

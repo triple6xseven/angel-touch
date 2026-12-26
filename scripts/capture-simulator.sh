@@ -161,6 +161,14 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native highlight smoke test did not pass; see ZXC-highlight-receipt.json")
 print("Native highlight smoke receipt passed")
 PYTEST
+# This PNG is a decoded frame of the real captioned MP4, not a UI
+# mockup or a manually drawn reference. The receipt must pass first.
+frame="$DATA/Documents/ZXC-captioned-frame.png"
+wait_file "$frame" 30
+frame_size=$(stat -f '%z' "$frame")
+[[ "$frame_size" -le 4000000 ]] || { echo 'Caption frame exceeds 4 MB' >&2; exit 1; }
+file -b "$frame" | grep -q '^PNG image data,'
+cp "$frame" "$OUT/03-captioned-frame.png"
 assert_alive
 # Keep the cumulative prior gate intact. Start the new encoded audio fixture
 # in a fresh process, so its independent receipt can localize failures.
@@ -179,6 +187,6 @@ print("Native audio mix smoke receipt passed")
 PYAUDIO
 wait_file "$DATA/tmp/zxc-mix-demo-ready" 60
 sleep 2
-screenshot "$OUT/03-audio-mix.png"
+screenshot "$OUT/04-audio-mix.png"
 assert_alive
-printf '%s\n' "Captured empty, populated and audio mix iOS Simulator screens; app alive."
+printf '%s\n' "Captured empty, populated and audio mix iOS Simulator screens plus decoded captioned MP4 frame; app alive."

@@ -576,17 +576,17 @@ enum MediaPipeline {
                              hasAudio: !audioLanes.isEmpty, sources: Array(opened.values) + [backgroundAsset])
     }
 
-    /// Caption burn-in belongs solely to export. The prepared visual graph is
-    /// also attached to the live AVPlayerItem; doing an offline Core Animation
-    /// mutation on it would leak the export overlay into subsequent previews.
-    private static func visualCompositionForExport(_ prepared: PreparedMedia,
-                                                   captionPlan: CaptionBurnPlan?) throws -> AVMutableVideoComposition {
-        guard let plan = captionPlan else { return prepared.visuals }
+    /// Caption burn-in is a separate, bounded frame-overlay export. The
+    /// AVPlayer uses the original composition; an offline Core Animation tool
+    /// must never be attached to its graph (or a copy thereof).
+    private static func captionOverlayForExport(_ prepared: PreparedMedia,
+                                                 plan: CaptionBurnPlan) throws -> CaptionFrameOverlay {
         let source = prepared.visuals
         let frameDuration = CMTime(value: 1, timescale: 30)
         guard plan.durationTicks > 0, !plan.intervals.isEmpty,
               prepared.duration.isNumeric, prepared.duration > .zero,
               CMTimeCompare(prepared.duration, tick(plan.durationTicks)) == 0,
+              source.animationTool == nil,
               source.frameDuration.isNumeric,
               CMTimeCompare(source.frameDuration, frameDuration) == 0,
               CMTimeCompare(source.frameDuration, tick(CaptionBurnPlan.frameTicks)) == 0,
@@ -597,22 +597,11 @@ enum MediaPipeline {
             throw PipelineIssue.unsupported("The caption plan does not match the prepared 30 fps timeline or canvas.")
         }
         try Task.checkCancellation()
-        // AVVideoComposition supports NSMutableCopying. Preserve its complete
-        // configuration (instructions, timing and other renderer properties)
-        // without modifying the source instructions or reusing its identity.
-        guard source.animationTool == nil,
-              let copy = source.mutableCopy() as? AVMutableVideoComposition,
-              copy !== source,
-              copy.animationTool == nil,
-              copy.renderSize == source.renderSize,
-              CMTimeCompare(copy.frameDuration, source.frameDuration) == 0,
-              copy.instructions.count == source.instructions.count else { throw PipelineIssue.cannotRender }
-        try CaptionBurnRenderer.apply(plan, to: copy)
+        let overlay = try CaptionBurnRenderer.prepare(plan, renderSize: source.renderSize,
+                                                      frameDuration: source.frameDuration)
         try Task.checkCancellation()
-        guard copy.animationTool != nil, source.animationTool == nil else { throw PipelineIssue.cannotRender }
-        // A nonnil plan must actually attach its renderer; never quietly fall
-        // back to a clean MP4 after an unsupported or failed caption build.
-        return copy
+        guard source.animationTool == nil else { throw PipelineIssue.cannotRender }
+        return overlay
     }
 
     static func export(_ prepared: PreparedMedia, to destination: URL,
@@ -624,37 +613,58 @@ enum MediaPipeline {
         guard !fm.fileExists(atPath: destination.path) else { throw PipelineIssue.alreadyExists }
         let scratch = destination.deletingLastPathComponent()
             .appendingPathComponent("zxc-export-" + UUID().uuidString).appendingPathExtension("mp4")
-        defer { try? fm.removeItem(at: scratch) }
-        guard let session = AVAssetExportSession(asset: prepared.composition, presetName: AVAssetExportPresetHighestQuality),
-              session.supportedFileTypes.contains(.mp4) else { throw PipelineIssue.cannotRender }
-        try Task.checkCancellation()
-        let exportVisuals = try visualCompositionForExport(prepared, captionPlan: captionPlan)
-        // The animation tool retains its separate offline layer tree. Hold the
-        // mutable export copy (and original source assets) through the awaited
-        // export/verification, even if the session snapshots the composition.
+        guard !fm.fileExists(atPath: scratch.path) else { throw PipelineIssue.alreadyExists }
         defer {
-            withExtendedLifetime(exportVisuals) {}
+            try? fm.removeItem(at: scratch)
+            withExtendedLifetime(prepared.composition) {}
+            withExtendedLifetime(prepared.visuals) {}
             withExtendedLifetime(prepared.audioMix) {}
             withExtendedLifetime(prepared.sources) {}
         }
-        session.videoComposition = exportVisuals
-        session.audioMix = prepared.audioMix
-        session.shouldOptimizeForNetworkUse = true
         try Task.checkCancellation()
-        try await session.export(to: scratch, as: .mp4)
+        guard prepared.visuals.animationTool == nil else { throw PipelineIssue.cannotRender }
+        if let plan = captionPlan {
+            let overlay = try captionOverlayForExport(prepared, plan: plan)
+            // Captioned MP4s use the streaming frame reader/writer. There is
+            // deliberately no AVAssetExportSession fallback: a captioned
+            // request cannot silently produce a clean MP4.
+            defer { withExtendedLifetime(overlay) {} }
+            try await CaptionBurnExport.export(composition: prepared.composition,
+                                               visuals: prepared.visuals, audioMix: prepared.audioMix,
+                                               duration: prepared.duration, overlay: overlay, to: scratch)
+            guard prepared.visuals.animationTool == nil else { throw PipelineIssue.cannotRender }
+        } else {
+            guard let session = AVAssetExportSession(asset: prepared.composition, presetName: AVAssetExportPresetHighestQuality),
+                  session.supportedFileTypes.contains(.mp4) else { throw PipelineIssue.cannotRender }
+            session.videoComposition = prepared.visuals
+            session.audioMix = prepared.audioMix
+            session.shouldOptimizeForNetworkUse = true
+            try Task.checkCancellation()
+            try await session.export(to: scratch, as: .mp4)
+        }
+        try Task.checkCancellation()
         // Re-open our temporary output; a successful callback alone does not
         // prove a muxed video and any expected audio survived the round trip.
         let encoded = AVURLAsset(url: scratch, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let seconds = try await encoded.load(.duration).seconds
-        let validVideo = !(try await encoded.loadTracks(withMediaType: .video)).isEmpty
-        guard validVideo, seconds.isFinite, seconds > 0,
+        let encodedVideo = try await encoded.loadTracks(withMediaType: .video)
+        guard !encodedVideo.isEmpty, seconds.isFinite, seconds > 0,
               abs(seconds - prepared.duration.seconds) <= 0.10 else {
             throw PipelineIssue.unsupported("The exported video did not match the timeline duration.")
+        }
+        if captionPlan != nil {
+            guard encodedVideo.count == 1, let track = encodedVideo.first else { throw PipelineIssue.cannotRender }
+            let size = try await track.load(.naturalSize)
+            let transform = try await track.load(.preferredTransform)
+            guard size == prepared.visuals.renderSize, transform.isIdentity else {
+                throw PipelineIssue.unsupported("The caption export did not preserve the prepared canvas geometry.")
+            }
         }
         if prepared.hasAudio, (try await encoded.loadTracks(withMediaType: .audio)).isEmpty {
             throw PipelineIssue.unsupported("The export lost its audio track.")
         }
         try Task.checkCancellation()
+        guard !fm.fileExists(atPath: destination.path) else { throw PipelineIssue.alreadyExists }
         try fm.moveItem(at: scratch, to: destination)
     }
 }
