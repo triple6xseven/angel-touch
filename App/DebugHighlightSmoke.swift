@@ -27,6 +27,7 @@ enum DebugHighlightSmoke {
             do {
                 try await qualify(notes: &notes)
                 notes.append(try await DebugGameEventSmoke.run())
+                notes.append(try await DebugBeatSmoke.run())
                 success = true
             } catch {
                 notes.append("Failure: " + error.localizedDescription)

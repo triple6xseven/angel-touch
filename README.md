@@ -12,6 +12,8 @@ The Smart Media Index stores bounded local scalar evidence for reuse between hig
 
 Game Events adds an explicit on-device Vision OCR pass (at most five minutes of selected footage), recognizes a bounded game-banner vocabulary and requires a newly confirmed phrase plus independent sound or motion evidence. Ordinary highlights and quiet-gap analysis do not run OCR. The game-event score is a review ranking, not verified gameplay intent, kill count, or accuracy. A first-draft selector offers whole candidate windows under a 15/30/60-second ceiling; it preserves originals and exports separately. See [research notes](docs/RESEARCH.md) for limitations.
 
+Beat Guide analyzes a selected local soundtrack or recorded clip (up to five minutes), marks observed periodic attacks and provides optional estimated tempo. Navigate to markers or explicitly split a selected clip at a nearby legal beat, even when the guide belongs to another audio track. No automatic retiming, licensed-music dependency or fabricated beat grid.
+
 ## Develop
 
 * Swift 6: `swift test` runs the portable core on Linux or macOS.

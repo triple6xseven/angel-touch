@@ -68,6 +68,7 @@ private struct DeckButton: View {
 private enum DeskError: LocalizedError {
     case empty, cannotSplit, photosUnavailable, selectionChanged, invalidFraming, invalidHighlightSource, staleHighlights
     case invalidCaptionSource, staleCaptionReview, noCaptions, captionDestinationExists
+    case invalidBeatSource, staleBeatGuide, noNearbyBeat, seekInProgress
     var errorDescription: String? {
         switch self {
         case .empty: return "Add a video, photo or audio file first."
@@ -81,6 +82,10 @@ private enum DeskError: LocalizedError {
         case .staleCaptionReview: return "The selected clip or its source captions changed. Open caption review again."
         case .noCaptions: return "The current timeline has no captions to export."
         case .captionDestinationExists: return "The temporary subtitle destination already exists. Try again."
+        case .invalidBeatSource: return "Select a forward-playing video or audio clip to find beats."
+        case .staleBeatGuide: return "The beat guide is no longer current. Select its source and find beats again."
+        case .noNearbyBeat: return "No beat marker is within 200 ms of the playhead and strictly inside the selected clip. Navigate closer to a marker or use Split here."
+        case .seekInProgress: return "Wait for the current timeline seek to finish before using a beat marker."
         }
     }
 }
@@ -101,6 +106,12 @@ private final class CutDesk: ObservableObject {
     @Published private(set) var transcribingCaptions = false
     @Published private(set) var captionTimeline = CaptionPreviewIndex(cues: [])
     @Published private(set) var exportedSRT: URL?
+    @Published private(set) var beatResult: BeatScan.Result?
+    @Published private(set) var scanningBeats = false
+    @Published private(set) var beatNotice: String?
+    @Published private(set) var seekPending = false
+    var beatGuide: BeatGuide? { beatResult?.guide }
+    private var seekToken = UUID()
     let player = AVPlayer()
     private var prepared: PreparedMedia?
     private var history: ProjectHistory?
@@ -157,7 +168,10 @@ private final class CutDesk: ObservableObject {
         prepared = next
         project = value
         captionTimeline = CaptionPreviewIndex(cues: nextCaptions)
+        refreshBeatGuide()
         if mediaChanged {
+            seekToken = UUID()
+            seekPending = false
             if let exported { try? FileManager.default.removeItem(at: exported) }
             exported = nil
             player.replaceCurrentItem(with: next?.makePlayerItem())
@@ -206,12 +220,105 @@ private final class CutDesk: ObservableObject {
     }
     func choose(_ clip: Clip) {
         guard busy == nil, project.clips.contains(clip) else { return }
+        refreshBeatGuide()
         player.pause()
         selectedID = clip.id
         seek(to: clip.timelineStartTicks)
     }
     func seek(to ticks: Int64) {
-        player.seek(to: CMTime(value: ticks, timescale: Project.timescale), toleranceBefore: .zero, toleranceAfter: .zero)
+        // The regular seek and Split here semantics stay unchanged. Beat
+        // controls additionally wait for this precise seek to finish rather
+        // than reading an old AVPlayer time while a requested jump is pending.
+        let token = UUID()
+        seekToken = token
+        seekPending = true
+        player.seek(to: CMTime(value: ticks, timescale: Project.timescale),
+                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.seekToken == token else { return }
+                self.seekPending = false
+            }
+        }
+    }
+
+    /// Check the exact source clip snapshot and source identity, not merely its
+    /// asset ID. Call on edits, navigation/actions and returning to the app.
+    func refreshBeatGuide() {
+        guard let result = beatResult else { return }
+        if !BeatScan.isCurrent(result, project: project) {
+            beatResult = nil
+            beatNotice = "Beat guide cleared because its source clip or audio changed. Find beats again."
+        }
+    }
+
+    func clearBeatGuide() {
+        guard busy == nil else { return }
+        beatResult = nil
+        beatNotice = nil
+    }
+
+    func findBeats() async {
+        await run("Finding beat markers") {
+            guard let clip = selection, let medium = asset(clip), medium.kind != .image, !clip.reversed
+            else { throw DeskError.invalidBeatSource }
+            refreshBeatGuide()
+            scanningBeats = true
+            defer { scanningBeats = false }
+            let result = try await BeatScan.analyze(asset: medium, clip: clip)
+            try Task.checkCancellation()
+            guard selection == clip, BeatScan.isCurrent(result, project: project)
+            else { throw DeskError.staleBeatGuide }
+            guard let guide = result.guide, !guide.timelineTicks.isEmpty else {
+                beatNotice = "No reliable beat markers were found from \(result.observationCount) measured audio windows." +
+                    (beatResult == nil ? " No guide was created." : " Your existing guide is unchanged.")
+                return
+            }
+            beatResult = result
+            beatNotice = nil
+        }
+    }
+
+    private func playheadTick() -> Int64? {
+        let tick = CMTimeConvertScale(player.currentTime(), timescale: Project.timescale,
+                                      method: .roundHalfAwayFromZero)
+        guard tick.isNumeric, tick.value >= 0 else { return nil }
+        return tick.value
+    }
+
+    func navigateBeat(forward: Bool) {
+        guard busy == nil, !seekPending else { return }
+        refreshBeatGuide()
+        guard let guide = beatGuide else { note = DeskError.staleBeatGuide.localizedDescription; return }
+        player.pause()
+        guard let tick = playheadTick() else { return }
+        let marker = forward ? guide.next(after: tick) : guide.previous(before: tick)
+        guard let marker else {
+            beatNotice = forward ? "No later beat marker." : "No earlier beat marker."
+            return
+        }
+        beatNotice = nil
+        seek(to: marker)
+    }
+
+    func splitOnBeat() async {
+        guard !seekPending else { note = DeskError.seekInProgress.localizedDescription; return }
+        await run("Splitting on beat") {
+            refreshBeatGuide()
+            guard let guide = beatGuide else { throw DeskError.staleBeatGuide }
+            // run() has paused playback; capture once, then split at the
+            // confirmed project tick. There is no seek-then-read operation.
+            guard let clip = selection, let tick = playheadTick(),
+                  let marker = guide.nearest(to: tick, within: 120, inside: clip),
+                  marker > clip.timelineStartTicks,
+                  marker < clip.timelineStartTicks + clip.sourceDurationTicks,
+                  abs(marker - tick) <= 120 else { throw DeskError.noNearbyBeat }
+            var value = project
+            let right = try value.split(clipID: clip.id, atTimelineTick: marker)
+            try await commit(value, selecting: right)
+            let label = timeLabel(Double(marker) / Double(Project.timescale))
+            beatNotice = "Split on beat at " + label + ". Undo is available." +
+                (beatResult == nil ? " The source guide was cleared because its clip changed." : "")
+        }
     }
     private func append(_ urls: [URL]) async throws {
         var next = project
@@ -576,8 +683,10 @@ struct EditorView: View {
     @State private var framing: FramingSheet?
     @State private var highlightTask: Task<Void, Never>?
     @State private var captionTask: Task<Void, Never>?
+    @State private var beatTask: Task<Void, Never>?
     @State private var showCaptions = true
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var scenePhase
     private var scale: Double { Double(Project.timescale) }
     private var count: Int { desk.project.clips.count }
 
@@ -620,6 +729,11 @@ struct EditorView: View {
                             .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         Button("Cancel scan") { highlightTask?.cancel() }
                             .frame(minHeight: 44)
+                    } else if desk.scanningBeats {
+                        Text("Measuring rhythm from local audio. No media is uploaded.")
+                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        Button("Cancel beat scan") { beatTask?.cancel() }
+                            .frame(minHeight: 44)
                     } else if desk.transcribingCaptions {
                         Text("Recognizing speech locally. No media is uploaded.").font(.caption).foregroundStyle(.secondary)
                         Button("Cancel captions") { captionTask?.cancel() }
@@ -641,7 +755,10 @@ struct EditorView: View {
             }
 #endif
         }
-        .onDisappear { desk.player.pause(); highlightTask?.cancel(); captionTask?.cancel() }
+        .onDisappear { desk.player.pause(); highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { desk.refreshBeatGuide() }
+        }
         .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.movie, .audio, .image], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls): Task { await desk.importFiles(urls) }
@@ -750,6 +867,21 @@ struct EditorView: View {
                     }.padding(.vertical, 2)
                 }.scrollIndicators(.visible)
             }
+            if let guide = desk.beatGuide {
+                BeatGuidePanel(guide: guide,
+                               observationCount: desk.beatResult?.observationCount ?? 0,
+                               sourceName: desk.asset(guide.sourceClip)?.filename ?? "Source clip",
+                               selected: desk.selection,
+                               waitingForSeek: desk.seekPending,
+                               previous: { desk.navigateBeat(forward: false) },
+                               next: { desk.navigateBeat(forward: true) },
+                               split: { Task { await desk.splitOnBeat() } },
+                               clear: { desk.clearBeatGuide() })
+            }
+            if let notice = desk.beatNotice {
+                Text(notice).font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { fileButton; photosButton }
                 VStack(spacing: 8) { fileButton; photosButton }
@@ -789,7 +921,7 @@ struct EditorView: View {
     }
 
     private func startAnalysis(_ profile: EditingProfile) {
-        guard highlightTask == nil, captionTask == nil else { return }
+        guard highlightTask == nil, captionTask == nil, beatTask == nil else { return }
         highlightTask = Task {
             await desk.scanHighlights(profile: profile)
             highlightTask = nil
@@ -797,10 +929,18 @@ struct EditorView: View {
     }
 
     private func startCaptions(_ localeIdentifier: String) {
-        guard highlightTask == nil, captionTask == nil else { return }
+        guard highlightTask == nil, captionTask == nil, beatTask == nil else { return }
         captionTask = Task {
             await desk.autoCaptions(localeIdentifier: localeIdentifier)
             captionTask = nil
+        }
+    }
+
+    private func startBeatScan() {
+        guard highlightTask == nil, captionTask == nil, beatTask == nil else { return }
+        beatTask = Task {
+            await desk.findBeats()
+            beatTask = nil
         }
     }
 
@@ -870,6 +1010,8 @@ struct EditorView: View {
                 if let clip = desk.selection, let asset = desk.asset(clip),
                    asset.kind != .image, !clip.reversed {
                     captionMenu
+                    DeckButton(title: "Find beats", symbol: "metronome") { startBeatScan() }
+                        .accessibilityHint("Create a non-destructive local beat guide from the selected video or audio, up to 5 minutes")
                 }
                 if let clip = desk.selection, let asset = desk.asset(clip), asset.kind != .audio {
                     DeckButton(title: "Smart Crop", symbol: "crop") { Task { await desk.smartCrop() } }
