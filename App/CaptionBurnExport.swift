@@ -10,7 +10,7 @@ import EditingCore
 
 private enum CaptionStreamIssue: LocalizedError {
     case invalidTimeline, existingDestination, unsupportedVideo, unsupportedAudio
-    case cannotRead, cannotWrite, frameGrid, invalidBuffer, audioTiming, stalled
+    case cannotRead, cannotWrite, frameGrid(String), invalidBuffer, audioTiming, stalled
 
     var errorDescription: String? {
         switch self {
@@ -20,7 +20,7 @@ private enum CaptionStreamIssue: LocalizedError {
         case .unsupportedAudio: return "This device cannot decode or encode the source audio mix as stereo AAC."
         case .cannotRead: return "The composed media could not be decoded for caption export."
         case .cannotWrite: return "The captioned video could not be encoded."
-        case .frameGrid: return "The composed video did not provide the exact expected 30 fps frames."
+        case .frameGrid(let detail): return "The composed video did not provide the exact expected 30 fps frames. " + detail
         case .invalidBuffer: return "Caption export received an unsupported frame buffer."
         case .audioTiming: return "The composed audio did not match the selected timeline's timing."
         case .stalled: return "Caption export stopped making progress. No partial video was published."
@@ -144,6 +144,10 @@ enum CaptionBurnExport {
               CMTimeCompare(exportVisuals.frameDuration, input.visuals.frameDuration) == 0 else {
             throw CaptionStreamIssue.invalidTimeline
         }
+        // A clip timeline has a fixed 30fps output schedule, regardless of
+        // source frame timing. Set this on the export-only copy explicitly.
+        exportVisuals.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
+        exportVisuals.frameDuration = CMTime(value: CaptionBurnPlan.frameTicks, timescale: Project.timescale)
         exportVisuals.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
         exportVisuals.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
         exportVisuals.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
@@ -295,22 +299,26 @@ enum CaptionBurnExport {
             let preferAudio: Bool
             if videoReady, audioReady, let v = pendingVideo, let a = pendingAudio {
                 preferAudio = CMTimeCompare(CMSampleBufferGetOutputPresentationTimeStamp(a),
-                                            CMSampleBufferGetPresentationTimeStamp(v)) <= 0
+                                            CMSampleBufferGetOutputPresentationTimeStamp(v)) <= 0
             } else { preferAudio = audioReady && !videoReady }
 
             var progress = false
             if videoReady, !preferAudio, let video = pendingVideo {
-                let time = CMSampleBufferGetPresentationTimeStamp(video)
-                let scaled = CMTimeConvertScale(time, timescale: Project.timescale, method: .roundTowardZero)
-                guard time.isNumeric, scaled.isNumeric, CMTimeCompare(time, scaled) == 0 else {
-                    throw CaptionStreamIssue.frameGrid
-                }
+                let raw = CMSampleBufferGetPresentationTimeStamp(video)
+                let output = CMSampleBufferGetOutputPresentationTimeStamp(video)
                 var next = cursor
-                guard next.accept(tick: scaled.value) else { throw CaptionStreamIssue.frameGrid }
+                guard output.isNumeric, output.epoch == 0,
+                      let tick = next.acceptNative(value: output.value, timescale: output.timescale) else {
+                    let expected = cursor.acceptedCount * CaptionBurnPlan.frameTicks
+                    throw CaptionStreamIssue.frameGrid("Frame \(cursor.acceptedCount)/\(cursor.frameCount): expected \(expected)/600, raw \(raw.value)/\(raw.timescale), output \(output.value)/\(output.timescale), epoch \(output.epoch).")
+                }
+                // Write the exact project tick, never a rounded native
+                // representation. Cursor still rejects gaps and duplicates.
+                let time = CMTime(value: tick, timescale: Project.timescale)
                 let appended: Bool
                 do {
                     appended = try autoreleasepool {
-                        try appendVideo(video, time: time, tick: scaled.value, overlay: input.overlay,
+                        try appendVideo(video, time: time, tick: tick, overlay: input.overlay,
                                         adaptor: adaptor, pool: pool, poolLimit: poolLimit, context: ci, color: color)
                     }
                 } catch {
@@ -342,7 +350,7 @@ enum CaptionBurnExport {
             }
         }
         try Task.checkCancellation()
-        guard cursor.isComplete else { throw CaptionStreamIssue.frameGrid }
+        guard cursor.isComplete else { throw CaptionStreamIssue.frameGrid("Reader ended after \(cursor.acceptedCount) of \(cursor.frameCount) expected frames.") }
         guard audioOutput == nil || audioCount > 0 else { throw CaptionStreamIssue.audioTiming }
         let readerDeadline = ProcessInfo.processInfo.systemUptime + 30
         while reader.status == .reading {
