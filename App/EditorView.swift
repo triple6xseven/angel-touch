@@ -662,7 +662,7 @@ private final class CutDesk: ObservableObject {
         try await commit(value, selecting: clip.id)
     }
     func applyColorGrade(_ request: ColorGradeRequest, grade: ClipColorGrade) async {
-        await run("Applying color grade") {
+        await run("Applying color grade") { [self] in
             guard selection == request.clip, asset(request.clip) == request.asset,
                   request.asset.kind != .audio, !request.clip.reversed
             else { throw DeskError.staleColorGrade }
@@ -675,7 +675,7 @@ private final class CutDesk: ObservableObject {
 
     func applyAudioMix(_ request: AudioMixRequest, gainPercent: Int,
                        fadeInTicks: Int64, fadeOutTicks: Int64) async {
-        await run("Applying audio mix") {
+        await run("Applying audio mix") { [self] in
             guard selection == request.clip, asset(request.clip) == request.asset,
                   request.asset.kind != .image, !request.clip.reversed
             else { throw DeskError.staleAudioMix }
