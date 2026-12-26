@@ -6,7 +6,9 @@ Local-first AI video editor for iOS. The goal is a fast, touch-first, non-destru
 
 The next native stage adds Smart Crop (local image/video samples), manual source framing, and MultiView from two synchronized regions of the same original, with one shared audio track. These edits are persisted on individual clips, non-destructive, and use the same AVFoundation composition for preview and export. The simulator workflow exercises synthetic crop and two-view export and captures actual app screenshots. Physical-device speed and media-format coverage still need qualification.
 
-The portable `EditingCore` also contains a chroma key matte reference and multi-cue highlight ranking; they are not yet wired to actual native rendering or footage analysis. Reverse is supported in timeline metadata, not media rendering. Automatic transcription and captions are next-stage work. See the [architecture](docs/ARCHITECTURE.md).
+The next iteration integrates the local highlight ranker with audio-RMS and bounded visual-motion extraction from a recorded clip (up to 15 minutes). Users can review candidates and append selected cuts while preserving the original; no verified kill detection or cloud upload. Manual framing adds a true source-pixel grid and 1-pixel edge nudges when the original dimensions are known. Corner-only marks do not trigger unsafe automatic edge removal. For oversized stills, the current rendered proxy differs from the original pixel grid. Native synthetic audio/video/trim-range checks are run by the simulator workflow; actual device performance is not yet measured.
+
+Chroma key is still a portable matte reference, not native rendering. Reverse is supported in timeline metadata, not media rendering. Automatic transcription and captions are next-stage work. See the [architecture](docs/ARCHITECTURE.md).
 
 ## Develop
 

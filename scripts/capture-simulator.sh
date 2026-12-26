@@ -89,7 +89,7 @@ wait_file "$DATA/tmp/zxc-empty-ready" 60
 sleep 2
 screenshot "$OUT/01-empty.png"
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
-launch --zxc-demo --zxc-smoke
+launch --zxc-demo --zxc-smoke --zxc-highlight-smoke
 # Import readiness is written atomically by the DEBUG editor, after its real
 # media pipeline succeeds and a clip exists. A mere launch isn't sufficient.
 wait_file "$DATA/tmp/zxc-demo-ready" 100
@@ -112,5 +112,16 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native render smoke test did not pass; see ZXC-smoke-receipt.json")
 print("Native render smoke receipt passed")
 PY
+highlight="$DATA/Documents/ZXC-highlight-receipt.json"
+wait_file "$highlight" 180
+cp "$highlight" "$OUT/ZXC-highlight-receipt.json"
+python3 - "$OUT/ZXC-highlight-receipt.json" <<'PYTEST'
+import json, sys
+with open(sys.argv[1]) as file:
+    receipt = json.load(file)
+if not isinstance(receipt, dict) or receipt.get("ok") is not True:
+    sys.exit("Native highlight smoke test did not pass; see ZXC-highlight-receipt.json")
+print("Native highlight smoke receipt passed")
+PYTEST
 assert_alive
 printf '%s\n' "Captured empty and populated iOS Simulator screens; app alive."
