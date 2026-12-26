@@ -375,7 +375,9 @@ enum MediaPipeline {
                                                y: canvas.height / blackSize.height)
         var instructions: [AVMutableVideoCompositionInstruction] = []
         let spans = layers.map { BoundarySweep.Span(start: $0.start, end: $0.end) }
-        try BoundarySweep.forEach(from: CMTime.zero, to: end, spans: spans,
+        let dips = try project.transitionWindows()
+        let cuts = dips.flatMap { [tick($0.start), tick($0.cut), tick($0.end)] }
+        try BoundarySweep.forEach(from: CMTime.zero, to: end, spans: spans, extraCuts: cuts,
             orderedBefore: { lhs, rhs in
                 let a = layers[lhs], b = layers[rhs]
                 return a.order == b.order ? a.picture < b.picture : a.order > b.order
@@ -402,6 +404,18 @@ enum MediaPipeline {
                 let plateInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: plate)
                 plateInstruction.setTransform(blackTransform, at: start)
                 stack.append(plateInstruction)
+            } else if let dip = dips.first(where: { tick($0.start) <= start && until <= tick($0.end) }) {
+                let fade = AVMutableVideoCompositionLayerInstruction(assetTrack: plate)
+                fade.setTransform(blackTransform, at: start)
+                func opacity(_ time: CMTime) -> Float {
+                    // Relative time avoids precision loss on long timelines.
+                    let elapsed = CMTimeSubtract(time, tick(dip.start)).seconds * Double(Project.timescale)
+                    let half = Double(dip.cut - dip.start)
+                    return Float(max(0, min(1, elapsed <= half ? elapsed / half : (2 * half - elapsed) / half)))
+                }
+                fade.setOpacityRamp(fromStartOpacity: opacity(start), toEndOpacity: opacity(until),
+                                    timeRange: instruction.timeRange)
+                stack.insert(fade, at: 0)
             }
             instruction.layerInstructions = stack
             instructions.append(instruction)

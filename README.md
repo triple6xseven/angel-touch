@@ -16,6 +16,36 @@ Beat Guide analyzes a selected local soundtrack or recorded clip (up to five min
 
 The editor workspace uses a time-proportional, zoomable multi-lane timeline, a real playback clock and transport, source thumbnails, and grouped contextual editing tools. Responsive layout and reduced-motion support are designed for mobile use; physical-device performance still needs verification.
 
+## 0.2 device-feedback update
+
+- Photos and video import are explicitly available from the system Photos
+  chooser; Files accepts stills, movies and audio. Ordered multi-selection
+  stages one item at a time and commits the selection as one undoable edit.
+  The original remains an app-owned source; an extensionless image provider
+  file is identified before media import.
+- Projects: the Back button leaves the editor and opens a local draft
+  library with New and reopen. Old project.json is preserved, and other
+  drafts have independent UUID documents. Cancel or leave during an operation;
+  the editor does not accept a replacement edit while cancellation drains.
+  A cloud-backed provider copy may take time to drain.
+- Select the second visual clip of an adjacent primary-track cut and tap
+  Fade through black (or Remove fade). The transition is rendered in the
+  shared native preview/export composition and does not change original
+  audio or duration. Older builds cannot read transition-bearing v2 drafts.
+  Cross-dissolve, wipe and other transition styles are not yet implemented.
+- Highlights adds a sensitive dual-cue fallback when strict review has no
+  candidates; single-channel peaks still do not claim a highlight. The
+  scan reports how much audio, motion and text evidence it measured.
+  Short game-event scans sample text more often. A missing decoded frame
+  no longer automatically aborts a scan or creates motion across the gap.
+  These remain deterministic, reviewable candidates, not a game-specific
+  neural event classifier.
+- The portable core and native simulator receipt cover transition timing,
+  old draft preservation, provider bridge / actual still MP4, dual-cue
+  controls, and decoded transition pixels. Actual PhotosPicker gestures,
+  long iCloud imports, real iPhone performance and speech recognition still
+  require physical-device confirmation.
+
 ## Develop
 
 * Swift 6: `swift test` runs the portable core on Linux or macOS.
