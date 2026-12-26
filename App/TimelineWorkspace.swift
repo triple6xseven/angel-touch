@@ -345,9 +345,11 @@ struct TimelineWorkspace: View {
                 .accessibilityHint("Select clip and move playhead to its start")
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: selected)
         } else {
-            // Its precise duration/position remains visible, but touch targets
-            // never swell into neighbors. The menu exposes this clip at 44pt+.
-            block.accessibilityHidden(true)
+            // Exact narrow interval is also tappable. Do not inflate into
+            // neighboring clips; the list remains a 44pt accessibility fallback.
+            block.contentShape(Rectangle()).onTapGesture {
+                if !seekPending { choose(clip) }
+            }.accessibilityHidden(true)
         }
     }
 }

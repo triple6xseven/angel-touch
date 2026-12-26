@@ -12,7 +12,7 @@ actor EvidenceCache {
 
     // Bump when sampling, normalization or the stored observation semantics
     // change. Ranking/UI changes alone need not invalidate these measurements.
-    private nonisolated static let algorithmVersion = 1
+    private nonisolated static let algorithmVersion = 2
     private nonisolated static let indexVersion = 1
     private nonisolated static let maxBytes = 8 * 1024 * 1024
     private nonisolated static let maxEntries = 24
