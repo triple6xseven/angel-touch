@@ -23,6 +23,8 @@ jobs:
           xcodebuild -version
           swift --version
           xcrun --sdk iphoneos --show-sdk-version
+      - name: Verify release-source identity contract
+        run: python3 -m unittest discover -s scripts -p "test_*.py"
       - name: Generate project
         run: |
           brew install xcodegen
@@ -30,21 +32,22 @@ jobs:
       - name: Build unsigned physical iPhone app
         run: |
           set -o pipefail
-          xcodebuild -project ZXCTouch.xcodeproj -scheme ZXCTouch \
+          xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouch \
             -configuration Release -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/zxc-build" \
             CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build
       - name: Verify and package unsigned IPA
         run: |
           set -eu
-          APP="$RUNNER_TEMP/zxc-build/Build/Products/Release-iphoneos/ZXCTouch.app"
-          test -f "$APP/ZXCTouch"
+          APP="$RUNNER_TEMP/zxc-build/Build/Products/Release-iphoneos/AngelTouch.app"
+          test -f "$APP/AngelTouch"
           test -f "$APP/Info.plist"
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = io.github.triple6xseven.zxctouch
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")" = AngelTouch
           /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist"
-          lipo "$APP/ZXCTouch" -verify_arch arm64
+          lipo "$APP/AngelTouch" -verify_arch arm64
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
-          ditto "$APP" "$RUNNER_TEMP/ipa/Payload/ZXCTouch.app"
+          ditto "$APP" "$RUNNER_TEMP/ipa/Payload/AngelTouch.app"
           (cd "$RUNNER_TEMP/ipa" && zip -qry Angel-Touch-unsigned.ipa Payload)
           unzip -t "$RUNNER_TEMP/ipa/Angel-Touch-unsigned.ipa"
       - uses: actions/upload-artifact@v4
@@ -62,14 +65,14 @@ jobs:
       - name: Build Debug simulator app
         run: |
           set -o pipefail
-          xcodebuild -project ZXCTouch.xcodeproj -scheme ZXCTouch \
+          xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouch \
             -configuration Debug -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$RUNNER_TEMP/zxc-simulator-build" \
             CODE_SIGNING_ALLOWED=NO build
       - name: Capture actual Simulator screens and render smoke receipt
         run: |
           bash scripts/capture-simulator.sh \
-            "$RUNNER_TEMP/zxc-simulator-build/Build/Products/Debug-iphonesimulator/ZXCTouch.app" \
+            "$RUNNER_TEMP/zxc-simulator-build/Build/Products/Debug-iphonesimulator/AngelTouch.app" \
             "$RUNNER_TEMP/zxc-simulator-artifacts"
       - uses: actions/upload-artifact@v4
         if: always()

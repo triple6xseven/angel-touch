@@ -1,4 +1,4 @@
-name: ZXCTouch
+name: AngelTouch
 options:
   bundleIdPrefix: io.github.triple6xseven
   deploymentTarget:
@@ -7,7 +7,7 @@ packages:
   ZXCEditing:
     path: .
 targets:
-  ZXCTouch:
+  AngelTouch:
     type: application
     platform: iOS
     sources:
@@ -18,7 +18,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.triple6xseven.zxctouch
-        PRODUCT_NAME: ZXCTouch
+        PRODUCT_NAME: AngelTouch
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_CFBundleDisplayName: Angel Touch
         GENERATE_INFOPLIST_FILE: YES
@@ -35,9 +35,9 @@ targets:
         CURRENT_PROJECT_VERSION: "3"
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
 schemes:
-  ZXCTouch:
+  AngelTouch:
     build:
       targets:
-        ZXCTouch: all
+        AngelTouch: all
     run:
       config: Debug

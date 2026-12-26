@@ -51,16 +51,22 @@ The audio mixer adds independent clip volume (0–100%), mute, and linear fade-i
 ## Develop
 
 * Swift 6: `swift test` runs the portable core on Linux or macOS.
-* macOS with Xcode supporting iOS 18: `brew install xcodegen`, `xcodegen generate`, open `ZXCTouch.xcodeproj`.
+* macOS with Xcode supporting iOS 18: `brew install xcodegen`, `xcodegen generate`, open `AngelTouch.xcodeproj`.
 * GitHub Actions creates an unsigned device IPA artifact; sign locally with your own Apple account before installation. No credentials in this repository. A successful build alone is not a real iPhone test.
 
 License: MIT.
 
 ## 0.2.1 — Angel Touch, original canvas and update channel
 
-The display name and icon changed. The app's existing bundle identifier remains
-unchanged; update in place with the same signing account and bundle identifier.
-The source repository and internal storage namespace are intentionally stable.
+The repository, build target, executable and display name use Angel Touch.
+The original iOS bundle identifier (io.github.triple6xseven.zxctouch) is
+retained so subsequent local signing can reuse the existing app identity.
+Use the same signing account and provisioning identity as the original
+installation. Builds briefly published with the alternate angeltouch
+identifier have a separate private container; iOS does not automatically
+transfer their projects. Do not remove any installation containing media
+or projects that have not been backed up. Internal media folder names are
+unchanged.
 
 The canvas menu accepts the selected source's original upright dimensions
 when even and within UHD 8K (7680 × 4320 or its portrait equivalent), plus
@@ -84,9 +90,9 @@ and native simulator jobs succeed, and only for the current main. The IPA is
 unsigned: use Sideloadly or AltStore Classic with your own Apple account.
 Once a release has been verified, the stable download/source locations are:
 
-- [Releases](https://github.com/triple6xseven/zxc-touch/releases)
-- [Unsigned IPA](https://github.com/triple6xseven/zxc-touch/releases/latest/download/Angel-Touch-unsigned.ipa)
-- [AltStore Classic source](https://github.com/triple6xseven/zxc-touch/releases/latest/download/altstore-source.json)
+- [Releases](https://github.com/triple6xseven/angel-touch/releases)
+- [Unsigned IPA](https://github.com/triple6xseven/angel-touch/releases/latest/download/Angel-Touch-unsigned.ipa)
+- [AltStore Classic source](https://github.com/triple6xseven/angel-touch/releases/latest/download/altstore-source.json)
 
 AltStore must be paired with AltServer; a free Apple ID still requires the
 usual periodic refresh. The editor itself does not install executable code.
