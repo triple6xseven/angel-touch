@@ -105,6 +105,7 @@ public enum TimelineError: Error, Equatable, Sendable {
     case invalidAudioEnvelope, audioEnvelopeOutsideRange, audioEnvelopeOnImage, audioEnvelopeOnReversedClip
     case captionsOnImage, captionLimitExceeded, invalidCaptionText, captionOutsideRange
     case unsortedOrOverlappingCaptions, duplicateCaptionID
+    case invalidTransition
 }
 
 private func checkedEnd(_ start: Int64, _ duration: Int64) throws -> Int64 {
@@ -117,29 +118,41 @@ private func checkedEnd(_ start: Int64, _ duration: Int64) throws -> Int64 {
 public struct Project: Codable, Equatable, Sendable {
     public static let timescale: Int32 = 600
     public static let formatVersion: Int = 1
+    public static let transitionFormatVersion: Int = 2
 
     public var assets: [MediaAsset]
     public var clips: [Clip]
     public var canvasWidth: Int
     public var canvasHeight: Int
+    public var transitions: [ClipTransition]
 
     public init(assets: [MediaAsset] = [], clips: [Clip] = [],
-                canvasWidth: Int = 1080, canvasHeight: Int = 1920) {
+                canvasWidth: Int = 1080, canvasHeight: Int = 1920,
+                transitions: [ClipTransition] = []) {
         self.assets = assets
         self.clips = clips
         self.canvasWidth = canvasWidth
         self.canvasHeight = canvasHeight
+        self.transitions = transitions
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, timescale, assets, clips, canvasWidth, canvasHeight
+        case version, timescale, assets, clips, canvasWidth, canvasHeight, transitions
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        guard try c.decode(Int.self, forKey: .version) == Self.formatVersion,
+        let version = try c.decode(Int.self, forKey: .version)
+        guard version == Self.formatVersion || version == Self.transitionFormatVersion,
               try c.decode(Int32.self, forKey: .timescale) == Self.timescale
         else { throw TimelineError.unsupportedFormat }
+        if version == Self.transitionFormatVersion {
+            transitions = try c.decode([ClipTransition].self, forKey: .transitions)
+            guard !transitions.isEmpty else { throw TimelineError.unsupportedFormat }
+        } else {
+            guard !c.contains(.transitions) else { throw TimelineError.unsupportedFormat }
+            transitions = []
+        }
         assets = try c.decode([MediaAsset].self, forKey: .assets)
         clips = try c.decode([Clip].self, forKey: .clips)
         canvasWidth = try c.decode(Int.self, forKey: .canvasWidth)
@@ -150,12 +163,13 @@ public struct Project: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         try validate()
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(Self.formatVersion, forKey: .version)
+        try c.encode(transitions.isEmpty ? Self.formatVersion : Self.transitionFormatVersion, forKey: .version)
         try c.encode(Self.timescale, forKey: .timescale)
         try c.encode(assets, forKey: .assets)
         try c.encode(clips, forKey: .clips)
         try c.encode(canvasWidth, forKey: .canvasWidth)
         try c.encode(canvasHeight, forKey: .canvasHeight)
+        if !transitions.isEmpty { try c.encode(transitions, forKey: .transitions) }
     }
 
     /// The clip array is not a timeline ordering contract. Adjacent clips on a track
@@ -207,6 +221,7 @@ public struct Project: Codable, Equatable, Sendable {
             }
             endsByTrack[clip.track] = timelineEnd
         }
+        _ = try transitionWindows()
     }
 
     /// Replaces only the selected half-open source interval. Incoming cues must
@@ -321,6 +336,7 @@ public struct Project: Codable, Equatable, Sendable {
         clip.sourceStartTicks = sourceStartTicks
         clip.sourceDurationTicks = sourceDurationTicks
         clips[i] = clip
+        pruneTransitions()
     }
 
     /// Splits at an absolute timeline tick. The left clip keeps its identity.
@@ -348,6 +364,10 @@ public struct Project: Codable, Equatable, Sendable {
         }
         clips[i] = left
         clips.insert(right, at: i + 1)
+        for t in transitions.indices where transitions[t].fromClipID == original.id {
+            transitions[t].fromClipID = newID
+        }
+        pruneTransitions()
         return newID
     }
 
@@ -373,6 +393,7 @@ public struct Project: Codable, Equatable, Sendable {
         try validate()
         let i = try index(clipID)
         clips.remove(at: i)
+        pruneTransitions()
     }
 
     public mutating func reverse(clipID: UUID) throws {
@@ -381,6 +402,7 @@ public struct Project: Codable, Equatable, Sendable {
         guard clips[i].audioEnvelope == nil else { throw TimelineError.audioEnvelopeOnReversedClip }
         guard clips[i].colorGrade == nil else { throw TimelineError.colorGradeOnReversedClip }
         clips[i].reversed.toggle()
+        pruneTransitions()
     }
 }
 

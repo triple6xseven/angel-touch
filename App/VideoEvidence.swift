@@ -83,6 +83,7 @@ enum VideoEvidence {
         var previous: (frame: GrayFrame, actual: Double)?
         var pending: Pending?
         var earlierActivity: Double?
+        var usable = 0
 
         func emit(_ observation: Pending, following: Difference?) {
             // A broad, isolated transition (for example a cut to a stationary
@@ -99,6 +100,11 @@ enum VideoEvidence {
             // Do not count a rejected discontinuity as temporal support for a
             // later transition.
             earlierActivity = evidence
+        }
+
+        func breakSequence() {
+            if let pending { emit(pending, following: nil) }
+            previous = nil; pending = nil; earlierActivity = nil
         }
 
         for i in 0..<count {
@@ -130,20 +136,24 @@ enum VideoEvidence {
             } catch {
                 // AVFoundation may surface cancellation as an AVError.
                 try Task.checkCancellation()
-                throw error
+                breakSequence()
+                // Explicit unknown, never inactivity or invented motion.
+                result.append(HighlightSample(time: target - start))
+                continue
             }
             try Task.checkCancellation()
             let actual = decoded.actualTime.seconds
             guard decoded.actualTime.isNumeric, actual.isFinite,
                   actual >= lower, actual < upper,
                   actual >= seek - before - 1e-4, actual <= seek + after + 1e-4
-            else { continue }
+            else { breakSequence(); continue }
 
             // Some sparse/VFR recordings yield the same presentation time
             // for multiple requests. Never turn repeated frames into motion
             // evidence or deliver non-monotonic timestamps to the ranker.
-            if let previous, actual - previous.actual < 0.001 { continue }
+            if let previous, actual - previous.actual < 0.001 { breakSequence(); continue }
             let frame = try autoreleasepool { try raster(decoded.image) }
+            usable += 1
             let current: Difference?
             if let previous, actual - previous.actual <= 1.6 * step,
                frame.width == previous.frame.width, frame.height == previous.frame.height {
@@ -157,7 +167,7 @@ enum VideoEvidence {
         }
         try Task.checkCancellation()
         if let pending { emit(pending, following: nil) }
-        guard !result.isEmpty else { throw Issue.noUsableFrames }
+        guard usable > 0 else { throw Issue.noUsableFrames }
         return result
     }
 

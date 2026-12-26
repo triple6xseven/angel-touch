@@ -114,15 +114,18 @@ final class GradeVideoInstruction: NSObject, AVVideoCompositionInstructionProtoc
     let canvasSize: CGSize
     let layers: [GradeCompositionLayer]
     let enablePostProcessing = false
-    let containsTweening = false
+    let containsTweening: Bool
+    let dip: DipWindow?
     let passthroughTrackID = kCMPersistentTrackID_Invalid
     let requiredSourceTrackIDs: [NSValue]?
     fileprivate let mappings: Result<[GradeFrameMapping], Error>
 
-    init(timeRange: CMTimeRange, canvasSize: CGSize, layers: [GradeCompositionLayer]) {
+    init(timeRange: CMTimeRange, canvasSize: CGSize, layers: [GradeCompositionLayer], dip: DipWindow? = nil) {
         self.timeRange = timeRange
         self.canvasSize = canvasSize
         self.layers = layers
+        self.dip = dip
+        self.containsTweening = dip != nil
         var seen = Set<CMPersistentTrackID>()
         self.requiredSourceTrackIDs = layers.compactMap { layer -> NSValue? in
             guard seen.insert(layer.trackID).inserted else { return nil }
@@ -138,6 +141,12 @@ final class GradeVideoInstruction: NSObject, AVVideoCompositionInstructionProtoc
                   let height = Int(exactly: Double(canvasSize.height)),
                   width > 0, height > 0, width <= 4096, height <= 4096
             else { throw GradeRenderIssue.invalidInstruction }
+            if let dip {
+                guard dip.start < dip.cut, dip.cut < dip.end,
+                      timeRange.start >= CMTime(value: dip.start, timescale: Project.timescale),
+                      CMTimeRangeGetEnd(timeRange) <= CMTime(value: dip.end, timescale: Project.timescale)
+                else { throw GradeRenderIssue.invalidInstruction }
+            }
             guard layers.count <= 32 else { throw GradeRenderIssue.frameBudget }
             var sourcePixels = 0
             return try layers.map { layer in
@@ -349,6 +358,18 @@ final class GradeVideoCompositor: NSObject, AVVideoCompositing, @unchecked Senda
             composed = placed.composited(over: composed)
         }
 
+        // The picture-only dip is a black overlay AFTER all source grades
+        // and placement; it also darkens overlapping picture layers, exactly
+        // as the built-in black plate ramp does, without touching audio.
+        if let dip = instruction.dip {
+            let time = request.compositionTime
+            guard time.isNumeric else { throw GradeRenderIssue.invalidInstruction }
+            let opacity = dip.opacity(at: time.seconds * Double(Project.timescale))
+            if opacity > 0 {
+                let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: CGFloat(opacity))).cropped(to: canvas)
+                composed = black.composited(over: composed)
+            }
+        }
         guard isCurrent(ticket) else { throw CancellationError() }
         // Output is explicitly SDR Rec.709; this must agree with the
         // AVVideoComposition's color properties. CI converts source

@@ -93,6 +93,95 @@ enum DebugRenderSmoke {
             throw Failure(message: "MultiView top must be green and bottom red; found \(top), \(bottom).")
         }
         observations.append("Actual MultiView MP4: green top \(top), red bottom \(bottom).")
+
+        // The Photos provider bridge must own a usable extensionless still
+        // before its ephemeral provider URL disappears.
+        let provider = root.appendingPathComponent("provider-without-extension")
+        try fm.copyItem(at: source, to: provider)
+        let picked = try PickerOwnedFile.copy(provider, image: true)
+        let expected = try Data(contentsOf: source)
+        try fm.removeItem(at: provider)
+        let photo = try await MediaPipeline.importFile(picked.url)
+        defer { try? MediaPipeline.discardUncommittedImport(photo) }
+        picked.discard()
+        guard photo.kind == .image, photo.durationTicks == 1800,
+              try Data(contentsOf: MediaPipeline.mediaURL(for: photo)) == expected else {
+            throw Failure(message: "Photo provider bridge failed original ownership/duration.")
+        }
+        let plain = Clip(assetID: photo.id, sourceDurationTicks: 1800)
+        let stillProject = Project(assets: [photo], clips: [plain], canvasWidth: 320, canvasHeight: 180)
+        let still = try await MediaPipeline.prepare(stillProject)
+        let stillURL = root.appendingPathComponent("imported-photo.mp4")
+        try await MediaPipeline.export(still, to: stillURL)
+        let stillFrame = try await frame(stillURL)
+        guard isRed(try pixel(stillFrame, x: stillFrame.width/4, y: stillFrame.height/2)),
+              isGreen(try pixel(stillFrame, x: 3*stillFrame.width/4, y: stillFrame.height/2)) else {
+            throw Failure(message: "Imported still was not rendered in the actual MP4.")
+        }
+        observations.append("Extensionless Photos provider → owned source → 3s still MP4, decoded red/green pixels.")
+
+        // A genuine transition through black on the real shared render graph.
+        guard let rightOnly = ClipVisualLayout(primary: right) else { throw Failure(message: "Invalid right crop.") }
+        let second = Clip(assetID: asset.id, sourceDurationTicks: asset.durationTicks,
+                          timelineStartTicks: asset.durationTicks, visualLayout: rightOnly)
+        var montage = Project(assets: [asset], clips: [cropped, second], canvasWidth: 320, canvasHeight: 320)
+        try montage.setDip(into: second.id, durationTicks: 600)
+        let movie = try await MediaPipeline.prepare(montage)
+        let transitionURL = root.appendingPathComponent("dip.mp4")
+        try await MediaPipeline.export(movie, to: transitionURL)
+        let before = try await frame(transitionURL, seconds: 2)
+        let midway = try await frame(transitionURL, seconds: 3)
+        let after = try await frame(transitionURL, seconds: 4)
+        let pre = try pixel(before, x: before.width/2, y: before.height/2)
+        let mid = try pixel(midway, x: midway.width/2, y: midway.height/2)
+        let post = try pixel(after, x: after.width/2, y: after.height/2)
+        let partial = try await frame(transitionURL, seconds: 2.7)
+        let faded = try pixel(partial, x: partial.width/2, y: partial.height/2)
+        guard isRed(pre), mid.prefix(3).allSatisfy({ $0 < 30 }), isGreen(post),
+              faded[0] > 30, Int(faded[0]) < Int(pre[0]) - 20 else {
+            throw Failure(message: "Fade through black must produce actual intermediate opacity, black cut and green follow-through; got \(pre), \(faded), \(mid), \(post).")
+        }
+        let item = movie.makePlayerItem()
+        let preview = AVAssetImageGenerator(asset: item.asset)
+        preview.videoComposition = item.videoComposition
+        preview.requestedTimeToleranceBefore = .zero
+        preview.requestedTimeToleranceAfter = .zero
+        let actualPreview = try await preview.image(at: CMTime(seconds: 3, preferredTimescale: 600)).image
+        let previewMid = try pixel(actualPreview, x: actualPreview.width/2, y: actualPreview.height/2)
+        guard previewMid.prefix(3).allSatisfy({ $0 < 30 }) else {
+            throw Failure(message: "Preview and export use different transition pictures.")
+        }
+        observations.append("Native transition: original 6s timeline, red → intermediate opacity → black → green; preview and export agree.")
+
+        // An inexpensive native witness for the same exact HEVC reader/writer
+        // used above UHD, without requiring the CI simulator to encode 8K.
+        let tones = try DemoFixture.makeAudio()
+        defer { DemoFixture.discardAudio(at: tones) }
+        let audio = try await MediaPipeline.importFile(tones)
+        defer { try? MediaPipeline.discardUncommittedImport(audio) }
+        var exactMontage = montage
+        exactMontage.assets.append(audio)
+        exactMontage.clips.append(Clip(assetID: audio.id, sourceDurationTicks: min(audio.durationTicks, 3600), track: 1))
+        let exactPrepared = try await MediaPipeline.prepare(exactMontage, fullResolutionStills: true)
+        observations.append(try await MediaPipeline.qualifyExactHEVC(exactPrepared,
+            to: root.appendingPathComponent("exact-hevc.mp4")))
+
+        // Save/reopen two independent draft documents without touching a user's
+        // workspace; older project.json is preserved byte for byte.
+        let drafts = root.appendingPathComponent("drafts", isDirectory: true)
+        try fm.createDirectory(at: drafts, withIntermediateDirectories: false)
+        try WorkspaceProjects.save(stillProject, id: WorkspaceProjects.legacyID, root: drafts)
+        let legacy = try WorkspaceProjects.url(for: WorkspaceProjects.legacyID, root: drafts)
+        let bytes = try Data(contentsOf: legacy)
+        let id = UUID().uuidString
+        try WorkspaceProjects.save(montage, id: id, root: drafts)
+        guard try WorkspaceProjects.list(root: drafts).count == 2,
+              try WorkspaceProjects.read(id, root: drafts) == montage,
+              try WorkspaceProjects.read(WorkspaceProjects.legacyID, root: drafts) == stillProject,
+              try Data(contentsOf: legacy) == bytes else {
+            throw Failure(message: "Independent draft save/reopen modified the legacy project.")
+        }
+        observations.append("Local project store: legacy and second UUID draft reopen independently, legacy bytes unchanged.")
     }
 
     private static func fixture(to url: URL) throws {
@@ -115,10 +204,12 @@ enum DebugRenderSmoke {
         guard CGImageDestinationFinalize(destination) else { throw Failure(message: "PNG write failed.") }
     }
 
-    private static func frame(_ url: URL) async throws -> CGImage {
+    private static func frame(_ url: URL, seconds: Double = 1) async throws -> CGImage {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.appliesPreferredTrackTransform = true
-        let (image, _) = try await generator.image(at: CMTime(seconds: 1, preferredTimescale: 600))
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let (image, _) = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600))
         return image
     }
 

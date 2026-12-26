@@ -245,6 +245,11 @@ enum DebugColorGradeSmoke {
             throw Failure(detail: "Grade leaked into an adjacent neutral clip or changed its MultiView placement.")
         }
 
+        // The parallel project update introduced picture-only dips. The
+        // custom grade path must not silently discard the same transition.
+        let dipReceipt = try await qualifyGradedDip(project: graded, into: second.id,
+                                                    left: afterTop, right: resultGray, in: root)
+
         // Also qualify the streaming caption exporter with the prepared
         // custom grade graph. A one-second Bold caption must remain yellow
         // above the desaturated picture (the grade must not affect the later
@@ -266,7 +271,75 @@ enum DebugColorGradeSmoke {
                      baselineURL: baselineArtifact, gradedURL: gradedArtifact)
         return String(format: "Native color grade: neutral compositor bypass, actual preview custom compositor, 3s 320×320 MP4s with matching decoded diagnostic audio. MultiView green/red %@/%@ → grayscale %@/%@; exposure +1 stop gray %@ → %@ (linear-SDR predicted %@). Black letterbox, explicit inside crop, adjacent ungraded clip, preview/export agreement and original bytes verified. %@ Same-time decoded PNGs in Documents. Graded export %.3f ms. Synthetic-only, no device performance claim.",
                       beforeTop.description, beforeBottom.description, afterTop.description, afterBottom.description,
-                      baselineGray.description, resultGray.description, expectedExposure.description, captionReceipt, exportMS)
+                      baselineGray.description, resultGray.description, expectedExposure.description, captionReceipt + " " + dipReceipt, exportMS)
+    }
+
+    private static func qualifyGradedDip(project: Project, into clipID: UUID,
+                                         left: RGB, right: RGB, in root: URL) async throws -> String {
+        var dipped = project
+        try dipped.setDip(into: clipID, durationTicks: 360)
+        guard let dip = try dipped.transitionWindows().first,
+              dip.start == 420, dip.cut == 600, dip.end == 780 else {
+            throw Failure(detail: "Graded dip fixture did not preserve the exact cut.")
+        }
+        let prepared = try await MediaPipeline.prepare(dipped)
+        let item = prepared.makePlayerItem()
+        guard let visual = item.videoComposition,
+              let kind = visual.customVideoCompositorClass,
+              ObjectIdentifier(kind) == ObjectIdentifier(GradeVideoCompositor.self) else {
+            throw Failure(detail: "Graded dip did not use the actual custom compositor.")
+        }
+        let preview = AVAssetImageGenerator(asset: item.asset)
+        preview.videoComposition = visual; setExactTime(preview)
+        defer { preview.cancelAllCGImageGeneration() }
+        let output = root.appendingPathComponent("graded-dip.mp4")
+        try await MediaPipeline.export(prepared, to: output)
+        let decoded = generator(output)
+        defer { decoded.cancelAllCGImageGeneration() }
+        for (tick, y, reference) in [(Int64(520), side / 4, left), (680, side / 2, right)] {
+            let a = try await frame(preview, tick: tick)
+            let b = try await frame(decoded, tick: tick)
+            let p = try pixel(a, x: side / 2, y: y)
+            let q = try pixel(b, x: side / 2, y: y)
+            guard p.mean > 15, p.mean < reference.mean - 10,
+                  q.distance(to: p) <= 16 else {
+                throw Failure(detail: "Graded dip lost its intermediate opacity or native preview/export parity at \(tick): \(p.description) / \(q.description).")
+            }
+        }
+        for image in [try await frame(preview, tick: 600), try await frame(decoded, tick: 600)] {
+            for y in [side / 4, side / 2, side * 3 / 4] {
+                guard try pixel(image, x: side / 2, y: y).maximum <= 12 else {
+                    throw Failure(detail: "Graded dip did not reach black at the actual cut.")
+                }
+            }
+        }
+        // At the cut the caption is laid OVER the blackened graded picture.
+        // Only the diagnostic audio asset owns the source-timed test cue.
+        guard let audioIndex = dipped.assets.firstIndex(where: { $0.kind == .audio }) else {
+            throw Failure(detail: "Graded dip diagnostic audio missing.")
+        }
+        dipped.assets[audioIndex].captionCues = [CaptionCue(startTicks: 540, durationTicks: 120, text: "DIP CHECK")]
+        guard let plan = try CaptionBurnPlan.make(project: dipped, style: .bold) else {
+            throw Failure(detail: "Graded dip caption plan missing.")
+        }
+        let burned = root.appendingPathComponent("graded-dip-captioned.mp4")
+        try await MediaPipeline.export(prepared, to: burned, captionPlan: plan)
+        let burnedDecoder = generator(burned)
+        defer { burnedDecoder.cancelAllCGImageGeneration() }
+        let cut = try await frame(burnedDecoder, tick: 600)
+        guard try pixel(cut, x: side / 2, y: side / 4).maximum <= 12,
+              try yellowCaptionPixels(cut) >= 50 else {
+            throw Failure(detail: "The dip incorrectly darkened the later caption overlay.")
+        }
+        let before = try await AudioEvidence.samples(url: output, start: 0, duration: 3)
+        let after = try await AudioEvidence.samples(url: burned, start: 0, duration: 3)
+        guard before.count == 12, after.count == 12,
+              before.contains(where: { ($0.audioRMS ?? 0) > 0.1 }),
+              zip(before, after).allSatisfy({ pair in
+                  guard let x = pair.0.audioRMS, let y = pair.1.audioRMS else { return false }
+                  return abs(x - y) <= 0.05 && abs(pair.0.time - pair.1.time) < 0.002
+              }) else { throw Failure(detail: "Graded dip or caption changed actual audio timing/energy.") }
+        return "Actual graded dip: intermediate opacity, black cut, preview/export parity, colored caption over black, audio preserved."
     }
 
     private static func qualifyGradedCaption(picture: MediaAsset, clip: Clip, audio: MediaAsset,

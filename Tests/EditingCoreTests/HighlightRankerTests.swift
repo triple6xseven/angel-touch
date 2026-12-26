@@ -6,6 +6,20 @@ final class HighlightRankerTests: XCTestCase {
     private func floor(_ count: Int = 80) -> [HighlightSample] {
         (0..<count).map { .init(time: Double($0) * 0.5, audioRMS: 0.10, sceneActivity: 0.12) }
     }
+    func testSensitiveFallbackStillRequiresTwoIndependentChanges() {
+        let steady = (0..<80).map { HighlightSample(time: Double($0) * 0.5,
+                                                    audioRMS: 0.04, sceneActivity: 0.08) }
+        let moderate = steady + [.init(time: 10, audioRMS: 0.10, sceneActivity: 0.20)]
+        XCTAssertTrue(HighlightRanker.suggestions(from: moderate, duration: 40).isEmpty)
+        let candidates = HighlightRanker.suggestions(from: moderate, duration: 40, sensitive: true)
+        XCTAssertEqual(candidates.count, 1)
+        XCTAssertEqual(candidates.first?.evidence, [.audio, .motion])
+        XCTAssertTrue(HighlightRanker.suggestions(from: steady, duration: 40, sensitive: true).isEmpty)
+        for pulse in [HighlightSample(time: 10, audioRMS: 0.10), HighlightSample(time: 10, sceneActivity: 0.20)] {
+            XCTAssertTrue(HighlightRanker.suggestions(from: steady + [pulse], duration: 40, sensitive: true).isEmpty)
+        }
+    }
+
     func testSilenceAndContinuousGameplayDoNotSuggestCuts() {
         XCTAssertTrue(HighlightRanker.suggestions(from: floor(), duration: 40).isEmpty)
         let loud = (0..<80).map { HighlightSample(time: Double($0) * 0.5, audioRMS: 0.8, sceneActivity: 0.85, textEvidence: 1) }
