@@ -60,12 +60,15 @@ License: MIT.
 
 ## 0.2.1 — Angel Touch, original canvas and update channel
 
-The repository, build target, executable and iOS bundle identifier now use
-Angel Touch (io.github.triple6xseven.angeltouch). This is a separate iOS app
-from the previous bundle, not an in-place update. Keep the older installation
-until its projects have been exported or copied; iOS does not automatically
-transfer its private storage. Internal media folder names are retained for
-future migration compatibility.
+The repository, build target, executable and display name use Angel Touch.
+The original iOS bundle identifier (io.github.triple6xseven.zxctouch) is
+retained so subsequent local signing can reuse the existing app identity.
+Use the same signing account and provisioning identity as the original
+installation. Builds briefly published with the alternate angeltouch
+identifier have a separate private container; iOS does not automatically
+transfer their projects. Do not remove any installation containing media
+or projects that have not been backed up. Internal media folder names are
+unchanged.
 
 The canvas menu accepts the selected source's original upright dimensions
 when even and within UHD 8K (7680 × 4320 or its portrait equivalent), plus

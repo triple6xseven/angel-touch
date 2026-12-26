@@ -31,20 +31,20 @@ class ReleaseIdentityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             ipa = self.make_fixture(directory)
             result = source(ipa, "angel-build-19", "1" * 40)
-            self.assertEqual(result["identifier"], "io.github.triple6xseven.angeltouch.source")
+            self.assertEqual(result["identifier"], "io.github.triple6xseven.zxctouch.source")
             self.assertEqual(result["website"], "https://github.com/triple6xseven/angel-touch")
             app = result["apps"][0]
-            self.assertEqual(app["bundleIdentifier"], "io.github.triple6xseven.angeltouch")
+            self.assertEqual(app["bundleIdentifier"], "io.github.triple6xseven.zxctouch")
             self.assertIn("/angel-touch/", app["iconURL"])
             version = app["versions"][0]
             self.assertEqual(version["downloadURL"], ROOT + "/releases/download/angel-build-19/Angel-Touch-unsigned.ipa")
             self.assertIn(hashlib.sha256(ipa.read_bytes()).hexdigest(), version["localizedDescription"])
 
-    def test_legacy_or_wrong_build_rejected(self):
+    def test_alternate_identity_or_wrong_build_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
-            old = self.make_fixture(directory, CFBundleIdentifier="io.github.triple6xseven.zxctouch")
+            alternate = self.make_fixture(directory, CFBundleIdentifier="io.github.triple6xseven.angeltouch")
             with self.assertRaises(ValueError):
-                source(old, "angel-build-19", "1" * 40)
+                source(alternate, "angel-build-19", "1" * 40)
             correct = self.make_fixture(directory)
             with self.assertRaises(ValueError):
                 source(correct, "angel-build-20", "1" * 40)
