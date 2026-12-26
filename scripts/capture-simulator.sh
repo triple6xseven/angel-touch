@@ -161,5 +161,13 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native highlight smoke test did not pass; see ZXC-highlight-receipt.json")
 print("Native highlight smoke receipt passed")
 PYTEST
+# This PNG is a decoded frame of the real captioned MP4, not a UI
+# mockup or a manually drawn reference. The receipt must pass first.
+frame="$DATA/Documents/ZXC-captioned-frame.png"
+wait_file "$frame" 30
+frame_size=$(stat -f '%z' "$frame")
+[[ "$frame_size" -le 4000000 ]] || { echo 'Caption frame exceeds 4 MB' >&2; exit 1; }
+file -b "$frame" | grep -q '^PNG image data,'
+cp "$frame" "$OUT/03-captioned-frame.png"
 assert_alive
-printf '%s\n' "Captured empty and populated iOS Simulator screens; app alive."
+printf '%s\n' "Captured empty and populated iOS Simulator screens and decoded captioned MP4 frame; app alive."

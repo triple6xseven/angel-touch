@@ -3,6 +3,10 @@
 import Foundation
 @preconcurrency import AVFoundation
 import CoreGraphics
+import CoreMedia
+import CoreVideo
+import ImageIO
+import UniformTypeIdentifiers
 import EditingCore
 import Vision
 
@@ -36,6 +40,11 @@ enum DebugCaptionBurnSmoke {
     static func run() async throws -> String {
         try Task.checkCancellation()
         let fm = FileManager.default
+        let documents = try fm.url(for: .documentDirectory, in: .userDomainMask,
+                                   appropriateFor: nil, create: true)
+        let artifactURL = documents.appendingPathComponent("ZXC-captioned-frame.png")
+        // A failed new run must not expose an older success artifact.
+        if fm.fileExists(atPath: artifactURL.path) { try fm.removeItem(at: artifactURL) }
         let root = fm.temporaryDirectory.appendingPathComponent("zxc-caption-burn-" + UUID().uuidString,
                                                                  isDirectory: true)
         try fm.createDirectory(at: root, withIntermediateDirectories: false)
@@ -134,6 +143,8 @@ enum DebugCaptionBurnSmoke {
             }
         }
 
+        DebugHighlightSmoke.stage("caption burn: independent decoded frame clock")
+        let decodedFrameCount = try await verifyFrameClock(burnURL, plan: plan)
         DebugHighlightSmoke.stage("caption burn: frame probes and Vision OCR")
         let base = generator(for: baselineURL)
         let burned = generator(for: burnURL)
@@ -161,6 +172,7 @@ enum DebugCaptionBurnSmoke {
         var firstGapBurn: CGImage?
         var lastGapBase: CGImage?
         var lastGapBurn: CGImage?
+        var verifiedOverlap: CGImage?
         var observations: [String] = []
 
         for probe in probes {
@@ -207,6 +219,9 @@ enum DebugCaptionBurnSmoke {
             guard words == probe.words else {
                 throw Failure(detail: "Encoded frame OCR at tick \(probe.tick) found \(words.sorted()) instead of \(probe.words.sorted()).")
             }
+            // Retain one bounded actual decoded MP4 frame for the artifact.
+            // Saving it is deferred until every independent assertion passes.
+            if probe.tick == 1_080 { verifiedOverlap = overlay }
             observations.append(String(format: "%.2fs %@ lower Δ%.3f high-contrast %.3f%%",
                 Double(probe.tick) / Double(unit), words.sorted().joined(separator: "+"),
                 lowerDelta.mean, lowerDelta.strongFraction * 100))
@@ -235,8 +250,105 @@ enum DebugCaptionBurnSmoke {
             throw Failure(detail: "Caption export changed the imported original media or asset identities.")
         }
         try Task.checkCancellation()
-        return String(format: "Native caption MP4: 5.6s moving 640×360 with diagnostic audio. 4 exact trimmed/overlap/duplicate intervals; decoded OCR verifies 7 on/off probes (%@). Upper unchanged within codec tolerance, moving gaps preserved, same PreparedMedia clean before/after, originals byte-identical. Burn export %.3f ms. Synthetic labels only; no Speech recognition/device performance claim.",
-                      observations.joined(separator: "; "), exportMS)
+        guard let verifiedOverlap else {
+            throw Failure(detail: "No verified decoded overlap frame was retained.")
+        }
+        DebugHighlightSmoke.stage("caption burn: verified decoded PNG artifact")
+        try saveDecodedPNG(verifiedOverlap, temporaryDirectory: root, destination: artifactURL)
+        return String(format: "Native caption MP4: 5.6s moving 640×360 with diagnostic audio and %d independently decoded exact-frame timestamps. 4 exact trimmed/overlap/duplicate intervals; decoded OCR verifies 7 on/off probes (%@). Upper unchanged within codec tolerance, moving gaps preserved, same PreparedMedia clean before/after, originals byte-identical. Actual verified overlap frame saved as ZXC-captioned-frame.png. Burn export %.3f ms. Synthetic labels only; no Speech recognition/device performance claim.",
+                      decodedFrameCount, observations.joined(separator: "; "), exportMS)
+    }
+
+    /// The streaming writer must not omit, duplicate, or shift encoded
+    /// pictures. An entirely separate native reader decodes the final MP4
+    /// rather than counting buffers submitted by the renderer. H.264
+    /// decoding may reorder samples, so compare sorted presentation ticks.
+    private static func verifyFrameClock(_ url: URL, plan: CaptionBurnPlan) async throws -> Int {
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        guard let source = try await asset.loadTracks(withMediaType: .video).first else {
+            throw Failure(detail: "No encoded video track for independent frame-timestamp verification.")
+        }
+        let step = CaptionBurnPlan.frameTicks
+        // This synthetic fixture is deliberately exactly frame-aligned.
+        guard step > 0, plan.durationTicks > 0, plan.durationTicks % step == 0 else {
+            throw Failure(detail: "Frame-clock fixture no longer has a complete 30fps grid.")
+        }
+        let expected = Int(plan.durationTicks / step)
+        guard expected > 0, expected <= 300 else {
+            throw Failure(detail: "Frame-clock fixture exceeded its bounded diagnostic duration.")
+        }
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: source, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+        ])
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { throw Failure(detail: "Could not attach the independent native video decoder.") }
+        reader.add(output)
+        guard reader.startReading() else {
+            throw reader.error ?? Failure(detail: "Could not start independent frame decoding.")
+        }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        var actual: [Int64] = []
+        actual.reserveCapacity(expected)
+        while true {
+            try Task.checkCancellation()
+            // Release each decoder-owned buffer before requesting the next;
+            // the diagnostic retains only 168 scalar presentation ticks.
+            let value: Int64? = try autoreleasepool {
+                guard let sample = output.copyNextSampleBuffer() else { return nil }
+                let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+                let converted = CMTimeConvertScale(pts, timescale: Project.timescale, method: .roundTowardZero)
+                guard CMSampleBufferGetNumSamples(sample) == 1,
+                      CMSampleBufferDataIsReady(sample),
+                      let image = CMSampleBufferGetImageBuffer(sample),
+                      CVPixelBufferGetWidth(image) == width,
+                      CVPixelBufferGetHeight(image) == height,
+                      pts.isNumeric, converted.isNumeric, CMTimeCompare(pts, converted) == 0,
+                      converted.value >= 0, converted.value < plan.durationTicks
+                else { throw Failure(detail: "Independent decoder returned an unexpected video frame size or presentation timestamp.") }
+                return converted.value
+            }
+            guard let value else { break }
+            actual.append(value)
+            guard actual.count <= expected else {
+                throw Failure(detail: "Streaming export contains more actual decoded frames than its exact 30fps plan.")
+            }
+        }
+        try Task.checkCancellation()
+        guard reader.status == .completed else {
+            throw reader.error ?? Failure(detail: "Independent encoded-frame decoding did not complete.")
+        }
+        let exact = (0..<expected).map { Int64($0) * step }
+        guard actual.sorted() == exact else {
+            throw Failure(detail: "Streaming export dropped, duplicated or shifted decoded presentation frames (count \(actual.count), expected \(expected)).")
+        }
+        return actual.count
+    }
+
+    private static func saveDecodedPNG(_ image: CGImage, temporaryDirectory: URL,
+                                       destination: URL) throws {
+        guard image.width == width, image.height == height else {
+            throw Failure(detail: "Verified synthetic overlap frame has the wrong artifact dimensions.")
+        }
+        let scratch = temporaryDirectory.appendingPathComponent("verified-encoded-frame.png")
+        guard let writer = CGImageDestinationCreateWithURL(scratch as CFURL,
+                        UTType.png.identifier as CFString, 1, nil) else {
+            throw Failure(detail: "Could not prepare the verified decoded frame PNG.")
+        }
+        CGImageDestinationAddImage(writer, image, nil)
+        guard CGImageDestinationFinalize(writer),
+              let source = CGImageSourceCreateWithURL(scratch as CFURL, nil),
+              CGImageSourceGetCount(source) == 1,
+              let verified = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              verified.width == width, verified.height == height else {
+            throw Failure(detail: "Could not write or re-open the verified decoded frame PNG.")
+        }
+        let data = try Data(contentsOf: scratch)
+        guard !data.isEmpty, data.count <= 2 * 1_024 * 1_024 else {
+            throw Failure(detail: "Synthetic decoded-frame artifact exceeded its byte limit.")
+        }
+        try Task.checkCancellation()
+        try data.write(to: destination, options: .atomic)
     }
 
     private static func generator(for url: URL) -> AVAssetImageGenerator {
