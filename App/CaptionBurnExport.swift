@@ -37,6 +37,7 @@ private struct CaptionStreamInputs: @unchecked Sendable {
     let audioMix: AVAudioMix?
     let duration: CMTime
     let overlay: CaptionFrameOverlay
+    let blackOnly: Bool
     let destination: URL
 }
 
@@ -82,7 +83,7 @@ private final class CaptionReadCancellation: @unchecked Sendable {
 enum CaptionBurnExport {
     static func export(composition: AVMutableComposition, visuals: AVMutableVideoComposition,
                        audioMix: AVAudioMix?, duration: CMTime, overlay: CaptionFrameOverlay,
-                       to destination: URL) async throws {
+                       blackOnly: Bool, to destination: URL) async throws {
         let expected = CMTime(value: overlay.durationTicks, timescale: Project.timescale)
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4",
               duration.isNumeric, duration > .zero, CMTimeCompare(duration, expected) == 0,
@@ -96,7 +97,7 @@ enum CaptionBurnExport {
         }
         try Task.checkCancellation()
         let input = CaptionStreamInputs(composition: composition, visuals: visuals, audioMix: audioMix,
-                           duration: duration, overlay: overlay, destination: destination)
+                           duration: duration, overlay: overlay, blackOnly: blackOnly, destination: destination)
         let cancellation = CaptionReadCancellation()
         let worker = Task.detached(priority: .userInitiated) {
             try await run(input, cancellation: cancellation)
@@ -132,70 +133,84 @@ enum CaptionBurnExport {
         let intermediateURL = input.destination.deletingLastPathComponent()
             .appendingPathComponent("zxc-caption-picture-" + UUID().uuidString).appendingPathExtension("mp4")
         defer { try? fm.removeItem(at: intermediateURL) }
-        guard let pictureComposition = input.composition.mutableCopy() as? AVMutableComposition,
-              pictureComposition !== input.composition,
-              let exportVisuals = input.visuals.mutableCopy() as? AVMutableVideoComposition,
-              exportVisuals !== input.visuals, exportVisuals.animationTool == nil,
-              exportVisuals.renderSize == input.visuals.renderSize,
-              exportVisuals.instructions.count == input.visuals.instructions.count,
-              exportVisuals.customVideoCompositorClass.map({ ObjectIdentifier($0) }) ==
-                  input.visuals.customVideoCompositorClass.map({ ObjectIdentifier($0) }),
-              CMTimeCompare(exportVisuals.frameDuration, input.visuals.frameDuration) == 0 else {
-            throw CaptionStreamIssue.invalidTimeline
-        }
-        let sourceVideos = try await input.composition.loadTracks(withMediaType: .video)
         let audioTracks = try await input.composition.loadTracks(withMediaType: .audio)
-        let copiedAudio = try await pictureComposition.loadTracks(withMediaType: .audio)
-        for track in copiedAudio {
-            guard let mutableTrack = track as? AVCompositionTrack else { throw CaptionStreamIssue.invalidTimeline }
-            pictureComposition.removeTrack(mutableTrack)
-        }
-        let copiedVideos = try await pictureComposition.loadTracks(withMediaType: .video)
-        guard !sourceVideos.isEmpty,
-              Set(copiedVideos.map(\.trackID)) == Set(sourceVideos.map(\.trackID)),
-              (try await pictureComposition.loadTracks(withMediaType: .audio)).isEmpty,
-              CMTimeCompare(try await pictureComposition.load(.duration), input.duration) == 0 else {
-            throw CaptionStreamIssue.invalidTimeline
-        }
-        exportVisuals.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
-        exportVisuals.frameDuration = CMTime(value: CaptionBurnPlan.frameTicks, timescale: Project.timescale)
-        exportVisuals.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
-        exportVisuals.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
-        exportVisuals.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
         let highResolution = max(input.overlay.width, input.overlay.height) > 1920
-        let picturePreset = highResolution ? AVAssetExportPresetHEVCHighestQuality : AVAssetExportPresetHighestQuality
-        guard let pictureExport = AVAssetExportSession(asset: pictureComposition, presetName: picturePreset),
-              pictureExport.supportedFileTypes.contains(.mp4) else { throw CaptionStreamIssue.unsupportedVideo }
-        pictureExport.videoComposition = exportVisuals
-        pictureExport.timeRange = CMTimeRange(start: .zero, duration: input.duration)
-        try await pictureExport.export(to: intermediateURL, as: .mp4)
-        try Task.checkCancellation()
-        let pictureAsset = AVURLAsset(url: intermediateURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        let pictureTracks = try await pictureAsset.loadTracks(withMediaType: .video)
-        let pictureDuration = try await pictureAsset.load(.duration)
-        let tolerance = CMTime(value: CaptionBurnPlan.frameTicks, timescale: Project.timescale)
-        guard pictureTracks.count == 1, let pictureTrack = pictureTracks.first else { throw CaptionStreamIssue.invalidTimeline }
-        let pictureSize = try await pictureTrack.load(.naturalSize)
-        let pictureTransform = try await pictureTrack.load(.preferredTransform)
-        let nominalFPS = try await pictureTrack.load(.nominalFrameRate)
-        guard (try await pictureAsset.loadTracks(withMediaType: .audio)).isEmpty,
-              pictureDuration.isNumeric, pictureDuration >= input.duration - tolerance,
-              pictureDuration <= input.duration + tolerance,
-              pictureSize == exportVisuals.renderSize, pictureTransform.isIdentity else {
-            throw CaptionStreamIssue.invalidTimeline
-        }
-        let reader = try AVAssetReader(asset: pictureAsset)
-        cancellation.register(reader)
-        defer { cancellation.clear(); withExtendedLifetime(pictureAsset) {} }
-        reader.timeRange = CMTimeRange(start: .zero, duration: input.duration)
         let bgra = kCVPixelFormatType_32BGRA
-        let videoOutput = AVAssetReaderTrackOutput(track: pictureTrack, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: bgra,
-            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]
-        ])
-        videoOutput.alwaysCopiesSampleData = false
-        guard reader.canAdd(videoOutput) else { throw CaptionStreamIssue.cannotRead }
-        reader.add(videoOutput)
+        var reader: AVAssetReader?
+        var videoOutput: AVAssetReaderTrackOutput?
+        var retainedPicture: AVURLAsset?
+        var nominalFPS: Float = 30
+        defer { cancellation.clear(); withExtendedLifetime(retainedPicture) {} }
+        // A purely audio project has no picture sources. Its declared black
+        // plate is a synthetic background, not missing visual media. Native
+        // source export produced only 101/150 frames on the 5s fixture. Build
+        // the intentional opaque black canvas directly on every output tick;
+        // never use this path for a project containing an actual picture.
+        if !input.blackOnly {
+            guard let pictureComposition = input.composition.mutableCopy() as? AVMutableComposition,
+                  pictureComposition !== input.composition,
+                  let exportVisuals = input.visuals.mutableCopy() as? AVMutableVideoComposition,
+                  exportVisuals !== input.visuals, exportVisuals.animationTool == nil,
+                  exportVisuals.renderSize == input.visuals.renderSize,
+                  exportVisuals.instructions.count == input.visuals.instructions.count,
+                  exportVisuals.customVideoCompositorClass.map({ ObjectIdentifier($0) }) ==
+                      input.visuals.customVideoCompositorClass.map({ ObjectIdentifier($0) }),
+                  CMTimeCompare(exportVisuals.frameDuration, input.visuals.frameDuration) == 0 else {
+                throw CaptionStreamIssue.invalidTimeline
+            }
+            let sourceVideos = try await input.composition.loadTracks(withMediaType: .video)
+            let copiedAudio = try await pictureComposition.loadTracks(withMediaType: .audio)
+            for track in copiedAudio {
+                guard let mutableTrack = track as? AVCompositionTrack else { throw CaptionStreamIssue.invalidTimeline }
+                pictureComposition.removeTrack(mutableTrack)
+            }
+            let copiedVideos = try await pictureComposition.loadTracks(withMediaType: .video)
+            guard !sourceVideos.isEmpty,
+                  Set(copiedVideos.map(\.trackID)) == Set(sourceVideos.map(\.trackID)),
+                  (try await pictureComposition.loadTracks(withMediaType: .audio)).isEmpty,
+                  CMTimeCompare(try await pictureComposition.load(.duration), input.duration) == 0 else {
+                throw CaptionStreamIssue.invalidTimeline
+            }
+            exportVisuals.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
+            exportVisuals.frameDuration = CMTime(value: CaptionBurnPlan.frameTicks, timescale: Project.timescale)
+            exportVisuals.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+            exportVisuals.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+            exportVisuals.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+            let picturePreset = highResolution ? AVAssetExportPresetHEVCHighestQuality : AVAssetExportPresetHighestQuality
+            guard let pictureExport = AVAssetExportSession(asset: pictureComposition, presetName: picturePreset),
+                  pictureExport.supportedFileTypes.contains(.mp4) else { throw CaptionStreamIssue.unsupportedVideo }
+            pictureExport.videoComposition = exportVisuals
+            pictureExport.timeRange = CMTimeRange(start: .zero, duration: input.duration)
+            try await pictureExport.export(to: intermediateURL, as: .mp4)
+            try Task.checkCancellation()
+            let pictureAsset = AVURLAsset(url: intermediateURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            let pictureTracks = try await pictureAsset.loadTracks(withMediaType: .video)
+            let pictureDuration = try await pictureAsset.load(.duration)
+            let tolerance = CMTime(value: CaptionBurnPlan.frameTicks, timescale: Project.timescale)
+            guard pictureTracks.count == 1, let pictureTrack = pictureTracks.first else { throw CaptionStreamIssue.invalidTimeline }
+            let pictureSize = try await pictureTrack.load(.naturalSize)
+            let pictureTransform = try await pictureTrack.load(.preferredTransform)
+            nominalFPS = try await pictureTrack.load(.nominalFrameRate)
+            guard (try await pictureAsset.loadTracks(withMediaType: .audio)).isEmpty,
+                  pictureDuration.isNumeric, pictureDuration >= input.duration - tolerance,
+                  pictureDuration <= input.duration + tolerance,
+                  pictureSize == exportVisuals.renderSize, pictureTransform.isIdentity else {
+                throw CaptionStreamIssue.invalidTimeline
+            }
+            let actualReader = try AVAssetReader(asset: pictureAsset)
+            cancellation.register(actualReader)
+            actualReader.timeRange = CMTimeRange(start: .zero, duration: input.duration)
+            let actualOutput = AVAssetReaderTrackOutput(track: pictureTrack, outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: bgra,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]
+            ])
+            actualOutput.alwaysCopiesSampleData = false
+            guard actualReader.canAdd(actualOutput) else { throw CaptionStreamIssue.cannotRead }
+            actualReader.add(actualOutput)
+            reader = actualReader
+            videoOutput = actualOutput
+            retainedPicture = pictureAsset
+        }
         let audioReader: AVAssetReader?
         if audioTracks.isEmpty { audioReader = nil } else {
             let original = try AVAssetReader(asset: input.composition)
@@ -229,7 +244,7 @@ enum CaptionBurnExport {
         writer.movieTimeScale = Project.timescale
         var published = false
         defer {
-            if reader.status == .reading { reader.cancelReading() }
+            if let reader, reader.status == .reading { reader.cancelReading() }
             if let audioReader, audioReader.status == .reading { audioReader.cancelReading() }
             if !published {
                 if writer.status == .writing { writer.cancelWriting() }
@@ -287,7 +302,9 @@ enum CaptionBurnExport {
         guard writer.startWriting() else { throw writer.error ?? CaptionStreamIssue.cannotWrite }
         writer.startSession(atSourceTime: .zero)
         guard let pool = adaptor.pixelBufferPool else { throw CaptionStreamIssue.invalidBuffer }
-        guard reader.startReading() else { throw reader.error ?? CaptionStreamIssue.cannotRead }
+        if let reader {
+            guard reader.startReading() else { throw reader.error ?? CaptionStreamIssue.cannotRead }
+        }
         if let audioReader {
             guard audioReader.startReading() else { throw audioReader.error ?? CaptionStreamIssue.cannotRead }
         }
@@ -318,13 +335,17 @@ enum CaptionBurnExport {
         while !videoFinished || !audioFinished {
             try Task.checkCancellation()
             guard writer.status == .writing else { throw writer.error ?? CaptionStreamIssue.cannotWrite }
-            guard reader.status == .reading || reader.status == .completed else {
+            if let reader, reader.status != .reading && reader.status != .completed {
                 throw reader.error ?? CaptionStreamIssue.cannotRead
             }
             if let audioReader, audioReader.status != .reading && audioReader.status != .completed {
                 throw audioReader.error ?? CaptionStreamIssue.cannotRead
             }
-            if pendingVideo == nil, !videoFinished {
+            if input.blackOnly, cursor.isComplete, !videoFinished {
+                videoFinished = true
+                videoInput.markAsFinished()
+            }
+            if pendingVideo == nil, !videoFinished, let videoOutput, let reader {
                 pendingVideo = autoreleasepool { videoOutput.copyNextSampleBuffer() }
                 try Task.checkCancellation()
                 if pendingVideo == nil {
@@ -347,23 +368,32 @@ enum CaptionBurnExport {
                 }
             }
             if videoFinished && audioFinished { break }
-            let videoReady = pendingVideo != nil && videoInput.isReadyForMoreMediaData
+            let videoReady = !videoFinished && (input.blackOnly || pendingVideo != nil) && videoInput.isReadyForMoreMediaData
             let audioReady = pendingAudio != nil && audioInput?.isReadyForMoreMediaData == true
             let preferAudio: Bool
-            if videoReady, audioReady, let v = pendingVideo, let a = pendingAudio {
-                preferAudio = CMTimeCompare(CMSampleBufferGetOutputPresentationTimeStamp(a),
-                                            CMSampleBufferGetOutputPresentationTimeStamp(v)) <= 0
+            if videoReady, audioReady, let a = pendingAudio {
+                let v = pendingVideo.map { CMSampleBufferGetOutputPresentationTimeStamp($0) }
+                    ?? CMTime(value: cursor.acceptedCount * CaptionBurnPlan.frameTicks, timescale: Project.timescale)
+                preferAudio = CMTimeCompare(CMSampleBufferGetOutputPresentationTimeStamp(a), v) <= 0
             } else { preferAudio = audioReady && !videoReady }
 
             var progress = false
-            if videoReady, !preferAudio, let video = pendingVideo {
-                let raw = CMSampleBufferGetPresentationTimeStamp(video)
-                let output = CMSampleBufferGetOutputPresentationTimeStamp(video)
+            if videoReady, !preferAudio {
                 var next = cursor
-                guard output.isNumeric, output.epoch == 0,
-                      let tick = next.acceptNative(value: output.value, timescale: output.timescale) else {
-                    let expected = cursor.acceptedCount * CaptionBurnPlan.frameTicks
-                    throw CaptionStreamIssue.frameGrid("Frame \(cursor.acceptedCount)/\(cursor.frameCount): expected \(expected)/600, raw \(raw.value)/\(raw.timescale), output \(output.value)/\(output.timescale), epoch \(output.epoch), intermediate nominal fps \(nominalFPS), sample duration \(CMSampleBufferGetOutputDuration(video).seconds).")
+                let tick: Int64
+                if input.blackOnly {
+                    tick = cursor.acceptedCount * CaptionBurnPlan.frameTicks
+                    guard next.accept(tick: tick) else { throw CaptionStreamIssue.invalidTimeline }
+                } else {
+                    guard let video = pendingVideo else { throw CaptionStreamIssue.cannotRead }
+                    let raw = CMSampleBufferGetPresentationTimeStamp(video)
+                    let output = CMSampleBufferGetOutputPresentationTimeStamp(video)
+                    guard output.isNumeric, output.epoch == 0,
+                          let native = next.acceptNative(value: output.value, timescale: output.timescale) else {
+                        let expected = cursor.acceptedCount * CaptionBurnPlan.frameTicks
+                        throw CaptionStreamIssue.frameGrid("Frame \(cursor.acceptedCount)/\(cursor.frameCount): expected \(expected)/600, raw \(raw.value)/\(raw.timescale), output \(output.value)/\(output.timescale), epoch \(output.epoch), intermediate nominal fps \(nominalFPS), sample duration \(CMSampleBufferGetOutputDuration(video).seconds).")
+                    }
+                    tick = native
                 }
                 // Write the exact project tick, never a rounded native
                 // representation. Cursor still rejects gaps and duplicates.
@@ -371,7 +401,7 @@ enum CaptionBurnExport {
                 let appended: Bool
                 do {
                     appended = try autoreleasepool {
-                        try appendVideo(video, time: time, tick: tick, overlay: input.overlay,
+                        try appendVideo(pendingVideo, blackOnly: input.blackOnly, time: time, tick: tick, overlay: input.overlay,
                                         adaptor: adaptor, pool: pool, poolLimit: poolLimit, context: ci, color: color)
                     }
                 } catch {
@@ -406,12 +436,12 @@ enum CaptionBurnExport {
         guard cursor.isComplete else { throw CaptionStreamIssue.frameGrid("Reader ended after \(cursor.acceptedCount) of \(cursor.frameCount) expected frames.") }
         guard audioOutput == nil || audioCount > 0 else { throw CaptionStreamIssue.audioTiming }
         let readerDeadline = ProcessInfo.processInfo.systemUptime + 30
-        while reader.status == .reading || audioReader?.status == .reading {
+        while reader?.status == .reading || audioReader?.status == .reading {
             try Task.checkCancellation()
             guard ProcessInfo.processInfo.systemUptime < readerDeadline else { throw CaptionStreamIssue.stalled }
             try await Task.sleep(nanoseconds: 5_000_000)
         }
-        guard reader.status == .completed else { throw reader.error ?? CaptionStreamIssue.cannotRead }
+        if let reader { guard reader.status == .completed else { throw reader.error ?? CaptionStreamIssue.cannotRead } }
         if let audioReader {
             guard audioReader.status == .completed else { throw audioReader.error ?? CaptionStreamIssue.cannotRead }
         }
@@ -433,25 +463,31 @@ enum CaptionBurnExport {
 
     /// Returns false only for temporary pool backpressure. Do not advance the
     /// timestamp cursor or remove the pending sample until writer append succeeds.
-    private nonisolated static func appendVideo(_ sample: CMSampleBuffer, time: CMTime, tick: Int64,
+    private nonisolated static func appendVideo(_ sample: CMSampleBuffer?, blackOnly: Bool, time: CMTime, tick: Int64,
                                                overlay: CaptionFrameOverlay, adaptor: AVAssetWriterInputPixelBufferAdaptor,
                                                pool: CVPixelBufferPool, poolLimit: CFDictionary,
                                                context: CIContext, color: CGColorSpace) throws -> Bool {
         try Task.checkCancellation()
-        guard CMSampleBufferDataIsReady(sample), CMSampleBufferGetNumSamples(sample) == 1,
-              let source = CMSampleBufferGetImageBuffer(sample),
-              CVPixelBufferGetPixelFormatType(source) == kCVPixelFormatType_32BGRA,
-              CVPixelBufferGetWidth(source) == overlay.width,
-              CVPixelBufferGetHeight(source) == overlay.height else { throw CaptionStreamIssue.invalidBuffer }
+        let bounds = CGRect(x: 0, y: 0, width: overlay.width, height: overlay.height)
+        let frame: CIImage
+        if let sample {
+            guard !blackOnly, CMSampleBufferDataIsReady(sample), CMSampleBufferGetNumSamples(sample) == 1,
+                  let source = CMSampleBufferGetImageBuffer(sample),
+                  CVPixelBufferGetPixelFormatType(source) == kCVPixelFormatType_32BGRA,
+                  CVPixelBufferGetWidth(source) == overlay.width,
+                  CVPixelBufferGetHeight(source) == overlay.height else { throw CaptionStreamIssue.invalidBuffer }
+            frame = CIImage(cvPixelBuffer: source, options: [.colorSpace: color])
+        } else {
+            guard blackOnly else { throw CaptionStreamIssue.invalidBuffer }
+            frame = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1)).cropped(to: bounds)
+        }
         var rendered: CVPixelBuffer?
         let status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pool, poolLimit, &rendered)
         if status == kCVReturnWouldExceedAllocationThreshold { return false }
         guard status == kCVReturnSuccess, let buffer = rendered else { throw CaptionStreamIssue.invalidBuffer }
-        let frame = CIImage(cvPixelBuffer: source, options: [.colorSpace: color])
         // For no-caption frames the immutable overlay returns the source
         // unchanged. Render it through the same color pipeline regardless.
         let image = try overlay.composite(frame, atTick: tick)
-        let bounds = CGRect(x: 0, y: 0, width: overlay.width, height: overlay.height)
         guard image.extent == bounds else { throw CaptionStreamIssue.invalidBuffer }
         context.render(image, to: buffer, bounds: bounds, colorSpace: color)
         // Tag only the writer-owned output buffer, never a reader's frame.

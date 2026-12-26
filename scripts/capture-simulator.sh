@@ -170,4 +170,23 @@ frame_size=$(stat -f '%z' "$frame")
 file -b "$frame" | grep -q '^PNG image data,'
 cp "$frame" "$OUT/03-captioned-frame.png"
 assert_alive
-printf '%s\n' "Captured empty and populated iOS Simulator screens and decoded captioned MP4 frame; app alive."
+# Keep the cumulative prior gate intact. Start the new encoded audio fixture
+# in a fresh process, so its independent receipt can localize failures.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --zxc-audio-smoke --zxc-mix-demo
+audio="$DATA/tmp/zxc-audio-mix-receipt.json"
+wait_file "$audio" 180
+cp "$audio" "$OUT/ZXC-audio-mix-receipt.json"
+python3 - "$OUT/ZXC-audio-mix-receipt.json" <<'PYAUDIO'
+import json, sys
+with open(sys.argv[1]) as file:
+    receipt = json.load(file)
+if not isinstance(receipt, dict) or receipt.get("ok") is not True:
+    sys.exit("Native audio mix smoke test did not pass; see ZXC-audio-mix-receipt.json")
+print("Native audio mix smoke receipt passed")
+PYAUDIO
+wait_file "$DATA/tmp/zxc-mix-demo-ready" 60
+sleep 2
+screenshot "$OUT/04-audio-mix.png"
+assert_alive
+printf '%s\n' "Captured empty, populated and audio mix iOS Simulator screens plus decoded captioned MP4 frame; app alive."

@@ -56,13 +56,18 @@ struct ReviewCandidate: Identifiable {
     }
 
     func clip(from original: Clip, at position: Int64) -> Clip {
-        Clip(assetID: original.assetID,
-             sourceStartTicks: sourceStartTicks,
-             sourceDurationTicks: durationTicks,
-             timelineStartTicks: position,
-             track: original.track,
-             reversed: false,
-             visualLayout: original.visualLayout)
+        // A highlight is a non-destructive source slice, like a split/trim,
+        // not an import of fresh media. Retain all original clip settings,
+        // especially the absolute-source audio envelope: restarting its fade
+        // at each candidate boundary would change the sound of the selection
+        // when previewing, exporting a montage or appending it to the editor.
+        var slice = original
+        slice.id = UUID()
+        slice.sourceStartTicks = sourceStartTicks
+        slice.sourceDurationTicks = durationTicks
+        slice.timelineStartTicks = position
+        slice.reversed = false
+        return slice
     }
 }
 
@@ -157,7 +162,8 @@ struct HighlightReviewRequest: Identifiable {
     }
 
     /// The same native project renderer used for export and the editor. Only
-    /// the selected source clip's embedded sound plays during review.
+    /// the selected source clip's embedded sound and its existing envelope
+    /// play during review; other project tracks are not mixed into this slice.
     func previewProject(_ candidate: ReviewCandidate) -> Project {
         Project(assets: [asset], clips: [candidate.clip(from: original, at: 0)],
                 canvasWidth: canvasWidth, canvasHeight: canvasHeight)
@@ -533,7 +539,7 @@ struct HighlightReview: View {
                 }
             }.frame(height: 210).clipShape(RoundedRectangle(cornerRadius: 9))
             if let selected {
-                Text("Source \(range(selected)) · current crop and source audio only")
+                Text("Source \(range(selected)) · current crop and clip audio settings; other tracks excluded")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if !previewCaptionTimeline.isEmpty {

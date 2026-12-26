@@ -16,6 +16,8 @@ Beat Guide analyzes a selected local soundtrack or recorded clip (up to five min
 
 The editor workspace uses a time-proportional, zoomable multi-lane timeline, a real playback clock and transport, source thumbnails, and grouped contextual editing tools. Responsive layout and reduced-motion support are designed for mobile use; physical-device performance still needs verification.
 
+The audio mixer adds independent clip volume (0–100%), mute, and linear fade-in/fade-out in the Audio tools. These are non-destructive, source-time edits shared by native playback and MP4 export. Cutting or duplicating a clip keeps its existing gain curve instead of restarting its fades; applying new settings deliberately re-anchors the curve. Overlapping audio lanes are mixed independently; no loudness normalization or automatic limiter is implied. Local highlight, speech and beat analysis still reads the original source. See [architecture](docs/ARCHITECTURE.md).
+
 ## 0.2 device-feedback update
 
 - Photos and video import are explicitly available from the system Photos

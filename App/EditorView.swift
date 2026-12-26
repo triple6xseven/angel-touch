@@ -91,6 +91,7 @@ private enum DeskError: LocalizedError {
     case invalidCaptionSource, staleCaptionReview, noCaptions, captionDestinationExists
     case noBurnCaptions, movieDestinationExists
     case invalidBeatSource, staleBeatGuide, noNearbyBeat, seekInProgress
+    case staleAudioMix
     var errorDescription: String? {
         switch self {
         case .empty: return "Add a video, photo or audio file first."
@@ -110,6 +111,7 @@ private enum DeskError: LocalizedError {
         case .staleBeatGuide: return "The beat guide is no longer current. Select its source and find beats again."
         case .noNearbyBeat: return "No beat marker is within 200 ms of the playhead and strictly inside the selected clip. Navigate closer to a marker or use Split here."
         case .seekInProgress: return "Wait for the current timeline seek to finish before using a beat marker."
+        case .staleAudioMix: return "The selected source clip changed. Open Audio mix again."
         }
     }
 }
@@ -302,7 +304,8 @@ private final class CutDesk: ObservableObject {
         await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
     }
 
-    private func replace(_ value: Project, selecting id: UUID?, persist: Bool = true) async throws {
+    private func replace(_ value: Project, selecting id: UUID?, persist: Bool = true,
+                         preservingPlayhead: Int64? = nil) async throws {
         try value.validate()
         let nextCaptions = try CaptionTimeline.projected(project: value)
         // Caption metadata does not alter the native preview composition or
@@ -341,13 +344,18 @@ private final class CutDesk: ObservableObject {
         }
         let focus = value.clips.first { $0.id == id } ?? ordered.first
         selectedID = focus?.id
-        if let focus, mediaChanged || focus.id != previousSelection { seek(to: focus.timelineStartTicks) }
+        if let focus, mediaChanged || focus.id != previousSelection {
+            // Audio-only changes leave timing untouched. Reuse the single
+            // canonical post-rebuild seek for the captured paused playhead.
+            let position = preservingPlayhead.map { max(0, min(length, $0)) } ?? focus.timelineStartTicks
+            seek(to: position)
+        }
     }
-    private func commit(_ value: Project, selecting id: UUID?) async throws {
+    private func commit(_ value: Project, selecting id: UUID?, preservingPlayhead: Int64? = nil) async throws {
         guard value != project else { return }
         var next = try history ?? ProjectHistory(project, capacity: 30)
         try next.edit { $0 = value }
-        try await replace(value, selecting: id)
+        try await replace(value, selecting: id, preservingPlayhead: preservingPlayhead)
         setHistory(next)
     }
     private func setHistory(_ value: ProjectHistory) {
@@ -652,6 +660,22 @@ private final class CutDesk: ObservableObject {
         }
         try await commit(value, selecting: clip.id)
     }
+    func applyAudioMix(_ request: AudioMixRequest, gainPercent: Int,
+                       fadeInTicks: Int64, fadeOutTicks: Int64) async {
+        await run("Applying audio mix") { [self] in
+            guard selection == request.clip, asset(request.clip) == request.asset,
+                  request.asset.kind != .image, !request.clip.reversed
+            else { throw DeskError.staleAudioMix }
+            // Capture only a settled playhead. If a seek is pending, retain
+            // the normal selection-start behavior rather than guessing time.
+            let position = seekPending ? nil : playheadTick()
+            var value = project
+            try value.setAudioEnvelope(clipID: request.clip.id, gainPercent: gainPercent,
+                                       fadeInTicks: fadeInTicks, fadeOutTicks: fadeOutTicks)
+            try await commit(value, selecting: request.clip.id, preservingPlayhead: position)
+        }
+    }
+
     func applyFraming(_ clip: Clip, layout: ClipVisualLayout?) async {
         await run("Preparing framed clip") { [self] in
             try await frameEdit(clip: clip, layout: layout, switchToPortrait: true)
@@ -1014,6 +1038,7 @@ struct EditorView: View {
     @State private var photosItems: [PhotosPickerItem] = []
     @State private var trimming: Clip?
     @State private var framing: FramingSheet?
+    @State private var audioMixRequest: AudioMixRequest?
     @State private var highlightTask: Task<Void, Never>?
     @State private var captionTask: Task<Void, Never>?
     @State private var beatTask: Task<Void, Never>?
@@ -1113,6 +1138,39 @@ struct EditorView: View {
             if ProcessInfo.processInfo.arguments.contains("--zxc-highlight-smoke") {
                 await DebugHighlightSmoke.run()
             }
+            // Run the V11 encoded audio qualification in its own disposable
+            // process, after the unchanged cumulative native smoke. This keeps
+            // fixture lifetime independent from the prior OCR/export workload.
+            if ProcessInfo.processInfo.arguments.contains("--zxc-audio-smoke") {
+                DebugHighlightSmoke.stage("audio mix: encoded fixture")
+                let receiptPath = FileManager.default.temporaryDirectory.appendingPathComponent("zxc-audio-mix-receipt.json")
+                let receipt: DebugHighlightSmoke.Receipt
+                do {
+                    receipt = DebugHighlightSmoke.Receipt(ok: true, observations: [try await DebugAudioMixSmoke.run()])
+                } catch {
+                    receipt = DebugHighlightSmoke.Receipt(ok: false, observations: [error.localizedDescription])
+                }
+                if let bytes = try? JSONEncoder().encode(receipt) {
+                    try? bytes.write(to: receiptPath, options: .atomic)
+                }
+            }
+            // Genuine, fixture-only tool screenshot. The normal editor never
+            // sees this flag in Release and opening the sheet does not alter UI
+            // behavior beyond the same user-facing selection/apply APIs.
+            if ProcessInfo.processInfo.arguments.contains("--zxc-mix-demo"),
+               let clip = desk.project.clips.first(where: { desk.asset($0)?.kind == .audio }),
+               let asset = desk.asset(clip), clip.sourceDurationTicks >= 1_500 {
+                DebugHighlightSmoke.stage("audio mix: native editor controls")
+                desk.choose(clip)
+                await desk.applyAudioMix(AudioMixRequest(clip: clip, asset: asset), gainPercent: 72,
+                                         fadeInTicks: 600, fadeOutTicks: 900)
+                if let mixed = desk.selection, mixed.id == clip.id, mixed.audioEnvelope?.gainPercent == 72 {
+                    toolGroup = .audio
+                    audioMixRequest = AudioMixRequest(clip: mixed, asset: asset)
+                    let marker = FileManager.default.temporaryDirectory.appendingPathComponent("zxc-mix-demo-ready")
+                    try? Data("ready".utf8).write(to: marker, options: .atomic)
+                }
+            }
 #endif
         }
         .onDisappear { desk.player.pause(); highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel() }
@@ -1122,7 +1180,7 @@ struct EditorView: View {
         .onChange(of: desk.isProjectOpen) { _, open in
             if !open {
                 pickingFiles = false; pickingPhotos = false; pickerEpoch = nil
-                photosItems = []; trimming = nil; framing = nil
+                photosItems = []; trimming = nil; framing = nil; audioMixRequest = nil
                 highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel()
             }
         }
@@ -1162,6 +1220,12 @@ struct EditorView: View {
         .sheet(item: $framing) { request in
             RegionEditor(clip: request.clip, asset: request.asset) { layout in
                 Task { await desk.applyFraming(request.clip, layout: layout) }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(item: $audioMixRequest) { request in
+            AudioMixPanel(request: request) { gain, fadeIn, fadeOut in
+                Task { await desk.applyAudioMix(request, gainPercent: gain,
+                                                fadeInTicks: fadeIn, fadeOutTicks: fadeOut) }
             }.preferredColorScheme(.dark)
         }
         .sheet(item: $desk.highlightReview) { request in
@@ -1707,7 +1771,7 @@ struct EditorView: View {
         case .edit: count = 4
         case .frame: count = clip.visualLayout == nil ? 2 : 3
         case .ai: count = 3
-        case .audio: count = 2
+        case .audio: count = 3
         }
         // Two larger targets in accessibility sizes, otherwise make the
         // real actions fill the rail rather than reserving empty columns.
@@ -1812,6 +1876,12 @@ struct EditorView: View {
                 startAnalysis(.gameEvents)
             }.accessibilityHint("New event text plus sound or motion; review candidates first")
         case .audio:
+            tool("Mix", icon: "slider.horizontal.3", accent: EditorPalette.mint) {
+                if let asset = desk.asset(clip), asset.kind != .image, !clip.reversed {
+                    desk.player.pause()
+                    audioMixRequest = AudioMixRequest(clip: clip, asset: asset)
+                }
+            }.accessibilityHint("Set volume, mute and clip-relative fades. Changes apply after review.")
             captionMenu
             tool("Find beats", icon: "metronome", accent: EditorPalette.lavender) { startBeatScan() }
                 .accessibilityHint("Create a non-destructive local beat guide from the selected video or audio")

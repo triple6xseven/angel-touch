@@ -159,8 +159,10 @@ private final class RenderTemporaryFiles {
 struct PreparedMedia {
     fileprivate let composition: AVMutableComposition
     fileprivate let visuals: AVMutableVideoComposition
+    fileprivate let audioMix: AVAudioMix?
     fileprivate let duration: CMTime
     fileprivate let hasAudio: Bool
+    fileprivate let hasPicture: Bool
     // AVAssetTrack references an owning asset; keep inputs alive through export.
     fileprivate let sources: [AVURLAsset]
     fileprivate let temporaryFiles: RenderTemporaryFiles?
@@ -172,6 +174,7 @@ struct PreparedMedia {
             preview.renderScale = Float(min(1, 1920 / edge))
             item.videoComposition = preview
         } else { item.videoComposition = visuals }
+        item.audioMix = audioMix
         return item
     }
 }
@@ -245,6 +248,155 @@ enum MediaPipeline {
         var transform: CGAffineTransform
     }
 
+    /// One actual, inserted native audio segment (not the whole clip when
+    /// its source track starts late or ends early). The envelope remains tied
+    /// to absolute source coordinates after a trim, split, or timeline move.
+    private struct AudioSegment {
+        let source: CMTimeRange
+        let timelineStart: CMTime
+        let envelope: ClipAudioEnvelope?
+    }
+
+    // Unity segments must never share a native track whose volume automation
+    // previously muted it: consecutive 0→0 and 1→1 ramps were observed to
+    // leave the latter segment silent in actual encoded MP4. At most two
+    // native audio tracks per logical lane; the original audio is inserted once.
+    private struct AudioLane: Hashable {
+        let track: Int
+        let adjusted: Bool
+    }
+
+    private struct AudioPoint {
+        let time: CMTime
+        let gain: Float
+    }
+
+    /// Source gain is evaluated at exact integer project ticks whenever
+    /// possible. Fractional track endpoints use local interpolation between
+    /// envelope breakpoints: subtract the integer anchor before converting
+    /// elapsed time to Double so a large absolute timestamp cannot swallow
+    /// a fractional tick. The envelope is piecewise linear by construction.
+    private static func sourceGain(_ envelope: ClipAudioEnvelope?, at time: CMTime) throws -> Float {
+        guard let envelope else { return 1 }
+        guard time.isNumeric else { throw PipelineIssue.invalidTime }
+        let exact = CMTimeConvertScale(time, timescale: Project.timescale, method: .roundTowardZero)
+        let gain: Double
+        if exact.isNumeric, CMTimeCompare(exact, time) == 0 {
+            gain = envelope.gain(atExactSourceTick: exact.value)
+        } else {
+            let ticks = envelope.breakpointTicks
+            guard let bounds = zip(ticks, ticks.dropFirst()).first(where: { pair in
+                CMTimeCompare(tick(pair.0), time) < 0 && CMTimeCompare(time, tick(pair.1)) < 0
+            }) else { throw PipelineIssue.invalidTime }
+            let lower = tick(bounds.0), upper = tick(bounds.1)
+            let local = time - lower
+            let length = upper - lower
+            guard local.isNumeric, length.isNumeric, local > .zero, local < length,
+                  CMTimeCompare(lower + local, time) == 0 else { throw PipelineIssue.invalidTime }
+            let progress = local.seconds / length.seconds
+            guard progress.isFinite, progress >= 0, progress <= 1 else { throw PipelineIssue.invalidTime }
+            let a = envelope.gain(atExactSourceTick: bounds.0)
+            let b = envelope.gain(atExactSourceTick: bounds.1)
+            gain = a + (b - a) * progress
+        }
+        // AVFoundation's native volume range is [0, 1]. A single track gain
+        // is not a compressor/limiter: overlapping lanes may still clip.
+        guard gain.isFinite, gain >= -1e-12, gain <= 1 + 1e-12 else { throw PipelineIssue.malformed }
+        return Float(min(1, max(0, gain)))
+    }
+
+    private static func audioPoints(_ segment: AudioSegment) throws -> [AudioPoint] {
+        let start = segment.source.start
+        let end = CMTimeRangeGetEnd(segment.source)
+        guard segment.source.isValid, start.isNumeric, end.isNumeric, end > start,
+              segment.timelineStart.isNumeric, segment.timelineStart >= .zero else {
+            throw PipelineIssue.invalidTime
+        }
+        var boundaries = [start]
+        if let envelope = segment.envelope {
+            let points = envelope.breakpointTicks
+            guard let first = points.first, let last = points.last,
+                  start >= tick(first), end <= tick(last) else { throw PipelineIssue.malformed }
+            // Core supplies sorted deduplicated breakpoints; only exact
+            // intersections inside the ACTUAL native audio segment are used.
+            for boundary in points {
+                let time = tick(boundary)
+                if time > start, time < end { boundaries.append(time) }
+            }
+        }
+        boundaries.append(end)
+        var result: [AudioPoint] = []
+        result.reserveCapacity(boundaries.count)
+        for boundary in boundaries {
+            let delta = boundary - start
+            let mapped = segment.timelineStart + delta
+            guard delta.isNumeric, mapped.isNumeric,
+                  CMTimeCompare(start + delta, boundary) == 0,
+                  CMTimeCompare(mapped - segment.timelineStart, delta) == 0,
+                  result.last.map({ mapped > $0.time }) ?? true else { throw PipelineIssue.invalidTime }
+            result.append(AudioPoint(time: mapped, gain: try sourceGain(segment.envelope, at: boundary)))
+        }
+        return result
+    }
+
+    private static func buildAudioMix(lanes: [AudioLane: AVMutableCompositionTrack],
+                                      segments: [CMPersistentTrackID: [AudioSegment]]) throws -> AVAudioMix? {
+        var built: [(track: AVMutableCompositionTrack, points: [[AudioPoint]])] = []
+        for lane in lanes.keys.sorted(by: { $0.track == $1.track ? !$0.adjusted && $1.adjusted : $0.track < $1.track }) where lane.adjusted {
+            try Task.checkCancellation()
+            guard let track = lanes[lane], let spans = segments[track.trackID], !spans.isEmpty else {
+                throw PipelineIssue.malformed
+            }
+            var points: [[AudioPoint]] = []
+            points.reserveCapacity(spans.count)
+            var previousEnd = CMTime.zero
+            var laneHasNonUnity = false
+            for span in spans {
+                try Task.checkCancellation()
+                let values = try audioPoints(span)
+                guard let first = values.first, let last = values.last,
+                      first.time >= previousEnd, last.time > first.time else { throw PipelineIssue.malformed }
+                previousEnd = last.time
+                laneHasNonUnity = laneHasNonUnity || values.contains(where: { $0.gain != 1 })
+                points.append(values)
+            }
+            // Neutral tracks have no AVAudioMix parameters at all. Only
+            // actual adjusted segments can enter these native tracks.
+            if laneHasNonUnity { built.append((track, points)) }
+        }
+        // No mix for clean projects, visual-only lanes, or clips whose
+        // trims removed all non-unity portions of their anchored envelopes.
+        guard !built.isEmpty else { return nil }
+        let mix = AVMutableAudioMix()
+        var inputParameters: [AVAudioMixInputParameters] = []
+        inputParameters.reserveCapacity(built.count)
+        for lane in built {
+            try Task.checkCancellation()
+            let parameters = AVMutableAudioMixInputParameters(track: lane.track)
+            for points in lane.points {
+                try Task.checkCancellation()
+                for (a, b) in zip(points, points.dropFirst()) {
+                    let range = CMTimeRange(start: a.time, end: b.time)
+                    guard range.isValid, range.duration.isNumeric, range.duration > .zero,
+                          CMTimeCompare(CMTimeRangeGetEnd(range), b.time) == 0 else { throw PipelineIssue.invalidTime }
+                    // Explicit volume events are used for flat ranges rather
+                    // than relying on AVFoundation to reset a constant ramp.
+                    // Events are installed in time order; each changing ramp
+                    // ends at its next boundary. No ramp crosses a segment.
+                    if a.gain == b.gain {
+                        parameters.setVolume(a.gain, at: a.time)
+                    } else {
+                        parameters.setVolumeRamp(fromStartVolume: a.gain, toEndVolume: b.gain,
+                                                 timeRange: range)
+                    }
+                }
+            }
+            inputParameters.append(parameters)
+        }
+        mix.inputParameters = inputParameters
+        return mix
+    }
+
     private struct VideoMetadata {
         let naturalSize: CGSize
         let preferredTransform: CGAffineTransform
@@ -302,7 +454,15 @@ enum MediaPipeline {
         var opened: [UUID: AVURLAsset] = [:]
         var temporaryFiles: RenderTemporaryFiles?
         var videoLanes: [PictureLane: AVMutableCompositionTrack] = [:]
-        var audioLanes: [Int: AVMutableCompositionTrack] = [:]
+        var audioLanes: [AudioLane: AVMutableCompositionTrack] = [:]
+        let evaluateAudioEnvelopes = project.clips.contains { clip in
+            guard let envelope = clip.audioEnvelope else { return false }
+            return envelope.gainPercent != 100 || envelope.fadeInTicks > 0 || envelope.fadeOutTicks > 0
+        }
+        // Default all-unity projects allocate neither segment records nor
+        // AVAudioMix input parameters. Adjusted audio is routed separately
+        // from neutral audio on each lane, including trimmed-to-unity clips.
+        var audioSegments: [CMPersistentTrackID: [AudioSegment]] = [:]
         var metadata: [UUID: VideoMetadata] = [:]
         var insertedEnds: [CMPersistentTrackID: CMTime] = [:]
         var layers: [Layer] = []
@@ -385,8 +545,19 @@ enum MediaPipeline {
                 guard portion.isValid, portion.duration > .zero else { continue }
                 let position = at + (portion.start - source.start)
                 if type == .audio {
-                    let dest = try lane(clip.track, type, in: &audioLanes)
+                    var adjusted: AudioSegment?
+                    if evaluateAudioEnvelopes, clip.audioEnvelope != nil {
+                        let offset = portion.start - source.start
+                        guard offset.isNumeric, position.isNumeric,
+                              CMTimeCompare(source.start + offset, portion.start) == 0,
+                              CMTimeCompare(position - at, offset) == 0 else { throw PipelineIssue.invalidTime }
+                        let segment = AudioSegment(source: portion, timelineStart: position, envelope: clip.audioEnvelope)
+                        if try audioPoints(segment).contains(where: { $0.gain != 1 }) { adjusted = segment }
+                    }
+                    let key = AudioLane(track: clip.track, adjusted: adjusted != nil)
+                    let dest = try lane(key, type, in: &audioLanes)
                     try append(portion, of: src, to: dest, at: position)
+                    if let adjusted { audioSegments[dest.trackID, default: []].append(adjusted) }
                     continue
                 }
 
@@ -481,9 +652,15 @@ enum MediaPipeline {
         visuals.renderSize = canvas
         visuals.frameDuration = CMTime(value: 1, timescale: 30)
         visuals.instructions = instructions
+        let audioMix: AVAudioMix?
+        if evaluateAudioEnvelopes {
+            audioMix = try buildAudioMix(lanes: audioLanes, segments: audioSegments)
+        } else {
+            audioMix = nil
+        }
         try Task.checkCancellation()
-        return PreparedMedia(composition: comp, visuals: visuals, duration: end,
-                             hasAudio: !audioLanes.isEmpty, sources: Array(opened.values) + [backgroundAsset], temporaryFiles: temporaryFiles, highResolutionPreflight: preflight)
+        return PreparedMedia(composition: comp, visuals: visuals, audioMix: audioMix, duration: end,
+                             hasAudio: !audioLanes.isEmpty, hasPicture: !layers.isEmpty, sources: Array(opened.values) + [backgroundAsset], temporaryFiles: temporaryFiles, highResolutionPreflight: preflight)
     }
 
     private static func requireHighResolutionEncoder(_ size: CanvasResolution) async throws {
@@ -523,7 +700,7 @@ enum MediaPipeline {
         let ready = VTCompressionSessionPrepareToEncodeFrames(session)
         VTCompressionSessionInvalidate(session)
         guard ready == noErr else { return "Exact HEVC smoke: encoder preparation unavailable (status \(ready))." }
-        try await ExactHEVCExporter.export(asset: prepared.composition, composition: prepared.visuals,
+        try await ExactHEVCExporter.export(asset: prepared.composition, composition: prepared.visuals, audioMix: prepared.audioMix,
                                            duration: prepared.duration, size: resolution, to: destination)
         let encoded = AVURLAsset(url: destination)
         let tracks = try await encoded.loadTracks(withMediaType: .video)
@@ -586,6 +763,7 @@ enum MediaPipeline {
             try? fm.removeItem(at: scratch)
             withExtendedLifetime(prepared.composition) {}
             withExtendedLifetime(prepared.visuals) {}
+            withExtendedLifetime(prepared.audioMix) {}
             withExtendedLifetime(prepared.sources) {}
             withExtendedLifetime(prepared.temporaryFiles) {}
         }
@@ -606,13 +784,13 @@ enum MediaPipeline {
             // request cannot silently produce a clean MP4.
             defer { withExtendedLifetime(overlay) {} }
             try await CaptionBurnExport.export(composition: prepared.composition,
-                                               visuals: prepared.visuals, audioMix: nil,
-                                               duration: prepared.duration, overlay: overlay, to: scratch)
+                                               visuals: prepared.visuals, audioMix: prepared.audioMix,
+                                               duration: prepared.duration, overlay: overlay, blackOnly: !prepared.hasPicture, to: scratch)
             guard prepared.visuals.animationTool == nil else { throw PipelineIssue.cannotRender }
         } else if resolution.exceedsUHD {
             // iOS 18 lacks Apple's iOS 26 8K preset. Explicit reader/writer
             // keeps the exact composition size instead of trusting a preset.
-            try await ExactHEVCExporter.export(asset: prepared.composition, composition: prepared.visuals,
+            try await ExactHEVCExporter.export(asset: prepared.composition, composition: prepared.visuals, audioMix: prepared.audioMix,
                                                duration: prepared.duration, size: resolution, to: scratch)
         } else {
             let preset = resolution.maximumDimension > 1920
@@ -620,6 +798,7 @@ enum MediaPipeline {
             guard let session = AVAssetExportSession(asset: prepared.composition, presetName: preset),
                   session.supportedFileTypes.contains(.mp4) else { throw PipelineIssue.cannotRender }
             session.videoComposition = prepared.visuals
+            session.audioMix = prepared.audioMix
             session.shouldOptimizeForNetworkUse = true
             try await session.export(to: scratch, as: .mp4)
         }

@@ -16,20 +16,21 @@ enum ExactHEVCExporter {
     private final class Job: @unchecked Sendable {
         let asset: AVAsset
         let composition: AVVideoComposition
+        let audioMix: AVAudioMix?
         let duration: CMTime
         let size: CanvasResolution
         let destination: URL
-        init(asset: AVAsset, composition: AVVideoComposition, duration: CMTime,
+        init(asset: AVAsset, composition: AVVideoComposition, audioMix: AVAudioMix?, duration: CMTime,
              size: CanvasResolution, destination: URL) {
-            self.asset = asset; self.composition = composition; self.duration = duration
+            self.asset = asset; self.composition = composition; self.audioMix = audioMix; self.duration = duration
             self.size = size; self.destination = destination
         }
     }
 
     @MainActor
-    static func export(asset: AVAsset, composition: AVVideoComposition, duration: CMTime,
+    static func export(asset: AVAsset, composition: AVVideoComposition, audioMix: AVAudioMix? = nil, duration: CMTime,
                        size: CanvasResolution, to destination: URL) async throws {
-        let job = Job(asset: asset, composition: composition, duration: duration, size: size, destination: destination)
+        let job = Job(asset: asset, composition: composition, audioMix: audioMix, duration: duration, size: size, destination: destination)
         let worker = Task.detached(priority: .userInitiated) { try await encode(job) }
         try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
     }
@@ -66,6 +67,7 @@ enum ExactHEVCExporter {
                 AVLinearPCMIsFloatKey: false, AVLinearPCMIsNonInterleaved: false
             ]
             let output = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: pcm)
+            output.audioMix = job.audioMix
             output.alwaysCopiesSampleData = false
             let aac: [String: Any] = [
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100,
