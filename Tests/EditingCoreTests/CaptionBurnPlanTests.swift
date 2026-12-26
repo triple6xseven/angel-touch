@@ -14,7 +14,10 @@ final class CaptionBurnPlanTests: XCTestCase {
     }
 
     private func plan(_ project: Project, style: CaptionBurnStyle = .classic) throws -> CaptionBurnPlan {
-        try XCTUnwrap(CaptionBurnPlan.make(project: project, style: style))
+        // Evaluate the throwing operation before XCTUnwrap so expected errors
+        // reach XCTAssertThrowsError without registering an assertion failure.
+        let result = try CaptionBurnPlan.make(project: project, style: style)
+        return try XCTUnwrap(result)
     }
 
     private func interval(_ start: Int64, _ end: Int64, _ text: String) -> CaptionBurnInterval {
