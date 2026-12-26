@@ -8,7 +8,7 @@ The next native stage adds Smart Crop (local image/video samples), manual source
 
 The next iteration integrates the local highlight ranker with audio-RMS and bounded visual-motion extraction from a recorded clip (up to 15 minutes). Users can review candidates and append selected cuts while preserving the original; no verified kill detection or cloud upload. Manual framing adds a true source-pixel grid and 1-pixel edge nudges when the original dimensions are known. Corner-only marks do not trigger unsafe automatic edge removal. For oversized stills, the current rendered proxy differs from the original pixel grid. Native synthetic audio/video/trim-range checks are run by the simulator workflow; actual device performance is not yet measured.
 
-Chroma key is still a portable matte reference, not native rendering. Reverse is supported in timeline metadata, not media rendering. Automatic transcription and captions are next-stage work. See the [architecture](docs/ARCHITECTURE.md).
+The Smart Media Index stores bounded local scalar evidence for reuse between highlight and quiet-gap workflows, with explicit cache-hit reporting and original-media preservation. Review can export just the selected gapless montage as a separate MP4, without altering the project. See [research and design rationale](docs/RESEARCH.md). Chroma key is still a portable matte reference, not native rendering. Reverse is supported in timeline metadata, not media rendering. Automatic transcription and captions are next-stage work. See the [architecture](docs/ARCHITECTURE.md).
 
 ## Develop
 

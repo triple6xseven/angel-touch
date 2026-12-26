@@ -299,19 +299,29 @@ private final class CutDesk: ObservableObject {
             note = "Border crop applied to the primary view from sampled media. Check the preview; Undo restores the previous framing."
         }
     }
-    func scanHighlights() async {
-        await run("Finding local highlights") {
+    func scanHighlights(profile: EditingProfile = .highlights) async {
+        let pacing = profile == .removeSilence
+        await run(pacing ? "Finding quiet gaps" : "Finding local highlights") {
             guard let clip = selection, let medium = asset(clip), medium.kind == .video, !clip.reversed
             else { throw DeskError.invalidHighlightSource }
             scanningHighlights = true
             highlightReview = nil
             defer { scanningHighlights = false }
-            let suggestions = try await HighlightScan.scan(asset: medium, clip: clip)
+            let result = try await HighlightScan.suggest(asset: medium, clip: clip, profile: profile)
             try Task.checkCancellation()
             guard selection == clip, asset(clip) == medium else { throw DeskError.staleHighlights }
+            let scanSummary = "\n" + (result.cacheHit ? "Reused local evidence" : "Fresh local scan") +
+                " · \(result.observationCount) observations."
+            if result.suggestions.isEmpty {
+                note = (pacing
+                        ? "No safely shortened edit was proposed. Quiet, fully unknown or wholly silent recordings may be kept unchanged. Your timeline is untouched."
+                        : "No reliable moments with matching cues in the selected clip. Silent footage may return none. Your timeline is unchanged.") + scanSummary
+                return
+            }
             guard let request = HighlightReviewRequest(original: clip, asset: medium, project: project,
-                                                       suggestions: suggestions) else {
-                note = "No reliable moments with matching cues in the selected clip. Silent footage may return none. Your timeline is unchanged."
+                                                       suggestions: result.suggestions, profile: profile,
+                                                       cacheHit: result.cacheHit, observationCount: result.observationCount) else {
+                note = "The proposed edit could not be represented safely. Your source and timeline remain unchanged." + scanSummary
                 return
             }
             highlightReview = request
@@ -319,7 +329,8 @@ private final class CutDesk: ObservableObject {
     }
 
     func appendHighlights(_ request: HighlightReviewRequest, ids: [UUID]) async {
-        await run("Appending highlight clips") {
+        let pacing = request.profile == .removeSilence
+        await run(pacing ? "Appending shorter edit" : "Appending highlight clips") {
             guard selection == request.original, asset(request.original) == request.asset,
                   project.canvasWidth == request.canvasWidth, project.canvasHeight == request.canvasHeight
             else { throw DeskError.staleHighlights }
@@ -342,9 +353,15 @@ private final class CutDesk: ObservableObject {
                 position = next
             }
             try await commit(value, selecting: first)
-            note = cuts.count == 1
-                ? "One moment appended. The original clip remains. Undo removes the new clip."
-                : "\(cuts.count) moments appended. The original clip remains. Undo removes the new clips together."
+            if pacing {
+                note = cuts.count == request.candidates.count
+                    ? "The shorter montage was appended in one edit. Original media and existing clips remain. Undo removes the montage."
+                    : "Selected retained segment appended. Original media and existing clips remain. Undo removes the new segment."
+            } else {
+                note = cuts.count == 1
+                    ? "One moment appended. The original clip remains. Undo removes the new clip."
+                    : "\(cuts.count) moments appended. The original clip remains. Undo removes the new clips together."
+            }
         }
     }
 #if DEBUG
@@ -645,6 +662,14 @@ struct EditorView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    private func startAnalysis(_ profile: EditingProfile) {
+        guard highlightTask == nil else { return }
+        highlightTask = Task {
+            await desk.scanHighlights(profile: profile)
+            highlightTask = nil
+        }
+    }
+
     private var inspector: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionLine(title: "Clip tools", detail: "Non-destructive")
@@ -663,12 +688,11 @@ struct EditorView: View {
                     }
                     if asset.kind == .video, !clip.reversed {
                         DeckButton(title: "Find highlights", symbol: "sparkle.magnifyingglass") {
-                            guard highlightTask == nil else { return }
-                            highlightTask = Task {
-                                await desk.scanHighlights()
-                                highlightTask = nil
-                            }
+                            startAnalysis(.highlights)
                         }.accessibilityHint("Scan local sound and visual activity for potential moments to review")
+                        DeckButton(title: "Remove quiet gaps", symbol: "waveform.path") {
+                            startAnalysis(.removeSilence)
+                        }.accessibilityHint("Review a shorter montage without deleting original media or clips")
                     }
                 }
             }

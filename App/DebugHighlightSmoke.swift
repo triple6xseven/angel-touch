@@ -60,7 +60,27 @@ enum DebugHighlightSmoke {
         let asset = try await MediaPipeline.importFile(muxed)
         defer { try? MediaPipeline.discardUncommittedImport(asset) }
         let clip = Clip(assetID: asset.id, sourceDurationTicks: asset.durationTicks)
-        let results = try await HighlightScan.scan(asset: asset, clip: clip)
+        let originalURL = try MediaPipeline.mediaURL(for: asset)
+        // The small synthetic fixture may be compared byte-for-byte; never
+        // read a user's real recording wholesale in this diagnostic.
+        let originalBytes = try Data(contentsOf: originalURL)
+        let originalClip = clip
+        let freshStarted = ProcessInfo.processInfo.systemUptime
+        let full = try await HighlightScan.suggest(asset: asset, clip: clip, profile: .highlights)
+        let freshMS = (ProcessInfo.processInfo.systemUptime - freshStarted) * 1_000
+        guard !full.cacheHit, full.observationCount > 0 else {
+            throw Failure(detail: "A distinct imported asset must start with a nonempty fresh evidence scan.")
+        }
+        let repeatedStarted = ProcessInfo.processInfo.systemUptime
+        let repeated = try await HighlightScan.suggest(asset: asset, clip: clip, profile: .highlights)
+        let repeatedMS = (ProcessInfo.processInfo.systemUptime - repeatedStarted) * 1_000
+        guard repeated.cacheHit, repeated.observationCount == full.observationCount,
+              repeated.suggestions == full.suggestions else {
+            throw Failure(detail: "Repeat highlight analysis did not reuse exactly the same observations and suggestions.")
+        }
+        notes.append("Fresh evidence: \(full.observationCount) observations; second same-profile query was a cache hit with exactly equal suggestions.")
+        notes.append(String(format: "Monotonic elapsed: fresh highlights %.3f ms; repeat highlights %.3f ms.", freshMS, repeatedMS))
+        let results = full.suggestions
         for hit in results {
             notes.append("Candidate \(hit.peakTime)s [\(hit.start), \(hit.end)] score \(hit.score) cues \(hit.evidence.map(\.rawValue))")
         }
@@ -71,9 +91,104 @@ enum DebugHighlightSmoke {
             throw Failure(detail: "Expected exactly one dual-cue suggestion near 11s; audio-only at 6s and motion-only at 16s must not be suggested.")
         }
         notes.append("One dual-cue video suggestion; two negative-control single-cue events suppressed.")
+
+        // Reuse the measurements but change what they mean: removal of known
+        // quiet intervals proposes the retained windows, not the quiet gaps.
+        // Our fixture contains known quiet < .03 RMS, nearly static video,
+        // sound-only, motion-only, and paired events. No generated evidence
+        // or fabricated zeroes are passed directly into the planner.
+        let pacingStarted = ProcessInfo.processInfo.systemUptime
+        let quiet = try await HighlightScan.suggest(asset: asset, clip: clip, profile: .removeSilence)
+        let pacingMS = (ProcessInfo.processInfo.systemUptime - pacingStarted) * 1_000
+        notes.append(String(format: "Monotonic elapsed: cached cross-profile pacing %.3f ms.", pacingMS))
+        guard quiet.cacheHit, quiet.observationCount == full.observationCount else {
+            throw Failure(detail: "Switching to remove silence must reuse the measured evidence tape.")
+        }
+        let keep = quiet.suggestions
+        let seconds = Double(clip.sourceDurationTicks) / Double(Project.timescale)
+        guard !keep.isEmpty,
+              keep.allSatisfy({ $0.start.isFinite && $0.end.isFinite &&
+                  $0.start >= 0 && $0.start < $0.end && $0.end <= seconds }),
+              zip(keep, keep.dropFirst()).allSatisfy({ $0.0.end <= $0.1.start }),
+              keep.reduce(0.0, { $0 + $1.end - $1.start }) < seconds else {
+            throw Failure(detail: "Known quiet spans should produce nonempty, ordered, bounded retained windows.")
+        }
+        for time in [6.5, 11.5, 17.5] {
+            guard keep.contains(where: { $0.start <= time && time < $0.end }) else {
+                throw Failure(detail: "Remove silence discarded known activity at \(time)s (one cue alone is enough to protect it).")
+            }
+        }
+        let quietProbes = [3.0, 8.5, 14.5]
+        let removed = quietProbes.filter { time in
+            !keep.contains(where: { $0.start <= time && time < $0.end })
+        }
+        // Native decode uncertainty can legitimately protect a bin. Require
+        // real evidence of removing a quiet interior without insisting that
+        // every theoretically quiet bin was observed by the decoder.
+        guard !removed.isEmpty else {
+            throw Failure(detail: "Remove silence failed to exclude any synthetic quiet interior.")
+        }
+        notes.append("Remove silence kept all three active probes and excluded \(removed.count)/3 quiet interior probes.")
+        let wholeProject = Project(assets: [asset], clips: [clip], canvasWidth: 320, canvasHeight: 180)
+        guard let pacing = HighlightReviewRequest(original: clip, asset: asset, project: wholeProject,
+                suggestions: keep, profile: .removeSilence, cacheHit: quiet.cacheHit,
+                observationCount: quiet.observationCount),
+              pacing.candidates.count == keep.count else {
+            throw Failure(detail: "Pacing review did not preserve all proposed retained windows.")
+        }
+        let scale = Double(Project.timescale)
+        for (window, candidate) in zip(keep, pacing.candidates) {
+            let from = Int64((window.start * scale).rounded())
+            let to = Int64((window.end * scale).rounded())
+            let preview = pacing.previewProject(candidate)
+            guard candidate.sourceStartTicks == clip.sourceStartTicks + from,
+                  candidate.durationTicks == to - from,
+                  candidate.sourceStartTicks + candidate.durationTicks <= clip.sourceStartTicks + clip.sourceDurationTicks,
+                  preview.clips.first?.sourceStartTicks == candidate.sourceStartTicks,
+                  preview.clips.first?.sourceDurationTicks == candidate.durationTicks else {
+                throw Failure(detail: "Pacing review did not map a retained window to its exact source ticks.")
+            }
+            try preview.validate()
+        }
+        notes.append("Remove silence reused \(quiet.observationCount) observations; retained ordered windows: " +
+                     keep.map { "[\($0.start), \($0.end))" }.joined(separator: ", "))
+        // The separate, direct montage-export action uses the same transient
+        // project builder as the review sheet, without editing the workspace.
+        let montage = try pacing.montageProject(ids: pacing.candidates.map(\.id))
+        let orderedMontage = montage.clips.sorted { $0.timelineStartTicks < $1.timelineStartTicks }
+        var endTick: Int64 = 0
+        guard orderedMontage.count == pacing.candidates.count else {
+            throw Failure(detail: "Montage must include all accepted review windows.")
+        }
+        for item in orderedMontage {
+            guard item.timelineStartTicks == endTick, item.assetID == asset.id,
+                  item.visualLayout == clip.visualLayout else {
+                throw Failure(detail: "Direct montage is not gapless or lost the source framing.")
+            }
+            endTick += item.sourceDurationTicks
+        }
+        guard endTick > 0, endTick < clip.sourceDurationTicks else {
+            throw Failure(detail: "Direct montage duration did not shorten the source.")
+        }
+        let montageURL = root.appendingPathComponent("direct-montage.mp4")
+        let render = try await MediaPipeline.prepare(montage)
+        try await MediaPipeline.export(render, to: montageURL)
+        let actualMontage = AVURLAsset(url: montageURL)
+        let actualDuration = try await actualMontage.load(.duration).seconds
+        let actualAudio = try await actualMontage.loadTracks(withMediaType: .audio)
+        guard actualDuration.isFinite, abs(actualDuration - Double(endTick) / scale) <= 0.1,
+              !actualAudio.isEmpty else {
+            throw Failure(detail: "Exported montage has wrong duration or missing audio.")
+        }
+        notes.append("Direct gapless montage MP4 verified: \(actualDuration)s, original project unchanged.")
+
         let trimmed = Clip(assetID: asset.id, sourceStartTicks: Int64(Project.timescale)*8,
                            sourceDurationTicks: Int64(Project.timescale)*7)
-        let inner = try await HighlightScan.scan(asset: asset, clip: trimmed)
+        let changedRange = try await HighlightScan.suggest(asset: asset, clip: trimmed, profile: .highlights)
+        guard !changedRange.cacheHit, changedRange.observationCount > 0 else {
+            throw Failure(detail: "A different source range incorrectly reused full-clip evidence.")
+        }
+        let inner = changedRange.suggestions
         guard inner.count == 1, let localized = inner.first,
               localized.peakTime >= 2.0, localized.peakTime <= 5.2,
               localized.start >= 0, localized.end <= 7 else {
@@ -89,6 +204,27 @@ enum DebugHighlightSmoke {
         }
         try review.previewProject(candidate).validate()
         notes.append("Trimmed 8–15s event at \(localized.peakTime)s; review converts to actual source ticks.")
+
+        // A one-tick offset with the same duration may produce nearly the
+        // same semantic ranking, but its exact source clock/key is different.
+        // A second scan of that exact key is required to hit the new tape.
+        let shifted = Clip(assetID: asset.id, sourceStartTicks: trimmed.sourceStartTicks + 1,
+                           sourceDurationTicks: trimmed.sourceDurationTicks)
+        let shiftedFirst = try await HighlightScan.suggest(asset: asset, clip: shifted, profile: .highlights)
+        guard !shiftedFirst.cacheHit, shiftedFirst.observationCount > 0,
+              !shiftedFirst.suggestions.isEmpty,
+              shiftedFirst.suggestions.allSatisfy({ $0.start >= 0 && $0.start < $0.end &&
+                  $0.end <= 7 && $0.peakTime >= $0.start && $0.peakTime < $0.end }) else {
+            throw Failure(detail: "One-tick shifted trim must miss the old exact key and remain source-relative.")
+        }
+        let shiftedAgain = try await HighlightScan.suggest(asset: asset, clip: shifted, profile: .highlights)
+        guard shiftedAgain.cacheHit, shiftedAgain.observationCount == shiftedFirst.observationCount,
+              shiftedAgain.suggestions == shiftedFirst.suggestions,
+              clip == originalClip, project.clips == [trimmed], wholeProject.clips == [clip],
+              try Data(contentsOf: originalURL) == originalBytes else {
+            throw Failure(detail: "Shifted key replay changed evidence, source bytes or the source clip/project ranges.")
+        }
+        notes.append("Shift by one source tick: cache miss, exact repeat hit, original file byte-identical and clip ranges unchanged.")
     }
 
     private static func writeAudio(_ path: URL) throws {
