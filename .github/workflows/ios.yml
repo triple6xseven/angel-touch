@@ -42,7 +42,7 @@ jobs:
           test -f "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist"
-          lipo -verify_arch arm64 "$APP/ZXCTouch"
+          lipo "$APP/ZXCTouch" -verify_arch arm64
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           ditto "$APP" "$RUNNER_TEMP/ipa/Payload/ZXCTouch.app"
           (cd "$RUNNER_TEMP/ipa" && zip -qry ZXC-Touch-unsigned.ipa Payload)
