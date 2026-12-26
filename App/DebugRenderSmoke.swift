@@ -53,6 +53,7 @@ enum DebugRenderSmoke {
         observations.append(try MagneticCutout.qualify())
         observations.append(try StudioLab.qualifyBrush())
         observations.append(try PhotoRenderer.smokeTest())
+        observations.append(try await StudioJPEG.qualify())
         let asset = try await MediaPipeline.importFile(source)
         defer { try? MediaPipeline.discardUncommittedImport(asset) }
         let clip = Clip(assetID: asset.id, sourceDurationTicks: asset.durationTicks)
@@ -187,6 +188,7 @@ enum DebugRenderSmoke {
             throw Failure(message: "Independent draft save/reopen modified the legacy project.")
         }
         observations.append("Local project store: legacy and second UUID draft reopen independently, legacy bytes unchanged.")
+        observations.append(try WorkspaceProjects.qualifyLibrary(in: drafts))
     }
 
     private static func fixture(to url: URL) throws {

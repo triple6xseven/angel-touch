@@ -73,11 +73,16 @@ final class PhotoRenderer: @unchecked Sendable {
 
     /// The optional grayscale mask belongs to the upright, uncropped original.
     /// Reproject it before applying the same orientation and crop to both layers.
-    func render(_ image: CGImage, edit: PhotoEdit, mask: CIImage? = nil) throws -> CGImage {
+    func render(_ image: CGImage, edit: PhotoEdit, mask: CIImage? = nil,
+                backgroundImage: CGImage? = nil) throws -> CGImage {
         try Task.checkCancellation()
-        let recipe = edit.normalized
+        var recipe = edit.normalized
         guard max(image.width, image.height) <= 4096,
               let rect = recipe.cropRect(width: image.width, height: image.height) else { throw Failure.render }
+        if let backgroundImage {
+            guard max(backgroundImage.width, backgroundImage.height) <= 4096 else { throw Failure.render }
+            recipe.backdrop = .clear
+        }
         let source = CIImage(cgImage: image)
         let original = framed(source, edit: recipe, rect: rect)
         var result = graded(original, edit: recipe)
@@ -85,6 +90,21 @@ final class PhotoRenderer: @unchecked Sendable {
             let scaled = try alignedMask(mask, to: image)
             let matte = framed(scaled, edit: recipe, rect: rect)
             result = composite(result, mask: matte, original: original, edit: recipe)
+        }
+        // Fit the replacement to the final frame, independently of the
+        // subject's rotation, filters and crop. Source-over also respects
+        // transparent pixels already present in an imported PNG.
+        if let backgroundImage {
+            let photo = CIImage(cgImage: backgroundImage)
+            let frame = original.extent
+            let scale = max(frame.width / photo.extent.width, frame.height / photo.extent.height)
+            let fill = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+                                         tx: frame.midX - photo.extent.midX * scale,
+                                         ty: frame.midY - photo.extent.midY * scale)
+            let underlay = photo.clampedToExtent()
+                .transformed(by: fill, highQualityDownsample: true)
+                .cropped(to: frame)
+            result = result.composited(over: underlay)
         }
         return try rasterize(result, in: original.extent)
     }
@@ -300,10 +320,24 @@ extension PhotoRenderer {
         let mono = rgba(opaque, 40, 40)
         guard abs(Int(mono[0]) - Int(mono[2])) < 20, mono[3] > 250,
               rgba(opaque, 160, 40).allSatisfy({ $0 > 245 }) else { throw Failure.render }
+
+        // The middle 100 columns of a 400 × 100 panorama should cover the
+        // square. A stretched, off-center or rotated photo gives other colors.
+        let left = CIImage(color: .green).cropped(to: CGRect(x: 150, y: 0, width: 50, height: 100))
+        let right = CIImage(color: .blue).cropped(to: CGRect(x: 200, y: 0, width: 50, height: 100))
+        let panorama = try renderer.rasterize(left.composited(over: right).composited(over: CIImage(color: .black)),
+                                              in: CGRect(x: 0, y: 0, width: 400, height: 100))
+        let replaced = try renderer.render(source, edit: edit, mask: mask, backgroundImage: panorama)
+        let green = rgba(replaced, 40, 160), blue = rgba(replaced, 160, 40)
+        let retained = rgba(replaced, 40, 40)
+        guard replaced.width == 200, replaced.height == 200,
+              mono.indices.allSatisfy({ abs(Int(retained[$0]) - Int(mono[$0])) < 5 }),
+              green[1] > 230, green[0] < 20, green[2] < 20, green[3] > 250,
+              blue[2] > 230, blue[0] < 20, blue[1] < 20, blue[3] > 250 else { throw Failure.render }
         let previews = try renderer.thumbnails(source, size: 64)
         guard previews.count == PhotoLook.allCases.count,
               previews.values.allSatisfy({ $0.width == 64 && $0.height == 64 }) else { throw Failure.render }
-        return "Photo studio: rotated and mirrored mask, 200×200 PNG alpha, overwrite protection, Noir, white background and \(previews.count) thumbnails verified."
+        return "Photo studio: rotated and mirrored mask, 200×200 PNG alpha, overwrite protection, Noir, white and center-cropped photo backgrounds and \(previews.count) thumbnails verified."
     }
 }
 #endif

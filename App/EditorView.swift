@@ -79,7 +79,7 @@ private struct SectionLine: View {
     let detail: String
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(title).font(.headline.weight(.semibold))
+            Text(LocalizedStringKey(title)).font(.headline.weight(.semibold))
             Spacer(minLength: 4)
             Text(detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
@@ -145,7 +145,7 @@ private func pruneExpiredMovieExports() {
                             includingPropertiesForKeys: Array(childProperties),
                             options: [])
         else { continue }
-        let knownNames: Set<String> = photo ? ["Angel-Photo.png"] : movies
+        let knownNames: Set<String> = photo ? ["Angel-Photo.png", "Angel-Photo.jpg"] : movies
             ? ["ZXC-Clean.mp4", "ZXC-Captioned.mp4", "Angel-Clean.mp4", "Angel-Captioned.mp4"]
             : ["ZXC-Montage.mp4", "ZXC-Montage-Clean.mp4", "ZXC-Montage-Captioned.mp4"]
         let canonicalFolder = folder.standardizedFileURL.resolvingSymlinksInPath()
@@ -227,7 +227,7 @@ private final class CutDesk: ObservableObject {
     func asset(_ clip: Clip) -> MediaAsset? { project.assets.first { $0.id == clip.assetID } }
     private func storage() throws -> URL { try WorkspaceProjects.url(for: projectID) }
 
-    private func refreshDrafts() {
+    func refreshDrafts() {
         do { drafts = try WorkspaceProjects.list() }
         catch { note = "Projects could not be listed: " + error.localizedDescription }
     }
@@ -664,6 +664,24 @@ private final class CutDesk: ObservableObject {
             try await commit(value, selecting: clip.id)
         }
     }
+    func closeGaps(_ clip: Clip) async {
+        await run("Closing gaps") { [self] in
+            guard selection == clip else { throw DeskError.selectionChanged }
+            var value = project
+            try value.closeGaps(on: clip.track)
+            try await commit(value, selecting: clip.id)
+        }
+    }
+
+    func animatePhotos(_ clip: Clip, pattern: SlideshowMotion) async {
+        await run("Animate photos") { [self] in
+            guard selection == clip else { throw DeskError.selectionChanged }
+            var value = project
+            let first = try value.animatePhotos(on: clip.track, pattern: pattern)
+            try await commit(value, selecting: first ?? clip.id)
+        }
+    }
+
     func applyMotion(_ clip: Clip, preset: MotionPreset?) async {
         await run("Applying motion") { [self] in
             guard selection == clip else { throw DeskError.selectionChanged }
@@ -1023,7 +1041,7 @@ private struct TrimPanel: View {
                 SectionLine(title: "Source out", detail: seconds(rightTick))
                 Slider(value: Binding(get: { right }, set: { right = max($0, left) }), in: 0...1)
                     .accessibilityLabel("Trim end").accessibilityValue(seconds(rightTick))
-                Label("Keeps " + seconds(rightTick - leftTick) + ". Other clips stay in place.", systemImage: "timeline.selection")
+                Label("Keeps \(seconds(rightTick - leftTick)). Other clips stay in place.", systemImage: "timeline.selection")
                     .font(.footnote).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
             }
@@ -1066,7 +1084,7 @@ struct ShelfTile: View {
         VStack(spacing: 5) {
             Image(systemName: icon).font(.system(size: 17, weight: .medium))
                 .foregroundStyle(accent)
-            Text(title).font(.caption.weight(.medium))
+            Text(LocalizedStringKey(title)).font(.caption.weight(.medium))
                 .multilineTextAlignment(.center).foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
         }.padding(.horizontal, 4).padding(.vertical, 7)
@@ -1297,7 +1315,7 @@ struct EditorView: View {
         }
         .alert("Editor notice", isPresented: Binding(get: { desk.note != nil }, set: { if !$0 { desk.note = nil } })) {
             Button("OK") { desk.note = nil }
-        } message: { Text(desk.note ?? "") }
+        } message: { Text(NSLocalizedString(desk.note ?? "", comment: "")) }
     }
 
     private var studioAppender: ((URL) async throws -> Void)? {
@@ -1352,71 +1370,11 @@ struct EditorView: View {
     }
 
     private var projectsHome: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                VStack(alignment: .leading) {
-                    Text("Angel Touch").font(.largeTitle.weight(.heavy))
-                    Text("PROJECTS · " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""))
-                        .font(.caption.monospaced().weight(.medium))
-                        .foregroundStyle(EditorPalette.mint)
-                }
-                Spacer()
-                Button { Task { await desk.newProject() } } label: {
-                    Label("New", systemImage: "plus").font(.headline)
-                        .padding(.horizontal, 14).frame(minHeight: 44)
-                        .foregroundStyle(EditorPalette.ground)
-                        .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 12))
-                }.buttonStyle(.plain).disabled(desk.busy != nil)
-            }
-            if let busy = desk.busy {
-                HStack { ProgressView(); Text(busy + " · finishing safely").font(.caption) }
-            }
-            Button { studio = StudioRequest() } label: {
-                Label("Photo studio", systemImage: "camera.filters").font(.headline)
-                    .foregroundStyle(EditorPalette.lavender)
-                    .frame(maxWidth: .infinity, minHeight: 52)
-                    .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 14))
-            }.buttonStyle(.plain).disabled(desk.busy != nil)
-            if let releases = URL(string: "https://github.com/triple6xseven/angel-touch/releases/latest") {
-                Link(destination: releases) {
-                    Label("Check updates", systemImage: "arrow.down.app")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(EditorPalette.mint)
-                        .frame(minHeight: 44)
-                }.accessibilityHint("Open verified release downloads; installation requires your Apple signature")
-            }
-
-            if desk.drafts.isEmpty {
-                ContentUnavailableView("No saved projects", systemImage: "film.stack",
-                                       description: Text("Create a new project to start editing your media."))
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 10) {
-                        ForEach(desk.drafts) { draft in
-                            Button { Task { await desk.openProject(draft.id) } } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "film.stack")
-                                        .font(.title2).foregroundStyle(EditorPalette.lavender)
-                                        .frame(width: 48, height: 48)
-                                        .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 8))
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(draft.title).font(.headline).lineLimit(1)
-                                        Text(draft.clipCount.map { "\($0) clips" } ?? "Recovery required")
-                                            .font(.caption).foregroundStyle(.secondary)
-                                        Text(draft.modified.formatted(date: .abbreviated, time: .shortened))
-                                            .font(.caption2).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
-                                }.padding(12)
-                                    .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 12))
-                            }.buttonStyle(.plain).disabled(desk.busy != nil)
-                        }
-                    }
-                }
-            }
-            Spacer(minLength: 0)
-        }.padding(16).frame(maxWidth: 700).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        ProjectLibrary(drafts: desk.drafts, busy: desk.busy,
+                       newProject: { Task { await desk.newProject() } },
+                       open: { id in Task { await desk.openProject(id) } },
+                       studio: { studio = StudioRequest() },
+                       refresh: { desk.refreshDrafts() })
     }
 
     private var historyButtons: some View {
@@ -1442,7 +1400,7 @@ struct EditorView: View {
                         Section("Ready to share") {
                             ForEach(desk.movieExports.reversed()) { movie in
                                 ShareLink(item: movie.url) {
-                                    Label("Share " + movie.name, systemImage: "square.and.arrow.up")
+                                    Label("Share \(movie.name)", systemImage: "square.and.arrow.up")
                                 }
                             }
                         }
@@ -1451,7 +1409,7 @@ struct EditorView: View {
                         Button {
                             Task { await desk.exportMovie(captionStyle: captionStyle) }
                         } label: {
-                            Label("With captions · " + captionStyle.rawValue.capitalized,
+                            Label("With captions · \(captionStyle.rawValue.capitalized)",
                                   systemImage: "captions.bubble")
                         }
                         Button {
@@ -1466,7 +1424,7 @@ struct EditorView: View {
             } else if let movie = desk.movieExports.last {
                 ShareLink(item: movie.url) {
                     exportLabel("Share", detail: "Clean")
-                }.accessibilityLabel("Share or save " + movie.name)
+                }.accessibilityLabel("Share or save \(movie.name)")
             } else {
                 Button { Task { await desk.exportMovie() } } label: { exportLabel("Export") }
                     .disabled(count == 0).opacity(count == 0 ? 0.45 : 1)
@@ -1484,8 +1442,8 @@ struct EditorView: View {
     private func exportLabel(_ title: String, detail: String? = nil, menu: Bool = false) -> some View {
         HStack(spacing: 5) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.subheadline.weight(.bold)).fixedSize()
-                if let detail { Text(detail).font(.caption2.weight(.semibold)).fixedSize() }
+                Text(LocalizedStringKey(title)).font(.subheadline.weight(.bold)).fixedSize()
+                if let detail { Text(LocalizedStringKey(detail)).font(.caption2.weight(.semibold)).fixedSize() }
             }
             Image(systemName: menu ? "chevron.down" : (title == "Share" ? "square.and.arrow.up" : "arrow.up.right"))
                 .font(.caption.weight(.bold))
@@ -1691,7 +1649,8 @@ struct EditorView: View {
                 srtAction
             }
             if !desk.movieExports.isEmpty {
-                Text("Ready: " + desk.movieExports.map(\.name).joined(separator: "  ·  "))
+                let ready = desk.movieExports.map(\.name).joined(separator: "  ·  ")
+                Text("Ready: \(ready)")
                     .font(.caption2.weight(.medium)).foregroundStyle(EditorPalette.mint)
             }
         }.padding(.horizontal, 7)
@@ -1723,8 +1682,7 @@ struct EditorView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Timeline").font(.headline.weight(.semibold))
                 Spacer(minLength: 4)
-                Text("\(count) " + (count == 1 ? "clip" : "clips") + " · " +
-                     timeLabel(Double(desk.length) / scale))
+                (Text("Clips · \(count)") + Text(" · " + timeLabel(Double(desk.length) / scale)))
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             if count > 0 {
@@ -1815,7 +1773,8 @@ struct EditorView: View {
         return Button { chooseGroup(group) } label: {
             HStack(spacing: 5) {
                 Image(systemName: group.icon).font(.caption)
-                Text(group.rawValue).font(.subheadline.weight(.semibold))
+                Text(LocalizedStringKey(group.rawValue)).font(.subheadline.weight(.semibold))
+                    .lineLimit(1).minimumScaleFactor(0.75)
             }.foregroundStyle(active ? EditorPalette.mint : Color.secondary)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(active ? EditorPalette.mint.opacity(0.14) : EditorPalette.ground,
@@ -1871,8 +1830,7 @@ struct EditorView: View {
                 }
                 groupRail
                 if !collapsible || compactToolsOpen {
-                    if !typeSize.isAccessibilitySize && (shownGroup == .frame ||
-                        (shownGroup == .edit && asset.kind != .audio && clip.track == 0)) {
+                    if !typeSize.isAccessibilitySize && (shownGroup == .frame || shownGroup == .edit) {
                         ScrollView(.horizontal, showsIndicators: true) {
                             HStack(spacing: 6) { tools(for: shownGroup, clip: clip) }
                         }
@@ -1915,6 +1873,10 @@ struct EditorView: View {
             tool("Split here", icon: "scissors") { Task { await desk.split() } }
                 .disabled(desk.seekPending).opacity(desk.seekPending ? 0.5 : 1)
             tool("Duplicate", icon: "plus.square.on.square") { Task { await desk.duplicate() } }
+            if desk.project.containsGaps(on: clip.track) {
+                CloseGapsTile { Task { await desk.closeGaps(clip) } }
+                    .frame(minWidth: typeSize.isAccessibilitySize ? nil : 100)
+            }
             if desk.asset(clip)?.kind != .audio && clip.track == 0 {
                 let applied = desk.project.transitions.contains { $0.toClipID == clip.id }
                 tool(applied ? "Remove fade" : "Fade through black", icon: "circle.lefthalf.filled",
@@ -1931,7 +1893,9 @@ struct EditorView: View {
                 tool(photo ? "Edit photo" : "Edit source frame", icon: "camera.filters", accent: EditorPalette.mint) {
                     studio = desk.studioRequest(for: clip)
                 }.disabled(!photo && desk.seekPending)
-                MotionMenu(clip: clip) { preset in Task { await desk.applyMotion(clip, preset: preset) } }
+                MotionMenu(clip: clip, photoCount: desk.project.unanimatedPhotoCount(on: clip.track),
+                           apply: { preset in Task { await desk.applyMotion(clip, preset: preset) } },
+                           animate: { pattern in Task { await desk.animatePhotos(clip, pattern: pattern) } })
                     .frame(minWidth: typeSize.isAccessibilitySize ? nil : 100)
             }
             tool("Smart crop", icon: "crop", accent: EditorPalette.mint) { Task { await desk.smartCrop() } }
@@ -1974,7 +1938,7 @@ struct EditorView: View {
             VStack(spacing: 11) {
                 HStack(spacing: 10) {
                     ProgressView().tint(EditorPalette.mint)
-                    Text(busy).font(.headline.weight(.semibold))
+                    Text(LocalizedStringKey(busy)).font(.headline.weight(.semibold))
                 }.accessibilityElement(children: .combine)
                 if desk.scanningHighlights {
                     Text(desk.activeScanProfile == .gameEvents

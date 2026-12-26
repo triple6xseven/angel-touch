@@ -1,4 +1,6 @@
 import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
 import EditingCore
 
 struct StudioControls: View {
@@ -6,6 +8,9 @@ struct StudioControls: View {
     let tool: StudioTool
     @Binding var brush: StudioBrush
     @Binding var brushSize: Double
+    @State private var choosingPhoto = false
+    @State private var choosingFile = false
+    @State private var backgroundPhoto: PhotosPickerItem?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -26,7 +31,7 @@ struct StudioControls: View {
     private var cutout: some View {
         VStack(alignment: .leading, spacing: 10) {
             Picker("Cutout tool", selection: $brush) {
-                ForEach(StudioBrush.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+                ForEach(StudioBrush.allCases, id: \.self) { mode in Text(LocalizedStringKey(mode.rawValue)).tag(mode) }
             }.pickerStyle(.segmented)
                 .onChange(of: brush) { _, _ in
                     if session.pickingMore { session.showAllForPicking(false) }
@@ -38,7 +43,7 @@ struct StudioControls: View {
                 } else {
                     HStack {
                         Button { session.select(nil) } label: {
-                            Label(session.recipe.hasMask ? "All subjects" : "Remove background", systemImage: "sparkles")
+                            Label(LocalizedStringKey(session.recipe.hasMask ? "All subjects" : "Remove background"), systemImage: "sparkles")
                                 .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 44)
                                 .foregroundStyle(EditorPalette.ground)
                                 .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 12))
@@ -49,8 +54,8 @@ struct StudioControls: View {
                         }
                     }
                 }
-                Text(session.pickingMore ? "Tap another subject to keep both."
-                     : "Tap one subject to keep it, or let AI find all subjects on device.")
+                Text(LocalizedStringKey(session.pickingMore ? "Tap another subject to keep both."
+                     : "Tap one subject to keep it, or let AI find all subjects on device."))
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 HStack {
@@ -61,7 +66,7 @@ struct StudioControls: View {
                         .frame(width: 4 + brushSize * 95, height: 4 + brushSize * 95)
                         .frame(width: 34)
                 }
-                Text(brush == .erase ? "Paint over the areas you want to hide." : "Paint to bring back the original pixels.")
+                Text(LocalizedStringKey(brush == .erase ? "Paint over the areas you want to hide." : "Paint to bring back the original pixels."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             if session.recipe.hasMask && !session.pickingMore {
@@ -77,25 +82,55 @@ struct StudioControls: View {
     private var backdrop: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
+                Menu {
+                    Button("Choose from Photos", systemImage: "photo.on.rectangle") { choosingPhoto = true }
+                    Button("Browse Files", systemImage: "folder") { choosingFile = true }
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "photo.badge.plus")
+                            .frame(width: 42, height: 42)
+                            .background(EditorPalette.raised, in: Circle())
+                            .overlay {
+                                if session.recipe.background != nil {
+                                    Circle().strokeBorder(EditorPalette.mint, lineWidth: 2)
+                                }
+                            }
+                        Text("Background photo").font(.caption2.weight(.medium))
+                    }
+                }.accessibilityLabel("Replace background")
                 ForEach(PhotoBackdrop.allCases) { background in
+                    let name = LocalizedStringKey(background == .clear ? "background.clear" : background.title)
+                    let active = session.recipe.background == nil && session.edit.backdrop == background
                     Button {
-                        session.change { $0.edit.backdrop = background }
+                        session.change { $0.background = nil; $0.edit.backdrop = background }
                     } label: {
                         VStack(spacing: 4) {
                             swatch(background)
                                 .frame(width: 36, height: 36).clipShape(Circle())
                                 .overlay { Circle().strokeBorder(.white.opacity(0.22)) }
                                 .padding(3).overlay {
-                                    if session.edit.backdrop == background {
+                                    if active {
                                         Circle().strokeBorder(EditorPalette.mint, lineWidth: 2)
                                     }
                                 }
-                            Text(background.title).font(.caption2.weight(.medium))
+                            Text(name).font(.caption2.weight(.medium))
                         }.frame(minWidth: 46)
-                    }.buttonStyle(.plain).accessibilityLabel("Background " + background.title)
-                        .accessibilityAddTraits(session.edit.backdrop == background ? .isSelected : [])
+                    }.buttonStyle(.plain).accessibilityLabel(Text("Background \(Text(name))"))
+                        .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }.padding(.vertical, 3)
+        }
+        .photosPicker(isPresented: $choosingPhoto, selection: $backgroundPhoto,
+                      matching: .images, preferredItemEncoding: .current)
+        .onChange(of: backgroundPhoto) { _, item in
+            if let item { session.replaceBackground(photo: item); backgroundPhoto = nil }
+        }
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.image]) { result in
+            switch result {
+            case .success(let url): session.replaceBackground(fileURL: url)
+            case .failure(let error):
+                if (error as NSError).code != NSUserCancelledError { session.issue = error.localizedDescription }
+            }
         }
     }
 
@@ -134,7 +169,7 @@ struct StudioControls: View {
                                         RoundedRectangle(cornerRadius: 13).strokeBorder(EditorPalette.mint, lineWidth: 3)
                                     }
                                 }
-                                Text(look.title).font(.caption.weight(.medium))
+                                Text(LocalizedStringKey(look.title)).font(.caption.weight(.medium))
                             }
                         }.buttonStyle(.plain).accessibilityAddTraits(session.edit.look == look ? .isSelected : [])
                     }
@@ -149,7 +184,9 @@ struct StudioControls: View {
             Picker("Aspect ratio", selection: Binding(get: { session.edit.crop }, set: { value in
                 session.change { $0.edit.crop = value; $0.edit.offsetX = 0; $0.edit.offsetY = 0 }
             })) {
-                ForEach(PhotoCrop.allCases) { ratio in Text(ratio.title).tag(ratio) }
+                ForEach(PhotoCrop.allCases) { ratio in
+                    Text(LocalizedStringKey(ratio == .original ? "crop.original" : ratio.title)).tag(ratio)
+                }
             }.pickerStyle(.segmented)
             HStack {
                 Button("Rotate", systemImage: "rotate.right") {
@@ -179,14 +216,15 @@ struct StudioControls: View {
             session.change { $0.edit[keyPath: key] = value }
         })
         return HStack(spacing: 8) {
-            Text(label).font(.caption.weight(.semibold)).frame(minWidth: 66, alignment: .leading)
+            Text(LocalizedStringKey(label)).font(.caption.weight(.semibold)).frame(minWidth: 66, alignment: .leading)
             Slider(value: binding, in: range, onEditingChanged: { active in
                 if active { session.startGesture() } else { session.endGesture() }
-            }).accessibilityLabel(label)
+            }).accessibilityLabel(Text(LocalizedStringKey(label)))
             Button { binding.wrappedValue = reset } label: {
-                Text(String(format: "%.2f", binding.wrappedValue))
+                Text(binding.wrappedValue, format: .number.precision(.fractionLength(2)))
                     .font(.caption.monospacedDigit()).frame(minWidth: 44, minHeight: 44)
-            }.accessibilityLabel("Reset " + label).accessibilityValue(String(format: "%.2f", binding.wrappedValue))
+            }.accessibilityLabel(Text("Reset \(Text(LocalizedStringKey(label)))"))
+                .accessibilityValue(Text(binding.wrappedValue, format: .number.precision(.fractionLength(2))))
         }
     }
 }

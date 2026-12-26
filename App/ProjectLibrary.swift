@@ -1,0 +1,263 @@
+import Foundation
+import SwiftUI
+import EditingCore
+
+private enum ProjectOrder: CaseIterable {
+    case recent, name, clips
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .recent: "Recently edited"
+        case .name: "Name"
+        case .clips: "Most clips"
+        }
+    }
+
+    func precedes(_ a: WorkspaceDraft, _ b: WorkspaceDraft) -> Bool {
+        switch self {
+        case .name:
+            let result = a.title.localizedStandardCompare(b.title)
+            if result != .orderedSame { return result == .orderedAscending }
+        case .clips:
+            let lhs = a.clipCount ?? -1, rhs = b.clipCount ?? -1
+            if lhs != rhs { return lhs > rhs }
+        case .recent: break
+        }
+        return a.modified == b.modified ? a.id < b.id : a.modified > b.modified
+    }
+}
+
+private struct DraftNaming: Identifiable {
+    let id: String
+    let title: String
+    let copy: Bool
+}
+
+struct ProjectLibrary: View {
+    let drafts: [WorkspaceDraft]
+    let busy: String?
+    let newProject: () -> Void
+    let open: (String) -> Void
+    let studio: () -> Void
+    let refresh: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var query = ""
+    @State private var order = ProjectOrder.recent
+    @State private var naming: DraftNaming?
+
+    private var results: [WorkspaceDraft] {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return drafts.filter { text.isEmpty || $0.title.localizedStandardContains(text) }
+            .sorted(by: order.precedes)
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                header
+                if let busy {
+                    HStack { ProgressView(); Text(LocalizedStringKey(busy)).font(.subheadline) }
+                }
+                if drafts.isEmpty {
+                    ContentUnavailableView("No saved projects", systemImage: "film.stack",
+                                           description: Text("Create a new project to start editing your media."))
+                } else {
+                    search
+                    let visible = results
+                    if visible.isEmpty {
+                        ContentUnavailableView.search(text: query)
+                    }
+                    ForEach(visible) { draft in row(draft) }
+                }
+                if let releases = URL(string: "https://github.com/triple6xseven/angel-touch/releases/latest") {
+                    Link(destination: releases) {
+                        Label("Check updates", systemImage: "arrow.down.app")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minHeight: 44)
+                    }.accessibilityHint("Open verified release downloads. Installation requires your Apple signature.")
+                }
+            }
+            .padding(16).frame(maxWidth: 700).frame(maxWidth: .infinity)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .disabled(busy != nil)
+        .sheet(item: $naming) { action in
+            DraftNameEditor(action: action) {
+                query = ""
+                refresh()
+            }
+            .presentationDetents([.medium, .large])
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Projects").font(.system(.largeTitle, design: .rounded, weight: .heavy))
+                Spacer()
+                let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+                Text("Angel Touch " + version).font(.caption.monospaced().weight(.medium))
+                    .foregroundStyle(EditorPalette.mint).lineLimit(1).minimumScaleFactor(0.7)
+            }
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+            layout {
+                Button(action: newProject) {
+                    Label("New project", systemImage: "plus")
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .foregroundStyle(EditorPalette.ground)
+                        .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 14))
+                }
+                Button(action: studio) {
+                    Label("Photo studio", systemImage: "camera.filters")
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .foregroundStyle(EditorPalette.lavender)
+                        .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 14))
+                }
+            }.buttonStyle(.plain).font(.subheadline.weight(.bold))
+        }
+    }
+
+    private var search: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search projects", text: $query).submitLabel(.search)
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.leading, 12).frame(minHeight: 46)
+            .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 13))
+            Menu {
+                Picker("Sort projects", selection: $order) {
+                    ForEach(ProjectOrder.allCases, id: \.self) { item in Text(item.title).tag(item) }
+                }
+            } label: {
+                Image(systemName: "arrow.up.arrow.down").font(.headline)
+                    .frame(width: 46, height: 46)
+                    .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 13))
+            }.accessibilityLabel("Sort projects").accessibilityValue(Text(order.title))
+        }.buttonStyle(.plain)
+    }
+
+    private func row(_ draft: WorkspaceDraft) -> some View {
+        HStack(spacing: 4) {
+            Button { open(draft.id) } label: {
+                HStack(spacing: 12) {
+                    if !typeSize.isAccessibilitySize {
+                        Group {
+                            if let cover = draft.cover {
+                                TimelineThumbnailView(asset: cover.asset, sourceTick: cover.tick)
+                            } else {
+                                Image(systemName: draft.clipCount == nil ? "exclamationmark.triangle"
+                                      : (draft.clipCount == 0 ? "film.stack" : "waveform"))
+                                    .font(.title2).foregroundStyle(EditorPalette.lavender)
+                            }
+                        }
+                        .frame(width: 76, height: 68)
+                        .background(EditorPalette.raised).clipShape(RoundedRectangle(cornerRadius: 10))
+                        .accessibilityHidden(true)
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(draft.title).font(.headline).lineLimit(2)
+                        if let count = draft.clipCount {
+                            HStack(spacing: 8) {
+                                Text("Clips · \(count)")
+                                if count > 0 { Text(duration(draft.durationTicks)).monospacedDigit() }
+                            }.font(.caption.weight(.medium)).foregroundStyle(EditorPalette.mint)
+                        } else { Text("Recovery required").foregroundStyle(.orange).font(.caption) }
+                        Text(draft.modified.formatted(date: .abbreviated, time: .shortened))
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }.contentShape(Rectangle())
+            }
+            if draft.clipCount != nil {
+                Menu {
+                    Button("Rename", systemImage: "pencil") {
+                        naming = DraftNaming(id: draft.id, title: draft.title, copy: false)
+                    }
+                    Button("Save a copy", systemImage: "doc.on.doc") {
+                        naming = DraftNaming(id: draft.id, title: draft.title, copy: true)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").font(.headline)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel("Options for \(draft.title)")
+            }
+        }
+        .buttonStyle(.plain).padding(.leading, 10).padding(.trailing, 4).padding(.vertical, 10)
+        .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func duration(_ ticks: Int64) -> String {
+        let seconds = ticks / Int64(Project.timescale)
+        return String(format: "%lld:%02lld", seconds / 60, seconds % 60)
+    }
+}
+
+private struct DraftNameEditor: View {
+    let action: DraftNaming
+    let saved: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var saving = false
+    @State private var issue: String?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Project name", text: $text).focused($focused)
+                        .submitLabel(.done).onSubmit(save)
+                } footer: {
+                    if WorkspaceProjects.validTitle(text) == nil {
+                        Text("Use 1 to 80 characters on a single line.")
+                    } else if action.copy {
+                        Text("The copy has its own timeline and shares the original media.")
+                    }
+                }
+                if let issue { Text(issue).foregroundStyle(.orange) }
+            }.disabled(saving)
+            .navigationTitle(action.copy ? Text("Save a copy") : Text("Rename"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if saving { ProgressView() }
+                    else {
+                        Button("Save", action: save).disabled(WorkspaceProjects.validTitle(text) == nil)
+                    }
+                }
+            }
+        }
+        .interactiveDismissDisabled(saving)
+        .onAppear {
+            text = action.copy ? String(localized: "\(String(action.title.prefix(70))) copy") : action.title
+            focused = true
+        }
+    }
+
+    private func save() {
+        guard !saving, let name = WorkspaceProjects.validTitle(text) else { return }
+        saving = true
+        let id = action.id, copy = action.copy
+        Task {
+            defer { saving = false }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    if copy { _ = try WorkspaceProjects.duplicate(id, title: name) }
+                    else { try WorkspaceProjects.rename(id, title: name) }
+                }.value
+                saved()
+                dismiss()
+            } catch { issue = error.localizedDescription }
+        }
+    }
+}

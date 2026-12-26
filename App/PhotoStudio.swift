@@ -47,7 +47,7 @@ struct PhotoStudio: View {
                     Color.black.opacity(0.5).ignoresSafeArea()
                     VStack(spacing: 14) {
                         ProgressView().tint(EditorPalette.mint)
-                        Text(busy).font(.headline)
+                        Text(LocalizedStringKey(busy)).font(.headline)
                         Button("Cancel") { session.cancelOperation() }.frame(minHeight: 44)
                     }.padding(24).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 20))
                 }
@@ -74,7 +74,7 @@ struct PhotoStudio: View {
         }
         .alert("Photo studio", isPresented: Binding(get: { session.issue != nil }, set: { if !$0 { session.issue = nil } })) {
             Button("OK") { session.issue = nil }
-        } message: { Text(session.issue ?? "") }
+        } message: { Text(NSLocalizedString(session.issue ?? "", comment: "")) }
         .confirmationDialog("Close photo studio?", isPresented: $confirmClose, titleVisibility: .visible) {
             Button("Close studio", role: .destructive) { dismiss() }
             Button("Keep editing", role: .cancel) {}
@@ -83,7 +83,7 @@ struct PhotoStudio: View {
             StudioShare(result: result, append: addToTimeline) {
                 addedToTimeline = true
                 session.result = nil
-            }.presentationDetents([.medium, .large])
+            }.presentationDetents([.large])
         }
     }
 
@@ -106,10 +106,11 @@ struct PhotoStudio: View {
                     comparing = false
                     session.export()
                 } label: {
-                    Text("PNG").font(.subheadline.bold()).padding(.horizontal, 14).frame(minHeight: 44)
+                    Text("Export").font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.75)
+                        .padding(.horizontal, 11).frame(minHeight: 44)
                         .foregroundStyle(EditorPalette.ground)
                         .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 13))
-                }.accessibilityLabel("Export a PNG")
+                }.accessibilityLabel("Export photo")
                     .disabled(session.pickingMore || session.rendering || session.previewFailed)
             }
         }.buttonStyle(.plain).padding(.trailing, 12).padding(.vertical, 6)
@@ -147,13 +148,14 @@ struct PhotoStudio: View {
                 Button {
                     comparing.toggle()
                 } label: {
-                    Label(comparing ? "Show edit" : "Original", systemImage: "rectangle.lefthalf.inset.filled")
+                    Label(LocalizedStringKey(comparing ? "Show edit" : "Original"), systemImage: "rectangle.lefthalf.inset.filled")
                         .frame(minHeight: 44)
                 }.foregroundStyle(comparing ? EditorPalette.mint : Color.white)
                 Spacer()
                 if session.rendering { ProgressView().controlSize(.small) }
-                Text(session.previewFailed ? "RENDER FAILED" : comparing ? "BEFORE" : (session.pickingMore ? "TAP TO ADD" : "PREVIEW"))
+                Text(LocalizedStringKey(session.previewFailed ? "RENDER FAILED" : comparing ? "BEFORE" : (session.pickingMore ? "TAP TO ADD" : "PREVIEW")))
                     .font(.caption2.monospaced().bold()).tracking(1).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
                 Spacer()
                 Button("Reset", systemImage: "arrow.counterclockwise") {
                     session.showAllForPicking(false)
@@ -181,7 +183,8 @@ struct PhotoStudio: View {
                     } label: {
                         VStack(spacing: 4) {
                             Image(systemName: item.icon).font(.title3)
-                            Text(item.rawValue).font(.caption.weight(.semibold))
+                            Text(LocalizedStringKey(item.rawValue)).font(.caption.weight(.semibold))
+                                .lineLimit(1).minimumScaleFactor(0.8)
                         }.frame(maxWidth: .infinity, minHeight: 56)
                             .foregroundStyle(tool == item ? EditorPalette.mint : Color.secondary)
                             .background(tool == item ? EditorPalette.mint.opacity(0.10) : .clear,
@@ -216,7 +219,7 @@ private struct StudioShare: View {
                             catch { issue = error.localizedDescription }
                         }
                     } label: {
-                        Label(saved ? "Saved to Photos" : (saving ? "Saving…" : "Save to Photos"),
+                        Label(LocalizedStringKey(saved ? "Saved to Photos" : (saving ? "Saving…" : "Save to Photos")),
                               systemImage: saved ? "checkmark.circle.fill" : "photo.badge.plus")
                     }.disabled(saving || saved || adding != nil)
                     ShareLink(item: result.url) {
@@ -247,11 +250,12 @@ private struct StudioShare: View {
                 } header: {
                     Text("PNG • \(result.width) × \(result.height) px")
                 } footer: {
-                    Text(append != nil
+                    Text(LocalizedStringKey(append != nil
                          ? "The PNG keeps transparency. The video timeline fills transparent areas with black."
-                         : "The PNG keeps transparency. Save a copy before closing the studio.")
+                         : "The PNG keeps transparency. Save a copy before closing the studio."))
                 }
-                if let issue { Text(issue).font(.footnote).foregroundStyle(.secondary) }
+                if let issue { Text(NSLocalizedString(issue, comment: "")).font(.footnote).foregroundStyle(.secondary) }
+                StudioJPEGSection(result: result).disabled(saving || adding != nil)
             }
             .navigationTitle("Export photo").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() }.disabled(saving || adding != nil) }

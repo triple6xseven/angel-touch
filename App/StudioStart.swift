@@ -71,6 +71,7 @@ struct StudioStart: View {
                         .tracking(-1.3)
                     Text("Local editing • No watermark")
                         .font(.subheadline).foregroundStyle(.secondary).padding(.top, 5)
+                        .multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.bottom, 22)
@@ -89,7 +90,7 @@ struct StudioStart: View {
         }
     }
 
-    private func action(_ name: String, detail: String, symbol: String, accent: Color,
+    private func action(_ name: LocalizedStringKey, detail: LocalizedStringKey, symbol: String, accent: Color,
                         perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
             HStack(spacing: 14) {

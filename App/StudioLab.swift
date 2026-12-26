@@ -10,8 +10,16 @@ struct MaskStroke: Equatable, Sendable {
     let restore: Bool
 }
 
+/// History retains the provider copy. The lab only caches one decoded
+/// background and can re-open an earlier one on Undo.
+struct StudioBackground: Equatable, Sendable {
+    let file: PickerOwnedFile
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.file.url == rhs.file.url }
+}
+
 struct StudioRecipe: Equatable, Sendable {
     var edit = PhotoEdit()
+    var background: StudioBackground?
     var subjects: [CGPoint]? // nil = no AI, empty = all instances
     var strokes: [MaskStroke] = []
     var hasMask: Bool { subjects != nil || !strokes.isEmpty }
@@ -47,6 +55,15 @@ actor StudioLab {
     private var lastMask: CIImage?
     private var lastStrokes: [MaskStroke] = []
     private var correctedMask: CIImage?
+    private var backgroundPreview: (url: URL, image: CGImage)?
+
+    func background(_ source: StudioBackground, export: Bool) throws -> CGImage {
+        let url = source.file.url
+        if !export, let cached = backgroundPreview, cached.url == url { return cached.image }
+        let image = try renderer.load(url, maxPixelSize: export ? 4096 : 1600)
+        if !export { backgroundPreview = (url, image) }
+        return image
+    }
 
     func open(url: URL, owner: PickerOwnedFile?) throws -> CGImage {
         try Task.checkCancellation()
@@ -103,7 +120,11 @@ actor StudioLab {
             }
         }
         try Task.checkCancellation()
-        return try renderer.render(image, edit: recipe.edit, mask: mask)
+        let replacement = try recipe.background.flatMap { source -> CGImage? in
+            guard mask != nil else { return nil }
+            return try background(source, export: export)
+        }
+        return try renderer.render(image, edit: recipe.edit, mask: mask, backgroundImage: replacement)
     }
 
     func display(_ recipe: StudioRecipe) async throws -> CGImage {

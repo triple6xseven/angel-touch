@@ -69,7 +69,7 @@ struct PhotoStage: View {
                          (tool == .crop || (tool == .cutout && !session.rendering && !session.previewFailed)))
                 .position(x: space.size.width / 2, y: space.size.height / 2)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(comparing ? "Original photo" : "Photo preview")
+                .accessibilityLabel(Text(LocalizedStringKey(comparing ? "Original photo" : "Photo preview")))
             }
         }
         .onChange(of: tool) { _, _ in trail = []; session.endGesture() }

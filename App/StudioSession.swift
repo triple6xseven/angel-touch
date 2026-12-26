@@ -82,6 +82,24 @@ final class StudioSession: ObservableObject {
         }
     }
 
+    func replaceBackground(photo: PhotosPickerItem? = nil, fileURL: URL? = nil) {
+        guard recipe.hasMask else { return }
+        run("Loading background") { [self] in
+            let file: PickerOwnedFile
+            if let fileURL {
+                file = try await StudioSource.files(fileURL)
+            } else {
+                guard let photo, let picked = try await photo.loadTransferable(type: PickedPhoto.self)
+                else { throw StudioIssue.input }
+                file = picked.file
+            }
+            let next = StudioBackground(file: file)
+            _ = try await lab.background(next, export: false)
+            try Task.checkCancellation()
+            change { $0.background = next }
+        }
+    }
+
     private func load(_ url: URL, owner: PickerOwnedFile?) async throws {
         let image = try await lab.open(url: url, owner: owner)
         let swatches = try? await lab.thumbnails()
@@ -195,6 +213,7 @@ final class StudioSession: ObservableObject {
         change {
             $0.strokes = []
             $0.subjects = nil
+            $0.background = nil
             $0.edit.backdrop = .clear
             $0.edit.edge = 0
             $0.edit.outline = 0

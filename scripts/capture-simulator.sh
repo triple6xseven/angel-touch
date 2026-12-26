@@ -192,7 +192,10 @@ assert_alive
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 # Reopen the generated arcade movie in the actual photo editor. The marker
 # follows frame decode, effect swatches, grouped undo/redo and PNG export.
-launch --angel-photo-demo
+for lang in en ru; do
+  plutil -lint "$APP/$lang.lproj/Localizable.strings" "$APP/$lang.lproj/InfoPlist.strings"
+done
+launch --angel-photo-demo -AppleLanguages "(ru)" -AppleLocale ru_RU
 wait_file "$DATA/tmp/angel-photo-ready" 75
 sleep 2
 screenshot "$OUT/05-photo-studio.png"

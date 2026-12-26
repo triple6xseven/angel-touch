@@ -457,6 +457,13 @@ private struct TimelineClipBlock: View {
                         TimelineThumbnailView(asset: asset, sourceTick: firstSourceTick)
                             .frame(width: 49, height: max(26, height - 14))
                             .clipped().clipShape(RoundedRectangle(cornerRadius: 4))
+                            .overlay(alignment: .bottomTrailing) {
+                                if clip.motion != nil {
+                                    Image(systemName: "arrow.up.left.and.down.right")
+                                        .font(.system(size: 10, weight: .bold)).foregroundStyle(accent)
+                                        .padding(4).background(.black.opacity(0.75), in: Circle()).padding(2)
+                                }
+                            }
                             .accessibilityHidden(true)
                     } else if width >= 62 {
                         Image(systemName: mediaSymbol(asset)).font(.caption.weight(.medium))
