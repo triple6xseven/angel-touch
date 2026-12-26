@@ -284,7 +284,6 @@ enum MediaPipeline {
         var layers: [Layer] = []
         let totalTicks = project.clips.map { $0.timelineStartTicks + $0.sourceDurationTicks }.max()!
         let end = tick(totalTicks)
-        var cuts = [CMTime.zero, end]
         func lane<Key: Hashable>(_ key: Key, _ type: AVMediaType,
                                 in lanes: inout [Key: AVMutableCompositionTrack]) throws -> AVMutableCompositionTrack {
             if let existing = lanes[key] { return existing }
@@ -358,7 +357,6 @@ enum MediaPipeline {
                         order: clip.track, picture: index, track: dest,
                         sourceCrop: picture.sourceCrop, transform: picture.transform))
                 }
-                cuts.append(contentsOf: [position, position + portion.duration])
             }
         }
         // Explicit black plate: leading gaps, gaps after a non-ripple trim, and
@@ -375,15 +373,18 @@ enum MediaPipeline {
               blackSize.width > 0, blackSize.height > 0 else { throw PipelineIssue.cannotRender }
         let blackTransform = CGAffineTransform(scaleX: canvas.width / blackSize.width,
                                                y: canvas.height / blackSize.height)
-        let sorted = cuts.sorted(by: <)
         var instructions: [AVMutableVideoCompositionInstruction] = []
-        for (start, until) in zip(sorted, sorted.dropFirst()) where until > start {
+        let spans = layers.map { BoundarySweep.Span(start: $0.start, end: $0.end) }
+        try BoundarySweep.forEach(from: CMTime.zero, to: end, spans: spans,
+            orderedBefore: { lhs, rhs in
+                let a = layers[lhs], b = layers[rhs]
+                return a.order == b.order ? a.picture < b.picture : a.order > b.order
+            }) { start, until, active in
+            try Task.checkCancellation()
             let instruction = AVMutableVideoCompositionInstruction()
             instruction.timeRange = CMTimeRange(start: start, end: until)
-            let active = layers.filter { $0.start <= start && start < $0.end }.sorted {
-                $0.order == $1.order ? $0.picture < $1.picture : $0.order > $1.order
-            }
-            var stack = active.map { layer -> AVVideoCompositionLayerInstruction in
+            var stack = active.map { index -> AVVideoCompositionLayerInstruction in
+                let layer = layers[index]
                 let l = AVMutableVideoCompositionLayerInstruction(assetTrack: layer.track)
                 // Crop in raw-source coordinates (before display orientation),
                 // then map the visible pixels onto the canvas. A new
