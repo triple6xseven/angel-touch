@@ -40,7 +40,7 @@ enum DebugGameEventSmoke {
         // no game-event hits on an undecodable image would not test rejection
         // of a recognized but irrelevant phrase.
         let negativeOCR = VNRecognizeTextRequest()
-        negativeOCR.recognitionLevel = .fast
+        negativeOCR.recognitionLevel = .accurate
         guard let english = try negativeOCR.supportedRecognitionLanguages().first(where: {
             $0.lowercased().hasPrefix("en")
         }) else { throw Failure(detail: "Vision English OCR is unavailable.") }
@@ -50,9 +50,18 @@ enum DebugGameEventSmoke {
         try VNImageRequestHandler(cgImage: clear, orientation: .up, options: [:]).perform([negativeOCR])
         let rawNegative = (negativeOCR.results ?? []).compactMap { $0.topCandidates(1).first?.string }
             .joined(separator: " ").uppercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        let clearHits = try GameEventOCR.recognize(clear)
-        let firstHits = try GameEventOCR.recognize(doubleKill)
-        let secondHits = try GameEventOCR.recognize(victory)
+        // Label the synthetic control if the production adapter abstains;
+        // never turn a failed positive or readable clear frame into success.
+        func requiredHits(_ image: CGImage, label: String) throws -> [GameEventHit] {
+            do {
+                return try GameEventOCR.recognize(image)
+            } catch {
+                throw Failure(detail: "Native OCR control \(label): \(error.localizedDescription)")
+            }
+        }
+        let clearHits = try requiredHits(clear, label: "KILL COUNT")
+        let firstHits = try requiredHits(doubleKill, label: "DOUBLE KILL")
+        let secondHits = try requiredHits(victory, label: "VICTORY")
         // Vision may report no observations as unknown on a blank frame.
         // Either reliable absence or abstention is a valid negative result.
         let blankHits = try? GameEventOCR.recognize(blank)

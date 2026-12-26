@@ -20,7 +20,7 @@ enum GameEventOCR {
             case .tooLong: return "Game event OCR processes up to 5 minutes at a time. Split the recording and select a shorter clip."
             case .noVideo: return "The selected recording has no video track."
             case .noUsableFrames: return "No reliable text observations could be made within the selected video range."
-            case .unsupportedLanguages: return "This device has no supported English or Russian fast OCR language."
+            case .unsupportedLanguages: return "This device has no supported English or Russian OCR language."
             case .oversizedFrame: return "The OCR frame exceeds the analysis resolution limit."
             case .uncertainText: return "The frame contains uncertain text or too many OCR observations."
             }
@@ -171,7 +171,11 @@ enum GameEventOCR {
 
     private static func makeRequest(languages: [String]? = nil) -> VNRecognizeTextRequest {
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .fast
+        // This explicit profile favors reliable banner text over fast
+        // recognition. The simulator fixture returned uncertain
+        // fast-path text on a clean control. Keep the existing confidence
+        // floor and one bounded Vision request per sampled frame.
+        request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
         request.automaticallyDetectsLanguage = false
         // Ignore tiny text that cannot be read reliably from a 960px input.
