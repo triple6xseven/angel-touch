@@ -661,6 +661,27 @@ private final class CutDesk: ObservableObject {
         }
         try await commit(value, selecting: clip.id)
     }
+    func applyGreenScreen(_ request: GreenScreenRequest, settings: ChromaKeySettings?) async {
+        await run("Applying green screen") { [self] in
+            guard selection == request.clip, asset(request.clip) == request.asset,
+                  request.asset.kind != .audio, !request.clip.reversed else { throw DeskError.selectionChanged }
+            let position = seekPending ? nil : playheadTick()
+            var value = project
+            try value.setChromaKey(clipID: request.clip.id, settings: settings)
+            try await commit(value, selecting: request.clip.id, preservingPlayhead: position)
+        }
+    }
+
+    func moveToOverlay() async {
+        await run("Placing overlay") { [self] in
+            guard let clip = selection, !seekPending, let tick = playheadTick(),
+                  asset(clip)?.kind != .audio, !clip.reversed else { throw DeskError.selectionChanged }
+            var value = project
+            try value.moveVisualToOverlay(clipID: clip.id, at: tick)
+            try await commit(value, selecting: clip.id, preservingPlayhead: tick)
+        }
+    }
+
     func applyColorGrade(_ request: ColorGradeRequest, grade: ClipColorGrade) async {
         await run("Applying color grade") { [self] in
             guard selection == request.clip, asset(request.clip) == request.asset,
@@ -1053,6 +1074,7 @@ struct EditorView: View {
     @State private var framing: FramingSheet?
     @State private var audioMixRequest: AudioMixRequest?
     @State private var colorGradeRequest: ColorGradeRequest?
+    @State private var greenScreenRequest: GreenScreenRequest?
     @State private var highlightTask: Task<Void, Never>?
     @State private var captionTask: Task<Void, Never>?
     @State private var beatTask: Task<Void, Never>?
@@ -1185,6 +1207,15 @@ struct EditorView: View {
                     try? Data("ready".utf8).write(to: marker, options: .atomic)
                 }
             }
+            if ProcessInfo.processInfo.arguments.contains("--zxc-key-smoke") {
+                let receiptPath = FileManager.default.temporaryDirectory.appendingPathComponent("zxc-green-screen-receipt.json")
+                let receipt: DebugHighlightSmoke.Receipt
+                do { receipt = .init(ok: true, observations: [try await DebugGreenScreenSmoke.run()]) }
+                catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
+                if let bytes = try? JSONEncoder().encode(receipt) {
+                    try? bytes.write(to: receiptPath, options: .atomic)
+                }
+            }
             if ProcessInfo.processInfo.arguments.contains("--zxc-grade-smoke") {
                 DebugHighlightSmoke.stage("color grade: native fixture")
                 let receiptPath = FileManager.default.temporaryDirectory.appendingPathComponent("zxc-color-grade-receipt.json")
@@ -1218,7 +1249,7 @@ struct EditorView: View {
         .onChange(of: desk.isProjectOpen) { _, open in
             if !open {
                 pickingFiles = false; pickingPhotos = false; pickerEpoch = nil
-                photosItems = []; trimming = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil
+                photosItems = []; trimming = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; greenScreenRequest = nil
                 highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel()
             }
         }
@@ -1264,6 +1295,11 @@ struct EditorView: View {
             AudioMixPanel(request: request) { gain, fadeIn, fadeOut in
                 Task { await desk.applyAudioMix(request, gainPercent: gain,
                                                 fadeInTicks: fadeIn, fadeOutTicks: fadeOut) }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(item: $greenScreenRequest) { request in
+            GreenScreenPanel(request: request) { settings in
+                Task { await desk.applyGreenScreen(request, settings: settings) }
             }.preferredColorScheme(.dark)
         }
         .sheet(item: $colorGradeRequest) { request in
@@ -1812,7 +1848,7 @@ struct EditorView: View {
         let count: Int
         switch group {
         case .edit: count = 4
-        case .frame: count = 2 + (clip.visualLayout == nil ? 0 : 1) + (clip.reversed ? 0 : 1)
+        case .frame: count = min(3, 2 + (clip.visualLayout == nil ? 0 : 1) + (clip.reversed ? 0 : 3))
         case .ai: count = 3
         case .audio: count = 3
         }
@@ -1861,7 +1897,8 @@ struct EditorView: View {
                     } else if shownGroup == .frame {
                         let framingStatus = clip.visualLayout.map { $0.webcam == nil ? "Custom crop applied" : "MultiView applied" }
                         let gradeStatus = clip.colorGrade?.isNeutral == false ? "Color grade applied" : nil
-                        let status = [framingStatus, gradeStatus].compactMap { $0 }.joined(separator: " · ")
+                        let keyStatus = clip.chromaKey == nil ? nil : "Green screen applied"
+                        let status = [framingStatus, gradeStatus, keyStatus].compactMap { $0 }.joined(separator: " · ")
                         if !status.isEmpty {
                             Text(status).font(.caption2).foregroundStyle(EditorPalette.mint)
                         }
@@ -1903,6 +1940,15 @@ struct EditorView: View {
         case .frame:
             tool("Smart crop", icon: "crop", accent: EditorPalette.mint) { Task { await desk.smartCrop() } }
             if !clip.reversed {
+                tool("Green screen", icon: "person.crop.rectangle", accent: clip.chromaKey != nil ? EditorPalette.mint : EditorPalette.lavender) {
+                    if let asset = desk.asset(clip), asset.kind != .audio {
+                        desk.player.pause()
+                        greenScreenRequest = GreenScreenRequest(clip: clip, asset: asset)
+                    }
+                }.accessibilityHint("Preview and remove a green backdrop with adjustable edge softness")
+                tool("Overlay at playhead", icon: "square.on.square") {
+                    Task { await desk.moveToOverlay() }
+                }.disabled(desk.seekPending).accessibilityHint("Move selected picture to a free overlay lane at the paused playhead without duplicating sound")
                 tool("Color grade", icon: "circle.lefthalf.filled",
                      accent: clip.colorGrade?.isNeutral == false ? EditorPalette.mint : EditorPalette.lavender) {
                     if let asset = desk.asset(clip), asset.kind != .audio {

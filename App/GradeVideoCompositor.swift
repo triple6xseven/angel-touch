@@ -92,15 +92,17 @@ struct GradeCompositionLayer: @unchecked Sendable {
     let sourceCrop: CGRect?
     let transform: CGAffineTransform
     let grade: ClipColorGrade?
+    let chromaKey: ChromaKeySettings?
     fileprivate let vectors: GradeFilter.Vectors?
 
     init(trackID: CMPersistentTrackID, sourceSize: CGSize, sourceCrop: CGRect?,
-         transform: CGAffineTransform, grade: ClipColorGrade?) {
+         transform: CGAffineTransform, grade: ClipColorGrade?, chromaKey: ChromaKeySettings? = nil) {
         self.trackID = trackID
         self.sourceSize = sourceSize
         self.sourceCrop = sourceCrop
         self.transform = transform
         self.grade = grade
+        self.chromaKey = chromaKey
         self.vectors = grade.flatMap { $0.isNeutral ? nil : GradeFilter.Vectors($0) }
     }
 }
@@ -352,7 +354,8 @@ final class GradeVideoCompositor: NSObject, AVVideoCompositing, @unchecked Senda
             // compositing. Thus letterbox and any other clip's pixels do not
             // change. Both synchronized views can use this same raw grade.
             let colored = try GradeFilter.apply(source, vectors: layer.vectors)
-            let placed = colored.cropped(to: mapping.sourceCrop)
+            let keyed = try GreenScreenFilter.apply(original: source, colored: colored, settings: layer.chromaKey)
+            let placed = keyed.cropped(to: mapping.sourceCrop)
                 .transformed(by: mapping.sourceToCanvas)
                 .cropped(to: mapping.destinationClip)
             composed = placed.composited(over: composed)

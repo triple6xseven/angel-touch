@@ -95,3 +95,7 @@ usual periodic refresh. The editor itself does not install executable code.
 The publisher embeds the CI build number, validates the real IPA metadata,
 publishes a build-pinned URL and hash, and makes the release visible only
 after all assets have been uploaded.
+
+### Green screen and overlays
+
+Select a picture clip, scrub to the intended timeline time and use **Frame → Overlay at playhead** to place it on an available upper picture lane without copying its audio. Open **Frame → Green screen** to review a local source sample on a checkerboard, adjust green threshold, edge softness and shadow protection, then Apply. The actual lower picture appears through keyed areas; without a lower picture the canvas stays black. Undo restores edit state, not the original file. Native SDR effect canvases are bounded to 4K.
