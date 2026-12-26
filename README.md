@@ -93,3 +93,7 @@ usual periodic refresh. The editor itself does not install executable code.
 The publisher embeds the CI build number, validates the real IPA metadata,
 publishes a build-pinned URL and hash, and makes the release visible only
 after all assets have been uploaded.
+
+### Quick outputs for everyday edits
+
+The Export menu offers clean/captioned MP4, timeline audio as M4A using the actual mix, and a clean PNG from the paused playhead (up to 1920 px). Share each completed output into Photos/Files/other apps. The source and project remain unchanged; this is not a screenshot of the editor.
