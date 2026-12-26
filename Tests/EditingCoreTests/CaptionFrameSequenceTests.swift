@@ -116,4 +116,46 @@ final class CaptionFrameSequenceTests: XCTestCase {
             XCTAssertTrue(sequence.isComplete)
         }
     }
+
+    func testNativeTimebaseUsesOnlyNearestRepresentationOfNextFrame() throws {
+        let scales: [Int32] = [30, 600, 1_000, 30_000, 1_000_000_000]
+        for scale in scales {
+            var sequence = try XCTUnwrap(CaptionFrameSequence(durationTicks: 2_161))
+            for i in Int64(0)..<sequence.frameCount {
+                let expected = i * 20
+                // Independent quotient/remainder oracle for a native rational clock.
+                let numerator = expected * Int64(scale)
+                let native = (numerator + 300) / 600
+                let unchanged = sequence
+                XCTAssertNil(sequence.acceptNative(value: native + 1, timescale: scale))
+                XCTAssertEqual(sequence, unchanged)
+                if native > 0 {
+                    XCTAssertNil(sequence.acceptNative(value: native - 1, timescale: scale))
+                    XCTAssertEqual(sequence, unchanged)
+                }
+                XCTAssertEqual(sequence.acceptNative(value: native, timescale: scale), expected)
+            }
+            XCTAssertTrue(sequence.isComplete)
+            XCTAssertNil(sequence.acceptNative(value: 0, timescale: scale))
+        }
+    }
+
+    func testNativeTimebaseRejectsCoarseClockAndWrongSequence() throws {
+        var sequence = try XCTUnwrap(CaptionFrameSequence(durationTicks: 41))
+        for scale: Int32 in [Int32.min, -1, 0, 1, 29] {
+            XCTAssertNil(sequence.acceptNative(value: 0, timescale: scale))
+        }
+        XCTAssertEqual(sequence.acceptNative(value: 0, timescale: 1_000), 0)
+        let before = sequence
+        XCTAssertNil(sequence.acceptNative(value: 0, timescale: 1_000)) // duplicate
+        XCTAssertNil(sequence.acceptNative(value: 67, timescale: 1_000)) // skipped frame
+        XCTAssertNil(sequence.acceptNative(value: Int64.max, timescale: Int32.max))
+        // 1/30 represented at 31 Hz differs by >half a 600 Hz tick.
+        XCTAssertNil(sequence.acceptNative(value: 1, timescale: 31))
+        XCTAssertEqual(sequence, before)
+        XCTAssertEqual(sequence.acceptNative(value: 33, timescale: 1_000), 20)
+        XCTAssertEqual(sequence.acceptNative(value: 2, timescale: 30), 40)
+        XCTAssertTrue(sequence.isComplete)
+    }
+
 }
