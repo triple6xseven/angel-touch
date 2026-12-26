@@ -544,7 +544,36 @@ enum MediaPipeline {
     }
 #endif
 
-    static func export(_ prepared: PreparedMedia, to destination: URL) async throws {
+    /// Caption burn-in is a separate, bounded frame-overlay export. The
+    /// AVPlayer uses the original composition; an offline Core Animation tool
+    /// must never be attached to its graph (or a copy thereof).
+    private static func captionOverlayForExport(_ prepared: PreparedMedia,
+                                                 plan: CaptionBurnPlan) throws -> CaptionFrameOverlay {
+        let source = prepared.visuals
+        let frameDuration = CMTime(value: 1, timescale: 30)
+        guard plan.durationTicks > 0, !plan.intervals.isEmpty,
+              prepared.duration.isNumeric, prepared.duration > .zero,
+              CMTimeCompare(prepared.duration, tick(plan.durationTicks)) == 0,
+              source.animationTool == nil,
+              source.frameDuration.isNumeric,
+              CMTimeCompare(source.frameDuration, frameDuration) == 0,
+              CMTimeCompare(source.frameDuration, tick(CaptionBurnPlan.frameTicks)) == 0,
+              let width = Int(exactly: Double(source.renderSize.width)),
+              let height = Int(exactly: Double(source.renderSize.height)),
+              width > 0, height > 0, width <= 4096, height <= 4096,
+              width.isMultiple(of: 2), height.isMultiple(of: 2) else {
+            throw PipelineIssue.unsupported("The caption plan does not match the prepared 30 fps timeline or canvas.")
+        }
+        try Task.checkCancellation()
+        let overlay = try CaptionBurnRenderer.prepare(plan, renderSize: source.renderSize,
+                                                      frameDuration: source.frameDuration)
+        try Task.checkCancellation()
+        guard source.animationTool == nil else { throw PipelineIssue.cannotRender }
+        return overlay
+    }
+
+    static func export(_ prepared: PreparedMedia, to destination: URL,
+                       captionPlan: CaptionBurnPlan? = nil) async throws {
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4" else {
             throw PipelineIssue.unsupported("Choose a local MP4 export destination.")
         }
@@ -552,15 +581,35 @@ enum MediaPipeline {
         guard !fm.fileExists(atPath: destination.path) else { throw PipelineIssue.alreadyExists }
         let scratch = destination.deletingLastPathComponent()
             .appendingPathComponent("zxc-export-" + UUID().uuidString).appendingPathExtension("mp4")
-        defer { try? fm.removeItem(at: scratch) }
+        guard !fm.fileExists(atPath: scratch.path) else { throw PipelineIssue.alreadyExists }
+        defer {
+            try? fm.removeItem(at: scratch)
+            withExtendedLifetime(prepared.composition) {}
+            withExtendedLifetime(prepared.visuals) {}
+            withExtendedLifetime(prepared.sources) {}
+            withExtendedLifetime(prepared.temporaryFiles) {}
+        }
+        try Task.checkCancellation()
+        guard prepared.visuals.animationTool == nil else { throw PipelineIssue.cannotRender }
         let render = prepared.visuals.renderSize
         guard let width = Int(exactly: Double(render.width)), let height = Int(exactly: Double(render.height)),
               let resolution = CanvasResolution(width: width, height: height) else { throw PipelineIssue.cannotRender }
+        if captionPlan != nil, resolution.exceedsUHD { throw CaptionBurnPlanError.canvasLimit }
         if resolution.exceedsUHD, !prepared.highResolutionPreflight {
             try await requireHighResolutionEncoder(resolution)
         }
         try Task.checkCancellation()
-        if resolution.exceedsUHD {
+        if let plan = captionPlan {
+            let overlay = try captionOverlayForExport(prepared, plan: plan)
+            // Captioned MP4s use the streaming frame reader/writer. There is
+            // deliberately no AVAssetExportSession fallback: a captioned
+            // request cannot silently produce a clean MP4.
+            defer { withExtendedLifetime(overlay) {} }
+            try await CaptionBurnExport.export(composition: prepared.composition,
+                                               visuals: prepared.visuals, audioMix: nil,
+                                               duration: prepared.duration, overlay: overlay, to: scratch)
+            guard prepared.visuals.animationTool == nil else { throw PipelineIssue.cannotRender }
+        } else if resolution.exceedsUHD {
             // iOS 18 lacks Apple's iOS 26 8K preset. Explicit reader/writer
             // keeps the exact composition size instead of trusting a preset.
             try await ExactHEVCExporter.export(asset: prepared.composition, composition: prepared.visuals,
@@ -574,6 +623,7 @@ enum MediaPipeline {
             session.shouldOptimizeForNetworkUse = true
             try await session.export(to: scratch, as: .mp4)
         }
+        try Task.checkCancellation()
         // Re-open our temporary output; a successful callback alone does not
         // prove a muxed video and any expected audio survived the round trip.
         let encoded = AVURLAsset(url: scratch, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
@@ -590,6 +640,9 @@ enum MediaPipeline {
               abs(displayed.height - render.height) < 0.01 else {
             throw PipelineIssue.unsupported("Encoder did not produce the requested \(width) × \(height) dimensions. No lower-resolution file was published.")
         }
+        if captionPlan != nil, (actualSize != render || !transform.isIdentity) {
+            throw PipelineIssue.unsupported("The caption export did not preserve the prepared canvas geometry.")
+        }
         let formats = try await video.load(.formatDescriptions)
         guard !formats.isEmpty, resolution.maximumDimension <= 1920 ||
               formats.allSatisfy({ CMFormatDescriptionGetMediaSubType($0) == kCMVideoCodecType_HEVC }) else {
@@ -599,6 +652,7 @@ enum MediaPipeline {
             throw PipelineIssue.unsupported("The export lost its audio track.")
         }
         try Task.checkCancellation()
+        guard !fm.fileExists(atPath: destination.path) else { throw PipelineIssue.alreadyExists }
         try fm.moveItem(at: scratch, to: destination)
     }
 }

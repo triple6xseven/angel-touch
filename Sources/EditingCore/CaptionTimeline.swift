@@ -137,7 +137,14 @@ public enum CaptionTimeline {
     /// Captioned reversed intervals have no agreed reading order and throw;
     /// a reverse clip with no intersecting caption contributes no text.
     public static func projected(project: Project) throws -> [TimelineCaption] {
+        try projected(project: project, limit: maximumProjectedCount)
+    }
+
+    /// The burn-in path uses the identical source intersection with a tighter
+    /// preparation budget; preview and SRT keep their original public limit.
+    static func projected(project: Project, limit: Int) throws -> [TimelineCaption] {
         try project.validate()
+        guard limit >= 0, limit <= maximumProjectedCount else { throw CaptionTimelineError.tooManyCaptions }
         let assets = Dictionary(uniqueKeysWithValues: project.assets.map { ($0.id, $0) })
         var result: [TimelineCaption] = []
         for clip in project.clips {
@@ -168,7 +175,7 @@ public enum CaptionTimeline {
                 guard !startOverflow, !start.addingReportingOverflow(right - left).overflow else {
                     throw CaptionTimelineError.invalidRange
                 }
-                guard result.count < maximumProjectedCount else { throw CaptionTimelineError.tooManyCaptions }
+                guard result.count < limit else { throw CaptionTimelineError.tooManyCaptions }
                 result.append(.init(startTicks: start, durationTicks: right - left, text: cue.text, track: clip.track))
             }
         }
@@ -212,6 +219,24 @@ public enum CaptionTimeline {
             result += line
         }
         return result
+    }
+
+    /// Combined plain caption text on exact half-open project intervals. The
+    /// display order, cleaning and sweep are shared with preview/SRT, but no
+    /// SRT escape sequences, timing syntax or timestamp rounding enter a movie.
+    static func combinedPlainIntervals(from cues: [TimelineCaption], limit: Int,
+                                       perTextLimit: Int, totalTextLimit: Int) throws
+        -> [(start: Int64, end: Int64, text: String)] {
+        let timed = try cues.sorted(by: displayOrder).map { cue -> TimedText in
+            let text = cleanCaption(cue.text)
+            guard !text.isEmpty else { throw CaptionTimelineError.invalidCaptionText }
+            let (end, overflow) = cue.startTicks.addingReportingOverflow(cue.durationTicks)
+            guard !overflow else { throw CaptionTimelineError.invalidRange }
+            return .init(start: cue.startTicks, end: end, text: text)
+        }
+        let intervals = try flatten(timed, limit: limit,
+                                    perTextLimit: perTextLimit, totalTextLimit: totalTextLimit)
+        return intervals.map { (start: $0.start, end: $0.end, text: $0.text) }
     }
 
     // MARK: - Internal timing and text helpers

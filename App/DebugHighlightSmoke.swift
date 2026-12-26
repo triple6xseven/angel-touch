@@ -15,6 +15,13 @@ enum DebugHighlightSmoke {
         var errorDescription: String? { detail }
     }
 
+    /// Durable DEBUG-only stage marker for process termination diagnostics.
+    static func stage(_ label: String) {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("zxc-smoke-stage")
+        try? Data(label.utf8).write(to: path, options: .atomic)
+        print("ZXC smoke stage: " + label)
+    }
+
     static func run() async {
         let fm = FileManager.default
         do {
@@ -25,10 +32,17 @@ enum DebugHighlightSmoke {
             var notes: [String] = []
             var success = false
             do {
+                stage("highlight evidence")
                 try await qualify(notes: &notes)
+                stage("game event OCR")
                 notes.append(try await DebugGameEventSmoke.run())
+                stage("beat guide")
                 notes.append(try await DebugBeatSmoke.run())
+                stage("editor workspace")
                 notes.append(try await DebugWorkspaceSmoke.run())
+                stage("caption burn fixture")
+                notes.append(try await DebugCaptionBurnSmoke.run())
+                stage("all assertions passed")
                 success = true
             } catch {
                 notes.append("Failure: " + error.localizedDescription)

@@ -39,6 +39,44 @@ read -r RUNTIME DEVICE_TYPE <<< "$selection"
 [[ -n "$RUNTIME" && -n "$DEVICE_TYPE" ]] || exit 2
 DEVICE=$(xcrun simctl create "ZXC Touch CI ${RANDOM}" "$DEVICE_TYPE" "$RUNTIME")
 cleanup() {
+  local status=$?
+  # Preserve bounded, synthetic-only failure evidence before deleting the VM.
+  # Never turn an absent/failed receipt into a passing job.
+  if [[ "$status" -ne 0 && -n "${DATA:-}" ]]; then
+    if [[ -s "$DATA/tmp/zxc-smoke-stage" ]]; then
+      cp "$DATA/tmp/zxc-smoke-stage" "$OUT/ZXC-smoke-stage.txt" || true
+    fi
+    python3 - "$DEVICE" "${PID:-0}" "$OUT" <<'PYDIAG' || true
+import json, pathlib, shutil, subprocess, sys, time
+udid, pid, out = sys.argv[1:]
+out = pathlib.Path(out)
+# The disposable simulator contains only our fixture. Match the precise app PID.
+for attempt in range(3):
+    found = False
+    for p in pathlib.Path.home().joinpath("Library/Logs/DiagnosticReports").glob("ZXCTouch*.ips"):
+        try:
+            if p.stat().st_size > 2_000_000 or time.time() - p.stat().st_mtime > 900:
+                continue
+            lines = p.read_text(errors="replace").splitlines()
+            body = json.loads("\n".join(lines[1:]))
+            if int(body.get("pid", -1)) == int(pid):
+                shutil.copyfile(p, out / "ZXC-crash.ips")
+                found = True
+                break
+        except (OSError, ValueError, TypeError):
+            continue
+    if found:
+        break
+    time.sleep(2)
+try:
+    log = subprocess.run(["xcrun", "simctl", "spawn", udid, "log", "show", "--last", "4m",
+                          "--style", "compact", "--predicate", 'process == "ZXCTouch"'],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20, check=False)
+    (out / "ZXC-native-log.txt").write_bytes(log.stdout[-150_000:])
+except (OSError, subprocess.TimeoutExpired):
+    pass
+PYDIAG
+  fi
   # This UDID belongs only to the simulator created above.
   xcrun simctl shutdown "$DEVICE" >/dev/null 2>&1 || true
   xcrun simctl delete "$DEVICE" >/dev/null 2>&1 || true
@@ -113,7 +151,7 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
 print("Native render smoke receipt passed")
 PY
 highlight="$DATA/Documents/ZXC-highlight-receipt.json"
-wait_file "$highlight" 360
+wait_file "$highlight" 420
 cp "$highlight" "$OUT/ZXC-highlight-receipt.json"
 python3 - "$OUT/ZXC-highlight-receipt.json" <<'PYTEST'
 import json, sys
@@ -123,5 +161,13 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native highlight smoke test did not pass; see ZXC-highlight-receipt.json")
 print("Native highlight smoke receipt passed")
 PYTEST
+# This PNG is a decoded frame of the real captioned MP4, not a UI
+# mockup or a manually drawn reference. The receipt must pass first.
+frame="$DATA/Documents/ZXC-captioned-frame.png"
+wait_file "$frame" 30
+frame_size=$(stat -f '%z' "$frame")
+[[ "$frame_size" -le 4000000 ]] || { echo 'Caption frame exceeds 4 MB' >&2; exit 1; }
+file -b "$frame" | grep -q '^PNG image data,'
+cp "$frame" "$OUT/03-captioned-frame.png"
 assert_alive
-printf '%s\n' "Captured empty and populated iOS Simulator screens; app alive."
+printf '%s\n' "Captured empty and populated iOS Simulator screens and decoded captioned MP4 frame; app alive."

@@ -119,6 +119,20 @@ struct HighlightReviewRequest: Identifiable {
         self.evidenceDetail = evidenceDetail
     }
 
+    func hasProjectedCaptions(ids: [UUID]) -> Bool {
+        guard let captions = asset.captionCues, !captions.isEmpty else { return false }
+        let wanted = Set(ids)
+        return candidates.contains { candidate in
+            guard wanted.contains(candidate.id) else { return false }
+            let candidateEnd = candidate.sourceStartTicks + candidate.durationTicks
+            return captions.contains { cue in
+                let (cueEnd, overflow) = cue.startTicks.addingReportingOverflow(cue.durationTicks)
+                return !overflow && cue.durationTicks > 0 &&
+                    cue.startTicks < candidateEnd && candidate.sourceStartTicks < cueEnd
+            }
+        }
+    }
+
     /// Build a separate, contiguous edit using only explicitly chosen cuts.
     /// No files are copied and no workspace, history, or source clip is changed.
     func montageProject(ids: [UUID]) throws -> Project {
@@ -151,11 +165,12 @@ struct HighlightReviewRequest: Identifiable {
 }
 
 private enum MontageIssue: LocalizedError {
-    case invalidSelection, destinationExists
+    case invalidSelection, destinationExists, noCaptions
     var errorDescription: String? {
         switch self {
         case .invalidSelection: return "Choose one or more valid moments for export."
         case .destinationExists: return "A temporary export destination already exists. Try exporting again."
+        case .noCaptions: return "These selected moments have no projected captions to burn in. Choose clean MP4."
         }
     }
 }
@@ -180,6 +195,9 @@ struct HighlightReview: View {
     @State private var cancelRequested = false
     @State private var exportedURL: URL?
     @State private var exportedName: String?
+    @State private var exportingCaptionStyle: CaptionBurnStyle?
+    @State private var previewCaptionTimeline = CaptionPreviewIndex(cues: [])
+    @State private var showPreviewCaptions = true
     @State private var exportError: String?
     @State private var draft: ReviewDraft?
     @State private var draftNotice: String?
@@ -256,7 +274,7 @@ struct HighlightReview: View {
                          : "Export creates a separate MP4 of the chosen moments. Adding moments instead appends them after the current timeline. Your existing edit stays untouched.")
                         .font(.caption).foregroundStyle(.secondary)
                     if request.asset.captionCues?.isEmpty == false {
-                        Text("Source captions stay with clips appended to the project. MP4 export from this review does not burn in subtitles.")
+                        Text("Source captions stay with clips appended to the project. Export choices offer clean MP4 or Classic captions when the selected intervals contain subtitles.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }.padding(16).frame(maxWidth: 760).frame(maxWidth: .infinity)
@@ -395,7 +413,8 @@ struct HighlightReview: View {
             if exporting {
                 HStack(spacing: 10) {
                     ProgressView().tint(EditorPalette.mint)
-                    Text(cancelRequested ? "Canceling export…" : "Rendering MP4…")
+                    Text(cancelRequested ? "Canceling export…" :
+                         exportingCaptionStyle == nil ? "Rendering clean MP4…" : "Rendering captioned MP4…")
                         .font(.subheadline.weight(.semibold))
                     Spacer(minLength: 4)
                     Button("Cancel") {
@@ -417,24 +436,17 @@ struct HighlightReview: View {
                 }
                 Menu {
                     if let draft, !pacing {
-                        Button {
-                            startExport(ids: draft.ids, name: "Auto draft · " + draftDuration(draft.durationTicks))
-                        } label: {
-                            Label("Export auto draft", systemImage: "sparkles")
-                        }
+                        montageExportEntry(ids: draft.ids,
+                                           name: "Auto draft · " + draftDuration(draft.durationTicks),
+                                           title: "Export auto draft", icon: "sparkles")
                     }
-                    Button {
-                        startExport(ids: request.candidates.map(\.id),
-                                    name: pacing ? "Kept montage" : gameEvents ? "Game events montage" : "Highlights montage")
-                    } label: {
-                        Label(pacing ? "Export all kept intervals" : "Export all moments", systemImage: "rectangle.stack")
-                    }
-                    if request.candidates.count > 1 {
-                        Button {
-                            if let selectedID { startExport(ids: [selectedID], name: pacing ? "Selected interval" : "Selected moment") }
-                        } label: {
-                            Label(pacing ? "Export selected interval" : "Export selected moment", systemImage: "film")
-                        }.disabled(selectedID == nil)
+                    montageExportEntry(ids: request.candidates.map(\.id),
+                                       name: pacing ? "Kept montage" : gameEvents ? "Game events montage" : "Highlights montage",
+                                       title: pacing ? "Export all kept intervals" : "Export all moments",
+                                       icon: "rectangle.stack")
+                    if request.candidates.count > 1, let selectedID {
+                        montageExportEntry(ids: [selectedID], name: pacing ? "Selected interval" : "Selected moment",
+                                           title: pacing ? "Export selected interval" : "Export selected moment", icon: "film")
                     }
                 } label: {
                     Label(exportedURL == nil ? "Export selected montage" : "Export another montage", systemImage: "square.and.arrow.up")
@@ -443,6 +455,29 @@ struct HighlightReview: View {
                 appendControls
             }
         }.padding(.horizontal, 16).padding(.vertical, 8).background(EditorPalette.panel)
+    }
+
+    @ViewBuilder private func montageExportEntry(ids: [UUID], name: String, title: String, icon: String) -> some View {
+        if request.hasProjectedCaptions(ids: ids) {
+            Menu {
+                Button {
+                    startExport(ids: ids, name: name, captionStyle: .classic)
+                } label: {
+                    Label("With captions · Classic", systemImage: "captions.bubble")
+                }
+                Button {
+                    startExport(ids: ids, name: name, captionStyle: nil)
+                } label: {
+                    Label("Clean MP4", systemImage: "film")
+                }
+            } label: {
+                Label(title, systemImage: icon)
+            }
+        } else {
+            Button { startExport(ids: ids, name: name, captionStyle: nil) } label: {
+                Label(title, systemImage: icon)
+            }
+        }
     }
 
     private var appendControls: some View {
@@ -483,7 +518,11 @@ struct HighlightReview: View {
             ZStack {
                 Color.black
                 if prepared != nil, previewError == nil, !loading {
-                    VideoPlayer(player: player)
+                    VideoPlayer(player: player) {
+                        if showPreviewCaptions, !previewCaptionTimeline.isEmpty {
+                            CaptionOverlay(player: player, timeline: previewCaptionTimeline, style: .classic)
+                        }
+                    }
                 } else {
                     VStack(spacing: 8) {
                         if loading { ProgressView() }
@@ -496,6 +535,10 @@ struct HighlightReview: View {
             if let selected {
                 Text("Source \(range(selected)) · current crop and source audio only")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            if !previewCaptionTimeline.isEmpty {
+                Toggle("Preview Classic captions", isOn: $showPreviewCaptions)
+                    .font(.caption.weight(.medium))
             }
         }.padding(12).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 14))
     }
@@ -537,6 +580,7 @@ struct HighlightReview: View {
         player.pause()
         player.replaceCurrentItem(with: nil)
         prepared = nil
+        previewCaptionTimeline = CaptionPreviewIndex(cues: [])
         loading = false
     }
 
@@ -548,9 +592,12 @@ struct HighlightReview: View {
         loading = true
         previewError = nil
         do {
-            let item = try await MediaPipeline.prepare(request.previewProject(candidate))
+            let preview = request.previewProject(candidate)
+            let captions = try CaptionTimeline.projected(project: preview)
+            let item = try await MediaPipeline.prepare(preview)
             try Task.checkCancellation()
             guard selectedID == candidate.id, !exporting else { return }
+            previewCaptionTimeline = CaptionPreviewIndex(cues: captions)
             prepared = item
             player.replaceCurrentItem(with: item.makePlayerItem())
         } catch is CancellationError {
@@ -563,10 +610,11 @@ struct HighlightReview: View {
         loading = false
     }
 
-    @MainActor private func startExport(ids: [UUID], name: String) {
+    @MainActor private func startExport(ids: [UUID], name: String, captionStyle: CaptionBurnStyle?) {
         guard !exporting, exportTask == nil else { return }
         let prior = selectedID
         exporting = true
+        exportingCaptionStyle = captionStyle
         cancelRequested = false
         // Cancel the candidate preview task before preparing a second composition.
         selectedID = nil
@@ -575,18 +623,25 @@ struct HighlightReview: View {
             let fm = FileManager.default
             let folder = fm.temporaryDirectory
                 .appendingPathComponent("ZXC-Montage-" + UUID().uuidString, isDirectory: true)
-            let url = folder.appendingPathComponent("ZXC-Montage.mp4")
+            let url = folder.appendingPathComponent(captionStyle == nil ? "ZXC-Montage-Clean.mp4" : "ZXC-Montage-Captioned.mp4")
             var ownsFolder = false
             var published = false
             defer {
                 if ownsFolder && !published { try? fm.removeItem(at: folder) }
                 exporting = false
+                exportingCaptionStyle = nil
                 cancelRequested = false
                 selectedID = prior
                 exportTask = nil
             }
             do {
                 let montage = try request.montageProject(ids: ids)
+                let plan: CaptionBurnPlan?
+                if let style = captionStyle {
+                    guard let captionPlan = try CaptionBurnPlan.make(project: montage, style: style)
+                    else { throw MontageIssue.noCaptions }
+                    plan = captionPlan
+                } else { plan = nil }
                 // Never remove a preexisting destination. This attempt owns only
                 // the fresh directory it successfully creates.
                 guard !fm.fileExists(atPath: folder.path) else { throw MontageIssue.destinationExists }
@@ -594,13 +649,13 @@ struct HighlightReview: View {
                 ownsFolder = true
                 let render = try await MediaPipeline.prepare(montage, fullResolutionStills: true)
                 try Task.checkCancellation()
-                try await MediaPipeline.export(render, to: url)
+                try await MediaPipeline.export(render, to: url, captionPlan: plan)
                 try Task.checkCancellation()
                 // MediaPipeline validates the actual muxed MP4 before returning.
                 // Keep successful temporary exports alive for the share sheet;
                 // do not delete a file while a share provider may still read it.
                 exportedURL = url
-                exportedName = name
+                exportedName = name + (captionStyle.map { " · Captioned (" + $0.rawValue.capitalized + ")" } ?? " · Clean MP4")
                 published = true
             } catch is CancellationError {
                 return
