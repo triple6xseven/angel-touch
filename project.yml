@@ -1,0 +1,40 @@
+name: ZXCTouch
+options:
+  bundleIdPrefix: io.github.triple6xseven
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  ZXCEditing:
+    path: .
+targets:
+  ZXCTouch:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+    dependencies:
+      - package: ZXCEditing
+        product: EditingCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.triple6xseven.zxctouch
+        PRODUCT_NAME: ZXCTouch
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_CFBundleDisplayName: ZXC Touch
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Select video and images for your local project.
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: Save your exported video to your photo library.
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
+schemes:
+  ZXCTouch:
+    build:
+      targets:
+        ZXCTouch: all
+    run:
+      config: Debug

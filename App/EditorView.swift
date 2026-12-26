@@ -1,0 +1,501 @@
+import EditingCore
+import SwiftUI
+import AVKit
+import Combine
+import PhotosUI
+import UniformTypeIdentifiers
+import CoreTransferable
+
+// A PhotosPicker movie can be several GB. Import a temporary file, not Data.
+private struct PickedMovie: Transferable {
+    let url: URL
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { received in
+            let source = received.file
+            let ext = source.pathExtension.isEmpty ? "mov" : source.pathExtension
+            let target = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
+            do { try FileManager.default.copyItem(at: source, to: target) }
+            catch {
+                try? FileManager.default.removeItem(at: target)
+                throw error
+            }
+            return PickedMovie(url: target)
+        }
+    }
+}
+
+enum EditorPalette {
+    static let ground = Color(red: 0.045, green: 0.054, blue: 0.073)
+    static let panel = Color(red: 0.085, green: 0.100, blue: 0.129)
+    static let raised = Color(red: 0.125, green: 0.145, blue: 0.179)
+    static let mint = Color(red: 0.46, green: 0.93, blue: 0.79)
+    static let lavender = Color(red: 0.75, green: 0.70, blue: 0.98)
+    static let hairline = Color.white.opacity(0.13)
+}
+
+private func timeLabel(_ seconds: Double) -> String {
+    guard seconds.isFinite, seconds >= 0, seconds < Double(Int.max / 100) else { return "--:--" }
+    let ticks = Int((seconds * 100).rounded(.down))
+    return String(format: "%d:%02d.%02d", ticks / 6000, (ticks / 100) % 60, ticks % 100)
+}
+
+private struct SectionLine: View {
+    let title: String
+    let detail: String
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(title).font(.headline.weight(.semibold))
+            Spacer(minLength: 4)
+            Text(detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct DeckButton: View {
+    let title: String
+    let symbol: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol).font(.subheadline.weight(.medium))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 10))
+        }.buttonStyle(.plain)
+    }
+}
+
+private enum DeskError: LocalizedError {
+    case empty, cannotSplit, photosUnavailable
+    var errorDescription: String? {
+        switch self {
+        case .empty: return "Add a video, photo or audio file first."
+        case .cannotSplit: return "Pause and scrub to a point inside the selected clip, then tap Split."
+        case .photosUnavailable: return "Photos could not deliver this movie. Try downloading it to your device or selecting it in Files."
+        }
+    }
+}
+
+@MainActor
+private final class CutDesk: ObservableObject {
+    @Published private(set) var project = Project()
+    @Published private(set) var selectedID: UUID?
+    @Published private(set) var busy: String?
+    @Published private(set) var exported: URL?
+    @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
+    @Published var note: String?
+    let player = AVPlayer()
+    private var prepared: PreparedMedia?
+    private var history: ProjectHistory?
+    private var restored = false
+
+    var selection: Clip? { project.clips.first { $0.id == selectedID } }
+    var ordered: [Clip] { project.clips.sorted {
+        ($0.track, $0.timelineStartTicks) < ($1.track, $1.timelineStartTicks)
+    } }
+    var length: Int64 { project.clips.map { $0.timelineStartTicks + $0.sourceDurationTicks }.max() ?? 0 }
+    func asset(_ clip: Clip) -> MediaAsset? { project.assets.first { $0.id == clip.assetID } }
+    private func storage() throws -> URL {
+        let fm = FileManager.default
+        let folder = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                appropriateFor: nil, create: true).appendingPathComponent("ZXCWorkspace", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent("project.json")
+    }
+
+    private func run(_ label: String, _ work: @MainActor () async throws -> Void) async {
+        guard busy == nil else { return }
+        busy = label
+        defer { busy = nil }
+        player.pause()
+        do { try await work() }
+        catch is CancellationError { }
+        catch { note = error.localizedDescription }
+    }
+
+    private func replace(_ value: Project, selecting id: UUID?, persist: Bool = true) async throws {
+        try value.validate()
+        let next: PreparedMedia?
+        if value.clips.isEmpty { next = nil } else { next = try await MediaPipeline.prepare(value) }
+        if persist { try JSONEncoder().encode(value).write(to: storage(), options: .atomic) }
+        prepared = next
+        project = value
+        if let exported { try? FileManager.default.removeItem(at: exported) }
+        exported = nil
+        player.replaceCurrentItem(with: next?.makePlayerItem())
+        let focus = value.clips.first { $0.id == id } ?? ordered.first
+        selectedID = focus?.id
+        if let focus { seek(to: focus.timelineStartTicks) }
+    }
+    private func commit(_ value: Project, selecting id: UUID?) async throws {
+        var next = try history ?? ProjectHistory(project, capacity: 30)
+        try next.edit { $0 = value }
+        try await replace(value, selecting: id)
+        setHistory(next)
+    }
+    private func setHistory(_ value: ProjectHistory) {
+        history = value
+        canUndo = value.canUndo
+        canRedo = value.canRedo
+    }
+
+    func restore() async {
+        guard !restored else { return }
+        restored = true
+        await run("Opening workspace") {
+            let url = try storage()
+            guard FileManager.default.fileExists(atPath: url.path) else { return }
+            do {
+                let value = try JSONDecoder().decode(Project.self, from: Data(contentsOf: url))
+                try await replace(value, selecting: nil, persist: false)
+            } catch {
+                // Preserve the last draft before allowing a new one to overwrite it.
+                let backup = url.deletingPathExtension().appendingPathExtension("recovery.json")
+                try Data(contentsOf: url).write(to: backup, options: .atomic)
+                throw error
+            }
+        }
+    }
+    func undo(_ forwards: Bool) async {
+        guard var next = history, forwards ? next.canRedo : next.canUndo else { return }
+        await run(forwards ? "Redoing edit" : "Undoing edit") {
+            if forwards { next.redo() } else { next.undo() }
+            try await replace(next.current, selecting: selectedID)
+            setHistory(next)
+        }
+    }
+    func choose(_ clip: Clip) {
+        player.pause()
+        selectedID = clip.id
+        seek(to: clip.timelineStartTicks)
+    }
+    func seek(to ticks: Int64) {
+        player.seek(to: CMTime(value: ticks, timescale: Project.timescale), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+    private func append(_ urls: [URL]) async throws {
+        var next = project
+        var latest: UUID?
+        var imported: [MediaAsset] = []
+        do {
+            for url in urls {
+                try Task.checkCancellation()
+                let asset = try await MediaPipeline.importFile(url)
+                imported.append(asset)
+                let lane = asset.kind == .audio ? 1 : 0
+                let end = next.clips.filter { $0.track == lane }.map { $0.timelineStartTicks + $0.sourceDurationTicks }.max() ?? 0
+                let clip = Clip(assetID: asset.id, sourceDurationTicks: asset.durationTicks, timelineStartTicks: end, track: lane)
+                next.assets.append(asset)
+                next.clips.append(clip)
+                latest = clip.id
+                try next.validate()
+            }
+            if let latest { try await commit(next, selecting: latest) }
+        } catch {
+            for asset in imported {
+                try? MediaPipeline.discardUncommittedImport(asset)
+            }
+            throw error
+        }
+    }
+    func importFiles(_ urls: [URL]) async { await run("Importing media") { try await append(urls) } }
+    func importPhotoMovie(_ item: PhotosPickerItem) async {
+        await run("Importing from Photos") {
+            guard let file = try await item.loadTransferable(type: PickedMovie.self) else { throw DeskError.photosUnavailable }
+            defer { try? FileManager.default.removeItem(at: file.url) }
+            try await append([file.url])
+        }
+    }
+    func split() async {
+        guard let clip = selection else { return }
+        let current = player.currentTime()
+        await run("Splitting clip") {
+            let tick = CMTimeConvertScale(current, timescale: Project.timescale, method: .roundHalfAwayFromZero)
+            guard tick.isNumeric, tick.value > clip.timelineStartTicks,
+                  tick.value < clip.timelineStartTicks + clip.sourceDurationTicks else { throw DeskError.cannotSplit }
+            var value = project
+            let right = try value.split(clipID: clip.id, atTimelineTick: tick.value)
+            try await commit(value, selecting: right)
+        }
+    }
+    func duplicate() async {
+        guard let clip = selection else { return }
+        await run("Duplicating clip") {
+            var value = project
+            let copy = try value.duplicate(clipID: clip.id)
+            try await commit(value, selecting: copy)
+        }
+    }
+    func remove() async {
+        guard let clip = selection else { return }
+        await run("Removing clip") {
+            var value = project
+            try value.delete(clipID: clip.id)
+            try await commit(value, selecting: nil)
+        }
+    }
+    func trim(_ clip: Clip, start: Int64, end: Int64) async {
+        await run("Trimming clip") {
+            var value = project
+            try value.trim(clipID: clip.id, sourceStartTicks: start, sourceDurationTicks: end - start)
+            try await commit(value, selecting: clip.id)
+        }
+    }
+    func setCanvas(width: Int, height: Int) async {
+        guard project.canvasWidth != width || project.canvasHeight != height else { return }
+        await run("Resizing canvas") {
+            var value = project
+            value.canvasWidth = width; value.canvasHeight = height
+            try await commit(value, selecting: selectedID)
+        }
+    }
+    func exportMovie() async {
+        await run("Rendering MP4") {
+            guard let prepared else { throw DeskError.empty }
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("ZXC-" + UUID().uuidString).appendingPathExtension("mp4")
+            do { try await MediaPipeline.export(prepared, to: url); exported = url }
+            catch { try? FileManager.default.removeItem(at: url); throw error }
+        }
+    }
+}
+
+private struct TrimPanel: View {
+    let clip: Clip
+    let apply: (Int64, Int64) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var left: Double = 0
+    @State private var right: Double = 1
+
+    private var start: Int64 { clip.sourceStartTicks }
+    private var end: Int64 { start + clip.sourceDurationTicks }
+    // Normalized sliders keep the controls valid even on one-tick clips.
+    private func tick(_ fraction: Double) -> Int64 {
+        if fraction <= 0 { return start }
+        if fraction >= 1 { return end }
+        let offset = Double(clip.sourceDurationTicks) * fraction
+        guard offset < Double(Int64.max) else { return end }
+        return start + min(clip.sourceDurationTicks, Int64(offset.rounded()))
+    }
+    private var leftTick: Int64 { min(tick(left), end - 1) }
+    private var rightTick: Int64 { max(tick(right), leftTick + 1) }
+    private func seconds(_ t: Int64) -> String { timeLabel(Double(t) / Double(Project.timescale)) }
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 18) {
+                SectionLine(title: "Source in", detail: seconds(leftTick))
+                Slider(value: Binding(get: { left }, set: { left = min($0, right) }), in: 0...1)
+                    .accessibilityLabel("Trim start").accessibilityValue(seconds(leftTick))
+                SectionLine(title: "Source out", detail: seconds(rightTick))
+                Slider(value: Binding(get: { right }, set: { right = max($0, left) }), in: 0...1)
+                    .accessibilityLabel("Trim end").accessibilityValue(seconds(rightTick))
+                Label("Keeps " + seconds(rightTick - leftTick) + ". Other clips stay in place.", systemImage: "timeline.selection")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            .padding(22).navigationTitle("Trim clip").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Apply") { apply(leftTick, rightTick); dismiss() }
+                        .disabled(leftTick == start && rightTick == end)
+                }
+            }
+        }.presentationDetents([.medium, .large])
+    }
+}
+
+struct EditorView: View {
+    @StateObject private var desk = CutDesk()
+    @State private var pickingFiles = false
+    @State private var photosItem: PhotosPickerItem?
+    @State private var trimming: Clip?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var scale: Double { Double(Project.timescale) }
+    private var count: Int { desk.project.clips.count }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let roomy = proxy.size.width >= 720 && !typeSize.isAccessibilitySize
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    header
+                    if roomy {
+                        HStack(alignment: .top, spacing: 16) {
+                            preview(height: min(450, max(210, proxy.size.height - 155)))
+                                .frame(maxWidth: .infinity)
+                            VStack(spacing: 16) { timeline; if desk.selection != nil { inspector } }
+                                .frame(maxWidth: .infinity)
+                        }
+                    } else {
+                        preview(height: min(350, max(175, proxy.size.height * 0.32)))
+                        timeline
+                        if desk.selection != nil { inspector }
+                    }
+                    exportBar
+                }
+                .frame(maxWidth: 1120).padding(.horizontal, roomy ? 24 : 16)
+                .padding(.vertical, 16).frame(maxWidth: .infinity)
+            }.background(EditorPalette.ground)
+        }
+        .disabled(desk.busy != nil)
+        .overlay {
+            if let busy = desk.busy {
+                HStack(spacing: 10) {
+                    ProgressView().tint(EditorPalette.mint)
+                    Text(busy).font(.subheadline.weight(.semibold))
+                }.padding().background(.ultraThickMaterial, in: Capsule())
+                    .accessibilityElement(children: .combine)
+            }
+        }
+        .task { await desk.restore() }
+        .onDisappear { desk.player.pause() }
+        .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.movie, .audio, .image], allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls): Task { await desk.importFiles(urls) }
+            case .failure(let error):
+                let e = error as NSError
+                if !(e.domain == NSCocoaErrorDomain && e.code == NSUserCancelledError) { desk.note = error.localizedDescription }
+            }
+        }
+        .onChange(of: photosItem) { _, item in
+            guard let item else { return }
+            Task { await desk.importPhotoMovie(item); photosItem = nil }
+        }
+        .sheet(item: $trimming) { clip in
+            TrimPanel(clip: clip) { start, end in Task { await desk.trim(clip, start: start, end: end) } }
+                .preferredColorScheme(.dark)
+        }
+        .alert("Editor notice", isPresented: Binding(get: { desk.note != nil }, set: { if !$0 { desk.note = nil } })) {
+            Button("OK") { desk.note = nil }
+        } message: { Text(desk.note ?? "") }
+    }
+
+    private var header: some View {
+        HStack(spacing: 9) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("ZXC / TOUCH").font(.caption.monospaced().weight(.bold)).tracking(1.7)
+                    .foregroundStyle(EditorPalette.mint)
+                Text("Cut desk").font(.title.bold())
+            }
+            Spacer(minLength: 4)
+            Button { Task { await desk.undo(false) } } label: { Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44) }
+                .disabled(!desk.canUndo).accessibilityLabel("Undo edit")
+            Button { Task { await desk.undo(true) } } label: { Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44) }
+                .disabled(!desk.canRedo).accessibilityLabel("Redo edit")
+        }
+    }
+
+    private func preview(height: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            ZStack {
+                Color.black
+                if count > 0 {
+                    VideoPlayer(player: desk.player)
+                } else {
+                    VStack(spacing: 10) {
+                        Image(systemName: "rectangle.stack.badge.play")
+                            .font(.system(size: 35, weight: .light)).foregroundStyle(EditorPalette.mint)
+                        Text("Start a cut").font(.title3.bold())
+                        Text("Import a clip to preview your timeline.")
+                            .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }.padding()
+                }
+            }.frame(height: height)
+            HStack {
+                Label("Canvas", systemImage: "viewfinder").font(.caption.weight(.medium))
+                Spacer()
+                Menu {
+                    Button("Portrait · 9:16") { Task { await desk.setCanvas(width: 1080, height: 1920) } }
+                    Button("Landscape · 16:9") { Task { await desk.setCanvas(width: 1920, height: 1080) } }
+                    Button("Square · 1:1") { Task { await desk.setCanvas(width: 1080, height: 1080) } }
+                } label: {
+                    HStack { Text("\(desk.project.canvasWidth) × \(desk.project.canvasHeight)"); Image(systemName: "chevron.up.chevron.down") }
+                        .font(.caption.monospacedDigit()).frame(minHeight: 44)
+                }.accessibilityLabel("Canvas size")
+            }.padding(.horizontal, 12).background(EditorPalette.panel)
+        }.clipShape(RoundedRectangle(cornerRadius: 16)).overlay {
+            RoundedRectangle(cornerRadius: 16).strokeBorder(EditorPalette.hairline)
+        }
+    }
+
+    private var timeline: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            SectionLine(title: "Timeline", detail: "\(count) \(count == 1 ? "clip" : "clips")  /  " + timeLabel(Double(desk.length) / scale))
+            if count == 0 {
+                Text("Start with a recording, a still or a soundtrack. Files stay on this device.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 7) {
+                        ForEach(desk.ordered) { clip in clipButton(clip) }
+                    }.padding(.vertical, 2)
+                }.scrollIndicators(.visible)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { fileButton; photosButton }
+                VStack(spacing: 8) { fileButton; photosButton }
+            }
+        }.padding(14).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var fileButton: some View {
+        DeckButton(title: "Files", symbol: "folder.badge.plus") { pickingFiles = true }
+            .accessibilityHint("Import video, stills or audio")
+    }
+    private var photosButton: some View {
+        PhotosPicker(selection: $photosItem, matching: .videos) {
+            Label("Photos videos", systemImage: "photo.on.rectangle")
+                .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
+                .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 10))
+        }.buttonStyle(.plain)
+    }
+
+    private func clipButton(_ clip: Clip) -> some View {
+        let asset = desk.asset(clip)
+        let selected = clip.id == desk.selectedID
+        let accent = clip.track == 1 ? EditorPalette.lavender : EditorPalette.mint
+        let mark = asset?.kind == .audio ? "waveform" : asset?.kind == .image ? "photo" : "film"
+        return Button { desk.choose(clip) } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                Label(asset?.filename ?? "Clip", systemImage: mark)
+                    .lineLimit(1).font(.subheadline.weight(.semibold))
+                Text(timeLabel(Double(clip.timelineStartTicks) / scale) + "  ·  " + timeLabel(Double(clip.sourceDurationTicks) / scale))
+                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            }.padding(.horizontal, 10).frame(width: 147, height: 55, alignment: .leading)
+                .background(selected ? accent.opacity(0.13) : EditorPalette.raised, in: RoundedRectangle(cornerRadius: 9))
+                .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? accent : EditorPalette.hairline, lineWidth: selected ? 2 : 1) }
+        }.buttonStyle(.plain)
+        .accessibilityLabel((asset?.filename ?? "Clip") + ", starts at " + timeLabel(Double(clip.timelineStartTicks) / scale))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var inspector: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLine(title: "Clip tools", detail: "Non-destructive")
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 115), spacing: 8)], spacing: 8) {
+                DeckButton(title: "Trim", symbol: "slider.horizontal.3") { trimming = desk.selection }
+                DeckButton(title: "Split here", symbol: "scissors") { Task { await desk.split() } }
+                DeckButton(title: "Duplicate", symbol: "plus.square.on.square") { Task { await desk.duplicate() } }
+                DeckButton(title: "Remove", symbol: "minus.circle") { Task { await desk.remove() } }
+            }
+        }.padding(14).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var exportBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let url = desk.exported {
+                ShareLink(item: url) {
+                    Label("Share or save MP4", systemImage: "square.and.arrow.up")
+                        .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
+                }.buttonStyle(.borderedProminent).tint(EditorPalette.mint).foregroundStyle(.black)
+            } else {
+                Button { Task { await desk.exportMovie() } } label: {
+                    Label("Export MP4", systemImage: "arrow.up.right.square")
+                        .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
+                }.buttonStyle(.borderedProminent).tint(EditorPalette.mint).foregroundStyle(.black).disabled(count == 0)
+            }
+            Text("Local workspace · Changes are saved automatically.")
+                .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+        }
+    }
+}
