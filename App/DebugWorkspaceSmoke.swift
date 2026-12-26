@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: MIT
+#if DEBUG
+import Foundation
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
+import EditingCore
+
+/// Native workspace-preview qualification on disposable generated assets.
+/// Checks actual thumbnail decode (including EXIF rotation), not UI-only
+/// mock images; the real editor screenshot and playback checks remain separate.
+@MainActor
+enum DebugWorkspaceSmoke {
+    private struct Failure: LocalizedError {
+        let detail: String
+        var errorDescription: String? { detail }
+    }
+
+    static func run() async throws -> String {
+        try Task.checkCancellation()
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("zxc-workspace-" + UUID().uuidString,
+                                                                 isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+
+        let videoURL = try await DemoFixture.make()
+        defer { try? fm.removeItem(at: videoURL) }
+        let audioURL = try DemoFixture.makeAudio()
+        defer { DemoFixture.discardAudio(at: audioURL) }
+        let photoURL = root.appendingPathComponent("portrait-orientation.jpg")
+        try writeRotatedPhoto(photoURL)
+
+        let video = try await MediaPipeline.importFile(videoURL)
+        defer { try? MediaPipeline.discardUncommittedImport(video) }
+        let still = try await MediaPipeline.importFile(photoURL)
+        defer { try? MediaPipeline.discardUncommittedImport(still) }
+        let audio = try await MediaPipeline.importFile(audioURL)
+        defer { try? MediaPipeline.discardUncommittedImport(audio) }
+        guard video.kind == .video, still.kind == .image, audio.kind == .audio,
+              audio.filename == "Diagnostic-Pulses.wav" else {
+            throw Failure(detail: "Ordinary import did not produce the native video/image/audio fixture assets.")
+        }
+
+        // All byte comparisons below are on these small synthetic assets,
+        // never the user's media or a real editing workspace.
+        let originals = try [video, still, audio].map { asset in
+            try Data(contentsOf: MediaPipeline.mediaURL(for: asset))
+        }
+        let unit = Int64(Project.timescale)
+        let sampleTick = unit * 2
+        let started = ProcessInfo.processInfo.systemUptime
+        let landscape = await TimelineThumbnails.load(asset: video, sourceTick: sampleTick)
+        let thumbnailMS = (ProcessInfo.processInfo.systemUptime - started) * 1_000
+        guard case let .image(videoThumb) = landscape,
+              videoThumb.width > 0, videoThumb.height > 0,
+              videoThumb.width <= 128, videoThumb.height <= 72,
+              abs(Double(videoThumb.width) / Double(videoThumb.height) - 16.0 / 9) < 0.035 else {
+            throw Failure(detail: "Native landscape video thumbnail was not a genuine bounded 16:9 image.")
+        }
+        // DemoFixture draws a fixed mint square at bottom-right. Verify its
+        // actual decoded small-frame pixels, not just the image dimensions.
+        let mintX = 606 * videoThumb.width / 640
+        let mintY = 326 * videoThumb.height / 360
+        let marker = try pixel(videoThumb, x: mintX, y: mintY)
+        guard marker.g > 130, marker.g > marker.r + 35, marker.b > marker.r + 25 else {
+            throw Failure(detail: "Landscape thumbnail lost its known bottom-right mint marker or was flipped.")
+        }
+        let replay = await TimelineThumbnails.load(asset: video, sourceTick: sampleTick)
+        guard case let .image(repeated) = replay,
+              repeated.width == videoThumb.width, repeated.height == videoThumb.height,
+              try pixel(repeated, x: mintX, y: mintY) == marker else {
+            throw Failure(detail: "Repeat thumbnail request did not reproduce the same decoded frame.")
+        }
+        let invalid = await TimelineThumbnails.load(asset: video, sourceTick: video.durationTicks)
+        guard case .unavailable = invalid else {
+            throw Failure(detail: "Thumbnail request at the exclusive source endpoint was accepted.")
+        }
+
+        // Raw JPEG pixels are 240x120, red at the left and blue at the right;
+        // EXIF orientation 6 rotates them clockwise. Native still thumbnail
+        // must be portrait and preserve red above blue after the transform.
+        let photo = await TimelineThumbnails.load(asset: still, sourceTick: 0)
+        guard case let .image(portrait) = photo,
+              portrait.width > 0, portrait.height > 0,
+              portrait.width <= 128, portrait.height <= 128,
+              abs(Double(portrait.width) / Double(portrait.height) - 0.5) < 0.03 else {
+            throw Failure(detail: "EXIF photo thumbnail failed portrait orientation/aspect/bounds.")
+        }
+        let top = try pixel(portrait, x: portrait.width / 2, y: portrait.height / 4)
+        let bottom = try pixel(portrait, x: portrait.width / 2, y: portrait.height * 3 / 4)
+        guard top.r > 150, top.r > top.g + 70, top.r > top.b + 70,
+              bottom.b > 150, bottom.b > bottom.r + 70, bottom.b > bottom.g + 70 else {
+            throw Failure(detail: "EXIF thumbnail displayed the portrait in the wrong direction.")
+        }
+        let noImage = await TimelineThumbnails.load(asset: audio, sourceTick: 0)
+        guard case .unavailable = noImage else {
+            throw Failure(detail: "Audio-only track supplied a fake image thumbnail.")
+        }
+
+        // Native editor audio fixture has real 20ms pulse evidence and enough
+        // observed attacks for its guide. Nothing is inferred from a UI label.
+        let bed = Clip(assetID: audio.id, sourceDurationTicks: audio.durationTicks,
+                       timelineStartTicks: unit, track: 1)
+        let beat = try await BeatScan.analyze(asset: audio, clip: bed)
+        guard abs(Double(audio.durationTicks) / Double(unit) - 6) < 0.02,
+              let guide = beat.guide, guide.timelineTicks.count >= 8,
+              let bpm = guide.estimatedBPM, (117...123).contains(bpm) else {
+            throw Failure(detail: "Six-second diagnostic audio did not produce a useful native 120 BPM guide.")
+        }
+
+        // Real project asset references on two distinct lanes, with a
+        // deliberately two-second video-lane gap. Verify timeline geometry
+        // respects duration, overlapping independent audio and visible ticks.
+        let v = Clip(assetID: video.id, sourceDurationTicks: video.durationTicks)
+        let endV = v.timelineStartTicks + v.sourceDurationTicks
+        let p = Clip(assetID: still.id, sourceDurationTicks: still.durationTicks,
+                     timelineStartTicks: endV + 2 * unit)
+        let project = Project(assets: [video, audio, still], clips: [v, p, bed],
+                              canvasWidth: 1080, canvasHeight: 1920)
+        try project.validate()
+        let duration = project.clips.map { $0.timelineStartTicks + $0.sourceDurationTicks }.max()!
+        guard let fit = TimelineViewport(durationTicks: duration, viewportWidth: 320, zoom: 1),
+              let zoom = TimelineViewport(durationTicks: duration, viewportWidth: 320, zoom: 2),
+              fit.contentWidth == 320, zoom.contentWidth == 640,
+              fit.x(forTick: duration) == 320, zoom.x(forTick: duration) == 640,
+              zoom.x(forTick: p.timelineStartTicks) > zoom.x(forTick: endV),
+              abs((zoom.x(forTick: p.timelineStartTicks) - zoom.x(forTick: endV)) -
+                  640 * Double(2 * unit) / Double(duration)) < 1e-6,
+              zoom.tick(atX: zoom.x(forTick: p.timelineStartTicks)) == p.timelineStartTicks,
+              zoom.tick(atX: zoom.x(forTick: bed.timelineStartTicks)) == bed.timelineStartTicks,
+              bed.track != v.track && bed.timelineStartTicks < endV,
+              BeatScan.isCurrent(beat, project: project) else {
+            throw Failure(detail: "Workspace viewport collapsed actual timeline intervals, lane overlap, gap or inverse mapping.")
+        }
+        let marks = zoom.rulerMarks(visibleStartX: 80, visibleWidth: 320)
+        guard !marks.isEmpty, marks.count <= TimelineViewport.maximumRulerMarks,
+              zip(marks, marks.dropFirst()).allSatisfy({ $0.0 < $0.1 }),
+              marks.allSatisfy({ (80...400).contains(zoom.x(forTick: $0)) }) else {
+            throw Failure(detail: "Zoomed timeline ruler marks are not monotonic and clipped to the visible viewport.")
+        }
+        let after = try [video, still, audio].map { asset in
+            try Data(contentsOf: MediaPipeline.mediaURL(for: asset))
+        }
+        guard after == originals else {
+            throw Failure(detail: "Thumbnail or workspace analysis modified a source file.")
+        }
+
+        // Remove only the generated uncommitted fixture and show that its
+        // previous thumbnail cannot bypass a fresh source identity check.
+        try MediaPipeline.discardUncommittedImport(video)
+        let stale = await TimelineThumbnails.load(asset: video, sourceTick: sampleTick)
+        guard case .unavailable = stale else {
+            throw Failure(detail: "Thumbnail cache supplied a decoded image after its source was removed.")
+        }
+        try Task.checkCancellation()
+        return String(format: "Workspace native media: %dx%d landscape video thumbnail (mint position verified, repeat exact, missing/endpoint unavailable), %dx%d EXIF-rotated portrait (red above blue), audio no fake frame; six-second pulse fixture %d observed guide marks at %.2f BPM. Timeline real two-second gap %.2f points, overlapping audio lane, exact inverse mapping, %d visible ruler marks; source bytes unchanged. Video thumbnail %.3f ms. Not a screenshot or device performance claim.",
+                      videoThumb.width, videoThumb.height, portrait.width, portrait.height,
+                      guide.timelineTicks.count, bpm,
+                      zoom.x(forTick: p.timelineStartTicks) - zoom.x(forTick: endV), marks.count, thumbnailMS)
+    }
+
+    private struct RGB: Equatable { let r, g, b: Int }
+
+    private static func pixel(_ image: CGImage, x: Int, y: Int) throws -> RGB {
+        guard let part = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1))
+        else { throw Failure(detail: "Could not read a native verification pixel.") }
+        var bytes = [UInt8](repeating: 0, count: 4)
+        let drawn = bytes.withUnsafeMutableBytes { raw -> Bool in
+            guard let context = CGContext(data: raw.baseAddress, width: 1, height: 1,
+                bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            context.draw(part, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return true
+        }
+        guard drawn else { throw Failure(detail: "Could not rasterize a verification pixel.") }
+        return RGB(r: Int(bytes[0]), g: Int(bytes[1]), b: Int(bytes[2]))
+    }
+
+    private static func writeRotatedPhoto(_ output: URL) throws {
+        guard let context = CGContext(data: nil, width: 240, height: 120, bitsPerComponent: 8,
+                bytesPerRow: 240 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw Failure(detail: "Could not construct the portrait verification image.") }
+        context.setFillColor(red: 0.9, green: 0.04, blue: 0.04, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 120, height: 120))
+        context.setFillColor(red: 0.04, green: 0.04, blue: 0.9, alpha: 1)
+        context.fill(CGRect(x: 120, y: 0, width: 120, height: 120))
+        guard let image = context.makeImage(),
+              let destination = CGImageDestinationCreateWithURL(output as CFURL,
+                        UTType.jpeg.identifier as CFString, 1, nil)
+        else { throw Failure(detail: "Could not prepare EXIF portrait JPEG fixture.") }
+        let properties: [CFString: Any] = [
+            kCGImagePropertyOrientation: 6, kCGImageDestinationLossyCompressionQuality: 0.98
+        ]
+        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else {
+            throw Failure(detail: "Could not write EXIF portrait JPEG fixture.")
+        }
+        guard let source = CGImageSourceCreateWithURL(output as CFURL, nil),
+              let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              (metadata[kCGImagePropertyOrientation] as? NSNumber)?.intValue == 6 else {
+            throw Failure(detail: "Portrait JPEG fixture did not contain the requested EXIF orientation.")
+        }
+    }
+}
+#endif

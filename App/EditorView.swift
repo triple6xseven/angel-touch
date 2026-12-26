@@ -52,19 +52,6 @@ private struct SectionLine: View {
     }
 }
 
-private struct DeckButton: View {
-    let title: String
-    let symbol: String
-    let action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol).font(.subheadline.weight(.medium))
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 10))
-        }.buttonStyle(.plain)
-    }
-}
-
 private enum DeskError: LocalizedError {
     case empty, cannotSplit, photosUnavailable, selectionChanged, invalidFraming, invalidHighlightSource, staleHighlights
     case invalidCaptionSource, staleCaptionReview, noCaptions, captionDestinationExists
@@ -599,6 +586,21 @@ private final class CutDesk: ObservableObject {
                   let layout = ClipVisualLayout(primary: game, webcam: webcam, cameraFraction: 0.30)
             else { throw DeskError.invalidFraming }
             try await frameEdit(clip: clip, layout: layout, switchToPortrait: true)
+            let audioURL = try DemoFixture.makeAudio()
+            defer { DemoFixture.discardAudio(at: audioURL) }
+            try await append([audioURL])
+            // The disposable demo has a real video and audio track. Split the
+            // actual video halfway to demonstrate proportional clip geometry.
+            guard let video = project.clips.first(where: { $0.id == clip.id }) else { throw DeskError.empty }
+            let halfway = Int64(Project.timescale) * 3
+            if video.sourceDurationTicks > halfway {
+                var demo = project
+                _ = try demo.split(clipID: video.id, atTimelineTick: video.timelineStartTicks + halfway)
+                try await commit(demo, selecting: video.id)
+            } else {
+                selectedID = video.id
+                seek(to: video.timelineStartTicks)
+            }
             guard selection?.visualLayout == layout, let item = player.currentItem else { throw DeskError.empty }
             // Do not signal demo readiness just because a model edit succeeded:
             // wait for the real AVPlayerItem to finish preparing for playback.
@@ -675,6 +677,37 @@ private struct FramingSheet: Identifiable {
     var id: UUID { clip.id }
 }
 
+private enum ToolGroup: String, CaseIterable {
+    case edit = "Edit", frame = "Frame", ai = "AI", audio = "Audio"
+
+    var icon: String {
+        switch self {
+        case .edit: return "scissors"
+        case .frame: return "crop"
+        case .ai: return "sparkles"
+        case .audio: return "waveform"
+        }
+    }
+}
+
+private struct ShelfTile: View {
+    let title: String
+    let icon: String
+    var accent: Color = .white
+    var body: some View {
+        VStack(spacing: 5) {
+            Image(systemName: icon).font(.system(size: 17, weight: .medium))
+                .foregroundStyle(accent)
+            Text(title).font(.caption.weight(.medium))
+                .multilineTextAlignment(.center).foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }.padding(.horizontal, 4).padding(.vertical, 7)
+            .frame(maxWidth: .infinity, minHeight: 55)
+            .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(RoundedRectangle(cornerRadius: 9))
+    }
+}
+
 struct EditorView: View {
     @StateObject private var desk = CutDesk()
     @State private var pickingFiles = false
@@ -685,62 +718,74 @@ struct EditorView: View {
     @State private var captionTask: Task<Void, Never>?
     @State private var beatTask: Task<Void, Never>?
     @State private var showCaptions = true
+    @State private var toolGroup: ToolGroup = .edit
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     private var scale: Double { Double(Project.timescale) }
     private var count: Int { desk.project.clips.count }
 
+    private var availableGroups: [ToolGroup] {
+        guard let clip = desk.selection, let asset = desk.asset(clip) else { return [] }
+        var groups: [ToolGroup] = [.edit]
+        if asset.kind != .audio { groups.append(.frame) }
+        if asset.kind == .video, !clip.reversed { groups.append(.ai) }
+        if asset.kind != .image, !clip.reversed { groups.append(.audio) }
+        return groups
+    }
+
+    private var shownGroup: ToolGroup {
+        availableGroups.contains(toolGroup) ? toolGroup : .edit
+    }
+
     var body: some View {
         GeometryReader { proxy in
-            let roomy = proxy.size.width >= 720 && !typeSize.isAccessibilitySize
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    header
-                    if roomy {
-                        HStack(alignment: .top, spacing: 16) {
-                            preview(height: min(450, max(210, proxy.size.height - 155)))
+            let wide = proxy.size.width >= 700 && !typeSize.isAccessibilitySize
+            // The contextual shelf stays within thumb reach on a regular
+            // portrait phone. Allow it to flow in the scroll view in a short
+            // landscape window or with large accessibility fonts.
+            let pinned = !wide && proxy.size.height >= 650 &&
+                !typeSize.isAccessibilitySize && desk.selection != nil
+            let portraitHeight = min(300, max(185, proxy.size.height * 0.275))
+            let wideHeight = min(420, max(135, proxy.size.height - 155))
+            VStack(spacing: 0) {
+                header
+                Rectangle().fill(EditorPalette.hairline).frame(height: 1)
+                ScrollView {
+                    if wide {
+                        HStack(alignment: .top, spacing: 14) {
+                            previewWorkspace(height: wideHeight, compactTransport: false)
                                 .frame(maxWidth: .infinity)
-                            VStack(spacing: 16) { timeline; if desk.selection != nil { inspector } }
-                                .frame(maxWidth: .infinity)
+                            VStack(spacing: 12) {
+                                timelineCard
+                                if desk.selection != nil { toolShelf }
+                            }.frame(maxWidth: .infinity)
                         }
+                        .frame(maxWidth: 1180)
+                        .padding(.horizontal, 20).padding(.vertical, 14)
+                        .frame(maxWidth: .infinity)
                     } else {
-                        preview(height: min(350, max(175, proxy.size.height * 0.32)))
-                        timeline
-                        if desk.selection != nil { inspector }
+                        VStack(spacing: 12) {
+                            previewWorkspace(height: portraitHeight, compactTransport: !typeSize.isAccessibilitySize)
+                            timelineCard
+                            if !pinned, desk.selection != nil { toolShelf }
+                        }.frame(maxWidth: 700)
+                            .padding(.horizontal, 12).padding(.vertical, 12)
+                            .frame(maxWidth: .infinity)
                     }
-                    exportBar
                 }
-                .frame(maxWidth: 1120).padding(.horizontal, roomy ? 24 : 16)
-                .padding(.vertical, 16).frame(maxWidth: .infinity)
-            }.background(EditorPalette.ground)
+                .scrollIndicators(.hidden)
+                if pinned {
+                    Rectangle().fill(EditorPalette.hairline).frame(height: 1)
+                    toolShelf.padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 5)
+                        .background(EditorPalette.ground)
+                }
+            }
         }
+        .background(EditorPalette.ground.ignoresSafeArea())
         .disabled(desk.busy != nil)
         .overlay {
-            if let busy = desk.busy {
-                VStack(spacing: 8) {
-                    HStack(spacing: 10) {
-                        ProgressView().tint(EditorPalette.mint)
-                        Text(busy).font(.subheadline.weight(.semibold))
-                    }.accessibilityElement(children: .combine)
-                    if desk.scanningHighlights {
-                        Text(desk.activeScanProfile == .gameEvents
-                             ? "Checking sound, motion and new on-screen event text locally. Text is scanned fresh each time."
-                             : "Analyzing the selected video on this device.")
-                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        Button("Cancel scan") { highlightTask?.cancel() }
-                            .frame(minHeight: 44)
-                    } else if desk.scanningBeats {
-                        Text("Measuring rhythm from local audio. No media is uploaded.")
-                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        Button("Cancel beat scan") { beatTask?.cancel() }
-                            .frame(minHeight: 44)
-                    } else if desk.transcribingCaptions {
-                        Text("Recognizing speech locally. No media is uploaded.").font(.caption).foregroundStyle(.secondary)
-                        Button("Cancel captions") { captionTask?.cancel() }
-                            .frame(minHeight: 44)
-                    }
-                }.padding().background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 18))
-            }
+            if let busy = desk.busy { busyOverlay(busy) }
         }
         .task {
             await desk.restore()
@@ -758,6 +803,9 @@ struct EditorView: View {
         .onDisappear { desk.player.pause(); highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { desk.refreshBeatGuide() }
+        }
+        .onChange(of: desk.selectedID) { _, _ in
+            if !availableGroups.contains(toolGroup) { toolGroup = .edit }
         }
         .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.movie, .audio, .image], allowsMultipleSelection: true) { result in
             switch result {
@@ -796,22 +844,90 @@ struct EditorView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 9) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text("ZXC / TOUCH").font(.caption.monospaced().weight(.bold)).tracking(1.7)
-                    .foregroundStyle(EditorPalette.mint)
-                Text("Cut desk").font(.title.bold())
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    brand
+                    HStack { historyButtons; Spacer(minLength: 3); exportAction }
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        brand.fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 4)
+                        historyButtons
+                        exportAction
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        brand
+                        HStack { historyButtons; Spacer(minLength: 3); exportAction }
+                    }
+                }
             }
-            Spacer(minLength: 4)
-            Button { Task { await desk.undo(false) } } label: { Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44) }
-                .disabled(!desk.canUndo).accessibilityLabel("Undo edit")
-            Button { Task { await desk.undo(true) } } label: { Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44) }
-                .disabled(!desk.canRedo).accessibilityLabel("Redo edit")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(EditorPalette.ground)
+    }
+
+    private var brand: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text("ZXC").font(.title3.monospaced().weight(.heavy))
+                    .tracking(-0.9).foregroundStyle(EditorPalette.mint)
+                Text("Touch").font(.title3.weight(.bold)).tracking(-0.5)
+            }.accessibilityElement(children: .combine)
+            Label("On-device", systemImage: "lock.shield")
+                .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                .accessibilityLabel("Local project. Changes save automatically.")
         }
     }
 
-    private func preview(height: CGFloat) -> some View {
-        VStack(spacing: 0) {
+    private var historyButtons: some View {
+        HStack(spacing: 0) {
+            Button { Task { await desk.undo(false) } } label: {
+                Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
+            }.disabled(!desk.canUndo).accessibilityLabel("Undo edit")
+            Button { Task { await desk.undo(true) } } label: {
+                Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
+            }.disabled(!desk.canRedo).accessibilityLabel("Redo edit")
+        }.font(.subheadline.weight(.semibold))
+            .buttonStyle(.plain)
+            .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 11))
+    }
+
+    private var exportAction: some View {
+        Group {
+            if let url = desk.exported {
+                ShareLink(item: url) { exportLabel("Share") }
+                    .accessibilityLabel("Share or save MP4")
+            } else {
+                Button { Task { await desk.exportMovie() } } label: { exportLabel("Export") }
+                    .disabled(count == 0).opacity(count == 0 ? 0.45 : 1)
+                    .accessibilityLabel("Export MP4")
+            }
+        }.buttonStyle(.plain)
+    }
+
+    private func exportLabel(_ title: String) -> some View {
+        HStack(spacing: 5) {
+            Text(title).font(.subheadline.weight(.bold)).fixedSize()
+            Image(systemName: title == "Share" ? "square.and.arrow.up" : "arrow.up.right")
+                .font(.caption.weight(.bold))
+        }.foregroundStyle(EditorPalette.ground)
+            .padding(.horizontal, 11).frame(minHeight: 44)
+            .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 11))
+            .contentShape(RoundedRectangle(cornerRadius: 11))
+    }
+
+    private func previewWorkspace(height: CGFloat, compactTransport: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("PREVIEW", systemImage: "rectangle.on.rectangle")
+                    .font(.caption2.monospaced().weight(.semibold))
+                    .tracking(0.7).foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                canvasMenu
+            }
             ZStack {
                 Color.black
                 if count > 0 {
@@ -821,51 +937,138 @@ struct EditorView: View {
                         }
                     }
                 } else {
-                    VStack(spacing: 10) {
-                        Image(systemName: "rectangle.stack.badge.play")
-                            .font(.system(size: 35, weight: .light)).foregroundStyle(EditorPalette.mint)
-                        Text("Start a cut").font(.title3.bold())
-                        Text("Import a clip to preview your timeline.")
-                            .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    }.padding()
+                    emptyPreview
                 }
             }.frame(height: height)
-            HStack {
-                Label("Canvas", systemImage: "viewfinder").font(.caption.weight(.medium))
-                Spacer()
-                Menu {
-                    Button("Portrait · 9:16") { Task { await desk.setCanvas(width: 1080, height: 1920) } }
-                    Button("Landscape · 16:9") { Task { await desk.setCanvas(width: 1920, height: 1080) } }
-                    Button("Square · 1:1") { Task { await desk.setCanvas(width: 1080, height: 1080) } }
-                } label: {
-                    HStack { Text("\(desk.project.canvasWidth) × \(desk.project.canvasHeight)"); Image(systemName: "chevron.up.chevron.down") }
-                        .font(.caption.monospacedDigit()).frame(minHeight: 44)
-                }.accessibilityLabel("Canvas size")
-            }.padding(.horizontal, 12).background(EditorPalette.panel)
-            if !desk.captionTimeline.isEmpty {
-                HStack(spacing: 8) {
-                    Toggle("Preview captions", isOn: $showCaptions).font(.caption.weight(.medium))
-                    Spacer(minLength: 4)
-                    Text("SRT only").font(.caption2.weight(.semibold)).foregroundStyle(EditorPalette.mint)
-                }.padding(.horizontal, 12).padding(.bottom, 8).background(EditorPalette.panel)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(EditorPalette.hairline) }
+
+            if count > 0 {
+                EditorTransport(player: desk.player, durationTicks: desk.length,
+                                seekPending: desk.seekPending, compact: compactTransport,
+                                seek: { seekTimeline($0) })
             }
-        }.clipShape(RoundedRectangle(cornerRadius: 16)).overlay {
-            RoundedRectangle(cornerRadius: 16).strokeBorder(EditorPalette.hairline)
+            if !desk.captionTimeline.isEmpty { captionControls }
+        }
+        .padding(9)
+        .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(EditorPalette.hairline) }
+    }
+
+    private var canvasMenu: some View {
+        Menu {
+            Button("Portrait · 9:16") { Task { await desk.setCanvas(width: 1080, height: 1920) } }
+            Button("Landscape · 16:9") { Task { await desk.setCanvas(width: 1920, height: 1080) } }
+            Button("Square · 1:1") { Task { await desk.setCanvas(width: 1080, height: 1080) } }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "viewfinder").font(.caption)
+                Text("\(desk.project.canvasWidth) × \(desk.project.canvasHeight)")
+                    .font(.caption.monospacedDigit().weight(.medium))
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+            }.padding(.horizontal, 9).frame(minHeight: 44)
+                .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 9))
+        }.buttonStyle(.plain).accessibilityLabel("Canvas size")
+    }
+
+    private var emptyPreview: some View {
+        ZStack {
+            LinearGradient(colors: [EditorPalette.raised, EditorPalette.ground],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            ViewThatFits(in: .vertical) {
+                VStack(spacing: 9) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 16).strokeBorder(EditorPalette.mint.opacity(0.45))
+                            .frame(width: 48, height: 48)
+                        Image(systemName: "film").font(.system(size: 22, weight: .light))
+                            .foregroundStyle(EditorPalette.mint)
+                    }.accessibilityHidden(true)
+                    Text("Your next cut").font(.title2.weight(.bold))
+                    Text("Start with a video, photo or audio file.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    emptyImportAction
+                }.padding(9)
+                VStack(spacing: 8) {
+                    Text("Your next cut").font(.headline.weight(.bold))
+                    emptyImportAction
+                }.padding(8)
+            }
         }
     }
 
-    private var timeline: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            SectionLine(title: "Timeline", detail: "\(count) \(count == 1 ? "clip" : "clips")  /  " + timeLabel(Double(desk.length) / scale))
-            if count == 0 {
-                Text("Start with a recording, a still or a soundtrack. Files stay on this device.")
-                    .font(.subheadline).foregroundStyle(.secondary)
+    private var emptyImportAction: some View {
+        Button { pickingFiles = true } label: {
+            Label("Import media", systemImage: "plus")
+                .font(.subheadline.weight(.bold))
+                .frame(minHeight: 44)
+                .padding(.horizontal, 18)
+                .foregroundStyle(EditorPalette.ground)
+                .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 11))
+        }.buttonStyle(.plain)
+    }
+
+    private var captionControls: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 9) {
+                    Toggle("Preview captions", isOn: $showCaptions).font(.caption.weight(.medium))
+                        .frame(maxWidth: 240)
+                    Spacer(minLength: 3)
+                    srtAction
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Preview captions", isOn: $showCaptions).font(.caption.weight(.medium))
+                    srtAction
+                }
+            }
+            Text("SRT sidecar only · Text is not burned into MP4")
+                .font(.caption2).foregroundStyle(.secondary)
+        }.padding(.horizontal, 7)
+    }
+
+    private var srtAction: some View {
+        Group {
+            if let url = desk.exportedSRT {
+                ShareLink(item: url) {
+                    Label("Share SRT", systemImage: "doc.text").font(.caption.weight(.semibold))
+                        .frame(minHeight: 44)
+                }
             } else {
-                ScrollView(.horizontal) {
-                    LazyHStack(spacing: 7) {
-                        ForEach(desk.ordered) { clip in clipButton(clip) }
-                    }.padding(.vertical, 2)
-                }.scrollIndicators(.visible)
+                Button { Task { await desk.exportCaptions() } } label: {
+                    Label("Export SRT", systemImage: "doc.text").font(.caption.weight(.semibold))
+                        .frame(minHeight: 44)
+                }
+            }
+        }.buttonStyle(.bordered)
+    }
+
+    private func seekTimeline(_ ticks: Int64) {
+        desk.player.pause()
+        desk.seek(to: ticks)
+    }
+
+    private var timelineCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Timeline").font(.headline.weight(.semibold))
+                Spacer(minLength: 4)
+                Text("\(count) " + (count == 1 ? "clip" : "clips") + " · " +
+                     timeLabel(Double(desk.length) / scale))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            if count > 0 {
+                TimelineWorkspace(project: desk.project, selectedID: desk.selectedID,
+                                  player: desk.player, seekPending: desk.seekPending,
+                                  choose: { desk.choose($0) }, seek: { seekTimeline($0) })
+            } else {
+                Text("Clips will appear here with their exact timing.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 7) { fileButton; photosButton }
+                VStack(spacing: 7) { fileButton; photosButton }
             }
             if let guide = desk.beatGuide {
                 BeatGuidePanel(guide: guide,
@@ -882,42 +1085,26 @@ struct EditorView: View {
                 Text(notice).font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { fileButton; photosButton }
-                VStack(spacing: 8) { fileButton; photosButton }
-            }
-        }.padding(14).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 16))
+        }.padding(11).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 16))
+            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(EditorPalette.hairline) }
+    }
+
+    private func importLabel(_ title: String, icon: String) -> some View {
+        Label(title, systemImage: icon).font(.caption.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(RoundedRectangle(cornerRadius: 9))
     }
 
     private var fileButton: some View {
-        DeckButton(title: "Files", symbol: "folder.badge.plus") { pickingFiles = true }
-            .accessibilityHint("Import video, stills or audio")
-    }
-    private var photosButton: some View {
-        PhotosPicker(selection: $photosItem, matching: .videos) {
-            Label("Photos videos", systemImage: "photo.on.rectangle")
-                .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
-                .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 10))
-        }.buttonStyle(.plain)
+        Button { pickingFiles = true } label: { importLabel("Add files", icon: "folder.badge.plus") }
+            .buttonStyle(.plain).accessibilityHint("Import video, stills or audio")
     }
 
-    private func clipButton(_ clip: Clip) -> some View {
-        let asset = desk.asset(clip)
-        let selected = clip.id == desk.selectedID
-        let accent = clip.track == 1 ? EditorPalette.lavender : EditorPalette.mint
-        let mark = asset?.kind == .audio ? "waveform" : asset?.kind == .image ? "photo" : "film"
-        return Button { desk.choose(clip) } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                Label(asset?.filename ?? "Clip", systemImage: mark)
-                    .lineLimit(1).font(.subheadline.weight(.semibold))
-                Text(timeLabel(Double(clip.timelineStartTicks) / scale) + "  ·  " + timeLabel(Double(clip.sourceDurationTicks) / scale))
-                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-            }.padding(.horizontal, 10).frame(width: 147, height: 55, alignment: .leading)
-                .background(selected ? accent.opacity(0.13) : EditorPalette.raised, in: RoundedRectangle(cornerRadius: 9))
-                .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? accent : EditorPalette.hairline, lineWidth: selected ? 2 : 1) }
+    private var photosButton: some View {
+        PhotosPicker(selection: $photosItem, matching: .videos) {
+            importLabel("Photos videos", icon: "photo.on.rectangle")
         }.buttonStyle(.plain)
-        .accessibilityLabel((asset?.filename ?? "Clip") + ", starts at " + timeLabel(Double(clip.timelineStartTicks) / scale))
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func startAnalysis(_ profile: EditingProfile) {
@@ -953,121 +1140,161 @@ struct EditorView: View {
                 Button("Ukrainian · Українська") { startCaptions("uk-UA") }
             }
         } label: {
-            Label("Auto captions", systemImage: "captions.bubble")
-                .font(.subheadline.weight(.medium))
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 10))
+            ShelfTile(title: "Auto captions", icon: "captions.bubble", accent: EditorPalette.mint)
         }.buttonStyle(.plain)
-        .accessibilityHint("Choose speech language for on-device captions, up to 60 seconds of video or audio")
+            .accessibilityHint("Choose speech language for on-device captions, up to 60 seconds")
     }
 
-    // Keep higher-cost OCR visibly separate from the quick analysis path.
-    // These are optional review tools; none of them changes the timeline on tap.
-    private var smartEditChoices: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionLine(title: "Smart edits", detail: "On-device")
-            HStack(spacing: 8) {
-                DeckButton(title: "Quick highlights", symbol: "sparkle.magnifyingglass") {
-                    startAnalysis(.highlights)
-                }.accessibilityHint("Find potential moments from local sound and visual activity")
-                DeckButton(title: "Remove quiet gaps", symbol: "waveform.path") {
-                    startAnalysis(.removeSilence)
-                }.accessibilityHint("Review a shorter montage without deleting original media or clips")
-            }
-            Button { startAnalysis(.gameEvents) } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "text.viewfinder")
-                        .font(.title3.weight(.medium)).foregroundStyle(EditorPalette.mint)
-                        .frame(width: 32, height: 40)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Game events").font(.subheadline.weight(.semibold))
-                        Text("New event text + sound or motion")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 4)
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text("5 min max").font(.caption2.weight(.semibold))
-                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
-                    }.foregroundStyle(.secondary)
-                }.padding(.horizontal, 10).frame(minHeight: 55)
-                    .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 10))
-                    .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(EditorPalette.hairline) }
-            }.buttonStyle(.plain)
-                .accessibilityHint("Use fresh, local screen text recognition and matching activity to suggest game moments, up to 5 minutes")
-        }.padding(.top, 5)
+    private func chooseGroup(_ group: ToolGroup) {
+        if reduceMotion { toolGroup = group }
+        else { withAnimation(.easeInOut(duration: 0.16)) { toolGroup = group } }
     }
 
-    private var inspector: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionLine(title: "Clip tools", detail: "Non-destructive")
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 115), spacing: 8)], spacing: 8) {
-                DeckButton(title: "Trim", symbol: "slider.horizontal.3") {
-                    desk.player.pause(); trimming = desk.selection
-                }
-                DeckButton(title: "Split here", symbol: "scissors") { Task { await desk.split() } }
-                DeckButton(title: "Duplicate", symbol: "plus.square.on.square") { Task { await desk.duplicate() } }
-                DeckButton(title: "Remove", symbol: "minus.circle") { Task { await desk.remove() } }
-                if let clip = desk.selection, let asset = desk.asset(clip),
-                   asset.kind != .image, !clip.reversed {
-                    captionMenu
-                    DeckButton(title: "Find beats", symbol: "metronome") { startBeatScan() }
-                        .accessibilityHint("Create a non-destructive local beat guide from the selected video or audio, up to 5 minutes")
-                }
-                if let clip = desk.selection, let asset = desk.asset(clip), asset.kind != .audio {
-                    DeckButton(title: "Smart Crop", symbol: "crop") { Task { await desk.smartCrop() } }
-                    DeckButton(title: "Framing", symbol: "rectangle.split.1x2") {
-                        desk.player.pause()
-                        framing = FramingSheet(clip: clip, asset: asset)
-                    }
-
-                }
-            }
-            if let clip = desk.selection, let asset = desk.asset(clip), asset.kind == .video, !clip.reversed {
-                smartEditChoices
-            }
-            if let layout = desk.selection?.visualLayout {
-                HStack(spacing: 6) {
-                    Image(systemName: layout.webcam != nil ? "rectangle.split.1x2" : "crop")
-                    Text(layout.webcam != nil ? "Dual view applied" : "Custom crop applied")
-                    Spacer()
-                    Button("Reset framing") {
-                        if let clip = desk.selection { Task { await desk.applyFraming(clip, layout: nil) } }
-                    }.frame(minHeight: 44)
-                }.font(.caption.weight(.medium))
-            }
-        }.padding(14).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 16))
+    private func groupButton(_ group: ToolGroup) -> some View {
+        let active = group == shownGroup
+        return Button { chooseGroup(group) } label: {
+            HStack(spacing: 5) {
+                Image(systemName: group.icon).font(.caption)
+                Text(group.rawValue).font(.subheadline.weight(.semibold))
+            }.foregroundStyle(active ? EditorPalette.mint : Color.secondary)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(active ? EditorPalette.mint.opacity(0.14) : EditorPalette.ground,
+                            in: RoundedRectangle(cornerRadius: 9))
+                .contentShape(RoundedRectangle(cornerRadius: 9))
+        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    private var exportBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let url = desk.exported {
-                ShareLink(item: url) {
-                    Label("Share or save MP4", systemImage: "square.and.arrow.up")
-                        .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
-                }.buttonStyle(.borderedProminent).tint(EditorPalette.mint).foregroundStyle(.black)
-            } else {
-                Button { Task { await desk.exportMovie() } } label: {
-                    Label("Export MP4", systemImage: "arrow.up.right.square")
-                        .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
-                }.buttonStyle(.borderedProminent).tint(EditorPalette.mint).foregroundStyle(.black).disabled(count == 0)
+    @ViewBuilder private var groupRail: some View {
+        if typeSize.isAccessibilitySize {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), spacing: 5)], spacing: 5) {
+                ForEach(availableGroups, id: \.self) { groupButton($0) }
             }
-            if !desk.captionTimeline.isEmpty {
-                if let srt = desk.exportedSRT {
-                    ShareLink(item: srt) {
-                        Label("Share or save SRT", systemImage: "doc.text")
-                            .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
-                    }.buttonStyle(.bordered)
-                } else {
-                    Button { Task { await desk.exportCaptions() } } label: {
-                        Label("Export captions (.srt)", systemImage: "doc.text")
-                            .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
-                    }.buttonStyle(.bordered)
+        } else {
+            HStack(spacing: 5) {
+                ForEach(availableGroups, id: \.self) { groupButton($0) }
+            }
+        }
+    }
+
+    private func shelfColumns(for group: ToolGroup, clip: Clip) -> [GridItem] {
+        let count: Int
+        switch group {
+        case .edit: count = 4
+        case .frame: count = clip.visualLayout == nil ? 2 : 3
+        case .ai: count = 3
+        case .audio: count = 2
+        }
+        // Two larger targets in accessibility sizes, otherwise make the
+        // real actions fill the rail rather than reserving empty columns.
+        return Array(repeating: GridItem(.flexible(), spacing: 6),
+                     count: typeSize.isAccessibilitySize ? min(2, count) : count)
+    }
+
+    private var toolShelf: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if let clip = desk.selection, let asset = desk.asset(clip) {
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Text("SELECTED").font(.caption2.monospaced().weight(.bold))
+                        .foregroundStyle(EditorPalette.mint)
+                    Text(asset.filename).font(.caption.weight(.medium)).lineLimit(1)
+                    Spacer(minLength: 3)
+                    Text(timeLabel(Double(clip.sourceDurationTicks) / scale))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
-                Text("Subtitles are a separate SRT file. MP4 export does not burn them into the video.")
-                    .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                groupRail
+                LazyVGrid(columns: shelfColumns(for: shownGroup, clip: clip), spacing: 6) {
+                    tools(for: shownGroup, clip: clip)
+                }
+                if shownGroup == .ai {
+                    Text("Game events reads fresh on-screen text · Up to 5 min")
+                        .font(.caption2).foregroundStyle(.secondary)
+                } else if shownGroup == .audio {
+                    Text("Speech ≤60 sec · Beat guide ≤5 min · On-device")
+                        .font(.caption2).foregroundStyle(.secondary)
+                } else if shownGroup == .frame, let layout = clip.visualLayout {
+                    Text(layout.webcam == nil ? "Custom crop applied" : "MultiView applied")
+                        .font(.caption2).foregroundStyle(EditorPalette.mint)
+                }
             }
-            Text("Local workspace · Changes are saved automatically.")
-                .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+        }.padding(9)
+            .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 15))
+            .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(EditorPalette.hairline) }
+    }
+
+    private func tool(_ title: String, icon: String, accent: Color = .white,
+                      action: @escaping () -> Void) -> some View {
+        Button(action: action) { ShelfTile(title: title, icon: icon, accent: accent) }
+            .buttonStyle(.plain)
+    }
+
+    @ViewBuilder private func tools(for group: ToolGroup, clip: Clip) -> some View {
+        switch group {
+        case .edit:
+            tool("Trim", icon: "slider.horizontal.3") {
+                desk.player.pause(); trimming = clip
+            }
+            tool("Split here", icon: "scissors") { Task { await desk.split() } }
+                .disabled(desk.seekPending).opacity(desk.seekPending ? 0.5 : 1)
+            tool("Duplicate", icon: "plus.square.on.square") { Task { await desk.duplicate() } }
+            tool("Remove", icon: "minus.circle", accent: Color(red: 1, green: 0.52, blue: 0.54)) {
+                Task { await desk.remove() }
+            }.accessibilityHint("Remove selected clip; Undo restores it")
+        case .frame:
+            tool("Smart crop", icon: "crop", accent: EditorPalette.mint) { Task { await desk.smartCrop() } }
+            tool("Framing", icon: "rectangle.split.1x2") {
+                if let asset = desk.asset(clip) {
+                    desk.player.pause(); framing = FramingSheet(clip: clip, asset: asset)
+                }
+            }
+            if clip.visualLayout != nil {
+                tool("Reset frame", icon: "arrow.counterclockwise") {
+                    Task { await desk.applyFraming(clip, layout: nil) }
+                }
+            }
+        case .ai:
+            tool("Highlights", icon: "sparkle.magnifyingglass", accent: EditorPalette.mint) {
+                startAnalysis(.highlights)
+            }.accessibilityHint("Review potential moments from sound and motion")
+            tool("Quiet gaps", icon: "waveform.path", accent: EditorPalette.lavender) {
+                startAnalysis(.removeSilence)
+            }.accessibilityHint("Review a shorter montage without deleting original media or clips")
+            tool("Game events", icon: "text.viewfinder", accent: EditorPalette.mint) {
+                startAnalysis(.gameEvents)
+            }.accessibilityHint("New event text plus sound or motion; review candidates first")
+        case .audio:
+            captionMenu
+            tool("Find beats", icon: "metronome", accent: EditorPalette.lavender) { startBeatScan() }
+                .accessibilityHint("Create a non-destructive local beat guide from the selected video or audio")
+        }
+    }
+
+    private func busyOverlay(_ busy: String) -> some View {
+        ZStack {
+            Color.black.opacity(0.32).ignoresSafeArea()
+            VStack(spacing: 11) {
+                HStack(spacing: 10) {
+                    ProgressView().tint(EditorPalette.mint)
+                    Text(busy).font(.headline.weight(.semibold))
+                }.accessibilityElement(children: .combine)
+                if desk.scanningHighlights {
+                    Text(desk.activeScanProfile == .gameEvents
+                         ? "Checking sound, motion and new on-screen event text locally. Text is scanned fresh each time."
+                         : "Analyzing the selected video on this device.")
+                        .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    Button("Cancel scan") { highlightTask?.cancel() }.frame(minHeight: 44)
+                } else if desk.scanningBeats {
+                    Text("Measuring rhythm from local audio. No media is uploaded.")
+                        .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    Button("Cancel beat scan") { beatTask?.cancel() }.frame(minHeight: 44)
+                } else if desk.transcribingCaptions {
+                    Text("Recognizing speech locally. No media is uploaded.")
+                        .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    Button("Cancel captions") { captionTask?.cancel() }.frame(minHeight: 44)
+                }
+            }.padding(20).frame(maxWidth: 300)
+                .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 18))
+                .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(EditorPalette.hairline) }
+                .padding(20)
         }
     }
 }
