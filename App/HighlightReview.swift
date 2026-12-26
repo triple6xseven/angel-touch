@@ -135,8 +135,13 @@ struct HighlightReviewRequest: Identifiable {
 }
 
 private enum MontageIssue: LocalizedError {
-    case invalidSelection
-    var errorDescription: String? { "Choose one or more valid moments for export." }
+    case invalidSelection, destinationExists
+    var errorDescription: String? {
+        switch self {
+        case .invalidSelection: return "Choose one or more valid moments for export."
+        case .destinationExists: return "A temporary export destination already exists. Try exporting again."
+        }
+    }
 }
 
 struct HighlightReview: View {
@@ -312,32 +317,28 @@ struct HighlightReview: View {
     }
 
     private var appendControls: some View {
-        VStack(spacing: 8) {
+        Menu {
             if pacing {
-                Button { append(request.candidates.map(\.id)) } label: {
-                    Label("Append kept montage", systemImage: "plus.app")
-                        .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
-                }.buttonStyle(.bordered)
+                Button("Append kept montage") { append(request.candidates.map(\.id)) }
                 if request.candidates.count > 1 {
-                    Button { if let selectedID { append([selectedID]) } } label: {
-                        Text("Append selected segment only")
-                            .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
-                    }.buttonStyle(.bordered).disabled(selectedID == nil)
+                    Button("Append selected segment only") {
+                        if let selectedID { append([selectedID]) }
+                    }.disabled(selectedID == nil)
                 }
             } else {
-                Button { if let selectedID { append([selectedID]) } } label: {
-                    Label("Add selected moment", systemImage: "plus.app")
-                        .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
-                }.buttonStyle(.bordered)
-                    .disabled(selectedID == nil)
+                Button("Add selected moment") {
+                    if let selectedID { append([selectedID]) }
+                }.disabled(selectedID == nil)
                 if request.candidates.count > 1 {
-                    Button { append(request.candidates.map(\.id)) } label: {
-                        Text("Add all \(request.candidates.count) moments")
-                            .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
-                    }.buttonStyle(.bordered)
+                    Button("Add all \(request.candidates.count) moments") {
+                        append(request.candidates.map(\.id))
+                    }
                 }
             }
-        }
+        } label: {
+            Label("Append to timeline", systemImage: "plus.app")
+                .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
+        }.buttonStyle(.bordered)
     }
 
     private var previewPanel: some View {
@@ -435,12 +436,14 @@ struct HighlightReview: View {
         selectedID = nil
         releasePreview()
         exportTask = Task {
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("ZXC-Montage-" + UUID().uuidString)
-                .appendingPathExtension("mp4")
+            let fm = FileManager.default
+            let folder = fm.temporaryDirectory
+                .appendingPathComponent("ZXC-Montage-" + UUID().uuidString, isDirectory: true)
+            let url = folder.appendingPathComponent("ZXC-Montage.mp4")
+            var ownsFolder = false
             var published = false
             defer {
-                if !published { try? FileManager.default.removeItem(at: url) }
+                if ownsFolder && !published { try? fm.removeItem(at: folder) }
                 exporting = false
                 cancelRequested = false
                 selectedID = prior
@@ -448,6 +451,11 @@ struct HighlightReview: View {
             }
             do {
                 let montage = try request.montageProject(ids: ids)
+                // Never remove a preexisting destination. This attempt owns only
+                // the fresh directory it successfully creates.
+                guard !fm.fileExists(atPath: folder.path) else { throw MontageIssue.destinationExists }
+                try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+                ownsFolder = true
                 let render = try await MediaPipeline.prepare(montage)
                 try Task.checkCancellation()
                 try await MediaPipeline.export(render, to: url)
