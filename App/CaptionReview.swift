@@ -149,7 +149,7 @@ struct CaptionReview: View {
                               systemImage: "exclamationmark.triangle")
                             .font(.caption).foregroundStyle(.orange)
                     }
-                    Text("Apply saves editable caption cues for this source selection. Export captions as a separate SRT file in the editor. Captions are not burned into MP4 video in this build.")
+                    Text("Apply saves editable caption cues for this source selection. In the editor, choose a styled captioned MP4, a clean MP4, or a separate SRT file. Your original media is unchanged.")
                         .font(.caption).foregroundStyle(.secondary)
                         .padding(.top, 4)
                 }.padding(16).frame(maxWidth: 760).frame(maxWidth: .infinity)

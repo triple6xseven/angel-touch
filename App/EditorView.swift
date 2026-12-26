@@ -5,6 +5,7 @@ import Combine
 import PhotosUI
 import UniformTypeIdentifiers
 import CoreTransferable
+import Darwin
 
 // A PhotosPicker movie can be several GB. Import a temporary file, not Data.
 private struct PickedMovie: Transferable {
@@ -55,6 +56,7 @@ private struct SectionLine: View {
 private enum DeskError: LocalizedError {
     case empty, cannotSplit, photosUnavailable, selectionChanged, invalidFraming, invalidHighlightSource, staleHighlights
     case invalidCaptionSource, staleCaptionReview, noCaptions, captionDestinationExists
+    case noBurnCaptions, movieDestinationExists
     case invalidBeatSource, staleBeatGuide, noNearbyBeat, seekInProgress
     var errorDescription: String? {
         switch self {
@@ -69,6 +71,8 @@ private enum DeskError: LocalizedError {
         case .staleCaptionReview: return "The selected clip or its source captions changed. Open caption review again."
         case .noCaptions: return "The current timeline has no captions to export."
         case .captionDestinationExists: return "The temporary subtitle destination already exists. Try again."
+        case .noBurnCaptions: return "This timeline has no captions to burn into the video. Choose clean MP4 or add captions first."
+        case .movieDestinationExists: return "The temporary movie destination already exists. Try exporting again."
         case .invalidBeatSource: return "Select a forward-playing video or audio clip to find beats."
         case .staleBeatGuide: return "The beat guide is no longer current. Select its source and find beats again."
         case .noNearbyBeat: return "No beat marker is within 200 ms of the playhead and strictly inside the selected clip. Navigate closer to a marker or use Split here."
@@ -77,12 +81,79 @@ private enum DeskError: LocalizedError {
     }
 }
 
+/// Reclaim only old, app-owned render results from prior sessions. A live
+/// ShareLink may still be read by a provider after the UI changes, so successful
+/// exports are never deleted merely because their in-memory receipt is replaced.
+private func pruneExpiredMovieExports() {
+    let fm = FileManager.default
+    let deadline = Date().addingTimeInterval(-7 * 24 * 60 * 60)
+    let properties: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]
+    let childProperties: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]
+    let root = fm.temporaryDirectory.standardizedFileURL.resolvingSymlinksInPath()
+    guard let folders = try? fm.contentsOfDirectory(at: root,
+                                                     includingPropertiesForKeys: Array(properties),
+                                                     options: [.skipsHiddenFiles]) else { return }
+    for folder in folders {
+        let name = folder.lastPathComponent
+        let movies = name.hasPrefix("ZXC-Movie-")
+        let montages = name.hasPrefix("ZXC-Montage-")
+        guard movies || montages else { continue }
+        let prefix = movies ? "ZXC-Movie-" : "ZXC-Montage-"
+        guard UUID(uuidString: String(name.dropFirst(prefix.count))) != nil,
+              folder.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath().path == root.path,
+              folder.standardizedFileURL.resolvingSymlinksInPath().deletingLastPathComponent().path == root.path,
+              let info = try? folder.resourceValues(forKeys: properties),
+              info.isDirectory == true, info.isSymbolicLink == false,
+              let modified = info.contentModificationDate, modified < deadline,
+              let files = try? fm.contentsOfDirectory(at: folder,
+                            includingPropertiesForKeys: Array(childProperties),
+                            options: [])
+        else { continue }
+        let knownNames: Set<String> = movies
+            ? ["ZXC-Clean.mp4", "ZXC-Captioned.mp4"]
+            : ["ZXC-Montage.mp4", "ZXC-Montage-Clean.mp4", "ZXC-Montage-Captioned.mp4"]
+        let canonicalFolder = folder.standardizedFileURL.resolvingSymlinksInPath()
+        guard !files.isEmpty, files.allSatisfy({ file in
+            guard knownNames.contains(file.lastPathComponent),
+                  file.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath().path == canonicalFolder.path,
+                  let values = try? file.resourceValues(forKeys: childProperties),
+                  let modified = values.contentModificationDate, modified < deadline
+            else { return false }
+            return values.isRegularFile == true && values.isSymbolicLink == false
+        }) else { continue }
+        // Unlink only enumerated, recognized files. rmdir cannot recursively
+        // remove an unexpected new child even if it appears after validation.
+        for file in files {
+            _ = file.withUnsafeFileSystemRepresentation { path in
+                guard let path else { return Int32(-1) }
+                return Darwin.unlink(path)
+            }
+        }
+        _ = folder.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return Int32(-1) }
+            return Darwin.rmdir(path)
+        }
+    }
+}
+
+private struct MovieExport: Identifiable {
+    let url: URL
+    let captionStyle: CaptionBurnStyle?
+    var id: URL { url }
+    var name: String {
+        if let captionStyle { return "Captioned MP4 · " + captionStyle.rawValue.capitalized }
+        return "Clean MP4"
+    }
+}
+
 @MainActor
 private final class CutDesk: ObservableObject {
     @Published private(set) var project = Project()
     @Published private(set) var selectedID: UUID?
     @Published private(set) var busy: String?
-    @Published private(set) var exported: URL?
+    // Keep at most one clean and one captioned receipt. Sharing a newly
+    // rendered file cannot obscure a still-valid clean render.
+    @Published private(set) var movieExports: [MovieExport] = []
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
     @Published var note: String?
@@ -134,9 +205,8 @@ private final class CutDesk: ObservableObject {
     private func replace(_ value: Project, selecting id: UUID?, persist: Bool = true) async throws {
         try value.validate()
         let nextCaptions = try CaptionTimeline.projected(project: value)
-        // Caption metadata is on source assets, but it is not part of the MP4
-        // render graph. Edit/undo captions without decoding the entire timeline
-        // again or losing the user's preview playhead.
+        // Caption metadata does not alter the native preview composition or
+        // clean MP4. Only the optional burned-caption output depends on it.
         let sourcesChanged = value.assets.count != project.assets.count ||
             zip(value.assets, project.assets).contains { pair in
                 pair.0.id != pair.1.id || pair.0.filename != pair.1.filename ||
@@ -150,7 +220,14 @@ private final class CutDesk: ObservableObject {
             if value.clips.isEmpty { next = nil } else { next = try await MediaPipeline.prepare(value) }
         } else { next = prepared }
         if persist { try JSONEncoder().encode(value).write(to: storage(), options: .atomic) }
+        let captionMetadataChanged = value.assets.count != project.assets.count ||
+            zip(value.assets, project.assets).contains { $0.0.captionCues != $0.1.captionCues }
         if value != project { exportedSRT = nil }
+        if mediaChanged {
+            movieExports.removeAll()
+        } else if captionMetadataChanged {
+            movieExports.removeAll { $0.captionStyle != nil }
+        }
         let previousSelection = selectedID
         prepared = next
         project = value
@@ -159,8 +236,6 @@ private final class CutDesk: ObservableObject {
         if mediaChanged {
             seekToken = UUID()
             seekPending = false
-            if let exported { try? FileManager.default.removeItem(at: exported) }
-            exported = nil
             player.replaceCurrentItem(with: next?.makePlayerItem())
         }
         let focus = value.clips.first { $0.id == id } ?? ordered.first
@@ -184,6 +259,7 @@ private final class CutDesk: ObservableObject {
         guard !restored else { return }
         restored = true
         await run("Opening workspace") {
+            await Task.detached(priority: .utility) { pruneExpiredMovieExports() }.value
             let url = try storage()
             guard FileManager.default.fileExists(atPath: url.path) else { return }
             do {
@@ -535,7 +611,7 @@ private final class CutDesk: ObservableObject {
                                       sourceDurationTicks: request.original.sourceDurationTicks,
                                       with: cues)
             try await commit(value, selecting: request.original.id)
-            note = "Captions saved for this source range. Preview and SRT export are available; MP4 does not yet include baked-in subtitles."
+            note = "Captions saved for this source range. Choose a preview style, then export a captioned MP4, a clean MP4, or a separate SRT file."
         }
     }
 
@@ -616,12 +692,39 @@ private final class CutDesk: ObservableObject {
         }
     }
 #endif
-    func exportMovie() async {
-        await run("Rendering MP4") {
+    func refreshMovieReceipts() {
+        movieExports.removeAll { !FileManager.default.fileExists(atPath: $0.url.path) }
+    }
+    func exportMovie(captionStyle: CaptionBurnStyle? = nil) async {
+        await run(captionStyle == nil ? "Rendering clean MP4" : "Rendering MP4 with captions") {
             guard let prepared else { throw DeskError.empty }
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("ZXC-" + UUID().uuidString).appendingPathExtension("mp4")
-            do { try await MediaPipeline.export(prepared, to: url); exported = url }
-            catch { try? FileManager.default.removeItem(at: url); throw error }
+            let plan: CaptionBurnPlan?
+            if let style = captionStyle {
+                guard let requested = try CaptionBurnPlan.make(project: project, style: style)
+                else { throw DeskError.noBurnCaptions }
+                plan = requested
+            } else { plan = nil }
+            let fm = FileManager.default
+            let folder = fm.temporaryDirectory
+                .appendingPathComponent("ZXC-Movie-" + UUID().uuidString, isDirectory: true)
+            guard !fm.fileExists(atPath: folder.path) else { throw DeskError.movieDestinationExists }
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+            let url = folder.appendingPathComponent(captionStyle == nil ? "ZXC-Clean.mp4" : "ZXC-Captioned.mp4")
+            do {
+                try await MediaPipeline.export(prepared, to: url, captionPlan: plan)
+                try Task.checkCancellation()
+                let result = MovieExport(url: url, captionStyle: captionStyle)
+                movieExports.removeAll {
+                    ($0.captionStyle == nil) == (captionStyle == nil)
+                }
+                movieExports.append(result)
+                // Successful temporary movies stay available to an outstanding
+                // share provider. Stale receipts are removed immediately from
+                // UI; the OS can reclaim the private temporary files later.
+            } catch {
+                try? fm.removeItem(at: folder)
+                throw error
+            }
         }
     }
 }
@@ -718,6 +821,7 @@ struct EditorView: View {
     @State private var captionTask: Task<Void, Never>?
     @State private var beatTask: Task<Void, Never>?
     @State private var showCaptions = true
+    @State private var captionStyle: CaptionBurnStyle = .classic
     @State private var toolGroup: ToolGroup = .edit
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -802,7 +906,7 @@ struct EditorView: View {
         }
         .onDisappear { desk.player.pause(); highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { desk.refreshBeatGuide() }
+            if phase == .active { desk.refreshBeatGuide(); desk.refreshMovieReceipts() }
         }
         .onChange(of: desk.selectedID) { _, _ in
             if !availableGroups.contains(toolGroup) { toolGroup = .edit }
@@ -897,21 +1001,60 @@ struct EditorView: View {
 
     private var exportAction: some View {
         Group {
-            if let url = desk.exported {
-                ShareLink(item: url) { exportLabel("Share") }
-                    .accessibilityLabel("Share or save MP4")
+            if !desk.captionTimeline.isEmpty {
+                // Both choices are explicit: hiding the captions in preview
+                // does not change the export request.
+                Menu {
+                    if !desk.movieExports.isEmpty {
+                        Section("Ready to share") {
+                            ForEach(desk.movieExports.reversed()) { movie in
+                                ShareLink(item: movie.url) {
+                                    Label("Share " + movie.name, systemImage: "square.and.arrow.up")
+                                }
+                            }
+                        }
+                    }
+                    Section("Render a separate MP4") {
+                        Button {
+                            Task { await desk.exportMovie(captionStyle: captionStyle) }
+                        } label: {
+                            Label("With captions · " + captionStyle.rawValue.capitalized,
+                                  systemImage: "captions.bubble")
+                        }
+                        Button {
+                            Task { await desk.exportMovie() }
+                        } label: {
+                            Label("Clean MP4", systemImage: "film")
+                        }
+                    }
+                } label: {
+                    exportLabel("Export", detail: readyExportLabel, menu: true)
+                }.accessibilityLabel("Export or share a clean or captioned MP4")
+            } else if let movie = desk.movieExports.last {
+                ShareLink(item: movie.url) {
+                    exportLabel("Share", detail: "Clean")
+                }.accessibilityLabel("Share or save " + movie.name)
             } else {
                 Button { Task { await desk.exportMovie() } } label: { exportLabel("Export") }
                     .disabled(count == 0).opacity(count == 0 ? 0.45 : 1)
-                    .accessibilityLabel("Export MP4")
+                    .accessibilityLabel("Export clean MP4")
             }
         }.buttonStyle(.plain)
     }
 
-    private func exportLabel(_ title: String) -> some View {
+    private var readyExportLabel: String? {
+        if desk.movieExports.count > 1 { return "2 ready" }
+        guard let movie = desk.movieExports.first else { return nil }
+        return movie.captionStyle == nil ? "Clean ready" : "Captions ready"
+    }
+
+    private func exportLabel(_ title: String, detail: String? = nil, menu: Bool = false) -> some View {
         HStack(spacing: 5) {
-            Text(title).font(.subheadline.weight(.bold)).fixedSize()
-            Image(systemName: title == "Share" ? "square.and.arrow.up" : "arrow.up.right")
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.subheadline.weight(.bold)).fixedSize()
+                if let detail { Text(detail).font(.caption2.weight(.semibold)).fixedSize() }
+            }
+            Image(systemName: menu ? "chevron.down" : (title == "Share" ? "square.and.arrow.up" : "arrow.up.right"))
                 .font(.caption.weight(.bold))
         }.foregroundStyle(EditorPalette.ground)
             .padding(.horizontal, 11).frame(minHeight: 44)
@@ -933,7 +1076,7 @@ struct EditorView: View {
                 if count > 0 {
                     VideoPlayer(player: desk.player) {
                         if showCaptions, !desk.captionTimeline.isEmpty {
-                            CaptionOverlay(player: desk.player, timeline: desk.captionTimeline)
+                            CaptionOverlay(player: desk.player, timeline: desk.captionTimeline, style: captionStyle)
                         }
                     }
                 } else {
@@ -1008,22 +1151,53 @@ struct EditorView: View {
         }.buttonStyle(.plain)
     }
 
+    private var captionStyleMenu: some View {
+        Menu {
+            ForEach(CaptionBurnStyle.allCases, id: \.self) { style in
+                Button {
+                    captionStyle = style
+                } label: {
+                    Label(style.rawValue.capitalized,
+                          systemImage: captionStyle == style ? "checkmark.circle.fill" : "circle")
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "textformat")
+                Text(captionStyle.rawValue.capitalized)
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+            }.font(.caption.weight(.semibold))
+                .frame(minHeight: 44)
+                .padding(.horizontal, 9)
+                .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 8))
+        }.buttonStyle(.plain)
+            .accessibilityLabel("Caption style")
+            .accessibilityValue(captionStyle.rawValue.capitalized)
+    }
+
     private var captionControls: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 9) {
+                HStack(spacing: 8) {
                     Toggle("Preview captions", isOn: $showCaptions).font(.caption.weight(.medium))
-                        .frame(maxWidth: 240)
-                    Spacer(minLength: 3)
-                    srtAction
+                    Spacer(minLength: 4)
+                    captionStyleMenu
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("Preview captions", isOn: $showCaptions).font(.caption.weight(.medium))
-                    srtAction
+                    captionStyleMenu
                 }
             }
-            Text("SRT sidecar only · Text is not burned into MP4")
-                .font(.caption2).foregroundStyle(.secondary)
+            HStack {
+                Text("Choose captioned or clean MP4 from Export. SRT is a separate subtitle file.")
+                    .font(.caption2).foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                srtAction
+            }
+            if !desk.movieExports.isEmpty {
+                Text("Ready: " + desk.movieExports.map(\.name).joined(separator: "  ·  "))
+                    .font(.caption2.weight(.medium)).foregroundStyle(EditorPalette.mint)
+            }
         }.padding(.horizontal, 7)
     }
 

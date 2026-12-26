@@ -415,7 +415,47 @@ enum MediaPipeline {
                              hasAudio: !audioLanes.isEmpty, sources: Array(opened.values) + [backgroundAsset])
     }
 
-    static func export(_ prepared: PreparedMedia, to destination: URL) async throws {
+    /// Caption burn-in belongs solely to export. The prepared visual graph is
+    /// also attached to the live AVPlayerItem; doing an offline Core Animation
+    /// mutation on it would leak the export overlay into subsequent previews.
+    private static func visualCompositionForExport(_ prepared: PreparedMedia,
+                                                   captionPlan: CaptionBurnPlan?) throws -> AVMutableVideoComposition {
+        guard let plan = captionPlan else { return prepared.visuals }
+        let source = prepared.visuals
+        let frameDuration = CMTime(value: 1, timescale: 30)
+        guard plan.durationTicks > 0, !plan.intervals.isEmpty,
+              prepared.duration.isNumeric, prepared.duration > .zero,
+              CMTimeCompare(prepared.duration, tick(plan.durationTicks)) == 0,
+              source.frameDuration.isNumeric,
+              CMTimeCompare(source.frameDuration, frameDuration) == 0,
+              CMTimeCompare(source.frameDuration, tick(CaptionBurnPlan.frameTicks)) == 0,
+              let width = Int(exactly: Double(source.renderSize.width)),
+              let height = Int(exactly: Double(source.renderSize.height)),
+              width > 0, height > 0, width <= 4096, height <= 4096,
+              width.isMultiple(of: 2), height.isMultiple(of: 2) else {
+            throw PipelineIssue.unsupported("The caption plan does not match the prepared 30 fps timeline or canvas.")
+        }
+        try Task.checkCancellation()
+        // AVVideoComposition supports NSMutableCopying. Preserve its complete
+        // configuration (instructions, timing and other renderer properties)
+        // without modifying the source instructions or reusing its identity.
+        guard source.animationTool == nil,
+              let copy = source.mutableCopy() as? AVMutableVideoComposition,
+              copy !== source,
+              copy.animationTool == nil,
+              copy.renderSize == source.renderSize,
+              CMTimeCompare(copy.frameDuration, source.frameDuration) == 0,
+              copy.instructions.count == source.instructions.count else { throw PipelineIssue.cannotRender }
+        try CaptionBurnRenderer.apply(plan, to: copy)
+        try Task.checkCancellation()
+        guard copy.animationTool != nil, source.animationTool == nil else { throw PipelineIssue.cannotRender }
+        // A nonnil plan must actually attach its renderer; never quietly fall
+        // back to a clean MP4 after an unsupported or failed caption build.
+        return copy
+    }
+
+    static func export(_ prepared: PreparedMedia, to destination: URL,
+                       captionPlan: CaptionBurnPlan? = nil) async throws {
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4" else {
             throw PipelineIssue.unsupported("Choose a local MP4 export destination.")
         }
@@ -426,7 +466,16 @@ enum MediaPipeline {
         defer { try? fm.removeItem(at: scratch) }
         guard let session = AVAssetExportSession(asset: prepared.composition, presetName: AVAssetExportPresetHighestQuality),
               session.supportedFileTypes.contains(.mp4) else { throw PipelineIssue.cannotRender }
-        session.videoComposition = prepared.visuals
+        try Task.checkCancellation()
+        let exportVisuals = try visualCompositionForExport(prepared, captionPlan: captionPlan)
+        // The animation tool retains its separate offline layer tree. Hold the
+        // mutable export copy (and original source assets) through the awaited
+        // export/verification, even if the session snapshots the composition.
+        defer {
+            withExtendedLifetime(exportVisuals) {}
+            withExtendedLifetime(prepared.sources) {}
+        }
+        session.videoComposition = exportVisuals
         session.shouldOptimizeForNetworkUse = true
         try Task.checkCancellation()
         try await session.export(to: scratch, as: .mp4)
