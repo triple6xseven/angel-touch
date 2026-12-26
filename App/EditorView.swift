@@ -650,6 +650,13 @@ private final class CutDesk: ObservableObject {
             activeScanProfile = profile
             highlightReview = nil
             defer { activeScanProfile = nil }
+            // Start the optional manual shot at the paused, selected clip's
+            // playhead, not at a scanner-selected event.
+            let initialPinOffset: Int64
+            if !seekPending, let tick = playheadTick(), tick >= clip.timelineStartTicks,
+               tick - clip.timelineStartTicks < clip.sourceDurationTicks {
+                initialPinOffset = tick - clip.timelineStartTicks
+            } else { initialPinOffset = 0 }
             let result = try await HighlightScan.suggest(asset: medium, clip: clip, profile: profile)
             try Task.checkCancellation()
             guard selection == clip, asset(clip) == medium else { throw DeskError.staleHighlights }
@@ -666,13 +673,13 @@ private final class CutDesk: ObservableObject {
                 scanSummary = "\n" + (result.cacheHit ? "Reused local evidence" : "Fresh local scan") +
                     " · \(result.observationCount) observations."
             }
-            if result.suggestions.isEmpty {
+            if result.suggestions.isEmpty && profile != .motionPicks {
                 let explanation: String
                 switch profile {
                 case .highlights:
                     explanation = "No reliable moments with matching cues in the selected clip. Try Motion picks for silent or visually active footage. Your timeline is unchanged."
                 case .motionPicks:
-                    explanation = "The selected source did not contain enough repeated measured motion for a motion-only review. Try a longer or more active range. Your timeline is unchanged."
+                    explanation = "No repeated measured motion was found. You can still select a shot manually."
                 case .removeSilence:
                     explanation = "No safely shortened edit was proposed. Quiet, fully unknown or wholly silent recordings may be kept unchanged. Your timeline is untouched."
                 case .gameEvents:
@@ -684,7 +691,7 @@ private final class CutDesk: ObservableObject {
             guard let request = HighlightReviewRequest(original: clip, asset: medium, project: project,
                                                        suggestions: result.suggestions, profile: profile,
                                                        cacheHit: result.cacheHit, observationCount: result.observationCount,
-                                                       evidenceDetail: detail) else {
+                                                       evidenceDetail: detail, preferredPinOffset: initialPinOffset) else {
                 note = "The proposed edit could not be represented safely. Your source and timeline remain unchanged." + scanSummary
                 return
             }
@@ -701,7 +708,8 @@ private final class CutDesk: ObservableObject {
             let accepted = Set(ids)
             let cuts = request.candidates.filter { accepted.contains($0.id) }
                 .sorted { $0.sourceStartTicks < $1.sourceStartTicks }
-            guard !cuts.isEmpty else { return }
+            guard !cuts.isEmpty, accepted.count == ids.count, cuts.count == accepted.count
+            else { throw DeskError.staleHighlights }
             var value = project
             try value.validate()
             // Append beyond the current project's end, not just the end of one
@@ -1173,8 +1181,8 @@ struct EditorView: View {
             }.preferredColorScheme(.dark)
         }
         .sheet(item: $desk.highlightReview) { request in
-            HighlightReview(request: request) { ids in
-                Task { await desk.appendHighlights(request, ids: ids) }
+            HighlightReview(request: request) { updated, ids in
+                Task { await desk.appendHighlights(updated, ids: ids) }
             }.preferredColorScheme(.dark)
         }
         .sheet(item: $desk.captionReview) { request in

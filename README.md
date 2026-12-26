@@ -130,3 +130,20 @@ The portable test exercises silent, static, sparse and continuous inputs,
 and native CI uses a real generated silent video plus MP4 export/readback.
 Physical gameplay still needs testing; for some very slow scenes a manual
 selection may be more appropriate.
+
+## 0.2.4 — Keep this shot
+
+In AI → Motion picks, **Keep this shot** starts from the paused playhead
+in the selected video. Adjust the source start and 1/2/3/5/8-second duration,
+use ±0.1-second nudges, then **Pin and preview**. The chosen source interval
+remains whole in the 15/30/60-second auto draft, before time is allocated to
+ranked detections. If it overlaps a detection, that detection is temporarily
+excluded rather than duplicated or cut. Removing the pin restores the
+original ranked candidates. This also works when motion scanning returns
+no suggestions. The pin is a manual creative decision, not an AI event.
+
+The portable planner checks exact budget reservation, overlap and invalid
+ranges. Native CI checks a real quiet source interval mixed with motion
+candidates, including the resulting decoded MP4 image. The original source
+and timeline remain untouched until an explicit append. Physical phone
+interaction and real-gameplay editorial quality still require testing.

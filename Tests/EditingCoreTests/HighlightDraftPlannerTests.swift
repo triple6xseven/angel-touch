@@ -40,6 +40,33 @@ final class HighlightDraftPlannerTests: XCTestCase {
         XCTAssertEqual(actual.reduce(Int64.zero) { $0+d[$1] },1200)
     }
 
+    func testQuietPinReservesBudgetAndExcludesOverlap() {
+        // Repetitive high-scoring driving hides a quieter reveal near the end.
+        let starts = [0, 5, 10, 55, 60].map { Int64($0) * 600 }
+        let durations = [5, 5, 5, 5, 5].map { Int64($0) * 600 }
+        let scores = [0.9, 0.9, 0.9, 0.8, 0.0]
+        XCTAssertEqual(HighlightDraftPlanner.select(durations: durations, scores: scores, budgetTicks: 9000), [0, 1, 2])
+        XCTAssertEqual(HighlightDraftPlanner.selectKeeping(starts: starts, durations: durations, scores: scores,
+            requiredIndex: 4, budgetTicks: 9000), [0, 1, 4])
+        XCTAssertEqual(HighlightDraftPlanner.selectKeeping(starts: [0, 4, 8, 3], durations: [3, 4, 2, 5],
+            scores: [0.8, 1, 0.9, 0], requiredIndex: 3, budgetTicks: 10), [0, 2, 3])
+        XCTAssertEqual(HighlightDraftPlanner.selectKeeping(starts: [0, 4], durations: [4, 4],
+            scores: [1, 0], requiredIndex: 1, budgetTicks: 4), [1])
+    }
+
+    func testPinRejectsInvalidOrOverBudgetWithoutTrimming() {
+        XCTAssertNil(HighlightDraftPlanner.selectKeeping(starts: [0], durations: [5], scores: [0],
+            requiredIndex: 0, budgetTicks: 4))
+        XCTAssertNil(HighlightDraftPlanner.selectKeeping(starts: [Int64.max], durations: [1], scores: [0],
+            requiredIndex: 0, budgetTicks: 4))
+        XCTAssertNil(HighlightDraftPlanner.selectKeeping(starts: [0, 1, 5], durations: [3, 3, 1], scores: [1, 1, 0],
+            requiredIndex: 2, budgetTicks: 7))
+        XCTAssertNil(HighlightDraftPlanner.selectKeeping(starts: [0], durations: [1], scores: [0],
+            requiredIndex: 1, budgetTicks: 4))
+        XCTAssertEqual(HighlightDraftPlanner.selectKeeping(starts: [30], durations: [3], scores: [0],
+            requiredIndex: 0, budgetTicks: 15), [0])
+    }
+
     func testAgainstExhaustiveReference() {
         var state: UInt64 = 0xab8120
         func rand(_ bound: Int) -> Int {
