@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import zipfile
 
-BUNDLE = "io.github.triple6xseven.angeltouch"
+BUNDLE = "io.github.triple6xseven.zxctouch"
 ROOT = "https://github.com/triple6xseven/angel-touch"
 
 
