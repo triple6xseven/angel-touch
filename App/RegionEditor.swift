@@ -20,6 +20,29 @@ private struct RegionEdges: Equatable {
 
     enum Edge: String, CaseIterable {
         case left = "Left", top = "Top", right = "Right", bottom = "Bottom"
+
+        var cropEdge: CropEdge {
+            switch self {
+            case .left: return .left
+            case .top: return .top
+            case .right: return .right
+            case .bottom: return .bottom
+            }
+        }
+        var opposite: Edge {
+            switch self {
+            case .left: return .right
+            case .top: return .bottom
+            case .right: return .left
+            case .bottom: return .top
+            }
+        }
+        func count(in size: EditingSize) -> Int {
+            switch self {
+            case .left, .right: return size.width
+            case .top, .bottom: return size.height
+            }
+        }
     }
     subscript(edge: Edge) -> Double {
         get {
@@ -45,6 +68,20 @@ private struct RegionEdges: Equatable {
         }
     }
 
+    /// Pixel-space validation already happened in CropMagnet. Do not use the
+    /// legacy 1% slider clamp here: a one-pixel-wide region is a legal edit.
+    mutating func setSnapped(_ edge: Edge, to value: Double) {
+        guard self[edge] != value else { return }
+        var next = self
+        switch edge {
+        case .left: next.left = value
+        case .top: next.top = value
+        case .right: next.right = value
+        case .bottom: next.bottom = value
+        }
+        if next.region != nil { self = next }
+    }
+
     func rect(in size: CGSize) -> CGRect {
         CGRect(x: CGFloat(left) * size.width, y: CGFloat(top) * size.height,
                width: CGFloat(right - left) * size.width, height: CGFloat(bottom - top) * size.height)
@@ -66,6 +103,10 @@ struct RegionEditor: View {
     @State private var image: CGImage?
     @State private var previewError: String?
     @State private var loading = true
+    @State private var sourceSize: EditingSize?
+    @State private var geometryLoaded = false
+    @State private var magnetEnabled = true
+    @State private var nudgeEdge: RegionEdges.Edge = .left
 
     init(clip: Clip, asset: MediaAsset, apply: @escaping (ClipVisualLayout?) -> Void) {
         self.clip = clip
@@ -104,13 +145,49 @@ struct RegionEditor: View {
     private func percent(_ value: Double) -> String {
         value.formatted(.percent.precision(.fractionLength(0...1)))
     }
-    private func edge(_ edge: RegionEdges.Edge) -> Binding<Double> {
+    private var activeEdges: RegionEdges { focus == .primary ? primary : webcam }
+    private func replaceActiveEdges(_ value: RegionEdges) {
+        if focus == .primary { primary = value }
+        else { webcam = value }
+    }
+    private func edge(_ side: RegionEdges.Edge) -> Binding<Double> {
         Binding {
-            (focus == .primary ? primary : webcam)[edge]
+            activeEdges[side]
         } set: { value in
-            if focus == .primary { primary[edge] = value }
-            else { webcam[edge] = value }
+            nudgeEdge = side
+            var next = activeEdges
+            guard value != next[side] else { return }
+            if magnetEnabled, let size = sourceSize {
+                let proposed: Double? = CropMagnet.position(proposed: value,
+                    opposite: next[side.opposite], edge: side.cropEdge, pixelCount: side.count(in: size))
+                // Invalid snaps leave the chosen region alone, not move its
+                // opposite boundary or silently fall back to a coarser slider.
+                guard let proposed else { return }
+                next.setSnapped(side, to: proposed)
+            } else {
+                next[side] = value
+            }
+            replaceActiveEdges(next)
         }
+    }
+    private func edgeLabel(_ side: RegionEdges.Edge) -> String {
+        let value = activeEdges[side]
+        guard let size = sourceSize else { return percent(value) }
+        let px = value * Double(side.count(in: size))
+        return px.formatted(.number.grouping(.never).precision(.fractionLength(0...2))) + " px"
+    }
+    private func nudgedEdges(_ delta: Int) -> RegionEdges? {
+        guard let size = sourceSize else { return nil }
+        let side = nudgeEdge
+        var next = activeEdges
+        let proposed: Double? = CropMagnet.nudge(current: next[side],
+            opposite: next[side.opposite], edge: side.cropEdge, pixelCount: side.count(in: size), delta: delta)
+        guard let proposed else { return nil }
+        next.setSnapped(side, to: proposed)
+        return next == activeEdges ? nil : next
+    }
+    private func nudge(_ delta: Int) {
+        if let next = nudgedEdges(delta) { replaceActiveEdges(next) }
     }
     private func fullFrame() {
         mode = .single; focus = .primary
@@ -167,6 +244,16 @@ struct RegionEditor: View {
             }
             loading = false
         }
+        .task {
+            do {
+                sourceSize = try await SourcePixelGeometry.dimensions(for: asset)
+            } catch is CancellationError {
+                return
+            } catch {
+                sourceSize = nil
+            }
+            geometryLoaded = true
+        }
         .presentationDetents([.large])
     }
 
@@ -207,6 +294,14 @@ struct RegionEditor: View {
                     Label("Webcam source", systemImage: "square").foregroundStyle(EditorPalette.lavender)
                 }.font(.caption2.weight(.semibold))
             }
+            if let size = sourceSize {
+                Text("Original grid · \(size.width) × \(size.height) px")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                if asset.kind == .image {
+                    Text("Edges use original photo pixels. Playback and export use a resized still proxy (up to 1920 px); a 1 px adjustment may not be visible there.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
             Text("Move the source edges below. The next editor preview shows the rendered result.")
                 .font(.caption).foregroundStyle(.secondary)
         }.padding(12).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 14))
@@ -233,14 +328,39 @@ struct RegionEditor: View {
                     else { webcam = RegionEdges(.full) }
                 }.font(.caption).frame(minHeight: 44)
             }
+            if sourceSize != nil {
+                Toggle("Pixel magnet", isOn: $magnetEnabled)
+                    .font(.subheadline).tint(activeAccent)
+            } else {
+                Text(geometryLoaded ? "Exact pixel grid unavailable. Percentage controls only." : "Checking original pixel grid…")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             ForEach(RegionEdges.Edge.allCases, id: \.self) { side in
                 HStack(spacing: 10) {
                     Text(side.rawValue).font(.caption).frame(width: 42, alignment: .leading)
                     Slider(value: edge(side), in: 0...1).tint(activeAccent)
                         .accessibilityLabel(side.rawValue + " source edge")
-                    Text(percent(edge(side).wrappedValue)).font(.caption.monospacedDigit())
-                        .frame(minWidth: 50, alignment: .trailing)
+                    Text(edgeLabel(side)).font(.caption.monospacedDigit())
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                        .frame(minWidth: sourceSize == nil ? 50 : 72, alignment: .trailing)
+                        .accessibilityLabel(side.rawValue + " edge position, " + edgeLabel(side))
                 }.frame(minHeight: 44)
+            }
+            if sourceSize != nil {
+                HStack(spacing: 8) {
+                    Picker("Nudge edge", selection: $nudgeEdge) {
+                        ForEach(RegionEdges.Edge.allCases, id: \.self) { side in
+                            Text(side.rawValue).tag(side)
+                        }
+                    }.pickerStyle(.menu).accessibilityLabel("Edge to nudge")
+                    Spacer(minLength: 4)
+                    Button("−1 px") { nudge(-1) }
+                        .disabled(nudgedEdges(-1) == nil)
+                        .accessibilityLabel("Decrease selected edge by one source pixel")
+                    Button("+1 px") { nudge(1) }
+                        .disabled(nudgedEdges(1) == nil)
+                        .accessibilityLabel("Increase selected edge by one source pixel")
+                }.buttonStyle(.bordered).frame(minHeight: 44)
             }
         }.padding(12).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 14))
     }

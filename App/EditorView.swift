@@ -66,7 +66,7 @@ private struct DeckButton: View {
 }
 
 private enum DeskError: LocalizedError {
-    case empty, cannotSplit, photosUnavailable, selectionChanged, invalidFraming
+    case empty, cannotSplit, photosUnavailable, selectionChanged, invalidFraming, invalidHighlightSource, staleHighlights
     var errorDescription: String? {
         switch self {
         case .empty: return "Add a video, photo or audio file first."
@@ -74,6 +74,8 @@ private enum DeskError: LocalizedError {
         case .photosUnavailable: return "Photos could not deliver this movie. Try downloading it to your device or selecting it in Files."
         case .selectionChanged: return "The selected clip has changed. Open Framing again."
         case .invalidFraming: return "Choose valid source regions for a photo or video."
+        case .invalidHighlightSource: return "Select a forward-playing video clip to scan for highlights."
+        case .staleHighlights: return "The selected source clip or canvas changed. Scan for highlights again."
         }
     }
 }
@@ -87,6 +89,8 @@ private final class CutDesk: ObservableObject {
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
     @Published var note: String?
+    @Published private(set) var scanningHighlights = false
+    @Published var highlightReview: HighlightReviewRequest?
     let player = AVPlayer()
     private var prepared: PreparedMedia?
     private var history: ProjectHistory?
@@ -116,7 +120,7 @@ private final class CutDesk: ObservableObject {
         player.pause()
         do { try await work() }
         catch is CancellationError { }
-        catch { note = error.localizedDescription }
+        catch { if !Task.isCancelled { note = error.localizedDescription } }
     }
 
     private func replace(_ value: Project, selecting id: UUID?, persist: Bool = true) async throws {
@@ -295,10 +299,59 @@ private final class CutDesk: ObservableObject {
             note = "Border crop applied to the primary view from sampled media. Check the preview; Undo restores the previous framing."
         }
     }
+    func scanHighlights() async {
+        await run("Finding local highlights") {
+            guard let clip = selection, let medium = asset(clip), medium.kind == .video, !clip.reversed
+            else { throw DeskError.invalidHighlightSource }
+            scanningHighlights = true
+            highlightReview = nil
+            defer { scanningHighlights = false }
+            let suggestions = try await HighlightScan.scan(asset: medium, clip: clip)
+            try Task.checkCancellation()
+            guard selection == clip, asset(clip) == medium else { throw DeskError.staleHighlights }
+            guard let request = HighlightReviewRequest(original: clip, asset: medium, project: project,
+                                                       suggestions: suggestions) else {
+                note = "No reliable moments with matching cues in the selected clip. Silent footage may return none. Your timeline is unchanged."
+                return
+            }
+            highlightReview = request
+        }
+    }
+
+    func appendHighlights(_ request: HighlightReviewRequest, ids: [UUID]) async {
+        await run("Appending highlight clips") {
+            guard selection == request.original, asset(request.original) == request.asset,
+                  project.canvasWidth == request.canvasWidth, project.canvasHeight == request.canvasHeight
+            else { throw DeskError.staleHighlights }
+            let accepted = Set(ids)
+            let cuts = request.candidates.filter { accepted.contains($0.id) }
+                .sorted { $0.sourceStartTicks < $1.sourceStartTicks }
+            guard !cuts.isEmpty else { return }
+            var value = project
+            try value.validate()
+            // Append beyond the current project's end, not just the end of one
+            // lane. This cannot overlap the original audio or existing soundtrack.
+            var position = length
+            var first: UUID?
+            for cut in cuts {
+                let (next, overflow) = position.addingReportingOverflow(cut.durationTicks)
+                guard !overflow else { throw TimelineError.rangeOverflow }
+                let newClip = cut.clip(from: request.original, at: position)
+                value.clips.append(newClip)
+                first = first ?? newClip.id
+                position = next
+            }
+            try await commit(value, selecting: first)
+            note = cuts.count == 1
+                ? "One moment appended. The original clip remains. Undo removes the new clip."
+                : "\(cuts.count) moments appended. The original clip remains. Undo removes the new clips together."
+        }
+    }
 #if DEBUG
     func markEmptyLaunchIfNeeded() {
         let arguments = ProcessInfo.processInfo.arguments
-        guard !arguments.contains("--zxc-demo"), !arguments.contains("--zxc-smoke"), project.clips.isEmpty else { return }
+        guard !arguments.contains("--zxc-demo"), !arguments.contains("--zxc-smoke"),
+              !arguments.contains("--zxc-highlight-smoke"), project.clips.isEmpty else { return }
         let marker = FileManager.default.temporaryDirectory.appendingPathComponent("zxc-empty-ready")
         try? Data("ready".utf8).write(to: marker, options: .atomic)
     }
@@ -403,6 +456,7 @@ struct EditorView: View {
     @State private var photosItem: PhotosPickerItem?
     @State private var trimming: Clip?
     @State private var framing: FramingSheet?
+    @State private var highlightTask: Task<Void, Never>?
     @Environment(\.dynamicTypeSize) private var typeSize
     private var scale: Double { Double(Project.timescale) }
     private var count: Int { desk.project.clips.count }
@@ -434,11 +488,17 @@ struct EditorView: View {
         .disabled(desk.busy != nil)
         .overlay {
             if let busy = desk.busy {
-                HStack(spacing: 10) {
-                    ProgressView().tint(EditorPalette.mint)
-                    Text(busy).font(.subheadline.weight(.semibold))
-                }.padding().background(.ultraThickMaterial, in: Capsule())
-                    .accessibilityElement(children: .combine)
+                VStack(spacing: 8) {
+                    HStack(spacing: 10) {
+                        ProgressView().tint(EditorPalette.mint)
+                        Text(busy).font(.subheadline.weight(.semibold))
+                    }.accessibilityElement(children: .combine)
+                    if desk.scanningHighlights {
+                        Text("Analyzing the selected video on this device.").font(.caption).foregroundStyle(.secondary)
+                        Button("Cancel scan") { highlightTask?.cancel() }
+                            .frame(minHeight: 44)
+                    }
+                }.padding().background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 18))
             }
         }
         .task {
@@ -449,9 +509,12 @@ struct EditorView: View {
             if ProcessInfo.processInfo.arguments.contains("--zxc-smoke") {
                 await DebugRenderSmoke.run()
             }
+            if ProcessInfo.processInfo.arguments.contains("--zxc-highlight-smoke") {
+                await DebugHighlightSmoke.run()
+            }
 #endif
         }
-        .onDisappear { desk.player.pause() }
+        .onDisappear { desk.player.pause(); highlightTask?.cancel() }
         .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.movie, .audio, .image], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls): Task { await desk.importFiles(urls) }
@@ -471,6 +534,11 @@ struct EditorView: View {
         .sheet(item: $framing) { request in
             RegionEditor(clip: request.clip, asset: request.asset) { layout in
                 Task { await desk.applyFraming(request.clip, layout: layout) }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(item: $desk.highlightReview) { request in
+            HighlightReview(request: request) { ids in
+                Task { await desk.appendHighlights(request, ids: ids) }
             }.preferredColorScheme(.dark)
         }
         .alert("Editor notice", isPresented: Binding(get: { desk.note != nil }, set: { if !$0 { desk.note = nil } })) {
@@ -592,6 +660,15 @@ struct EditorView: View {
                     DeckButton(title: "Framing", symbol: "rectangle.split.1x2") {
                         desk.player.pause()
                         framing = FramingSheet(clip: clip, asset: asset)
+                    }
+                    if asset.kind == .video, !clip.reversed {
+                        DeckButton(title: "Find highlights", symbol: "sparkle.magnifyingglass") {
+                            guard highlightTask == nil else { return }
+                            highlightTask = Task {
+                                await desk.scanHighlights()
+                                highlightTask = nil
+                            }
+                        }.accessibilityHint("Scan local sound and visual activity for potential moments to review")
                     }
                 }
             }
