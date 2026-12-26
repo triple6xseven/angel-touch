@@ -823,6 +823,8 @@ struct EditorView: View {
     @State private var showCaptions = true
     @State private var captionStyle: CaptionBurnStyle = .classic
     @State private var toolGroup: ToolGroup = .edit
+    @State private var compactToolsOpen = false
+    @State private var largePortraitPreview = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -850,7 +852,13 @@ struct EditorView: View {
             // landscape window or with large accessibility fonts.
             let pinned = !wide && proxy.size.height >= 650 &&
                 !typeSize.isAccessibilitySize && desk.selection != nil
-            let portraitHeight = min(300, max(185, proxy.size.height * 0.275))
+            let multiLaneCompact = pinned && Set(desk.project.clips.map(\.track)).count > 1
+            let standardHeight = min(300, max(185, proxy.size.height * 0.275))
+            // The real V9 Simulator capture showed the second track below
+            // the pinned tools. On phones with multiple lanes prioritize the
+            // editable timeline, keeping an explicit larger-preview option.
+            let portraitHeight = multiLaneCompact && !largePortraitPreview
+                ? min(170, max(125, proxy.size.height * 0.19)) : standardHeight
             let wideHeight = min(420, max(135, proxy.size.height - 155))
             VStack(spacing: 0) {
                 header
@@ -862,7 +870,7 @@ struct EditorView: View {
                                 .frame(maxWidth: .infinity)
                             VStack(spacing: 12) {
                                 timelineCard
-                                if desk.selection != nil { toolShelf }
+                                if desk.selection != nil { toolShelf() }
                             }.frame(maxWidth: .infinity)
                         }
                         .frame(maxWidth: 1180)
@@ -870,9 +878,9 @@ struct EditorView: View {
                         .frame(maxWidth: .infinity)
                     } else {
                         VStack(spacing: 12) {
-                            previewWorkspace(height: portraitHeight, compactTransport: !typeSize.isAccessibilitySize)
+                            previewWorkspace(height: portraitHeight, compactTransport: !typeSize.isAccessibilitySize, canResizePreview: multiLaneCompact)
                             timelineCard
-                            if !pinned, desk.selection != nil { toolShelf }
+                            if !pinned, desk.selection != nil { toolShelf() }
                         }.frame(maxWidth: 700)
                             .padding(.horizontal, 12).padding(.vertical, 12)
                             .frame(maxWidth: .infinity)
@@ -881,7 +889,7 @@ struct EditorView: View {
                 .scrollIndicators(.hidden)
                 if pinned {
                     Rectangle().fill(EditorPalette.hairline).frame(height: 1)
-                    toolShelf.padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 5)
+                    toolShelf(collapsible: multiLaneCompact).padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 5)
                         .background(EditorPalette.ground)
                 }
             }
@@ -1062,13 +1070,25 @@ struct EditorView: View {
             .contentShape(RoundedRectangle(cornerRadius: 11))
     }
 
-    private func previewWorkspace(height: CGFloat, compactTransport: Bool) -> some View {
+    private func previewWorkspace(height: CGFloat, compactTransport: Bool, canResizePreview: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label("PREVIEW", systemImage: "rectangle.on.rectangle")
                     .font(.caption2.monospaced().weight(.semibold))
                     .tracking(0.7).foregroundStyle(.secondary)
                 Spacer(minLength: 4)
+                if canResizePreview {
+                    Button {
+                        if reduceMotion { largePortraitPreview.toggle() }
+                        else { withAnimation(.easeInOut(duration: 0.18)) { largePortraitPreview.toggle() } }
+                    } label: {
+                        Image(systemName: largePortraitPreview ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                            .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 9))
+                    }.buttonStyle(.plain)
+                        .accessibilityLabel(largePortraitPreview ? "Compact preview" : "Enlarge preview")
+                }
                 canvasMenu
             }
             ZStack {
@@ -1320,8 +1340,20 @@ struct EditorView: View {
     }
 
     private func chooseGroup(_ group: ToolGroup) {
-        if reduceMotion { toolGroup = group }
-        else { withAnimation(.easeInOut(duration: 0.16)) { toolGroup = group } }
+        if reduceMotion {
+            toolGroup = group
+            compactToolsOpen = true
+        } else {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                toolGroup = group
+                compactToolsOpen = true
+            }
+        }
+    }
+
+    private func toggleCompactTools() {
+        if reduceMotion { compactToolsOpen.toggle() }
+        else { withAnimation(.easeInOut(duration: 0.16)) { compactToolsOpen.toggle() } }
     }
 
     private func groupButton(_ group: ToolGroup) -> some View {
@@ -1364,7 +1396,7 @@ struct EditorView: View {
                      count: typeSize.isAccessibilitySize ? min(2, count) : count)
     }
 
-    private var toolShelf: some View {
+    private func toolShelf(collapsible: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             if let clip = desk.selection, let asset = desk.asset(clip) {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
@@ -1374,20 +1406,30 @@ struct EditorView: View {
                     Spacer(minLength: 3)
                     Text(timeLabel(Double(clip.sourceDurationTicks) / scale))
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    if collapsible {
+                        Button(action: toggleCompactTools) {
+                            Image(systemName: compactToolsOpen ? "chevron.down" : "chevron.up")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(width: 44, height: 44)
+                        }.buttonStyle(.plain)
+                            .accessibilityLabel(compactToolsOpen ? "Collapse editing tools" : "Expand editing tools")
+                    }
                 }
                 groupRail
-                LazyVGrid(columns: shelfColumns(for: shownGroup, clip: clip), spacing: 6) {
-                    tools(for: shownGroup, clip: clip)
-                }
-                if shownGroup == .ai {
-                    Text("Game events reads fresh on-screen text · Up to 5 min")
-                        .font(.caption2).foregroundStyle(.secondary)
-                } else if shownGroup == .audio {
-                    Text("Speech ≤60 sec · Beat guide ≤5 min · On-device")
-                        .font(.caption2).foregroundStyle(.secondary)
-                } else if shownGroup == .frame, let layout = clip.visualLayout {
-                    Text(layout.webcam == nil ? "Custom crop applied" : "MultiView applied")
-                        .font(.caption2).foregroundStyle(EditorPalette.mint)
+                if !collapsible || compactToolsOpen {
+                    LazyVGrid(columns: shelfColumns(for: shownGroup, clip: clip), spacing: 6) {
+                        tools(for: shownGroup, clip: clip)
+                    }
+                    if shownGroup == .ai {
+                        Text("Game events reads fresh on-screen text · Up to 5 min")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    } else if shownGroup == .audio {
+                        Text("Speech ≤60 sec · Beat guide ≤5 min · On-device")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    } else if shownGroup == .frame, let layout = clip.visualLayout {
+                        Text(layout.webcam == nil ? "Custom crop applied" : "MultiView applied")
+                            .font(.caption2).foregroundStyle(EditorPalette.mint)
+                    }
                 }
             }
         }.padding(9)
