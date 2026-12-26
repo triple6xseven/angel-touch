@@ -39,6 +39,44 @@ read -r RUNTIME DEVICE_TYPE <<< "$selection"
 [[ -n "$RUNTIME" && -n "$DEVICE_TYPE" ]] || exit 2
 DEVICE=$(xcrun simctl create "ZXC Touch CI ${RANDOM}" "$DEVICE_TYPE" "$RUNTIME")
 cleanup() {
+  local status=$?
+  # Preserve bounded, synthetic-only failure evidence before deleting the VM.
+  # Never turn an absent/failed receipt into a passing job.
+  if [[ "$status" -ne 0 && -n "${DATA:-}" ]]; then
+    if [[ -s "$DATA/tmp/zxc-smoke-stage" ]]; then
+      cp "$DATA/tmp/zxc-smoke-stage" "$OUT/ZXC-smoke-stage.txt" || true
+    fi
+    python3 - "$DEVICE" "${PID:-0}" "$OUT" <<'PYDIAG' || true
+import json, pathlib, shutil, subprocess, sys, time
+udid, pid, out = sys.argv[1:]
+out = pathlib.Path(out)
+# The disposable simulator contains only our fixture. Match the precise app PID.
+for attempt in range(3):
+    found = False
+    for p in pathlib.Path.home().joinpath("Library/Logs/DiagnosticReports").glob("ZXCTouch*.ips"):
+        try:
+            if p.stat().st_size > 2_000_000 or time.time() - p.stat().st_mtime > 900:
+                continue
+            lines = p.read_text(errors="replace").splitlines()
+            body = json.loads("\n".join(lines[1:]))
+            if int(body.get("pid", -1)) == int(pid):
+                shutil.copyfile(p, out / "ZXC-crash.ips")
+                found = True
+                break
+        except (OSError, ValueError, TypeError):
+            continue
+    if found:
+        break
+    time.sleep(2)
+try:
+    log = subprocess.run(["xcrun", "simctl", "spawn", udid, "log", "show", "--last", "4m",
+                          "--style", "compact", "--predicate", 'process == "ZXCTouch"'],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20, check=False)
+    (out / "ZXC-native-log.txt").write_bytes(log.stdout[-150_000:])
+except (OSError, subprocess.TimeoutExpired):
+    pass
+PYDIAG
+  fi
   # This UDID belongs only to the simulator created above.
   xcrun simctl shutdown "$DEVICE" >/dev/null 2>&1 || true
   xcrun simctl delete "$DEVICE" >/dev/null 2>&1 || true

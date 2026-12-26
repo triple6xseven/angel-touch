@@ -99,7 +99,9 @@ enum DebugCaptionBurnSmoke {
         let baselineURL = root.appendingPathComponent("clean-before.mp4")
         let burnURL = root.appendingPathComponent("captions.mp4")
         let cleanAfterURL = root.appendingPathComponent("clean-after.mp4")
+        DebugHighlightSmoke.stage("caption burn: clean baseline export")
         try await MediaPipeline.export(prepared, to: baselineURL)
+        DebugHighlightSmoke.stage("caption burn: captioned export")
         let exportStarted = ProcessInfo.processInfo.systemUptime
         try await MediaPipeline.export(prepared, to: burnURL, captionPlan: plan)
         let exportMS = (ProcessInfo.processInfo.systemUptime - exportStarted) * 1_000
@@ -111,8 +113,10 @@ enum DebugCaptionBurnSmoke {
               previewAfter.renderSize == previewBefore.renderSize else {
             throw Failure(detail: "Burn-in modified the live clean preview composition.")
         }
+        DebugHighlightSmoke.stage("caption burn: clean export after captioned export")
         try await MediaPipeline.export(prepared, to: cleanAfterURL)
 
+        DebugHighlightSmoke.stage("caption burn: media duration and audio verification")
         for file in [baselineURL, burnURL, cleanAfterURL] {
             let encoded = AVURLAsset(url: file, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
             let duration = try await encoded.load(.duration)
@@ -130,6 +134,7 @@ enum DebugCaptionBurnSmoke {
             }
         }
 
+        DebugHighlightSmoke.stage("caption burn: frame probes and Vision OCR")
         let base = generator(for: baselineURL)
         let burned = generator(for: burnURL)
         let clean = generator(for: cleanAfterURL)
