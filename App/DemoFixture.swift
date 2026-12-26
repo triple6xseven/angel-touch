@@ -19,6 +19,65 @@ enum DemoFixture {
     private static let fps = 12
     private static let frameCount = 72
 
+    /// Six seconds of generated diagnostic pulses at two attacks/second.
+    /// This is measurement audio, not music. A unique disposable directory
+    /// allows a stable, legible filename to reach the ordinary import flow.
+    static func makeAudio() throws -> URL {
+        try Task.checkCancellation()
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(
+            "ZXC-Demo-Audio-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        var complete = false
+        defer { if !complete { try? fm.removeItem(at: folder) } }
+        let output = folder.appendingPathComponent("Diagnostic-Pulses.wav")
+        let rate = 16_000, seconds = 6, count = rate * seconds
+        let period = rate / 2, startingOffset = rate * 24 / 100
+        let pulseWidth = rate * 60 / 1_000
+        var data = Data()
+        data.reserveCapacity(44 + count * 2)
+        func text(_ s: String) { data.append(contentsOf: s.utf8) }
+        func u32(_ v: UInt32) {
+            var n = v.littleEndian
+            withUnsafeBytes(of: &n) { data.append(contentsOf: $0) }
+        }
+        func u16(_ v: UInt16) {
+            var n = v.littleEndian
+            withUnsafeBytes(of: &n) { data.append(contentsOf: $0) }
+        }
+        text("RIFF"); u32(UInt32(36 + count * 2)); text("WAVE")
+        text("fmt "); u32(16); u16(1); u16(1)
+        u32(UInt32(rate)); u32(UInt32(rate * 2)); u16(2); u16(16)
+        text("data"); u32(UInt32(count * 2))
+        for i in 0..<count {
+            if i.isMultiple(of: rate) { try Task.checkCancellation() }
+            let relative = i - startingOffset
+            // One omitted attack creates a genuine measured gap at 3.24s;
+            // otherwise every pulse has a 60ms duration and real silence.
+            let active = relative >= 0 && relative / period != 6 && relative % period < pulseWidth
+            let sample = active ? Int16((sin(Double(i) / Double(rate) * 2 * .pi * 440)
+                * 0.82 * Double(Int16.max)).rounded()) : 0
+            u16(UInt16(bitPattern: sample))
+        }
+        try data.write(to: output, options: .atomic)
+        try Task.checkCancellation()
+        complete = true
+        return output
+    }
+
+    /// The caller imports a copy, then discards only this generated temp
+    /// directory. Do not remove any other media based on an arbitrary URL.
+    static func discardAudio(at url: URL) {
+        let folder = url.deletingLastPathComponent().standardizedFileURL
+        let temp = FileManager.default.temporaryDirectory.standardizedFileURL
+        guard url.isFileURL, url.lastPathComponent == "Diagnostic-Pulses.wav",
+              folder.deletingLastPathComponent().path == temp.path,
+              folder.lastPathComponent.hasPrefix("ZXC-Demo-Audio-") else { return }
+        let id = String(folder.lastPathComponent.dropFirst("ZXC-Demo-Audio-".count))
+        guard UUID(uuidString: id) != nil else { return }
+        try? FileManager.default.removeItem(at: folder)
+    }
+
     /// Produces a six-second, silent H.264 recording-like asset in temporary
     /// local storage. The ordinary editor import flow copies it to the project.
     static func make() async throws -> URL {

@@ -14,6 +14,8 @@ Game Events adds an explicit on-device Vision OCR pass (at most five minutes of 
 
 Beat Guide analyzes a selected local soundtrack or recorded clip (up to five minutes), marks observed periodic attacks and provides optional estimated tempo. Navigate to markers or explicitly split a selected clip at a nearby legal beat, even when the guide belongs to another audio track. No automatic retiming, licensed-music dependency or fabricated beat grid.
 
+The editor workspace uses a time-proportional, zoomable multi-lane timeline, a real playback clock and transport, source thumbnails, and grouped contextual editing tools. Responsive layout and reduced-motion support are designed for mobile use; physical-device performance still needs verification.
+
 ## Develop
 
 * Swift 6: `swift test` runs the portable core on Linux or macOS.
