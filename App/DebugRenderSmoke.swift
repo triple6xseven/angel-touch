@@ -153,6 +153,27 @@ enum DebugRenderSmoke {
         }
         observations.append("Native transition: original 6s timeline, red → intermediate opacity → black → green; preview and export agree.")
 
+        // The original still proxy lasts three seconds. Resize one virtual
+        // image to seven seconds, reorder the pair, and verify a decoded
+        // frame well beyond that proxy duration is still the correct picture.
+        var edited = Project(assets: [asset], clips: [cropped, second], canvasWidth: 320, canvasHeight: 320)
+        try edited.setPhotoDuration(clipID: cropped.id, durationTicks: 4200)
+        guard try edited.moveClip(second.id, direction: .earlier) else {
+            throw Failure(message: "Photo clips could not be reordered.")
+        }
+        let editedPrepared = try await MediaPipeline.prepare(edited, fullResolutionStills: true)
+        let editedURL = root.appendingPathComponent("extended-reordered-stills.mp4")
+        try await MediaPipeline.export(editedPrepared, to: editedURL)
+        let early = try await frame(editedURL, seconds: 1)
+        let late = try await frame(editedURL, seconds: 8)
+        let elapsed = try await AVURLAsset(url: editedURL).load(.duration).seconds
+        guard abs(elapsed - 10) < 0.1,
+              isGreen(try pixel(early, x: early.width/2, y: early.height/2)),
+              isRed(try pixel(late, x: late.width/2, y: late.height/2)) else {
+            throw Failure(message: "Reordered and extended photo export did not preserve the full ten-second timeline.")
+        }
+        observations.append("Native edit: reordered three-second green + seven-second red still; actual 10s MP4, red remains visible at 8s.")
+
         // An inexpensive native witness for the same exact HEVC reader/writer
         // used above UHD, without requiring the CI simulator to encode 8K.
         let tones = try DemoFixture.makeAudio()

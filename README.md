@@ -91,3 +91,23 @@ usual periodic refresh. The editor itself does not install executable code.
 The publisher embeds the CI build number, validates the real IPA metadata,
 publishes a build-pinned URL and hash, and makes the release visible only
 after all assets have been uploaded.
+
+
+## 0.2.2 — basic timeline editing
+
+- Arrange moves a selected clip earlier/later within its lane and can delete
+  it while closing the time it occupied. Original media, unrelated gaps and
+  other lanes are unchanged; all edits participate in Undo/Redo.
+- Ripple trim opens the entire source range again, allowing previously
+  removed footage to be restored. It keeps the selected clip anchored and
+  shifts later clips on that lane by the exact duration delta. Disable
+  ripple to trim within the current interval without moving other clips.
+- A photo duration can be set from 0.25 to 60 seconds. Its native still proxy
+  is stretched in the actual AVFoundation composition, not padded with black.
+  Extended photo projects use format v3 to avoid silent misrender in old
+  versions; other photo instances, source bytes and separate audio remain
+  unchanged.
+- The portable core tests ordering, gap preservation, undo, overflow and
+  atomic rejection. Native simulator smoke exports a reordered green 3-second
+  still + red 7-second still and checks the actual red frame at second 8.
+  Physical iPhone touch/codec performance is separate.

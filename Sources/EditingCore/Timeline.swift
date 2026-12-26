@@ -110,6 +110,7 @@ public struct Project: Codable, Equatable, Sendable {
     public static let timescale: Int32 = 600
     public static let formatVersion: Int = 1
     public static let transitionFormatVersion: Int = 2
+    public static let extendedPhotoFormatVersion: Int = 3
 
     public var assets: [MediaAsset]
     public var clips: [Clip]
@@ -134,10 +135,12 @@ public struct Project: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let version = try c.decode(Int.self, forKey: .version)
-        guard version == Self.formatVersion || version == Self.transitionFormatVersion,
+        guard [Self.formatVersion, Self.transitionFormatVersion, Self.extendedPhotoFormatVersion].contains(version),
               try c.decode(Int32.self, forKey: .timescale) == Self.timescale
         else { throw TimelineError.unsupportedFormat }
-        if version == Self.transitionFormatVersion {
+        if version == Self.extendedPhotoFormatVersion {
+            transitions = try c.decodeIfPresent([ClipTransition].self, forKey: .transitions) ?? []
+        } else if version == Self.transitionFormatVersion {
             transitions = try c.decode([ClipTransition].self, forKey: .transitions)
             guard !transitions.isEmpty else { throw TimelineError.unsupportedFormat }
         } else {
@@ -148,13 +151,22 @@ public struct Project: Codable, Equatable, Sendable {
         clips = try c.decode([Clip].self, forKey: .clips)
         canvasWidth = try c.decode(Int.self, forKey: .canvasWidth)
         canvasHeight = try c.decode(Int.self, forKey: .canvasHeight)
+        if version == Self.extendedPhotoFormatVersion {
+            guard isExtendedPhotoProject else { throw TimelineError.unsupportedFormat }
+        }
         try validate()
+    }
+
+    private var isExtendedPhotoProject: Bool {
+        assets.contains { $0.kind == .image && $0.durationTicks > 3 * Int64(Self.timescale) }
     }
 
     public func encode(to encoder: Encoder) throws {
         try validate()
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(transitions.isEmpty ? Self.formatVersion : Self.transitionFormatVersion, forKey: .version)
+        let version = isExtendedPhotoProject ? Self.extendedPhotoFormatVersion :
+            (transitions.isEmpty ? Self.formatVersion : Self.transitionFormatVersion)
+        try c.encode(version, forKey: .version)
         try c.encode(Self.timescale, forKey: .timescale)
         try c.encode(assets, forKey: .assets)
         try c.encode(clips, forKey: .clips)
