@@ -170,9 +170,14 @@ final class GameEventEvidenceTests: XCTestCase {
     }
 
     func testTextPeakStillRequiresIndependentCorroboratingChannel() {
-        let frames = (0..<40).map { i in
-            i == 20 || i == 21 ? event(Double(i) * 0.5, .elimination, 0.95)
-                              : absent(Double(i) * 0.5)
+        var frames: [GameEventFrame] = []
+        for i in 0..<40 {
+            let time = Double(i) * 0.5
+            if i == 20 || i == 21 {
+                frames.append(event(time, .elimination, 0.95))
+            } else {
+                frames.append(absent(time))
+            }
         }
         let text = samples(frames, duration: 20)
         XCTAssertEqual(peaks(text), [HighlightSample(time: 10, textEvidence: 0.95)])
@@ -180,9 +185,10 @@ final class GameEventEvidenceTests: XCTestCase {
         let audio = (0..<40).map { i in
             HighlightSample(time: Double(i) * 0.5, audioRMS: i == 20 ? 0.95 : 0.1)
         }
-        let found = HighlightRanker.suggestions(from: audio + text, duration: 20)
+        let combined: [HighlightSample] = audio + text
+        let found: [HighlightSuggestion] = HighlightRanker.suggestions(from: combined, duration: 20)
         XCTAssertEqual(found.count, 1)
-        XCTAssertTrue(found.first?.evidence.contains(.eventText) == true)
-        XCTAssertTrue(found.first?.evidence.contains(.audio) == true)
+        XCTAssertTrue(found.first?.evidence.contains(HighlightEvidence.eventText) == true)
+        XCTAssertTrue(found.first?.evidence.contains(HighlightEvidence.audio) == true)
     }
 }
