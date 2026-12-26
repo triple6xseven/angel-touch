@@ -22,7 +22,20 @@ struct ReviewCandidate: Identifiable {
               suggestion.start < total else { return nil }
         // A highlight requires independent observed cues. A retained pacing
         // interval may have no evidence at all because unknown footage stays.
-        if profile == .highlights, Set(suggestion.evidence.map(\.rawValue)).count < 2 { return nil }
+        let distinctCues = Set(suggestion.evidence.map(\.rawValue))
+        switch profile {
+        case .highlights:
+            guard distinctCues.count >= 2 else { return nil }
+        case .gameEvents:
+            // Require a genuine new event-text cue and at least one separate
+            // sound/motion observation; duplicate labels are not corroboration.
+            guard distinctCues.count >= 2, distinctCues.count == suggestion.evidence.count,
+                  suggestion.evidence.contains(.eventText),
+                  suggestion.evidence.contains(.audio) || suggestion.evidence.contains(.motion)
+            else { return nil }
+        case .removeSilence:
+            break
+        }
 
         // Nearest tick at shared boundaries is monotonic. Outward rounding
         // adjacent non-overlapping suggestions could repeat a tick of audio.
@@ -144,6 +157,12 @@ private enum MontageIssue: LocalizedError {
     }
 }
 
+private struct ReviewDraft {
+    let ids: [UUID]
+    let durationTicks: Int64
+    let budgetSeconds: Int
+}
+
 struct HighlightReview: View {
     let request: HighlightReviewRequest
     let add: ([UUID]) -> Void
@@ -159,6 +178,8 @@ struct HighlightReview: View {
     @State private var exportedURL: URL?
     @State private var exportedName: String?
     @State private var exportError: String?
+    @State private var draft: ReviewDraft?
+    @State private var draftNotice: String?
 
     init(request: HighlightReviewRequest, add: @escaping ([UUID]) -> Void) {
         self.request = request; self.add = add
@@ -169,6 +190,21 @@ struct HighlightReview: View {
         request.candidates.first { $0.id == selectedID }
     }
     private var pacing: Bool { request.profile == .removeSilence }
+    private var gameEvents: Bool { request.profile == .gameEvents }
+    private var reviewTitle: String {
+        if pacing { return "Review quiet gaps" }
+        return gameEvents ? "Review game events" : "Review highlights"
+    }
+    private var explanation: String {
+        switch request.profile {
+        case .removeSilence:
+            return "Only intervals with consistently observed quiet sound and low motion are excluded. Unobserved sections stay in the proposal. This does not identify speech or silence with certainty."
+        case .highlights:
+            return "Potential exciting moments with matching signals. Scores rank activity, not the certainty of a kill, win or other event."
+        case .gameEvents:
+            return "Suggestions require a newly recognized game-event phrase plus sound or motion activity. The matcher has a small exact phrase list. The local text reader targets English and Russian where the device supports them. Other localized wording and brief or stylized events may be missed. Scores are relative activity ranks, never proof of a kill or win."
+        }
+    }
     private var keptTicks: Int64 { request.candidates.reduce(.zero) { $0 + $1.durationTicks } }
     private var omittedTicks: Int64 { request.original.sourceDurationTicks - keptTicks }
 
@@ -197,13 +233,11 @@ struct HighlightReview: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
-                    Text(pacing ? "Proposed shorter edit" : "Local suggestions").font(.title2.bold())
-                    Text(pacing
-                         ? "Only intervals with consistently observed quiet sound and low motion are excluded. Unobserved sections stay in the proposal. This does not identify speech or silence with certainty."
-                         : "Potential exciting moments with matching signals. Scores rank activity, not the certainty of a kill, win or other event.")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                    Text(pacing ? "Proposed shorter edit" : gameEvents ? "Game-event candidates" : "Local suggestions")
+                        .font(.title2.bold())
+                    Text(explanation).font(.subheadline).foregroundStyle(.secondary)
                     evidenceStatus
-                    if pacing { pacingSummary }
+                    if pacing { pacingSummary } else { draftPanel }
                     previewPanel
                     HStack {
                         Text(pacing ? "Kept intervals" : "Candidates").font(.headline)
@@ -218,12 +252,16 @@ struct HighlightReview: View {
                          ? "Export makes a separate gapless MP4 of the kept intervals. Append adds the montage after your existing timeline. No original media or clips are deleted."
                          : "Export creates a separate MP4 of the chosen moments. Adding moments instead appends them after the current timeline. Your existing edit stays untouched.")
                         .font(.caption).foregroundStyle(.secondary)
+                    if request.asset.captionCues?.isEmpty == false {
+                        Text("Source captions stay with clips appended to the project. MP4 export from this review does not burn in subtitles.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }.padding(16).frame(maxWidth: 760).frame(maxWidth: .infinity)
             }
             .background(EditorPalette.ground)
             .disabled(exporting)
             .safeAreaInset(edge: .bottom) { reviewControls }
-            .navigationTitle(pacing ? "Review quiet gaps" : "Review highlights")
+            .navigationTitle(reviewTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -243,15 +281,92 @@ struct HighlightReview: View {
 
     @ViewBuilder private var evidenceStatus: some View {
         if let count = request.observationCount {
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Label(request.cacheHit ? "Reused local evidence" : "Fresh local scan",
-                      systemImage: request.cacheHit ? "archivebox" : "waveform.path")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(EditorPalette.mint)
-                Spacer(minLength: 4)
-                Text("\(count) observations").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            if gameEvents {
+                VStack(alignment: .leading, spacing: 5) {
+                    Label(request.cacheHit ? "Reused sound/motion evidence" : "Fresh sound/motion scan",
+                          systemImage: request.cacheHit ? "archivebox" : "waveform.path")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(EditorPalette.mint)
+                    Label("Fresh on-device text scan", systemImage: "text.viewfinder")
+                        .font(.caption.weight(.semibold))
+                    Text("\(count) total observations").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Label(request.cacheHit ? "Reused local evidence" : "Fresh local scan",
+                          systemImage: request.cacheHit ? "archivebox" : "waveform.path")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(EditorPalette.mint)
+                    Spacer(minLength: 4)
+                    Text("\(count) observations").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
             }
         }
+    }
+
+    private func draftDuration(_ ticks: Int64) -> String {
+        let scale = Int64(Project.timescale)
+        let whole = ticks / scale
+        let millis = (ticks % scale) * 1000 / scale
+        return String(format: "%lld.%03lld s", whole, millis)
+    }
+
+    private func chooseDraft(seconds: Int) {
+        guard !pacing, [15, 30, 60].contains(seconds) else { return }
+        let budget = Int64(seconds) * Int64(Project.timescale)
+        let indices = HighlightDraftPlanner.select(durations: request.candidates.map(\.durationTicks),
+                                                    scores: request.candidates.map { $0.suggestion.score },
+                                                    budgetTicks: budget)
+        guard !indices.isEmpty, Set(indices).count == indices.count,
+              indices.allSatisfy({ request.candidates.indices.contains($0) })
+        else {
+            draft = nil
+            draftNotice = "No whole candidate fits this duration. Try a longer draft."
+            return
+        }
+        let chosen = indices.map { request.candidates[$0] }
+        let ticks = chosen.reduce(Int64.zero) { $0 + $1.durationTicks }
+        guard ticks > 0, ticks <= budget else {
+            draft = nil
+            draftNotice = "The draft could not fit safely. No timeline changes were made."
+            return
+        }
+        draft = ReviewDraft(ids: chosen.map(\.id), durationTicks: ticks, budgetSeconds: seconds)
+        draftNotice = nil
+        selectedID = chosen.first?.id
+    }
+
+    private var draftPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Label("Auto draft", systemImage: "slider.horizontal.3")
+                    .font(.headline)
+                Spacer(minLength: 4)
+                Menu {
+                    Button("Up to 15 seconds") { chooseDraft(seconds: 15) }
+                    Button("Up to 30 seconds") { chooseDraft(seconds: 30) }
+                    Button("Up to 60 seconds") { chooseDraft(seconds: 60) }
+                    if draft != nil {
+                        Button("Clear draft") { draft = nil; draftNotice = nil }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(draft.map { "≤ \($0.budgetSeconds) s" } ?? "Choose length")
+                        Image(systemName: "chevron.up.chevron.down")
+                    }.font(.caption.weight(.semibold)).frame(minHeight: 44)
+                }.accessibilityLabel("Choose maximum draft duration")
+            }
+            if let draft {
+                Text("\(draft.ids.count) " + (draft.ids.count == 1 ? "whole moment" : "whole moments") +
+                     " · " + draftDuration(draft.durationTicks))
+                    .font(.subheadline.monospacedDigit().weight(.semibold)).foregroundStyle(EditorPalette.mint)
+                Text("Included moments are marked below. Export the draft or append it to your project; no moment is cut to fit the limit.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text(draftNotice ?? "Choose a maximum duration to propose a shorter edit from complete ranked moments. Review before exporting.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(12).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 11))
     }
 
     private var pacingSummary: some View {
@@ -294,9 +409,16 @@ struct HighlightReview: View {
                     }
                 }
                 Menu {
+                    if let draft, !pacing {
+                        Button {
+                            startExport(ids: draft.ids, name: "Auto draft · " + draftDuration(draft.durationTicks))
+                        } label: {
+                            Label("Export auto draft", systemImage: "sparkles")
+                        }
+                    }
                     Button {
                         startExport(ids: request.candidates.map(\.id),
-                                    name: pacing ? "Kept montage" : "Highlights montage")
+                                    name: pacing ? "Kept montage" : gameEvents ? "Game events montage" : "Highlights montage")
                     } label: {
                         Label(pacing ? "Export all kept intervals" : "Export all moments", systemImage: "rectangle.stack")
                     }
@@ -326,6 +448,9 @@ struct HighlightReview: View {
                     }.disabled(selectedID == nil)
                 }
             } else {
+                if let draft {
+                    Button("Append auto draft") { append(draft.ids) }
+                }
                 Button("Add selected moment") {
                     if let selectedID { append([selectedID]) }
                 }.disabled(selectedID == nil)
@@ -385,6 +510,10 @@ struct HighlightReview: View {
                         .font(.subheadline.monospacedDigit().weight(.semibold))
                     Text(pacing ? "Kept in the shorter edit" : candidate.suggestion.evidence.map(cueLabel).joined(separator: " + "))
                         .font(.caption).foregroundStyle(.secondary)
+                    if draft?.ids.contains(candidate.id) == true {
+                        Label("In draft", systemImage: "checkmark.circle.fill")
+                            .font(.caption2.weight(.semibold)).foregroundStyle(EditorPalette.mint)
+                    }
                 }
                 Spacer(minLength: 4)
                 VStack(alignment: .trailing, spacing: 3) {

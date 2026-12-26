@@ -26,6 +26,7 @@ enum DebugHighlightSmoke {
             var success = false
             do {
                 try await qualify(notes: &notes)
+                notes.append(try await DebugGameEventSmoke.run())
                 success = true
             } catch {
                 notes.append("Failure: " + error.localizedDescription)
@@ -204,6 +205,17 @@ enum DebugHighlightSmoke {
         }
         try review.previewProject(candidate).validate()
         notes.append("Trimmed 8–15s event at \(localized.peakTime)s; review converts to actual source ticks.")
+        let draftBudget = Int64(Project.timescale) * 15
+        let draftIndices = HighlightDraftPlanner.select(durations: review.candidates.map(\.durationTicks),
+            scores: review.candidates.map { $0.suggestion.score }, budgetTicks: draftBudget)
+        let draft = try review.montageProject(ids: draftIndices.map { review.candidates[$0].id })
+        guard draft.clips.count == 1, let draftClip = draft.clips.first,
+              draftClip.timelineStartTicks == 0, draftClip.sourceStartTicks == candidate.sourceStartTicks,
+              draftClip.sourceDurationTicks == candidate.durationTicks,
+              draftClip.sourceDurationTicks <= draftBudget,
+              project.clips == [trimmed], try Data(contentsOf: originalURL) == originalBytes
+        else { throw Failure(detail: "First draft lost its original whole interval or modified its source.") }
+        notes.append("First-draft montage preserves the exact whole reviewed source interval and fits its ceiling.")
 
         // A one-tick offset with the same duration may produce nearly the
         // same semantic ranking, but its exact source clock/key is different.

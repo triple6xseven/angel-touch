@@ -113,7 +113,7 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
 print("Native render smoke receipt passed")
 PY
 highlight="$DATA/Documents/ZXC-highlight-receipt.json"
-wait_file "$highlight" 180
+wait_file "$highlight" 240
 cp "$highlight" "$OUT/ZXC-highlight-receipt.json"
 python3 - "$OUT/ZXC-highlight-receipt.json" <<'PYTEST'
 import json, sys

@@ -94,7 +94,8 @@ private final class CutDesk: ObservableObject {
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
     @Published var note: String?
-    @Published private(set) var scanningHighlights = false
+    @Published private(set) var activeScanProfile: EditingProfile?
+    var scanningHighlights: Bool { activeScanProfile != nil }
     @Published var highlightReview: HighlightReviewRequest?
     @Published var captionReview: CaptionReviewRequest?
     @Published private(set) var transcribingCaptions = false
@@ -328,22 +329,40 @@ private final class CutDesk: ObservableObject {
         }
     }
     func scanHighlights(profile: EditingProfile = .highlights) async {
-        let pacing = profile == .removeSilence
-        await run(pacing ? "Finding quiet gaps" : "Finding local highlights") {
+        let title: String
+        switch profile {
+        case .highlights: title = "Finding quick highlights"
+        case .gameEvents: title = "Finding game events"
+        case .removeSilence: title = "Finding quiet gaps"
+        }
+        await run(title) {
             guard let clip = selection, let medium = asset(clip), medium.kind == .video, !clip.reversed
             else { throw DeskError.invalidHighlightSource }
-            scanningHighlights = true
+            activeScanProfile = profile
             highlightReview = nil
-            defer { scanningHighlights = false }
+            defer { activeScanProfile = nil }
             let result = try await HighlightScan.suggest(asset: medium, clip: clip, profile: profile)
             try Task.checkCancellation()
             guard selection == clip, asset(clip) == medium else { throw DeskError.staleHighlights }
-            let scanSummary = "\n" + (result.cacheHit ? "Reused local evidence" : "Fresh local scan") +
-                " · \(result.observationCount) observations."
+            let scanSummary: String
+            if profile == .gameEvents {
+                scanSummary = "\n" + (result.cacheHit ? "Reused sound/motion evidence" : "Fresh sound/motion scan") +
+                    " · Fresh on-device text scan · \(result.observationCount) total observations."
+            } else {
+                scanSummary = "\n" + (result.cacheHit ? "Reused local evidence" : "Fresh local scan") +
+                    " · \(result.observationCount) observations."
+            }
             if result.suggestions.isEmpty {
-                note = (pacing
-                        ? "No safely shortened edit was proposed. Quiet, fully unknown or wholly silent recordings may be kept unchanged. Your timeline is untouched."
-                        : "No reliable moments with matching cues in the selected clip. Silent footage may return none. Your timeline is unchanged.") + scanSummary
+                let explanation: String
+                switch profile {
+                case .highlights:
+                    explanation = "No reliable moments with matching cues in the selected clip. Silent footage may return none. Your timeline is unchanged."
+                case .removeSilence:
+                    explanation = "No safely shortened edit was proposed. Quiet, fully unknown or wholly silent recordings may be kept unchanged. Your timeline is untouched."
+                case .gameEvents:
+                    explanation = "No game-event candidates met both a newly recognized event phrase and a sound or motion cue. Brief events or unsupported wording may be missed. This does not mean no kills or wins occurred. Your timeline is unchanged."
+                }
+                note = explanation + scanSummary
                 return
             }
             guard let request = HighlightReviewRequest(original: clip, asset: medium, project: project,
@@ -595,7 +614,10 @@ struct EditorView: View {
                         Text(busy).font(.subheadline.weight(.semibold))
                     }.accessibilityElement(children: .combine)
                     if desk.scanningHighlights {
-                        Text("Analyzing the selected video on this device.").font(.caption).foregroundStyle(.secondary)
+                        Text(desk.activeScanProfile == .gameEvents
+                             ? "Checking sound, motion and new on-screen event text locally. Text is scanned fresh each time."
+                             : "Analyzing the selected video on this device.")
+                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         Button("Cancel scan") { highlightTask?.cancel() }
                             .frame(minHeight: 44)
                     } else if desk.transcribingCaptions {
@@ -799,6 +821,42 @@ struct EditorView: View {
         .accessibilityHint("Choose speech language for on-device captions, up to 60 seconds of video or audio")
     }
 
+    // Keep higher-cost OCR visibly separate from the quick analysis path.
+    // These are optional review tools; none of them changes the timeline on tap.
+    private var smartEditChoices: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionLine(title: "Smart edits", detail: "On-device")
+            HStack(spacing: 8) {
+                DeckButton(title: "Quick highlights", symbol: "sparkle.magnifyingglass") {
+                    startAnalysis(.highlights)
+                }.accessibilityHint("Find potential moments from local sound and visual activity")
+                DeckButton(title: "Remove quiet gaps", symbol: "waveform.path") {
+                    startAnalysis(.removeSilence)
+                }.accessibilityHint("Review a shorter montage without deleting original media or clips")
+            }
+            Button { startAnalysis(.gameEvents) } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "text.viewfinder")
+                        .font(.title3.weight(.medium)).foregroundStyle(EditorPalette.mint)
+                        .frame(width: 32, height: 40)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Game events").font(.subheadline.weight(.semibold))
+                        Text("New event text + sound or motion")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("5 min max").font(.caption2.weight(.semibold))
+                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                    }.foregroundStyle(.secondary)
+                }.padding(.horizontal, 10).frame(minHeight: 55)
+                    .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(EditorPalette.hairline) }
+            }.buttonStyle(.plain)
+                .accessibilityHint("Use fresh, local screen text recognition and matching activity to suggest game moments, up to 5 minutes")
+        }.padding(.top, 5)
+    }
+
     private var inspector: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionLine(title: "Clip tools", detail: "Non-destructive")
@@ -819,15 +877,11 @@ struct EditorView: View {
                         desk.player.pause()
                         framing = FramingSheet(clip: clip, asset: asset)
                     }
-                    if asset.kind == .video, !clip.reversed {
-                        DeckButton(title: "Find highlights", symbol: "sparkle.magnifyingglass") {
-                            startAnalysis(.highlights)
-                        }.accessibilityHint("Scan local sound and visual activity for potential moments to review")
-                        DeckButton(title: "Remove quiet gaps", symbol: "waveform.path") {
-                            startAnalysis(.removeSilence)
-                        }.accessibilityHint("Review a shorter montage without deleting original media or clips")
-                    }
+
                 }
+            }
+            if let clip = desk.selection, let asset = desk.asset(clip), asset.kind == .video, !clip.reversed {
+                smartEditChoices
             }
             if let layout = desk.selection?.visualLayout {
                 HStack(spacing: 6) {

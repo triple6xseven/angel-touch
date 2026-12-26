@@ -5,6 +5,8 @@ import Foundation
 public enum EditingProfile: String, Codable, Equatable, Sendable {
     case highlights
     case removeSilence
+    /// Opt-in, fresh local game-event OCR combined with the reusable base tape.
+    case gameEvents
 }
 
 /// A bounded, immutable, versioned record of local media observations. It stores

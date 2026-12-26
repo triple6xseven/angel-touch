@@ -4,13 +4,14 @@ import Foundation
 import EditingCore
 
 private enum HighlightScanIssue: LocalizedError {
-    case wrongAsset, invalidRange, tooLong, missingVideo, missingFile, reverse
+    case wrongAsset, invalidRange, tooLong, gameEventsTooLong, missingVideo, missingFile, reverse
     case sourceChanged, unverifiedSource, invalidEvidence
     var errorDescription: String? {
         switch self {
         case .wrongAsset: return "Select a recorded video to scan for highlights."
         case .invalidRange: return "The selected source range is invalid or no longer exists."
         case .tooLong: return "Highlight scanning is limited to 15 minutes at a time. Split the recording and select a shorter clip."
+        case .gameEventsTooLong: return "Game-event text scanning is limited to 5 minutes at a time. Split the recording and select a shorter clip."
         case .missingVideo: return "The selected file has no video track."
         case .missingFile: return "The original recording is no longer available."
         case .reverse: return "Select a forward-playing clip to scan for highlights."
@@ -23,14 +24,18 @@ private enum HighlightScanIssue: LocalizedError {
 
 /// Local, opt-in analysis of a selected source interval. One reusable tape
 /// of native sound and motion observations feeds separate editing policies.
-/// It does NOT identify kills or know a game's score; menus and unrelated
-/// simultaneous changes can also rank highly.
+/// Game Events adds a fresh, separate on-device text scan only on request.
+/// This is evidence of new onscreen event text, not a confirmed kill/score;
+/// menus and unrelated simultaneous changes can also rank highly.
 @MainActor
 enum HighlightScan {
     struct ScanResult: Sendable {
         let suggestions: [HighlightSuggestion]
-        /// True only when a validated tape was loaded for this exact source key.
+        /// True only when a validated sound/motion tape was loaded for this
+        /// exact source key. Game Events text observations are always fresh.
         let cacheHit: Bool
+        /// Number of validated scalar observations passed to the policy,
+        /// including the separate text observations for Game Events.
         let observationCount: Int
     }
 
@@ -41,7 +46,7 @@ enum HighlightScan {
     }
 
     /// Windows are in seconds RELATIVE TO clip.sourceStartTicks, not the
-    /// underlying file start and not the clip's timeline position. Both
+    /// underlying file start and not the clip's timeline position. All
     /// profiles produce proposed KEEP windows. For removeSilence, an empty
     /// result means no qualifying edit; the original clip stays intact.
     static func suggest(asset: MediaAsset, clip: Clip, profile: EditingProfile) async throws -> ScanResult {
@@ -52,6 +57,9 @@ enum HighlightScan {
         guard start >= 0, duration > 0 else { throw HighlightScanIssue.invalidRange }
         let (end, overflow) = start.addingReportingOverflow(duration)
         guard !overflow, end <= asset.durationTicks else { throw HighlightScanIssue.invalidRange }
+        if profile == .gameEvents, duration > Int64(Project.timescale) * 300 {
+            throw HighlightScanIssue.gameEventsTooLong
+        }
         guard duration <= Int64(Project.timescale) * 900 else { throw HighlightScanIssue.tooLong }
 
         let url = try MediaPipeline.mediaURL(for: asset)
@@ -98,41 +106,77 @@ enum HighlightScan {
         try verifyUnchanged()
         let cached = await EvidenceCache.shared.load(key)
         try verifyUnchanged()
-        if let tape = cached, tape.duration == seconds {
-            let observations = tape.samples
-            // This sampling version has no OCR adapter and always completes a
-            // video pass before publishing. Reject structurally valid but
-            // incompatible cached tapes rather than accepting fabricated cues.
-            if !observations.isEmpty, observations.allSatisfy({
-                $0.textEvidence == nil && !($0.audioRMS != nil && $0.sceneActivity != nil)
-            }) {
-                let result = makeResult(from: tape, observations: observations, profile: profile, cacheHit: true)
-                try verifyUnchanged()
-                return result
+        let baseTape: EvidenceTape
+        let baseObservations: [HighlightSample]
+        let cacheHit: Bool
+        if let tape = cached, tape.duration == seconds,
+           let observations = reusableSamples(tape) {
+            baseTape = tape
+            baseObservations = observations
+            cacheHit = true
+        } else {
+            let audio = try await AudioEvidence.samples(url: url, start: offset, duration: seconds)
+            try verifyUnchanged()
+            let video = try await VideoEvidence.samples(url: url, start: offset, duration: seconds)
+            try verifyUnchanged()
+            // Accept only the declared evidence channel from each native
+            // adapter. Retain zero and unknown observations separately.
+            let observations = audio.map { HighlightSample(time: $0.time, audioRMS: $0.audioRMS) } +
+                               video.map { HighlightSample(time: $0.time, sceneActivity: $0.sceneActivity) }
+            guard let tape = EvidenceTape(duration: seconds, samples: observations) else {
+                throw HighlightScanIssue.invalidEvidence
             }
+            baseTape = tape
+            baseObservations = observations
+            cacheHit = false
         }
 
-        let audio = try await AudioEvidence.samples(url: url, start: offset, duration: seconds)
-        try verifyUnchanged()
-        let video = try await VideoEvidence.samples(url: url, start: offset, duration: seconds)
-        try verifyUnchanged()
-        // Accept only the declared evidence channel from each native adapter.
-        // No OCR/text source is present; never infer one from movement or sound.
-        // Retain zero-valued measurements and missing observations distinctly;
-        // a genuinely silent audio track and an absent audio track differ.
-        let observations = audio.map { HighlightSample(time: $0.time, audioRMS: $0.audioRMS) } +
-                           video.map { HighlightSample(time: $0.time, sceneActivity: $0.sceneActivity) }
-        guard let tape = EvidenceTape(duration: seconds, samples: observations) else {
-            throw HighlightScanIssue.invalidEvidence
+        var observations = baseObservations
+        if profile == .gameEvents {
+            // Do not change the durable tape or its identity/version. The
+            // optional OCR pass has no side effects on the other profiles and
+            // always runs on exactly the same selected source interval.
+            try verifyUnchanged()
+            let text = try await GameEventOCR.samples(url: url, start: offset, duration: seconds)
+            try verifyUnchanged()
+            // The native adapter evaluates at most 300 bins in this profile.
+            // Its temporal reducer must not produce more than one observation
+            // per bin or inject an audio/motion channel.
+            guard text.count <= 300, text.allSatisfy({ row in
+                row.time.isFinite && row.time >= 0 && row.time < seconds &&
+                row.audioRMS == nil && row.sceneActivity == nil &&
+                (row.textEvidence.map { $0.isFinite && (0...1).contains($0) } ?? true)
+            }) else { throw HighlightScanIssue.invalidEvidence }
+            observations += text
         }
-        let result = makeResult(from: tape, observations: observations, profile: profile, cacheHit: false)
-        // Do not store partial data, data from another source identity, or an
-        // analysis cancelled before publication. The actor checks cancellation
-        // again before committing its entry.
         try verifyUnchanged()
-        await EvidenceCache.shared.store(tape, for: key)
+        let result = makeResult(from: baseTape, observations: observations, profile: profile, cacheHit: cacheHit)
+        // Never publish OCR rows, a partial sound/motion tape, or a result
+        // from changed source identity. The cache's own cancellation guard
+        // also runs immediately before its atomic publication.
         try verifyUnchanged()
+        if !cacheHit {
+            await EvidenceCache.shared.store(baseTape, for: key)
+            do { try verifyUnchanged() }
+            catch {
+                // A source replacement racing the atomic cache write must
+                // never leave a newly published stale entry intentionally.
+                if currentKey() != key { await EvidenceCache.shared.remove(key) }
+                throw error
+            }
+        }
         return result
+    }
+
+    private nonisolated static func reusableSamples(_ tape: EvidenceTape) -> [HighlightSample]? {
+        let observations = tape.samples
+        // Keep the existing sound/motion sampling version exact. An older
+        // cached tape remains reusable, but structurally valid incompatible
+        // rows (including OCR) cannot become base observations.
+        guard !observations.isEmpty, observations.allSatisfy({
+            $0.textEvidence == nil && !($0.audioRMS != nil && $0.sceneActivity != nil)
+        }) else { return nil }
+        return observations
     }
 
     private nonisolated static func makeResult(from tape: EvidenceTape, observations: [HighlightSample],
@@ -140,9 +184,14 @@ enum HighlightScan {
         let suggestions: [HighlightSuggestion]
         switch profile {
         case .highlights:
-            suggestions = HighlightRanker.suggestions(from: observations, duration: tape.duration)
+            suggestions = HighlightRanker.suggestions(from: observations, duration: tape.duration, limit: 16)
         case .removeSilence:
             suggestions = PacingPlanner.suggestions(from: tape)
+        case .gameEvents:
+            // Eligibility is evaluated before rank suppression. An unrelated
+            // high-ranked sound/motion peak cannot hide a valid text event.
+            suggestions = HighlightRanker.suggestions(from: observations, duration: tape.duration, limit: 16,
+                                                       requiredEvidence: .eventText)
         }
         return ScanResult(suggestions: suggestions, cacheHit: cacheHit, observationCount: observations.count)
     }

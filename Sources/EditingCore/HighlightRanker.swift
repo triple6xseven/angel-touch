@@ -54,8 +54,14 @@ public enum HighlightRanker {
     /// prefer the earlier peak. Each cut includes up to three seconds of lead-in
     /// and two seconds of follow-through, clipped to [0, duration].
     /// Samples may be unordered. Invalid timestamps and invalid channels are ignored.
+    /// A required cue is checked before overlap suppression and the output limit,
+    /// so a competing cut without that cue cannot hide a valid candidate.
+    /// `.eventText` must come from an already temporal novelty detector; in that
+    /// explicit profile its strength is used directly, not baselined against
+    /// other positive-only event annotations. Sound or motion must still
+    /// independently corroborate it. Nil preserves the general ranker behavior.
     public static func suggestions(from samples: [HighlightSample], duration: Double,
-                                   limit: Int = 5) -> [HighlightSuggestion] {
+                                   limit: Int = 5, requiredEvidence: HighlightEvidence? = nil) -> [HighlightSuggestion] {
         guard duration.isFinite, duration > 0, limit > 0 else { return [] }
         let buckets = coalesce(samples, duration: duration)
         guard !buckets.isEmpty else { return [] }
@@ -74,6 +80,16 @@ public enum HighlightRanker {
             var row = [Double](repeating: 0, count: 3)
             for c in 0..<3 {
                 guard let value = bucket.values[c] else { continue }
+                if c == 2, requiredEvidence == .eventText {
+                    // Temporal OCR novelty scores are discrete annotations,
+                    // not raw confidence from every frame. For four or more
+                    // sparse, equally strong annotations the old median is
+                    // their positive score and would erase all of them. Only
+                    // the explicit event profile consumes the detector's
+                    // already-normalized signal directly.
+                    row[c] = value
+                    continue
+                }
                 let history = buckets[previousStart..<previousEnd].compactMap { $0.values[c] }
                 let b = history.count >= 8 ? baseline(history) : global[c]
                 if let b {
@@ -102,6 +118,7 @@ public enum HighlightRanker {
             }
             let cues = (0..<3).filter { aligned[$0] >= 0.45 }.map { channels[$0] }
             guard cues.count >= 2 else { continue }
+            if let requiredEvidence, !cues.contains(requiredEvidence) { continue }
             let ordered = aligned.sorted(by: >)
             let score = 0.5 * ordered[0] + 0.4 * ordered[1] + 0.1 * ordered[2]
             let start = max(0, bucket.time - 3), end = min(duration, bucket.time + 2)

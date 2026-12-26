@@ -10,6 +10,8 @@ The next iteration integrates the local highlight ranker with audio-RMS and boun
 
 The Smart Media Index stores bounded local scalar evidence for reuse between highlight and quiet-gap workflows, with explicit cache-hit reporting and original-media preservation. Review can export just the selected gapless montage as a separate MP4, without altering the project. See [research and design rationale](docs/RESEARCH.md). Chroma key is still a portable matte reference, not native rendering. Reverse is supported in timeline metadata, not media rendering. The caption stage adds opt-in local speech recognition where the iPhone supports the selected language, review and correction, source-timed persistence, preview captions, and a separate SRT export. MP4 burn-in is not implemented; unsupported on-device recognition never falls back to uploading media. See the [architecture](docs/ARCHITECTURE.md).
 
+Game Events adds an explicit on-device Vision OCR pass (at most five minutes of selected footage), recognizes a bounded game-banner vocabulary and requires a newly confirmed phrase plus independent sound or motion evidence. Ordinary highlights and quiet-gap analysis do not run OCR. The game-event score is a review ranking, not verified gameplay intent, kill count, or accuracy. A first-draft selector offers whole candidate windows under a 15/30/60-second ceiling; it preserves originals and exports separately. See [research notes](docs/RESEARCH.md) for limitations.
+
 ## Develop
 
 * Swift 6: `swift test` runs the portable core on Linux or macOS.
