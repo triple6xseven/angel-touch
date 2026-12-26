@@ -16,7 +16,7 @@ private enum CaptionStreamIssue: LocalizedError {
         switch self {
         case .invalidTimeline: return "The caption overlay does not match the prepared timeline."
         case .existingDestination: return "A caption export destination already exists."
-        case .unsupportedVideo: return "This device cannot encode the requested captioned H.264 canvas."
+        case .unsupportedVideo: return "This device cannot encode the requested captioned video canvas."
         case .unsupportedAudio: return "This device cannot decode or encode the source audio mix as stereo AAC."
         case .cannotRead: return "The composed media could not be decoded for caption export."
         case .cannotWrite: return "The captioned video could not be encoded."
@@ -75,7 +75,7 @@ private final class CaptionReadCancellation: @unchecked Sendable {
 
 /// Render the existing picture graph to a temporary high-quality silent
 /// movie, then stream its decoded frames through the caption overlay and write
-/// H.264/AAC. The native composition reader skipped required CFR ticks even
+/// H.264 or HEVC/AAC. The native composition reader skipped required CFR ticks even
 /// with a dedicated clock, so use the standard clean-export engine first.
 /// No Core Animation tool or edits to shared preview; audio is encoded once.
 @MainActor
@@ -162,7 +162,9 @@ enum CaptionBurnExport {
         exportVisuals.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
         exportVisuals.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
         exportVisuals.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
-        guard let pictureExport = AVAssetExportSession(asset: pictureComposition, presetName: AVAssetExportPresetHighestQuality),
+        let highResolution = max(input.overlay.width, input.overlay.height) > 1920
+        let picturePreset = highResolution ? AVAssetExportPresetHEVCHighestQuality : AVAssetExportPresetHighestQuality
+        guard let pictureExport = AVAssetExportSession(asset: pictureComposition, presetName: picturePreset),
               pictureExport.supportedFileTypes.contains(.mp4) else { throw CaptionStreamIssue.unsupportedVideo }
         pictureExport.videoComposition = exportVisuals
         pictureExport.timeRange = CMTimeRange(start: .zero, duration: input.duration)
@@ -237,7 +239,7 @@ enum CaptionBurnExport {
         let w = input.overlay.width, h = input.overlay.height
         let bitrate = min(45_000_000, max(4_000_000, w * h * 7))
         let videoSettings: [String: Any] = [
-            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoCodecKey: highResolution ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
             AVVideoWidthKey: w, AVVideoHeightKey: h,
             AVVideoColorPropertiesKey: [
                 AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,

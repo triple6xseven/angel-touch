@@ -16,10 +16,12 @@ public struct CaptionBurnInterval: Equatable, Sendable {
 }
 
 public enum CaptionBurnPlanError: Error, Equatable, Sendable, LocalizedError {
-    case durationLimit, complexityLimit, invalidRange, unrepresentableInterval
+    case durationLimit, complexityLimit, invalidRange, unrepresentableInterval, canvasLimit
 
     public var errorDescription: String? {
         switch self {
+        case .canvasLimit:
+            return "Burn-in supports up to 4K. Export clean MP4 and SRT at the original size, or explicitly choose a smaller canvas."
         case .durationLimit:
             return "Burn-in supports projects up to 60 minutes. Shorten this montage or use SRT export."
         case .complexityLimit:
@@ -60,6 +62,8 @@ public struct CaptionBurnPlan: Equatable, Sendable {
             throw CaptionBurnPlanError.complexityLimit
         }
         guard !projected.isEmpty else { return nil }
+        guard let resolution = CanvasResolution(width: project.canvasWidth, height: project.canvasHeight),
+              !resolution.exceedsUHD else { throw CaptionBurnPlanError.canvasLimit }
 
         // Match MediaPipeline's complete timeline, including picture/audio
         // gaps and a later uncaptioned clip.

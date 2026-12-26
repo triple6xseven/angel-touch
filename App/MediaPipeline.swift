@@ -4,6 +4,7 @@ import CoreGraphics
 import CoreVideo
 import ImageIO
 import UniformTypeIdentifiers
+import VideoToolbox
 import EditingCore
 
 private enum PipelineIssue: LocalizedError {
@@ -58,11 +59,11 @@ private func stageFile(_ source: URL, to destination: URL) throws {
 
 // ImageIO downsamples while decoding and normalizes EXIF orientation. Never expand
 // the full-resolution photo into memory just to produce a 1080p-class still proxy.
-private func loadPoster(_ url: URL) throws -> CGImage {
+private func loadPoster(_ url: URL, maxPixelSize: Int = 1920) throws -> CGImage {
     let options: [CFString: Any] = [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
         kCGImageSourceCreateThumbnailWithTransform: true,
-        kCGImageSourceThumbnailMaxPixelSize: 1920,
+        kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
         kCGImageSourceShouldCacheImmediately: true
     ]
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -73,14 +74,17 @@ private func loadPoster(_ url: URL) throws -> CGImage {
 
 // A still is a real H.264 video source. One immutable pixel buffer is reused;
 // no frames are retained in a timeline array. The duration is exactly 3 seconds.
-private func writeStillMovie(imageAt source: URL?, to output: URL) async throws {
-    let poster = try source.map(loadPoster)
+private func writeStillMovie(imageAt source: URL?, to output: URL, maxPixelSize: Int = 1920) async throws {
+    let poster = try source.map { try loadPoster($0, maxPixelSize: maxPixelSize) }
     let w = max(16, ((poster?.width ?? 16) + 1) / 2 * 2)
     let h = max(16, ((poster?.height ?? 16) + 1) / 2 * 2)
     let writer = try AVAssetWriter(outputURL: output, fileType: .mov)
-    let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-        AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: w, AVVideoHeightKey: h
-    ])
+    let codec: AVVideoCodecType = max(w, h) > 1920 ? .hevc : .h264
+    let settings: [String: Any] = [AVVideoCodecKey: codec, AVVideoWidthKey: w, AVVideoHeightKey: h]
+    guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
+        throw PipelineIssue.unsupported("This device cannot encode the requested still-image resolution.")
+    }
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
     input.expectsMediaDataInRealTime = false
     let bgra = kCVPixelFormatType_32BGRA
     let attributes: [String: Any] = [
@@ -139,6 +143,18 @@ private func writeStillMovie(imageAt source: URL?, to output: URL) async throws 
     finished = true
 }
 
+/// Only temporary export proxies are owned here. Retain them through the
+/// prepared composition and clean them when the last reference is released.
+private final class RenderTemporaryFiles {
+    let directory: URL
+    init() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("angel-render-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    }
+    deinit { try? FileManager.default.removeItem(at: directory) }
+}
+
 @MainActor
 struct PreparedMedia {
     fileprivate let composition: AVMutableComposition
@@ -147,9 +163,15 @@ struct PreparedMedia {
     fileprivate let hasAudio: Bool
     // AVAssetTrack references an owning asset; keep inputs alive through export.
     fileprivate let sources: [AVURLAsset]
+    fileprivate let temporaryFiles: RenderTemporaryFiles?
+    fileprivate let highResolutionPreflight: Bool
     func makePlayerItem() -> AVPlayerItem {
         let item = AVPlayerItem(asset: composition)
-        item.videoComposition = visuals
+        if let preview = visuals.mutableCopy() as? AVMutableVideoComposition {
+            let edge = max(preview.renderSize.width, preview.renderSize.height)
+            preview.renderScale = Float(min(1, 1920 / edge))
+            item.videoComposition = preview
+        } else { item.videoComposition = visuals }
         return item
     }
 }
@@ -264,19 +286,21 @@ enum MediaPipeline {
         return AVURLAsset(url: path, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
     }
 
-    static func prepare(_ project: Project) async throws -> PreparedMedia {
+    static func prepare(_ project: Project, fullResolutionStills: Bool = false) async throws -> PreparedMedia {
         try project.validate()
         guard !project.clips.isEmpty else { throw PipelineIssue.empty }
         guard !project.clips.contains(where: { $0.reversed }) else {
             throw PipelineIssue.unsupported("Reverse rendering is not available in this build. Undo the reverse edit.")
         }
-        guard project.canvasWidth <= 4096, project.canvasHeight <= 4096,
-              project.canvasWidth.isMultiple(of: 2), project.canvasHeight.isMultiple(of: 2)
-        else { throw PipelineIssue.unsupported("Use an even canvas size up to 4096 pixels per side.") }
+        guard let resolution = CanvasResolution(width: project.canvasWidth, height: project.canvasHeight)
+        else { throw PipelineIssue.unsupported("Use even dimensions within the 7680 × 4320 UHD 8K pixel budget.") }
+        let preflight = fullResolutionStills && resolution.exceedsUHD
+        if preflight { try await requireHighResolutionEncoder(resolution) }
         let comp = AVMutableComposition()
         let canvas = CGSize(width: project.canvasWidth, height: project.canvasHeight)
         let assets = Dictionary(uniqueKeysWithValues: project.assets.map { ($0.id, $0) })
         var opened: [UUID: AVURLAsset] = [:]
+        var temporaryFiles: RenderTemporaryFiles?
         var videoLanes: [PictureLane: AVMutableCompositionTrack] = [:]
         var audioLanes: [Int: AVMutableCompositionTrack] = [:]
         var metadata: [UUID: VideoMetadata] = [:]
@@ -311,8 +335,41 @@ enum MediaPipeline {
             if let cached = opened[asset.id] { av = cached }
             else {
                 let orig = try mediaURL(for: asset)
-                let url = asset.kind == .image
+                var url = asset.kind == .image
                     ? orig.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("still.mov") : orig
+                if asset.kind == .image, fullResolutionStills,
+                   resolution.maximumDimension > 1920 || project.clips.contains(where: {
+                       $0.assetID == asset.id && $0.visualLayout != nil
+                   }) {
+                    guard let size = try await SourcePixelGeometry.dimensions(for: asset) else {
+                        throw PipelineIssue.unsupported("Could not verify original photo dimensions for full-quality export.")
+                    }
+                    if max(size.width, size.height) > 1920 {
+                    // Read the original, not the 1920-pixel preview proxy.
+                    // Oversized sources are bounded by the actual 8K pixel budget.
+                    let sourceEdge = Double(max(size.width, size.height))
+                    let sourceArea = Double(size.width) * Double(size.height)
+                    let maxEdge = resolution.exceedsUHD ? CanvasResolution.maximumSide : 4096
+                    let pixelBudget = resolution.exceedsUHD ? CanvasResolution.maximumPixels : 3840 * 2160
+                    // A small project must not request an unsupported 8K
+                    // intermediate simply because the still is large.
+                    let regions = project.clips.filter { $0.assetID == asset.id }.compactMap(\.visualLayout)
+                    let fractions = regions.flatMap { layout in
+                        [layout.primary.width, layout.primary.height] +
+                        (layout.webcam.map { [$0.width, $0.height] } ?? [])
+                    }
+                    let fraction = max(0.01, fractions.min() ?? 1)
+                    let wanted = min(Double(maxEdge), Double(resolution.maximumDimension) / fraction)
+                    let scale = min(1.0, Double(maxEdge) / sourceEdge,
+                                    sqrt(Double(pixelBudget) / sourceArea), wanted / sourceEdge)
+                    let targetEdge = max(1920, Int(sourceEdge * scale))
+                    if temporaryFiles == nil { temporaryFiles = try RenderTemporaryFiles() }
+                    guard let temporaryFiles else { throw PipelineIssue.cannotRender }
+                    url = temporaryFiles.directory.appendingPathComponent(asset.id.uuidString).appendingPathExtension("mov")
+                    try await writeStillMovie(imageAt: orig, to: url, maxPixelSize: targetEdge)
+                    try Task.checkCancellation()
+                    }
+                }
                 guard FileManager.default.fileExists(atPath: url.path) else { throw PipelineIssue.missing }
                 av = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
                 opened[asset.id] = av
@@ -426,8 +483,66 @@ enum MediaPipeline {
         visuals.instructions = instructions
         try Task.checkCancellation()
         return PreparedMedia(composition: comp, visuals: visuals, duration: end,
-                             hasAudio: !audioLanes.isEmpty, sources: Array(opened.values) + [backgroundAsset])
+                             hasAudio: !audioLanes.isEmpty, sources: Array(opened.values) + [backgroundAsset], temporaryFiles: temporaryFiles, highResolutionPreflight: preflight)
     }
+
+    private static func requireHighResolutionEncoder(_ size: CanvasResolution) async throws {
+        // Hardware preflight is not a successful export. On older phones
+        // reject unsupported dimensions before decoding/allocating output frames.
+        let supported = await Task.detached(priority: .userInitiated) {
+            var session: VTCompressionSession?
+            let spec = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true] as CFDictionary
+            let status = VTCompressionSessionCreate(allocator: kCFAllocatorDefault,
+                width: Int32(size.width), height: Int32(size.height), codecType: kCMVideoCodecType_HEVC,
+                encoderSpecification: spec, imageBufferAttributes: nil,
+                compressedDataAllocator: nil, outputCallback: nil, refcon: nil,
+                compressionSessionOut: &session)
+            guard status == noErr, let session else { return false }
+            defer { VTCompressionSessionInvalidate(session) }
+            return VTCompressionSessionPrepareToEncodeFrames(session) == noErr
+        }.value
+        try Task.checkCancellation()
+        guard supported else {
+            throw PipelineIssue.unsupported("This iPhone cannot initialize a hardware HEVC encoder for \(size.width) × \(size.height). Choose 4K or lower; nothing was exported.")
+        }
+    }
+
+#if DEBUG
+    static func qualifyExactHEVC(_ prepared: PreparedMedia, to destination: URL) async throws -> String {
+        let size = prepared.visuals.renderSize
+        guard let width = Int(exactly: Double(size.width)), let height = Int(exactly: Double(size.height)),
+              let resolution = CanvasResolution(width: width, height: height) else { throw PipelineIssue.cannotRender }
+        // The simulator may not expose an HEVC encoder. Explicitly record
+        // unsupported capability instead of reporting a false successful test.
+        var session: VTCompressionSession?
+        let status = VTCompressionSessionCreate(allocator: kCFAllocatorDefault,
+            width: Int32(width), height: Int32(height), codecType: kCMVideoCodecType_HEVC,
+            encoderSpecification: nil, imageBufferAttributes: nil, compressedDataAllocator: nil,
+            outputCallback: nil, refcon: nil, compressionSessionOut: &session)
+        guard status == noErr, let session else { return "Exact HEVC smoke: unavailable on Simulator (status \(status))." }
+        let ready = VTCompressionSessionPrepareToEncodeFrames(session)
+        VTCompressionSessionInvalidate(session)
+        guard ready == noErr else { return "Exact HEVC smoke: encoder preparation unavailable (status \(ready))." }
+        try await ExactHEVCExporter.export(asset: prepared.composition, composition: prepared.visuals,
+                                           duration: prepared.duration, size: resolution, to: destination)
+        let encoded = AVURLAsset(url: destination)
+        let tracks = try await encoded.loadTracks(withMediaType: .video)
+        guard tracks.count == 1, let video = tracks.first else {
+            throw PipelineIssue.unsupported("Exact HEVC smoke did not produce one video track.")
+        }
+        let natural = try await video.load(.naturalSize)
+        let formats = try await video.load(.formatDescriptions)
+        let length = try await encoded.load(.duration)
+        let encodedAudio = try await encoded.loadTracks(withMediaType: .audio)
+        guard natural == size, !formats.isEmpty,
+              formats.allSatisfy({ CMFormatDescriptionGetMediaSubType($0) == kCMVideoCodecType_HEVC }),
+              abs(length.seconds - prepared.duration.seconds) < 0.1,
+              !prepared.hasAudio || !encodedAudio.isEmpty else {
+            throw PipelineIssue.unsupported("Exact HEVC smoke failed to preserve dimensions, audio or duration.")
+        }
+        return "Exact HEVC smoke: actual \(width) × \(height) HEVC MP4 duration and audio verified."
+    }
+#endif
 
     /// Caption burn-in is a separate, bounded frame-overlay export. The
     /// AVPlayer uses the original composition; an offline Core Animation tool
@@ -472,9 +587,18 @@ enum MediaPipeline {
             withExtendedLifetime(prepared.composition) {}
             withExtendedLifetime(prepared.visuals) {}
             withExtendedLifetime(prepared.sources) {}
+            withExtendedLifetime(prepared.temporaryFiles) {}
         }
         try Task.checkCancellation()
         guard prepared.visuals.animationTool == nil else { throw PipelineIssue.cannotRender }
+        let render = prepared.visuals.renderSize
+        guard let width = Int(exactly: Double(render.width)), let height = Int(exactly: Double(render.height)),
+              let resolution = CanvasResolution(width: width, height: height) else { throw PipelineIssue.cannotRender }
+        if captionPlan != nil, resolution.exceedsUHD { throw CaptionBurnPlanError.canvasLimit }
+        if resolution.exceedsUHD, !prepared.highResolutionPreflight {
+            try await requireHighResolutionEncoder(resolution)
+        }
+        try Task.checkCancellation()
         if let plan = captionPlan {
             let overlay = try captionOverlayForExport(prepared, plan: plan)
             // Captioned MP4s use the streaming frame reader/writer. There is
@@ -485,12 +609,18 @@ enum MediaPipeline {
                                                visuals: prepared.visuals, audioMix: nil,
                                                duration: prepared.duration, overlay: overlay, to: scratch)
             guard prepared.visuals.animationTool == nil else { throw PipelineIssue.cannotRender }
+        } else if resolution.exceedsUHD {
+            // iOS 18 lacks Apple's iOS 26 8K preset. Explicit reader/writer
+            // keeps the exact composition size instead of trusting a preset.
+            try await ExactHEVCExporter.export(asset: prepared.composition, composition: prepared.visuals,
+                                               duration: prepared.duration, size: resolution, to: scratch)
         } else {
-            guard let session = AVAssetExportSession(asset: prepared.composition, presetName: AVAssetExportPresetHighestQuality),
+            let preset = resolution.maximumDimension > 1920
+                ? AVAssetExportPresetHEVCHighestQuality : AVAssetExportPresetHighestQuality
+            guard let session = AVAssetExportSession(asset: prepared.composition, presetName: preset),
                   session.supportedFileTypes.contains(.mp4) else { throw PipelineIssue.cannotRender }
             session.videoComposition = prepared.visuals
             session.shouldOptimizeForNetworkUse = true
-            try Task.checkCancellation()
             try await session.export(to: scratch, as: .mp4)
         }
         try Task.checkCancellation()
@@ -498,18 +628,25 @@ enum MediaPipeline {
         // prove a muxed video and any expected audio survived the round trip.
         let encoded = AVURLAsset(url: scratch, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let seconds = try await encoded.load(.duration).seconds
-        let encodedVideo = try await encoded.loadTracks(withMediaType: .video)
-        guard !encodedVideo.isEmpty, seconds.isFinite, seconds > 0,
+        let tracks = try await encoded.loadTracks(withMediaType: .video)
+        guard tracks.count == 1, let video = tracks.first, seconds.isFinite, seconds > 0,
               abs(seconds - prepared.duration.seconds) <= 0.10 else {
             throw PipelineIssue.unsupported("The exported video did not match the timeline duration.")
         }
-        if captionPlan != nil {
-            guard encodedVideo.count == 1, let track = encodedVideo.first else { throw PipelineIssue.cannotRender }
-            let size = try await track.load(.naturalSize)
-            let transform = try await track.load(.preferredTransform)
-            guard size == prepared.visuals.renderSize, transform.isIdentity else {
-                throw PipelineIssue.unsupported("The caption export did not preserve the prepared canvas geometry.")
-            }
+        let actualSize = try await video.load(.naturalSize)
+        let transform = try await video.load(.preferredTransform)
+        let displayed = CGRect(origin: .zero, size: actualSize).applying(transform).standardized.size
+        guard abs(displayed.width - render.width) < 0.01,
+              abs(displayed.height - render.height) < 0.01 else {
+            throw PipelineIssue.unsupported("Encoder did not produce the requested \(width) × \(height) dimensions. No lower-resolution file was published.")
+        }
+        if captionPlan != nil, (actualSize != render || !transform.isIdentity) {
+            throw PipelineIssue.unsupported("The caption export did not preserve the prepared canvas geometry.")
+        }
+        let formats = try await video.load(.formatDescriptions)
+        guard !formats.isEmpty, resolution.maximumDimension <= 1920 ||
+              formats.allSatisfy({ CMFormatDescriptionGetMediaSubType($0) == kCMVideoCodecType_HEVC }) else {
+            throw PipelineIssue.unsupported("High-resolution export requires verified HEVC video.")
         }
         if prepared.hasAudio, (try await encoded.loadTracks(withMediaType: .audio)).isEmpty {
             throw PipelineIssue.unsupported("The export lost its audio track.")
