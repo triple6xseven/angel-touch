@@ -66,12 +66,14 @@ private struct DeckButton: View {
 }
 
 private enum DeskError: LocalizedError {
-    case empty, cannotSplit, photosUnavailable
+    case empty, cannotSplit, photosUnavailable, selectionChanged, invalidFraming
     var errorDescription: String? {
         switch self {
         case .empty: return "Add a video, photo or audio file first."
         case .cannotSplit: return "Pause and scrub to a point inside the selected clip, then tap Split."
         case .photosUnavailable: return "Photos could not deliver this movie. Try downloading it to your device or selecting it in Files."
+        case .selectionChanged: return "The selected clip has changed. Open Framing again."
+        case .invalidFraming: return "Choose valid source regions for a photo or video."
         }
     }
 }
@@ -89,6 +91,9 @@ private final class CutDesk: ObservableObject {
     private var prepared: PreparedMedia?
     private var history: ProjectHistory?
     private var restored = false
+#if DEBUG
+    private var demoAttempted = false
+#endif
 
     var selection: Clip? { project.clips.first { $0.id == selectedID } }
     var ordered: [Clip] { project.clips.sorted {
@@ -129,6 +134,7 @@ private final class CutDesk: ObservableObject {
         if let focus { seek(to: focus.timelineStartTicks) }
     }
     private func commit(_ value: Project, selecting id: UUID?) async throws {
+        guard value != project else { return }
         var next = try history ?? ProjectHistory(project, capacity: 30)
         try next.edit { $0 = value }
         try await replace(value, selecting: id)
@@ -166,6 +172,7 @@ private final class CutDesk: ObservableObject {
         }
     }
     func choose(_ clip: Clip) {
+        guard busy == nil, project.clips.contains(clip) else { return }
         player.pause()
         selectedID = clip.id
         seek(to: clip.timelineStartTicks)
@@ -249,6 +256,86 @@ private final class CutDesk: ObservableObject {
             try await commit(value, selecting: selectedID)
         }
     }
+    private func frameEdit(clip: Clip, layout: ClipVisualLayout?, switchToPortrait: Bool) async throws {
+        guard selection == clip, let medium = asset(clip), medium.kind != .audio,
+              let index = project.clips.firstIndex(where: { $0.id == clip.id })
+        else { throw DeskError.selectionChanged }
+        var value = project
+        value.clips[index].visualLayout = layout
+        // Switching canvas and framing is one undoable edit, not two.
+        if switchToPortrait, clip.visualLayout?.webcam == nil, layout?.webcam != nil {
+            value.canvasWidth = 1080; value.canvasHeight = 1920
+        }
+        try await commit(value, selecting: clip.id)
+    }
+    func applyFraming(_ clip: Clip, layout: ClipVisualLayout?) async {
+        await run("Preparing framed clip") {
+            try await frameEdit(clip: clip, layout: layout, switchToPortrait: true)
+        }
+    }
+    func smartCrop() async {
+        await run("Detecting borders") {
+            guard let clip = selection, let medium = asset(clip), medium.kind != .audio
+            else { throw DeskError.invalidFraming }
+            guard let region = try await MediaAnalysis.smartCrop(asset: medium, clip: clip),
+                  region != .full else {
+                note = "No reliable border crop found in the sampled source. Current framing is unchanged."
+                return
+            }
+            guard selection == clip else { throw DeskError.selectionChanged }
+            let old = clip.visualLayout
+            guard let next = ClipVisualLayout(primary: region, webcam: old?.webcam,
+                                                cameraFraction: old?.cameraFraction ?? 0.30)
+            else { throw DeskError.invalidFraming }
+            guard next != old else {
+                note = "This crop already matches the selected clip."
+                return
+            }
+            try await frameEdit(clip: clip, layout: next, switchToPortrait: false)
+            note = "Border crop applied to the primary view from sampled media. Check the preview; Undo restores the previous framing."
+        }
+    }
+#if DEBUG
+    func markEmptyLaunchIfNeeded() {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard !arguments.contains("--zxc-demo"), !arguments.contains("--zxc-smoke"), project.clips.isEmpty else { return }
+        let marker = FileManager.default.temporaryDirectory.appendingPathComponent("zxc-empty-ready")
+        try? Data("ready".utf8).write(to: marker, options: .atomic)
+    }
+    func loadDemoIfRequested() async {
+        guard ProcessInfo.processInfo.arguments.contains("--zxc-demo"),
+              project.clips.isEmpty, !demoAttempted else { return }
+        demoAttempted = true
+        await run("Preparing demo media") {
+            let marker = FileManager.default.temporaryDirectory.appendingPathComponent("zxc-demo-ready")
+            if FileManager.default.fileExists(atPath: marker.path) { try FileManager.default.removeItem(at: marker) }
+            let url = try await DemoFixture.make()
+            defer { try? FileManager.default.removeItem(at: url) }
+            try await append([url])
+            // The synthetic source has a known inset and arena. Exercise the
+            // actual two-region renderer, rather than a UI-only sample image.
+            guard let clip = selection,
+                  let game = UnitRegion(x: 0.03, y: 0.38, width: 0.94, height: 0.56),
+                  let webcam = UnitRegion(x: 470.0 / 640, y: 27.0 / 360,
+                                          width: 139.0 / 640, height: 102.0 / 360),
+                  let layout = ClipVisualLayout(primary: game, webcam: webcam, cameraFraction: 0.30)
+            else { throw DeskError.invalidFraming }
+            try await frameEdit(clip: clip, layout: layout, switchToPortrait: true)
+            guard selection?.visualLayout == layout, let item = player.currentItem else { throw DeskError.empty }
+            // Do not signal demo readiness just because a model edit succeeded:
+            // wait for the real AVPlayerItem to finish preparing for playback.
+            for _ in 0..<125 where item.status == .unknown {
+                try await Task.sleep(for: .milliseconds(80))
+            }
+            guard item.status == .readyToPlay else {
+                if let error = item.error { throw error }
+                throw NSError(domain: "ZXCTouch.Demo", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "The demo preview did not become ready."])
+            }
+            try Data("ready".utf8).write(to: marker, options: .atomic)
+        }
+    }
+#endif
     func exportMovie() async {
         await run("Rendering MP4") {
             guard let prepared else { throw DeskError.empty }
@@ -304,11 +391,18 @@ private struct TrimPanel: View {
     }
 }
 
+private struct FramingSheet: Identifiable {
+    let clip: Clip
+    let asset: MediaAsset
+    var id: UUID { clip.id }
+}
+
 struct EditorView: View {
     @StateObject private var desk = CutDesk()
     @State private var pickingFiles = false
     @State private var photosItem: PhotosPickerItem?
     @State private var trimming: Clip?
+    @State private var framing: FramingSheet?
     @Environment(\.dynamicTypeSize) private var typeSize
     private var scale: Double { Double(Project.timescale) }
     private var count: Int { desk.project.clips.count }
@@ -347,7 +441,16 @@ struct EditorView: View {
                     .accessibilityElement(children: .combine)
             }
         }
-        .task { await desk.restore() }
+        .task {
+            await desk.restore()
+#if DEBUG
+            await desk.loadDemoIfRequested()
+            desk.markEmptyLaunchIfNeeded()
+            if ProcessInfo.processInfo.arguments.contains("--zxc-smoke") {
+                await DebugRenderSmoke.run()
+            }
+#endif
+        }
         .onDisappear { desk.player.pause() }
         .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.movie, .audio, .image], allowsMultipleSelection: true) { result in
             switch result {
@@ -364,6 +467,11 @@ struct EditorView: View {
         .sheet(item: $trimming) { clip in
             TrimPanel(clip: clip) { start, end in Task { await desk.trim(clip, start: start, end: end) } }
                 .preferredColorScheme(.dark)
+        }
+        .sheet(item: $framing) { request in
+            RegionEditor(clip: request.clip, asset: request.asset) { layout in
+                Task { await desk.applyFraming(request.clip, layout: layout) }
+            }.preferredColorScheme(.dark)
         }
         .alert("Editor notice", isPresented: Binding(get: { desk.note != nil }, set: { if !$0 { desk.note = nil } })) {
             Button("OK") { desk.note = nil }
@@ -473,10 +581,29 @@ struct EditorView: View {
         VStack(alignment: .leading, spacing: 10) {
             SectionLine(title: "Clip tools", detail: "Non-destructive")
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 115), spacing: 8)], spacing: 8) {
-                DeckButton(title: "Trim", symbol: "slider.horizontal.3") { trimming = desk.selection }
+                DeckButton(title: "Trim", symbol: "slider.horizontal.3") {
+                    desk.player.pause(); trimming = desk.selection
+                }
                 DeckButton(title: "Split here", symbol: "scissors") { Task { await desk.split() } }
                 DeckButton(title: "Duplicate", symbol: "plus.square.on.square") { Task { await desk.duplicate() } }
                 DeckButton(title: "Remove", symbol: "minus.circle") { Task { await desk.remove() } }
+                if let clip = desk.selection, let asset = desk.asset(clip), asset.kind != .audio {
+                    DeckButton(title: "Smart Crop", symbol: "crop") { Task { await desk.smartCrop() } }
+                    DeckButton(title: "Framing", symbol: "rectangle.split.1x2") {
+                        desk.player.pause()
+                        framing = FramingSheet(clip: clip, asset: asset)
+                    }
+                }
+            }
+            if let layout = desk.selection?.visualLayout {
+                HStack(spacing: 6) {
+                    Image(systemName: layout.webcam != nil ? "rectangle.split.1x2" : "crop")
+                    Text(layout.webcam != nil ? "Dual view applied" : "Custom crop applied")
+                    Spacer()
+                    Button("Reset framing") {
+                        if let clip = desk.selection { Task { await desk.applyFraming(clip, layout: nil) } }
+                    }.frame(minHeight: 44)
+                }.font(.caption.weight(.medium))
             }
         }.padding(14).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 16))
     }

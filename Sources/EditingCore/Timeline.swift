@@ -27,10 +27,12 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
     public var timelineStartTicks: Int64
     public var track: Int
     public var reversed: Bool
+    /// A frame-space crop or synchronized two-region stack. Nil preserves the original framing.
+    public var visualLayout: ClipVisualLayout?
 
     public init(id: UUID = UUID(), assetID: UUID, sourceStartTicks: Int64 = 0,
                 sourceDurationTicks: Int64, timelineStartTicks: Int64 = 0,
-                track: Int = 0, reversed: Bool = false) {
+                track: Int = 0, reversed: Bool = false, visualLayout: ClipVisualLayout? = nil) {
         self.id = id
         self.assetID = assetID
         self.sourceStartTicks = sourceStartTicks
@@ -38,6 +40,7 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
         self.timelineStartTicks = timelineStartTicks
         self.track = track
         self.reversed = reversed
+        self.visualLayout = visualLayout
     }
 }
 
@@ -45,6 +48,7 @@ public enum TimelineError: Error, Equatable, Sendable {
     case unsupportedFormat, invalidCanvas, duplicateAssetID, invalidAsset
     case duplicateClipID, missingAsset, missingClip, invalidRange, rangeOverflow
     case overlappingClips, invalidTrack, splitOutsideClip, trimOutsideClip
+    case visualLayoutOnAudio
 }
 
 private func checkedEnd(_ start: Int64, _ duration: Int64) throws -> Int64 {
@@ -102,13 +106,13 @@ public struct Project: Codable, Equatable, Sendable {
     /// are legal. Simultaneous clips on different tracks are legal.
     public func validate() throws {
         guard canvasWidth > 0, canvasHeight > 0 else { throw TimelineError.invalidCanvas }
-        var lengths: [UUID: Int64] = [:]
+        var assetsByID: [UUID: MediaAsset] = [:]
         for asset in assets {
             guard asset.durationTicks > 0, !asset.filename.isEmpty, asset.filename != ".",
                   asset.filename != "..", !asset.filename.contains("/"),
                   !asset.filename.contains("\\"), !asset.filename.utf8.contains(0)
             else { throw TimelineError.invalidAsset }
-            guard lengths.updateValue(asset.durationTicks, forKey: asset.id) == nil
+            guard assetsByID.updateValue(asset, forKey: asset.id) == nil
             else { throw TimelineError.duplicateAssetID }
         }
         var seen = Set<UUID>()
@@ -118,10 +122,12 @@ public struct Project: Codable, Equatable, Sendable {
         }
         for clip in ordered {
             guard seen.insert(clip.id).inserted else { throw TimelineError.duplicateClipID }
-            guard let length = lengths[clip.assetID] else { throw TimelineError.missingAsset }
+            guard let asset = assetsByID[clip.assetID] else { throw TimelineError.missingAsset }
+            guard clip.visualLayout == nil || asset.kind != .audio
+            else { throw TimelineError.visualLayoutOnAudio }
             guard clip.track >= 0 else { throw TimelineError.invalidTrack }
             let sourceEnd = try checkedEnd(clip.sourceStartTicks, clip.sourceDurationTicks)
-            guard sourceEnd <= length else { throw TimelineError.invalidRange }
+            guard sourceEnd <= asset.durationTicks else { throw TimelineError.invalidRange }
             let timelineEnd = try checkedEnd(clip.timelineStartTicks, clip.sourceDurationTicks)
             if let prior = endsByTrack[clip.track], clip.timelineStartTicks < prior {
                 throw TimelineError.overlappingClips

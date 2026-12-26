@@ -53,3 +53,37 @@ jobs:
           path: ${{ runner.temp }}/ipa/ZXC-Touch-unsigned.ipa
           if-no-files-found: error
           retention-days: 7
+  ios-simulator:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain and simulator availability
+        run: |
+          xcodebuild -version
+          swift --version
+          xcrun --sdk iphonesimulator --show-sdk-version
+          xcrun simctl list devices available
+      - name: Generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Build Debug simulator app
+        run: |
+          set -o pipefail
+          xcodebuild -project ZXCTouch.xcodeproj -scheme ZXCTouch \
+            -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/zxc-simulator-build" \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: Capture actual Simulator screens and render smoke receipt
+        run: |
+          bash scripts/capture-simulator.sh \
+            "$RUNNER_TEMP/zxc-simulator-build/Build/Products/Debug-iphonesimulator/ZXCTouch.app" \
+            "$RUNNER_TEMP/zxc-simulator-artifacts"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ZXC-Touch-iOS-Simulator
+          path: ${{ runner.temp }}/zxc-simulator-artifacts/
+          if-no-files-found: warn
+          retention-days: 7
