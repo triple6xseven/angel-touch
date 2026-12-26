@@ -246,6 +246,21 @@ enum MediaPipeline {
         var track: AVMutableCompositionTrack
         var sourceCrop: CGRect?
         var transform: CGAffineTransform
+        let motion: MotionPath?
+        let fittedSize: CGSize
+
+        func placement(at time: CMTime, canvas: CGSize) throws -> CGAffineTransform {
+            guard let motion else { return transform }
+            let elapsed = CMTimeSubtract(time, tick(motion.timelineStartTicks)).seconds
+            guard elapsed.isFinite else { throw PipelineIssue.invalidTime }
+            let pose = motion.pose(elapsedTicks: elapsed * Double(Project.timescale))
+            // Zoom around the display center after orientation and user crop.
+            // Base pan distances on the picture bounds, excluding black bars.
+            let zoom = CGFloat(pose.zoom)
+            let dx = (1 - zoom) * canvas.width / 2 + CGFloat(pose.x) * fittedSize.width
+            let dy = (1 - zoom) * canvas.height / 2 + CGFloat(pose.y) * fittedSize.height
+            return transform.concatenating(CGAffineTransform(a: zoom, b: 0, c: 0, d: zoom, tx: dx, ty: dy))
+        }
     }
 
     /// One actual, inserted native audio segment (not the whole clip when
@@ -581,9 +596,11 @@ enum MediaPipeline {
                     let key = PictureLane(track: clip.track, layer: index)
                     let dest = try lane(key, .video, in: &videoLanes)
                     try append(portion, of: src, to: dest, at: position)
+                    let bounds = picture.sourceCrop ?? CGRect(origin: .zero, size: info.naturalSize)
                     layers.append(Layer(start: position, end: position + portion.duration,
                         order: clip.track, picture: index, track: dest,
-                        sourceCrop: picture.sourceCrop, transform: picture.transform))
+                        sourceCrop: picture.sourceCrop, transform: picture.transform,
+                        motion: MotionPath(clip: clip), fittedSize: bounds.applying(picture.transform).size))
                 }
             }
         }
@@ -604,7 +621,10 @@ enum MediaPipeline {
         var instructions: [AVMutableVideoCompositionInstruction] = []
         let spans = layers.map { BoundarySweep.Span(start: $0.start, end: $0.end) }
         let dips = try project.transitionWindows()
-        let cuts = dips.flatMap { [tick($0.start), tick($0.cut), tick($0.end)] }
+        var cuts = dips.flatMap { [tick($0.start), tick($0.cut), tick($0.end)] }
+        for layer in layers {
+            if let motion = layer.motion { cuts.append(contentsOf: motion.interiorCuts.map(tick)) }
+        }
         try BoundarySweep.forEach(from: CMTime.zero, to: end, spans: spans, extraCuts: cuts,
             orderedBefore: { lhs, rhs in
                 let a = layers[lhs], b = layers[rhs]
@@ -613,7 +633,7 @@ enum MediaPipeline {
             try Task.checkCancellation()
             let instruction = AVMutableVideoCompositionInstruction()
             instruction.timeRange = CMTimeRange(start: start, end: until)
-            var stack = active.map { index -> AVVideoCompositionLayerInstruction in
+            var stack = try active.map { index -> AVVideoCompositionLayerInstruction in
                 let layer = layers[index]
                 let l = AVMutableVideoCompositionLayerInstruction(assetTrack: layer.track)
                 // Crop in raw-source coordinates (before display orientation),
@@ -621,7 +641,13 @@ enum MediaPipeline {
                 // instruction per interval prevents leaking one clip's crop
                 // into a following clip sharing the same native picture lane.
                 if let crop = layer.sourceCrop { l.setCropRectangle(crop, at: start) }
-                l.setTransform(layer.transform, at: start)
+                let first = try layer.placement(at: start, canvas: canvas)
+                let last = try layer.placement(at: until, canvas: canvas)
+                if first == last {
+                    l.setTransform(first, at: start)
+                } else {
+                    l.setTransformRamp(fromStart: first, toEnd: last, timeRange: instruction.timeRange)
+                }
                 return l
             }
             // The built-in compositor's background is opaque black. Use

@@ -76,6 +76,8 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
     public var visualLayout: ClipVisualLayout?
     /// A source-anchored linear amplitude envelope. Nil is unity gain, no fades.
     public var audioEnvelope: ClipAudioEnvelope?
+    /// Camera movement on the selected source interval, preserved by trims and splits.
+    public var motion: ClipMotion?
 
     public init(id: UUID = UUID(), assetID: UUID, sourceStartTicks: Int64 = 0,
                 sourceDurationTicks: Int64, timelineStartTicks: Int64 = 0,
@@ -101,7 +103,7 @@ public enum TimelineError: Error, Equatable, Sendable {
     case invalidAudioEnvelope, audioEnvelopeOutsideRange, audioEnvelopeOnImage, audioEnvelopeOnReversedClip
     case captionsOnImage, captionLimitExceeded, invalidCaptionText, captionOutsideRange
     case unsortedOrOverlappingCaptions, duplicateCaptionID
-    case invalidTransition
+    case invalidTransition, invalidMotion
 }
 
 private func checkedEnd(_ start: Int64, _ duration: Int64) throws -> Int64 {
@@ -115,6 +117,8 @@ public struct Project: Codable, Equatable, Sendable {
     public static let timescale: Int32 = 600
     public static let formatVersion: Int = 1
     public static let transitionFormatVersion: Int = 2
+    // v3 is reserved by the extended-duration photo development builds.
+    public static let motionFormatVersion: Int = 4
 
     public var assets: [MediaAsset]
     public var clips: [Clip]
@@ -139,10 +143,10 @@ public struct Project: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let version = try c.decode(Int.self, forKey: .version)
-        guard version == Self.formatVersion || version == Self.transitionFormatVersion,
+        guard [Self.formatVersion, Self.transitionFormatVersion, Self.motionFormatVersion].contains(version),
               try c.decode(Int32.self, forKey: .timescale) == Self.timescale
         else { throw TimelineError.unsupportedFormat }
-        if version == Self.transitionFormatVersion {
+        if version == Self.transitionFormatVersion || (version == Self.motionFormatVersion && c.contains(.transitions)) {
             transitions = try c.decode([ClipTransition].self, forKey: .transitions)
             guard !transitions.isEmpty else { throw TimelineError.unsupportedFormat }
         } else {
@@ -151,6 +155,8 @@ public struct Project: Codable, Equatable, Sendable {
         }
         assets = try c.decode([MediaAsset].self, forKey: .assets)
         clips = try c.decode([Clip].self, forKey: .clips)
+        guard clips.contains(where: { $0.motion != nil }) == (version == Self.motionFormatVersion)
+        else { throw TimelineError.unsupportedFormat }
         canvasWidth = try c.decode(Int.self, forKey: .canvasWidth)
         canvasHeight = try c.decode(Int.self, forKey: .canvasHeight)
         try validate()
@@ -159,7 +165,10 @@ public struct Project: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         try validate()
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(transitions.isEmpty ? Self.formatVersion : Self.transitionFormatVersion, forKey: .version)
+        // An older editor must not silently remove camera motion on autosave.
+        let baseVersion = transitions.isEmpty ? Self.formatVersion : Self.transitionFormatVersion
+        try c.encode(clips.contains(where: { $0.motion != nil }) ? Self.motionFormatVersion : baseVersion,
+                     forKey: .version)
         try c.encode(Self.timescale, forKey: .timescale)
         try c.encode(assets, forKey: .assets)
         try c.encode(clips, forKey: .clips)
@@ -199,6 +208,12 @@ public struct Project: Codable, Equatable, Sendable {
             guard clip.track >= 0 else { throw TimelineError.invalidTrack }
             let sourceEnd = try checkedEnd(clip.sourceStartTicks, clip.sourceDurationTicks)
             guard sourceEnd <= asset.durationTicks else { throw TimelineError.invalidRange }
+            if let motion = clip.motion {
+                guard asset.kind != .audio, !clip.reversed, clip.visualLayout?.webcam == nil,
+                      motion.sourceStartTicks >= 0, motion.sourceStartTicks <= clip.sourceStartTicks,
+                      motion.sourceEndTicks >= sourceEnd, motion.sourceEndTicks <= asset.durationTicks
+                else { throw TimelineError.invalidMotion }
+            }
             if let envelope = clip.audioEnvelope {
                 guard asset.kind != .image else { throw TimelineError.audioEnvelopeOnImage }
                 guard !clip.reversed else { throw TimelineError.audioEnvelopeOnReversedClip }
@@ -380,6 +395,7 @@ public struct Project: Codable, Equatable, Sendable {
         try validate()
         let i = try index(clipID)
         guard clips[i].audioEnvelope == nil else { throw TimelineError.audioEnvelopeOnReversedClip }
+        guard clips[i].motion == nil else { throw TimelineError.invalidMotion }
         clips[i].reversed.toggle()
         pruneTransitions()
     }

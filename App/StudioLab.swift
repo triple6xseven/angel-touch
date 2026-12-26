@@ -1,0 +1,193 @@
+import Foundation
+import CoreImage
+import EditingCore
+
+/// Strokes and taps live in the upright source coordinate system, independent
+/// of the current crop and preview resolution. No pixel buffers in undo history.
+struct MaskStroke: Equatable, Sendable {
+    let points: [CGPoint]
+    let diameter: CGFloat // fraction of the source's short side
+    let restore: Bool
+}
+
+struct StudioRecipe: Equatable, Sendable {
+    var edit = PhotoEdit()
+    var subjects: [CGPoint]? // nil = no AI, empty = all instances
+    var strokes: [MaskStroke] = []
+    var hasMask: Bool { subjects != nil || !strokes.isEmpty }
+}
+
+enum StudioIssue: LocalizedError {
+    case mask, input, strokeLimit
+    var errorDescription: String? {
+        switch self {
+        case .mask: return "Couldn’t render the brush mask. Try a smaller photo."
+        case .input: return "This image couldn’t be opened. Try a local file from Photos or Files."
+        case .strokeLimit: return "This photo has 200 brush strokes. Undo a stroke or clear the mask to continue."
+        }
+    }
+}
+
+struct StudioResult: Identifiable {
+    let url: URL
+    let width: Int
+    let height: Int
+    var id: URL { url }
+}
+
+/// One serial renderer per session. A slider queue can be cancelled before it
+/// reaches Core Image. Vision sees the same bounded upright pixels on every tap.
+actor StudioLab {
+    private let renderer = PhotoRenderer()
+    private var preview: CGImage?
+    private var ownedFile: PickerOwnedFile?
+    private var sourceURL: URL?
+    private var vision: MagneticCutout?
+    private var lastSelection: [CGPoint]?
+    private var lastMask: CIImage?
+    private var lastStrokes: [MaskStroke] = []
+    private var correctedMask: CIImage?
+
+    func open(url: URL, owner: PickerOwnedFile?) throws -> CGImage {
+        try Task.checkCancellation()
+        let input = try renderer.load(url, maxPixelSize: 1600)
+        try Task.checkCancellation()
+        ownedFile = owner
+        sourceURL = url
+        preview = input
+        return input
+    }
+
+    func thumbnails() throws -> [PhotoLook:CGImage] {
+        guard let preview else { throw StudioIssue.input }
+        return try renderer.thumbnails(preview)
+    }
+
+    func select(_ points: [CGPoint]) async throws -> CIImage {
+        try Task.checkCancellation()
+        if points == lastSelection, let lastMask { return lastMask }
+        guard let preview else { throw StudioIssue.input }
+        if vision == nil { vision = try await MagneticCutout(image: preview) }
+        guard let vision else { throw StudioIssue.mask }
+        let mask = try await vision.mask(at: points)
+        try Task.checkCancellation()
+        lastMask = mask
+        lastSelection = points
+        correctedMask = nil
+        return mask
+    }
+
+    private func render(_ recipe: StudioRecipe, export: Bool) async throws -> CGImage {
+        try Task.checkCancellation()
+        guard let preview, let sourceURL else { throw StudioIssue.input }
+        var mask: CIImage?
+        if let points = recipe.subjects {
+            mask = try await select(points)
+        } else if lastSelection != nil {
+            lastSelection = nil
+            lastMask = nil
+            correctedMask = nil
+        }
+        try Task.checkCancellation()
+        let image = export ? try renderer.load(sourceURL, maxPixelSize: 4096) : preview
+        if !recipe.strokes.isEmpty {
+            if !export, recipe.strokes == lastStrokes, let correctedMask {
+                mask = correctedMask
+            } else {
+                if export, let base = mask { mask = try renderer.alignedMask(base, to: image) }
+                mask = try Self.paint(recipe.strokes, over: mask, width: image.width, height: image.height)
+                if !export {
+                    lastStrokes = recipe.strokes
+                    correctedMask = mask
+                }
+            }
+        }
+        try Task.checkCancellation()
+        return try renderer.render(image, edit: recipe.edit, mask: mask)
+    }
+
+    func display(_ recipe: StudioRecipe) async throws -> CGImage {
+        try await render(recipe, export: false)
+    }
+
+    func export(_ recipe: StudioRecipe) async throws -> StudioResult {
+        let image = try await render(recipe, export: true)
+        try Task.checkCancellation()
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("Angel-Photo-" + UUID().uuidString,
+                                                                  isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        let url = folder.appendingPathComponent("Angel-Photo.png")
+        do {
+            try renderer.writePNG(image, to: url)
+            try Task.checkCancellation()
+            return StudioResult(url: url, width: image.width, height: image.height)
+        } catch {
+            try? fm.removeItem(at: folder)
+            throw error
+        }
+    }
+
+    // Draw the base into a single-channel bitmap first. Coverage is data, not
+    // display color. A manual-only eraser starts on a fully opaque matte.
+    private static func paint(_ strokes: [MaskStroke], over base: CIImage?,
+                              width: Int, height: Int) throws -> CIImage {
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        guard let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                     bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+                                     bitmapInfo: CGImageAlphaInfo.none.rawValue) else { throw StudioIssue.mask }
+        if let base {
+            let context = maskContext
+            guard let cg = context.createCGImage(base, from: base.extent, format: .L8,
+                                                  colorSpace: CGColorSpaceCreateDeviceGray()) else {
+                throw StudioIssue.mask
+            }
+            bitmap.draw(cg, in: bounds)
+        } else {
+            bitmap.setFillColor(gray: 1, alpha: 1)
+            bitmap.fill(bounds)
+        }
+        bitmap.setLineCap(.round)
+        bitmap.setLineJoin(.round)
+        bitmap.translateBy(x: 0, y: bounds.height)
+        bitmap.scaleBy(x: 1, y: -1)
+        func pixel(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * bounds.width, y: p.y * bounds.height) }
+        for stroke in strokes {
+            try Task.checkCancellation()
+            guard let first = stroke.points.first else { continue }
+            let diameter = max(1, stroke.diameter * min(bounds.width, bounds.height))
+            let gray: CGFloat = stroke.restore ? 1 : 0
+            let p = pixel(first)
+            bitmap.setFillColor(gray: gray, alpha: 1)
+            bitmap.fillEllipse(in: CGRect(x: p.x - diameter/2, y: p.y - diameter/2,
+                                          width: diameter, height: diameter))
+            bitmap.setStrokeColor(gray: gray, alpha: 1)
+            bitmap.setLineWidth(diameter)
+            bitmap.move(to: p)
+            for point in stroke.points.dropFirst() { bitmap.addLine(to: pixel(point)) }
+            bitmap.strokePath()
+        }
+        guard let painted = bitmap.makeImage() else { throw StudioIssue.mask }
+        return CIImage(cgImage: painted, options: [.colorSpace: NSNull()])
+    }
+
+    private static let maskContext = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
+
+#if DEBUG
+    static func qualifyBrush() throws -> String {
+        let erase = MaskStroke(points: [CGPoint(x: 0.2, y: 0.25), CGPoint(x: 0.8, y: 0.25)],
+                               diameter: 0.2, restore: false)
+        let restore = MaskStroke(points: [CGPoint(x: 0.5, y: 0.25)], diameter: 0.1, restore: true)
+        let base = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 50, height: 50))
+        let mask = try paint([erase, restore], over: base, width: 100, height: 100)
+        func sample(_ x: Int, _ y: Int) -> UInt8 {
+            var value: UInt8 = 0
+            maskContext.render(mask, toBitmap: &value, rowBytes: 1,
+                               bounds: CGRect(x: x, y: y, width: 1, height: 1), format: .L8, colorSpace: nil)
+            return value
+        }
+        guard sample(25, 75) < 10, sample(50, 75) > 245, sample(25, 25) > 245 else { throw StudioIssue.mask }
+        return "Photo studio: erased, restored and verified the upright mask in source coordinates."
+    }
+#endif
+}

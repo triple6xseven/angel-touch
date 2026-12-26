@@ -1,0 +1,211 @@
+import SwiftUI
+import CoreImage
+import EditingCore
+import PhotosUI
+
+struct StudioRequest: Identifiable {
+    let id = UUID()
+    var assetURL: URL?
+    var frameTime: Double?
+}
+
+@MainActor
+final class StudioSession: ObservableObject {
+    private let lab = StudioLab()
+    @Published private(set) var original: CGImage?
+    @Published private(set) var preview: CGImage?
+    @Published private(set) var thumbnails: [PhotoLook:CGImage] = [:]
+    @Published private(set) var recipe = StudioRecipe()
+    @Published private(set) var busy: String?
+    @Published private(set) var pickingMore = false
+    @Published private(set) var rendering = false
+    @Published var issue: String?
+    @Published var result: StudioResult?
+    private var operation: Task<Void, Never>?
+    private var renderTask: Task<Void, Never>?
+    private var back: [StudioRecipe] = []
+    private var forward: [StudioRecipe] = []
+    private var gestureStart: StudioRecipe?
+    private var cached: (StudioRecipe, StudioResult)?
+
+    var canUndo: Bool { !back.isEmpty }
+    var canRedo: Bool { !forward.isEmpty }
+    var changed: Bool { recipe != StudioRecipe() }
+    var edit: PhotoEdit { recipe.edit }
+
+    func cancel() {
+        operation?.cancel()
+        renderTask?.cancel()
+    }
+
+    private func run(_ title: String, work: @escaping @MainActor () async throws -> Void) {
+        guard operation == nil else { return }
+        busy = title
+        operation = Task {
+            defer { busy = nil; operation = nil }
+            do { try await work() }
+            catch is CancellationError { }
+            catch { if !Task.isCancelled { issue = error.localizedDescription } }
+        }
+    }
+
+    func open(_ request: StudioRequest) {
+        guard let url = request.assetURL, original == nil else { return }
+        run("Opening source") { [self] in
+            if let time = request.frameTime {
+                let file = try await StudioSource.frame(url: url, seconds: time)
+                try await load(file.url, owner: file)
+            } else {
+                try await load(url, owner: nil)
+            }
+        }
+    }
+
+    func open(_ url: URL) {
+        run("Reading file") { [self] in
+            let file = try await StudioSource.files(url)
+            try await load(file.url, owner: file)
+        }
+    }
+
+    func open(_ item: PhotosPickerItem) {
+        run("Reading photo") { [self] in
+            guard let file = try await item.loadTransferable(type: PickedPhoto.self)?.file
+            else { throw StudioIssue.input }
+            try await load(file.url, owner: file)
+        }
+    }
+
+    private func load(_ url: URL, owner: PickerOwnedFile?) async throws {
+        let image = try await lab.open(url: url, owner: owner)
+        try Task.checkCancellation()
+        original = image
+        preview = image
+        thumbnails = (try? await lab.thumbnails()) ?? [:]
+    }
+
+    /// The selection is only committed once Vision returns a valid mask.
+    /// A tap on empty space leaves the previous edit and undo stack intact.
+    func select(_ point: CGPoint?) {
+        let existing = pickingMore ? recipe.subjects ?? [] : []
+        let next = point.map { existing + [$0] } ?? []
+        run("Finding subjects on device") { [self] in
+            _ = try await lab.select(next)
+            try Task.checkCancellation()
+            pickingMore = false
+            if recipe.subjects == next { refresh() }
+            else { change { $0.subjects = next } }
+        }
+    }
+
+    func showAllForPicking(_ show: Bool) {
+        pickingMore = show
+        refresh()
+    }
+
+    func change(_ update: (inout StudioRecipe) -> Void) {
+        var next = recipe
+        update(&next)
+        next.edit = next.edit.normalized
+        guard next != recipe else { return }
+        if gestureStart == nil {
+            back.append(recipe)
+            if back.count > 40 { back.removeFirst() }
+        }
+        forward.removeAll()
+        recipe = next
+        refresh()
+    }
+
+    func startGesture() {
+        if gestureStart == nil { gestureStart = recipe }
+    }
+
+    func endGesture() {
+        guard let start = gestureStart else { return }
+        gestureStart = nil
+        if start != recipe {
+            back.append(start)
+            if back.count > 40 { back.removeFirst() }
+            objectWillChange.send()
+        }
+    }
+
+    func pan(_ delta: CGSize) {
+        guard let original else { return }
+        startGesture()
+        guard let start = gestureStart else { return }
+        change {
+            $0.edit = start.edit
+            $0.edit.pan(x: delta.width, y: delta.height, width: original.width, height: original.height)
+        }
+    }
+
+    func undo(redo: Bool) {
+        endGesture()
+        pickingMore = false
+        if redo {
+            guard let next = forward.popLast() else { return }
+            back.append(recipe)
+            recipe = next
+        } else {
+            guard let previous = back.popLast() else { return }
+            forward.append(recipe)
+            recipe = previous
+        }
+        refresh()
+    }
+
+    func draw(_ stroke: MaskStroke) {
+        guard recipe.strokes.count < 200 else { issue = StudioIssue.strokeLimit.localizedDescription; return }
+        change { $0.strokes.append(stroke) }
+    }
+
+    func clearMask() {
+        pickingMore = false
+        change {
+            $0.strokes = []
+            $0.subjects = nil
+            $0.edit.backdrop = .clear
+            $0.edit.edge = 0
+            $0.edit.outline = 0
+        }
+    }
+
+    private func refresh() {
+        renderTask?.cancel()
+        var snapshot = recipe
+        if pickingMore {
+            snapshot.subjects = nil
+            snapshot.strokes = []
+        }
+        rendering = true
+        renderTask = Task {
+            do {
+                let image = try await lab.display(snapshot)
+                try Task.checkCancellation()
+                preview = image
+                rendering = false
+            } catch {
+                if !Task.isCancelled {
+                    rendering = false
+                    issue = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func export() {
+        if let (prior, file) = cached, prior == recipe, FileManager.default.fileExists(atPath: file.url.path) {
+            result = file
+            return
+        }
+        let snapshot = recipe
+        run("Preparing PNG") { [self] in
+            let file = try await lab.export(snapshot)
+            try Task.checkCancellation()
+            cached = (snapshot, file)
+            result = file
+        }
+    }
+}

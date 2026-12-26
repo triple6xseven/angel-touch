@@ -50,7 +50,7 @@ private struct PickedMovie: Transferable {
     }
 }
 
-private struct PickedPhoto: Transferable {
+struct PickedPhoto: Transferable {
     let file: PickerOwnedFile
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType: .image) { received in
@@ -132,8 +132,9 @@ private func pruneExpiredMovieExports() {
         let name = folder.lastPathComponent
         let movies = name.hasPrefix("ZXC-Movie-")
         let montages = name.hasPrefix("ZXC-Montage-")
-        guard movies || montages else { continue }
-        let prefix = movies ? "ZXC-Movie-" : "ZXC-Montage-"
+        let photo = name.hasPrefix("Angel-Photo-")
+        guard movies || montages || photo else { continue }
+        let prefix = movies ? "ZXC-Movie-" : (photo ? "Angel-Photo-" : "ZXC-Montage-")
         guard UUID(uuidString: String(name.dropFirst(prefix.count))) != nil,
               folder.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath().path == root.path,
               folder.standardizedFileURL.resolvingSymlinksInPath().deletingLastPathComponent().path == root.path,
@@ -144,7 +145,7 @@ private func pruneExpiredMovieExports() {
                             includingPropertiesForKeys: Array(childProperties),
                             options: [])
         else { continue }
-        let knownNames: Set<String> = movies
+        let knownNames: Set<String> = photo ? ["Angel-Photo.png"] : movies
             ? ["ZXC-Clean.mp4", "ZXC-Captioned.mp4", "Angel-Clean.mp4", "Angel-Captioned.mp4"]
             : ["ZXC-Montage.mp4", "ZXC-Montage-Clean.mp4", "ZXC-Montage-Captioned.mp4"]
         let canonicalFolder = folder.standardizedFileURL.resolvingSymlinksInPath()
@@ -648,10 +649,40 @@ private final class CutDesk: ObservableObject {
             try await commit(value, selecting: clip.id)
         }
     }
+    func applyMotion(_ clip: Clip, preset: MotionPreset?) async {
+        await run("Applying motion") { [self] in
+            guard selection == clip else { throw DeskError.selectionChanged }
+            var value = project
+            try value.setMotion(clipID: clip.id, preset: preset)
+            try await commit(value, selecting: clip.id)
+            seek(to: clip.timelineStartTicks)
+        }
+    }
+
+    func studioRequest(for clip: Clip) -> StudioRequest? {
+        guard let medium = asset(clip), selection == clip, medium.kind != .audio, !clip.reversed else { return nil }
+        player.pause()
+        do {
+            let url = try MediaPipeline.mediaURL(for: medium)
+            if medium.kind == .image { return StudioRequest(assetURL: url) }
+            guard !seekPending, let tick = playheadTick(), tick >= clip.timelineStartTicks,
+                  tick < clip.timelineStartTicks + clip.sourceDurationTicks else {
+                note = "Move the playhead inside the selected video to edit a source frame."
+                return nil
+            }
+            let offset = tick - clip.timelineStartTicks
+            return StudioRequest(assetURL: url, frameTime: Double(clip.sourceStartTicks + offset) / Double(Project.timescale))
+        } catch { note = error.localizedDescription; return nil }
+    }
+
     private func frameEdit(clip: Clip, layout: ClipVisualLayout?, switchToPortrait: Bool) async throws {
         guard selection == clip, let medium = asset(clip), medium.kind != .audio,
               let index = project.clips.firstIndex(where: { $0.id == clip.id })
         else { throw DeskError.selectionChanged }
+        if layout?.webcam != nil, clip.motion != nil {
+            note = "Choose None in Motion before switching to MultiView."
+            return
+        }
         var value = project
         value.clips[index].visualLayout = layout
         // Switching canvas and framing is one undoable edit, not two.
@@ -1012,7 +1043,7 @@ private enum ToolGroup: String, CaseIterable {
     }
 }
 
-private struct ShelfTile: View {
+struct ShelfTile: View {
     let title: String
     let icon: String
     var accent: Color = .white
@@ -1032,6 +1063,7 @@ private struct ShelfTile: View {
 
 struct EditorView: View {
     @StateObject private var desk = CutDesk()
+    @State private var studio: StudioRequest?
     @State private var pickingFiles = false
     @State private var pickingPhotos = false
     @State private var pickerEpoch: UUID?
@@ -1084,10 +1116,21 @@ struct EditorView: View {
             let wideHeight = min(420, max(135, proxy.size.height - 155))
             if !desk.isProjectOpen {
                 projectsHome
+            } else if count == 0 && !desk.canUndo && !desk.canRedo {
+                StudioStart(photos: openPhotos, files: openFiles,
+                            studio: { studio = StudioRequest() }, projects: { desk.closeProject() })
+                    .disabled(desk.busy != nil)
             } else {
             VStack(spacing: 0) {
                 header
-                HStack(spacing: 7) { fileButton; photosButton }
+                HStack(spacing: 7) {
+                    fileButton
+                    photosButton
+                    Button {
+                        desk.player.pause()
+                        studio = StudioRequest()
+                    } label: { importLabel("Studio", icon: "camera.filters") }.buttonStyle(.plain)
+                }
                     .padding(.horizontal, 12).padding(.bottom, 5)
                 Rectangle().fill(EditorPalette.hairline).frame(height: 1)
                 ScrollView {
@@ -1213,6 +1256,9 @@ struct EditorView: View {
                 await desk.importPhotos(items)
             }
         }
+        .fullScreenCover(item: $studio) { request in
+            PhotoStudio(request: request, addToTimeline: studioAppender)
+        }
         .sheet(item: $trimming) { clip in
             TrimPanel(clip: clip) { start, end in Task { await desk.trim(clip, start: start, end: end) } }
                 .preferredColorScheme(.dark)
@@ -1241,6 +1287,17 @@ struct EditorView: View {
         .alert("Editor notice", isPresented: Binding(get: { desk.note != nil }, set: { if !$0 { desk.note = nil } })) {
             Button("OK") { desk.note = nil }
         } message: { Text(desk.note ?? "") }
+    }
+
+    private var studioAppender: ((URL) -> Void)? {
+        guard desk.isProjectOpen else { return nil }
+        let epoch = desk.workspaceEpoch
+        return { url in
+            Task {
+                guard desk.workspaceEpoch == epoch else { return }
+                await desk.importFiles([url])
+            }
+        }
     }
 
     private var header: some View {
@@ -1308,6 +1365,12 @@ struct EditorView: View {
             if let busy = desk.busy {
                 HStack { ProgressView(); Text(busy + " · finishing safely").font(.caption) }
             }
+            Button { studio = StudioRequest() } label: {
+                Label("Photo studio", systemImage: "camera.filters").font(.headline)
+                    .foregroundStyle(EditorPalette.lavender)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 14))
+            }.buttonStyle(.plain).disabled(desk.busy != nil)
             if let releases = URL(string: "https://github.com/triple6xseven/angel-touch/releases/latest") {
                 Link(destination: releases) {
                     Label("Check updates", systemImage: "arrow.down.app")
@@ -1769,7 +1832,7 @@ struct EditorView: View {
         let count: Int
         switch group {
         case .edit: count = 4
-        case .frame: count = clip.visualLayout == nil ? 2 : 3
+        case .frame: count = 2
         case .ai: count = 3
         case .audio: count = 3
         }
@@ -1830,7 +1893,7 @@ struct EditorView: View {
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
             ShelfTile(title: title, icon: icon, accent: accent)
-                .frame(minWidth: typeSize.isAccessibilitySize ? nil : 100)
+                .frame(minWidth: typeSize.isAccessibilitySize || shownGroup != .edit ? nil : 100)
         }.buttonStyle(.plain)
     }
 
@@ -1854,6 +1917,13 @@ struct EditorView: View {
                 Task { await desk.remove() }
             }.accessibilityHint("Remove selected clip; Undo restores it")
         case .frame:
+            if !clip.reversed {
+                let photo = desk.asset(clip)?.kind == .image
+                tool(photo ? "Edit photo" : "Edit source frame", icon: "camera.filters", accent: EditorPalette.mint) {
+                    studio = desk.studioRequest(for: clip)
+                }.disabled(!photo && desk.seekPending)
+                MotionMenu(clip: clip) { preset in Task { await desk.applyMotion(clip, preset: preset) } }
+            }
             tool("Smart crop", icon: "crop", accent: EditorPalette.mint) { Task { await desk.smartCrop() } }
             tool("Framing", icon: "rectangle.split.1x2") {
                 if let asset = desk.asset(clip) {

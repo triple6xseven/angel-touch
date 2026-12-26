@@ -50,6 +50,9 @@ enum DebugRenderSmoke {
         defer { try? fm.removeItem(at: root) }
         let source = root.appendingPathComponent("synthetic-layout.png")
         try fixture(to: source)
+        observations.append(try MagneticCutout.qualify())
+        observations.append(try StudioLab.qualifyBrush())
+        observations.append(try PhotoRenderer.smokeTest())
         let asset = try await MediaPipeline.importFile(source)
         defer { try? MediaPipeline.discardUncommittedImport(asset) }
         let clip = Clip(assetID: asset.id, sourceDurationTicks: asset.durationTicks)
@@ -113,6 +116,8 @@ enum DebugRenderSmoke {
         let still = try await MediaPipeline.prepare(stillProject)
         let stillURL = root.appendingPathComponent("imported-photo.mp4")
         try await MediaPipeline.export(still, to: stillURL)
+        observations.append(try await StudioSource.qualify(photo: source, video: stillURL))
+        observations.append(try await MotionSmoke.qualify(stillProject, in: root))
         let stillFrame = try await frame(stillURL)
         guard isRed(try pixel(stillFrame, x: stillFrame.width/4, y: stillFrame.height/2)),
               isGreen(try pixel(stillFrame, x: 3*stillFrame.width/4, y: stillFrame.height/2)) else {
