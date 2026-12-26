@@ -2,6 +2,7 @@
 #if DEBUG
 import Foundation
 @preconcurrency import AVFoundation
+import CoreVideo
 import EditingCore
 
 /// Native audio-mix qualification. Two disposable original diagnostic tones,
@@ -195,6 +196,23 @@ enum DebugAudioMixSmoke {
             ratios.append(String(format: "%@ %.3f/%.3f", probe.name, ratio, probe.expected))
         }
 
+        // Independent discontinuity control: a non-unity segment follows
+        // the mute on the SAME adjusted native track. Separating unity alone
+        // cannot satisfy this probe; the explicit constant gain must reset.
+        var quarter = mixed
+        try quarter.setAudioEnvelope(clipID: unity.id, gainPercent: 25, fadeInTicks: 0, fadeOutTicks: 0)
+        let quarterPrepared = try await MediaPipeline.prepare(quarter)
+        let quarterURL = root.appendingPathComponent("quarter-after-mute.mp4")
+        try await MediaPipeline.export(quarterPrepared, to: quarterURL)
+        let quarterRMS = try await rms(quarterURL, start: 4.65)
+        let quarterBaseline = try await rms(baselineURL, start: 4.65)
+        guard quarterBaseline > 0.12 else { throw Failure(detail: "Missing quarter-reset baseline signal.") }
+        let quarterRatio = quarterRMS / quarterBaseline
+        guard abs(quarterRatio - 0.25) <= 0.07 else {
+            throw Failure(detail: "Native adjusted-to-adjusted reset after mute: \(quarterRatio), expected 0.25.")
+        }
+        let resetReceipt = String(format: "Native mute→quarter reset %.3f/0.25.", quarterRatio)
+
         // Composed captions and audio adjustments must survive the same
         // streaming path. Reuse the identical PreparedMedia, with caption
         // metadata added only to the project value used to build the plan.
@@ -209,6 +227,7 @@ enum DebugAudioMixSmoke {
         }
         let captionedURL = root.appendingPathComponent("captioned-mix.mp4")
         try await MediaPipeline.export(mixPrepared, to: captionedURL, captionPlan: captionPlan)
+        let blackGridReceipt = try await qualifyAudioOnlyCaptionGrid(captionedURL)
         // The streaming writer explicitly emits stereo AAC, whereas the
         // ordinary encoder may pick mono. Normalize by its own unity probe.
         let captionedUnity = try await rms(captionedURL, start: 4.65)
@@ -259,7 +278,56 @@ enum DebugAudioMixSmoke {
         }
         try Task.checkCancellation()
         return String(format: "Native audio mix: two actual 5s 320×180 MP4s, picture/audio tracks and source-offset baseline verified. Preview default nil and edited mix allocated for exactly one adjusted lane. Observed/expected decoded RMS ratios: %@. Split + non-ripple trim retain source-anchored fades; mute and adjacent unity tested with independent overlap. %@ Both original WAVs byte-identical. Edited export %.3f ms. Original diagnostic PCM only; no music/device performance claim.",
-                      ratios.joined(separator: "; "), captionedMixReceipt + " " + hevcReceipt + " " + delayedReceipt, exportMS)
+                      ratios.joined(separator: "; "), resetReceipt + " " + blackGridReceipt + " " + captionedMixReceipt + " " + hevcReceipt + " " + delayedReceipt, exportMS)
+    }
+
+    /// The black-plate fixture previously ended at frame 101/150. Decode every
+    /// output video frame, assert the EXACT grid, and inspect text-on/off pixels
+    /// including the previously missing final segment.
+    private static func qualifyAudioOnlyCaptionGrid(_ url: URL) async throws -> String {
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        guard let track = try await asset.loadTracks(withMediaType: .video).first,
+              var sequence = CaptionFrameSequence(durationTicks: 3_000) else {
+            throw Failure(detail: "Audio-only captioned video missing.")
+        }
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+        ])
+        guard reader.canAdd(output) else { throw Failure(detail: "Cannot decode audio-only video.") }
+        reader.add(output)
+        guard reader.startReading() else { throw Failure(detail: "Cannot start audio-only video decoder.") }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        var active: [Int64: Int] = [:]
+        while let sample = output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+            let pts = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+            let index = sequence.acceptedCount
+            guard pts.isNumeric, sequence.acceptNative(value: pts.value, timescale: pts.timescale) != nil
+            else { throw Failure(detail: "Audio-only caption frame grid mismatch at \(index).") }
+            if [Int64(23), 126, 144].contains(index) {
+                guard let pixels = CMSampleBufferGetImageBuffer(sample),
+                      CVPixelBufferGetWidth(pixels) == 320, CVPixelBufferGetHeight(pixels) == 180,
+                      CVPixelBufferLockBaseAddress(pixels, .readOnly) == kCVReturnSuccess else {
+                    throw Failure(detail: "Cannot inspect black-plate caption frame.")
+                }
+                defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
+                guard let base = CVPixelBufferGetBaseAddress(pixels) else {
+                    throw Failure(detail: "Black-plate frame has no pixels.")
+                }
+                let stride = CVPixelBufferGetBytesPerRow(pixels)
+                var bright = 0
+                for y in 0..<180 {
+                    let row = base.advanced(by: y * stride).assumingMemoryBound(to: UInt8.self)
+                    for x in 0..<320 where row[x*4] > 170 && row[x*4+1] > 170 && row[x*4+2] > 170 { bright += 1 }
+                }
+                active[index] = bright
+            }
+        }
+        guard reader.status == .completed, sequence.isComplete, sequence.acceptedCount == 150,
+              (active[23] ?? 0) > 10, (active[126] ?? 100) < 3, (active[144] ?? 0) > 10
+        else { throw Failure(detail: "Audio-only output did not preserve all 150 frames/text-on-off probes: \(active).") }
+        return "Audio-only caption MP4: 150/150 exact decoded frames, early/tail text on and uncued black off."
     }
 
     /// Build a small actual delayed embedded audio source without re-encoding
