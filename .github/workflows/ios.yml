@@ -33,7 +33,7 @@ jobs:
           xcodebuild -project ZXCTouch.xcodeproj -scheme ZXCTouch \
             -configuration Release -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/zxc-build" \
-            CODE_SIGNING_ALLOWED=NO build
+            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build
       - name: Verify and package unsigned IPA
         run: |
           set -eu
@@ -45,12 +45,12 @@ jobs:
           lipo "$APP/ZXCTouch" -verify_arch arm64
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           ditto "$APP" "$RUNNER_TEMP/ipa/Payload/ZXCTouch.app"
-          (cd "$RUNNER_TEMP/ipa" && zip -qry ZXC-Touch-unsigned.ipa Payload)
-          unzip -t "$RUNNER_TEMP/ipa/ZXC-Touch-unsigned.ipa"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry Angel-Touch-unsigned.ipa Payload)
+          unzip -t "$RUNNER_TEMP/ipa/Angel-Touch-unsigned.ipa"
       - uses: actions/upload-artifact@v4
         with:
-          name: ZXC-Touch-unsigned-iOS
-          path: ${{ runner.temp }}/ipa/ZXC-Touch-unsigned.ipa
+          name: Angel-Touch-unsigned-iOS
+          path: ${{ runner.temp }}/ipa/Angel-Touch-unsigned.ipa
           if-no-files-found: error
           retention-days: 7
       # Use the same acquired macOS runner for both native targets. The
@@ -74,7 +74,57 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ZXC-Touch-iOS-Simulator
+          name: Angel-Touch-iOS-Simulator
           path: ${{ runner.temp }}/zxc-simulator-artifacts/
           if-no-files-found: warn
           retention-days: 7
+
+  publish-update:
+    # Owner approved public unsigned releases after BOTH green CI jobs.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [editing-core, ios-native]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: angel-touch-release-publication
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Angel-Touch-unsigned-iOS
+          path: release
+      - name: Verify artifact and generate update source
+        run: |
+          set -eu
+          python3 scripts/make_update_source.py release/Angel-Touch-unsigned.ipa "angel-build-$GITHUB_RUN_NUMBER" "$GITHUB_SHA" release/altstore-source.json
+          (cd release && sha256sum Angel-Touch-unsigned.ipa > SHA256SUMS)
+      - name: Publish immutable IPA and source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          current=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [ "$current" != "$GITHUB_SHA" ]; then
+            echo "A newer main exists; do not make an older build latest."
+            exit 0
+          fi
+          tag="angel-build-$GITHUB_RUN_NUMBER"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            if [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" != "true" ]; then
+              echo "This build was already published."
+              exit 0
+            fi
+          else
+            gh release create "$tag" --draft --target "$GITHUB_SHA" \
+              --title "Angel Touch development build $GITHUB_RUN_NUMBER" \
+              --notes "Unsigned iOS 18+ arm64 IPA. Sign with your own Apple account using AltStore Classic or Sideloadly. Native simulator CI passed; physical-device compatibility is not guaranteed."
+          fi
+          gh release upload "$tag" release/Angel-Touch-unsigned.ipa release/altstore-source.json release/SHA256SUMS --clobber
+          current=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [ "$current" != "$GITHUB_SHA" ]; then
+            echo "Main changed during upload; leave the older build as a draft."
+            exit 0
+          fi
+          gh release edit "$tag" --draft=false --latest

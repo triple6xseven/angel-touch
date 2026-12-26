@@ -592,7 +592,7 @@ struct HighlightReview: View {
                 guard !fm.fileExists(atPath: folder.path) else { throw MontageIssue.destinationExists }
                 try fm.createDirectory(at: folder, withIntermediateDirectories: false)
                 ownsFolder = true
-                let render = try await MediaPipeline.prepare(montage)
+                let render = try await MediaPipeline.prepare(montage, fullResolutionStills: true)
                 try Task.checkCancellation()
                 try await MediaPipeline.export(render, to: url)
                 try Task.checkCancellation()

@@ -535,10 +535,33 @@ private final class CutDesk: ObservableObject {
 
     func setCanvas(width: Int, height: Int) async {
         guard project.canvasWidth != width || project.canvasHeight != height else { return }
+        guard CanvasResolution(width: width, height: height) != nil else {
+            note = "Select even dimensions within the 8K UHD pixel budget."
+            return
+        }
         await run("Resizing canvas") { [self] in
             var value = project
             value.canvasWidth = width; value.canvasHeight = height
             try await commit(value, selecting: selectedID)
+        }
+    }
+
+    func matchSourceCanvas() async {
+        guard let clip = selection, let source = asset(clip), source.kind != .audio else {
+            note = "Select a video or photo first."
+            return
+        }
+        await run("Reading original dimensions") { [self] in
+            let sourceSize = try await SourcePixelGeometry.dimensions(for: source)
+            try Task.checkCancellation()
+            guard selection == clip, let size = sourceSize,
+                  let resolution = CanvasResolution(width: size.width, height: size.height) else {
+                note = "The original dimensions are unavailable, odd-sized or exceed the 8K UHD pixel budget. Choose a standard canvas instead."
+                return
+            }
+            var value = project
+            value.canvasWidth = resolution.width; value.canvasHeight = resolution.height
+            try await commit(value, selecting: clip.id)
         }
     }
     private func frameEdit(clip: Clip, layout: ClipVisualLayout?, switchToPortrait: Bool) async throws {
@@ -779,9 +802,20 @@ private final class CutDesk: ObservableObject {
 #endif
     func exportMovie() async {
         await run("Rendering MP4") { [self] in
-            guard let prepared else { throw DeskError.empty }
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("ZXC-" + UUID().uuidString).appendingPathExtension("mp4")
-            do { try await MediaPipeline.export(prepared, to: url); try Task.checkCancellation(); exported = url }
+            guard let preview = prepared else { throw DeskError.empty }
+            let epoch = workspaceEpoch
+            let at = player.currentTime()
+            // Free the preview decoder before preparing high-resolution render.
+            player.replaceCurrentItem(with: nil)
+            defer {
+                if isProjectOpen, workspaceEpoch == epoch {
+                    player.replaceCurrentItem(with: preview.makePlayerItem())
+                    if at.isNumeric { player.seek(to: at) }
+                }
+            }
+            let render = try await MediaPipeline.prepare(project, fullResolutionStills: true)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-" + UUID().uuidString).appendingPathExtension("mp4")
+            do { try await MediaPipeline.export(render, to: url); try Task.checkCancellation(); exported = url }
             catch { try? FileManager.default.removeItem(at: url); throw error }
         }
     }
@@ -1067,7 +1101,7 @@ struct EditorView: View {
             }.buttonStyle(.plain).accessibilityLabel("Back to Projects")
             VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text("ZXC").font(.title3.monospaced().weight(.heavy))
+                Text("Angel").font(.title3.monospaced().weight(.heavy))
                     .tracking(-0.9).foregroundStyle(EditorPalette.mint)
                 Text("Touch").font(.title3.weight(.bold)).tracking(-0.5)
             }.accessibilityElement(children: .combine)
@@ -1082,7 +1116,7 @@ struct EditorView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading) {
-                    Text("ZXC Touch").font(.largeTitle.weight(.heavy))
+                    Text("Angel Touch").font(.largeTitle.weight(.heavy))
                     Text("PROJECTS · " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""))
                         .font(.caption.monospaced().weight(.medium))
                         .foregroundStyle(EditorPalette.mint)
@@ -1098,6 +1132,15 @@ struct EditorView: View {
             if let busy = desk.busy {
                 HStack { ProgressView(); Text(busy + " · finishing safely").font(.caption) }
             }
+            if let releases = URL(string: "https://github.com/triple6xseven/zxc-touch/releases/latest") {
+                Link(destination: releases) {
+                    Label("Check updates", systemImage: "arrow.down.app")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(EditorPalette.mint)
+                        .frame(minHeight: 44)
+                }.accessibilityHint("Open verified release downloads; installation requires your Apple signature")
+            }
+
             if desk.drafts.isEmpty {
                 ContentUnavailableView("No saved projects", systemImage: "film.stack",
                                        description: Text("Create a new project to start editing your media."))
@@ -1206,9 +1249,28 @@ struct EditorView: View {
 
     private var canvasMenu: some View {
         Menu {
-            Button("Portrait · 9:16") { Task { await desk.setCanvas(width: 1080, height: 1920) } }
-            Button("Landscape · 16:9") { Task { await desk.setCanvas(width: 1920, height: 1080) } }
-            Button("Square · 1:1") { Task { await desk.setCanvas(width: 1080, height: 1080) } }
+            Button("Original · selected photo/video") { Task { await desk.matchSourceCanvas() } }
+                .disabled(desk.selection == nil || desk.selection.flatMap { desk.asset($0) }?.kind == .audio)
+            Menu("Landscape 16:9") {
+                ForEach([720, 1080, 1440, 2160, 4320], id: \.self) { short in
+                    if let size = CanvasResolution.standard(shortSide: short, portrait: false) {
+                        Button("\(size.width) × \(size.height)") {
+                            Task { await desk.setCanvas(width: size.width, height: size.height) }
+                        }
+                    }
+                }
+            }
+            Menu("Portrait 9:16") {
+                ForEach([720, 1080, 1440, 2160, 4320], id: \.self) { short in
+                    if let size = CanvasResolution.standard(shortSide: short, portrait: true) {
+                        Button("\(size.width) × \(size.height)") {
+                            Task { await desk.setCanvas(width: size.width, height: size.height) }
+                        }
+                    }
+                }
+            }
+            Button("Square · 1080 × 1080") { Task { await desk.setCanvas(width: 1080, height: 1080) } }
+            Button("Square · 2160 × 2160") { Task { await desk.setCanvas(width: 2160, height: 2160) } }
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "viewfinder").font(.caption)

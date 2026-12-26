@@ -153,6 +153,19 @@ enum DebugRenderSmoke {
         }
         observations.append("Native transition: original 6s timeline, red → intermediate opacity → black → green; preview and export agree.")
 
+        // An inexpensive native witness for the same exact HEVC reader/writer
+        // used above UHD, without requiring the CI simulator to encode 8K.
+        let tones = try DemoFixture.makeAudio()
+        defer { DemoFixture.discardAudio(at: tones) }
+        let audio = try await MediaPipeline.importFile(tones)
+        defer { try? MediaPipeline.discardUncommittedImport(audio) }
+        var exactMontage = montage
+        exactMontage.assets.append(audio)
+        exactMontage.clips.append(Clip(assetID: audio.id, sourceDurationTicks: min(audio.durationTicks, 3600), track: 1))
+        let exactPrepared = try await MediaPipeline.prepare(exactMontage, fullResolutionStills: true)
+        observations.append(try await MediaPipeline.qualifyExactHEVC(exactPrepared,
+            to: root.appendingPathComponent("exact-hevc.mp4")))
+
         // Save/reopen two independent draft documents without touching a user's
         // workspace; older project.json is preserved byte for byte.
         let drafts = root.appendingPathComponent("drafts", isDirectory: true)
