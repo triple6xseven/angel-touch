@@ -51,4 +51,73 @@ final class HighlightRankerTests: XCTestCase {
         }
         XCTAssertTrue(HighlightRanker.suggestions(from: samples, duration: 40, limit: 0).isEmpty)
     }
+
+    func testRequiredEventFiltersBeforeOverlapSuppressionAndLimit() {
+        let values = floor() + [
+            // Strongest general candidate, but it does not carry an event cue.
+            .init(time: 10, audioRMS: 1, sceneActivity: 1),
+            // Slightly lower scoring event candidate whose five-second window
+            // overlaps the general candidate. A filter after NMS loses it.
+            .init(time: 13, audioRMS: 0.24, textEvidence: 0.75)
+        ]
+        let general = HighlightRanker.suggestions(from: values, duration: 40, limit: 1)
+        XCTAssertEqual(general.map(\.peakTime), [10])
+        XCTAssertEqual(general.first?.evidence, [.audio, .motion])
+        XCTAssertEqual(HighlightRanker.suggestions(from: values, duration: 40, limit: 1, requiredEvidence: nil), general)
+        let event = HighlightRanker.suggestions(from: values, duration: 40, limit: 1, requiredEvidence: .eventText)
+        XCTAssertEqual(event.map(\.peakTime), [13])
+        XCTAssertEqual(event.first?.evidence, [.audio, .eventText])
+        XCTAssertLessThan(event.first?.start ?? 40, general.first?.end ?? 0)
+        XCTAssertGreaterThan(event.first?.end ?? 0, general.first?.start ?? 40)
+        XCTAssertEqual(HighlightRanker.suggestions(from: Array(values.reversed()), duration: 40,
+                                                  limit: 1, requiredEvidence: .eventText), event)
+    }
+
+    func testEqualSparseNoveltyPulsesDoNotBecomeTheirOwnBaselineInEventProfile() {
+        let events: [Double] = [4, 12, 20, 28]
+        let values = floor() + events.map { HighlightSample(time: $0, audioRMS: 1, textEvidence: 0.9) }
+        // The general ranker's historical behavior is unchanged: a positive
+        // only baseline erases equally strong text observations there.
+        XCTAssertTrue(HighlightRanker.suggestions(from: values, duration: 40).isEmpty)
+        let found = HighlightRanker.suggestions(from: values, duration: 40, requiredEvidence: .eventText)
+        XCTAssertEqual(found.map(\.peakTime), events)
+        XCTAssertTrue(found.allSatisfy { $0.evidence == [.audio, .eventText] })
+        XCTAssertTrue(found.allSatisfy { (0...1).contains($0.score) })
+    }
+
+    func testEventProfileRequiresAnIndependentCueEvenForStrongNovelty() {
+        let pulses = [4.0, 12, 20, 28].map { HighlightSample(time: $0, textEvidence: 1) }
+        XCTAssertTrue(HighlightRanker.suggestions(from: pulses, duration: 40, requiredEvidence: .eventText).isEmpty)
+        let quiet = (0..<80).map { HighlightSample(time: Double($0) * 0.5, audioRMS: 0, sceneActivity: 0) }
+        XCTAssertTrue(HighlightRanker.suggestions(from: quiet + pulses, duration: 40, requiredEvidence: .eventText).isEmpty)
+        let constant = (0..<80).map { HighlightSample(time: Double($0) * 0.5, audioRMS: 0.9, sceneActivity: 0.9) }
+        XCTAssertTrue(HighlightRanker.suggestions(from: constant + pulses, duration: 40, requiredEvidence: .eventText).isEmpty)
+        let weak = floor() + [.init(time: 10, audioRMS: 1, textEvidence: 0.2)]
+        XCTAssertTrue(HighlightRanker.suggestions(from: weak, duration: 40, requiredEvidence: .eventText).isEmpty)
+    }
+
+    func testUnknownAndInvalidEventValuesCannotQualifyEvenWithStrongOtherCues() {
+        let values = floor() + [.init(time: 10, audioRMS: 1, sceneActivity: 1),
+                                .init(time: 10, textEvidence: .nan),
+                                .init(time: 10.25, textEvidence: -0.01),
+                                .init(time: 10.5, textEvidence: 1.01),
+                                .init(time: 9.75, textEvidence: .infinity),
+                                .init(time: 10.5),
+                                .init(time: .nan, textEvidence: 1),
+                                .init(time: -1, textEvidence: 1),
+                                .init(time: 40, textEvidence: 1)]
+        XCTAssertEqual(HighlightRanker.suggestions(from: values, duration: 40).first?.evidence, [.audio, .motion])
+        XCTAssertTrue(HighlightRanker.suggestions(from: values, duration: 40, requiredEvidence: .eventText).isEmpty)
+    }
+
+    func testLateAlignedEventAndMotionQualifyButDistantEventDoesNot() {
+        let values = floor() + [.init(time: 10, sceneActivity: 1), .init(time: 10.5, textEvidence: 0.9)]
+        let result = HighlightRanker.suggestions(from: values, duration: 40, requiredEvidence: .eventText)
+        XCTAssertEqual(result.count, 1)
+        XCTAssertEqual(result.first?.evidence, [.motion, .eventText])
+        XCTAssertTrue((result.first?.start ?? 40) <= 10 && (result.first?.end ?? 0) > 10.5)
+        let distant = floor() + [.init(time: 10, sceneActivity: 1), .init(time: 11, textEvidence: 0.9)]
+        XCTAssertTrue(HighlightRanker.suggestions(from: distant, duration: 40, requiredEvidence: .eventText).isEmpty)
+    }
+
 }

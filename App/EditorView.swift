@@ -67,6 +67,8 @@ private struct DeckButton: View {
 
 private enum DeskError: LocalizedError {
     case empty, cannotSplit, photosUnavailable, selectionChanged, invalidFraming, invalidHighlightSource, staleHighlights
+    case invalidCaptionSource, staleCaptionReview, noCaptions, captionDestinationExists
+    case invalidBeatSource, staleBeatGuide, noNearbyBeat, seekInProgress
     var errorDescription: String? {
         switch self {
         case .empty: return "Add a video, photo or audio file first."
@@ -76,6 +78,14 @@ private enum DeskError: LocalizedError {
         case .invalidFraming: return "Choose valid source regions for a photo or video."
         case .invalidHighlightSource: return "Select a forward-playing video clip to scan for highlights."
         case .staleHighlights: return "The selected source clip or canvas changed. Scan for highlights again."
+        case .invalidCaptionSource: return "Select a forward-playing video or audio clip to generate captions."
+        case .staleCaptionReview: return "The selected clip or its source captions changed. Open caption review again."
+        case .noCaptions: return "The current timeline has no captions to export."
+        case .captionDestinationExists: return "The temporary subtitle destination already exists. Try again."
+        case .invalidBeatSource: return "Select a forward-playing video or audio clip to find beats."
+        case .staleBeatGuide: return "The beat guide is no longer current. Select its source and find beats again."
+        case .noNearbyBeat: return "No beat marker is within 200 ms of the playhead and strictly inside the selected clip. Navigate closer to a marker or use Split here."
+        case .seekInProgress: return "Wait for the current timeline seek to finish before using a beat marker."
         }
     }
 }
@@ -89,8 +99,19 @@ private final class CutDesk: ObservableObject {
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
     @Published var note: String?
-    @Published private(set) var scanningHighlights = false
+    @Published private(set) var activeScanProfile: EditingProfile?
+    var scanningHighlights: Bool { activeScanProfile != nil }
     @Published var highlightReview: HighlightReviewRequest?
+    @Published var captionReview: CaptionReviewRequest?
+    @Published private(set) var transcribingCaptions = false
+    @Published private(set) var captionTimeline = CaptionPreviewIndex(cues: [])
+    @Published private(set) var exportedSRT: URL?
+    @Published private(set) var beatResult: BeatScan.Result?
+    @Published private(set) var scanningBeats = false
+    @Published private(set) var beatNotice: String?
+    @Published private(set) var seekPending = false
+    var beatGuide: BeatGuide? { beatResult?.guide }
+    private var seekToken = UUID()
     let player = AVPlayer()
     private var prepared: PreparedMedia?
     private var history: ProjectHistory?
@@ -125,17 +146,39 @@ private final class CutDesk: ObservableObject {
 
     private func replace(_ value: Project, selecting id: UUID?, persist: Bool = true) async throws {
         try value.validate()
+        let nextCaptions = try CaptionTimeline.projected(project: value)
+        // Caption metadata is on source assets, but it is not part of the MP4
+        // render graph. Edit/undo captions without decoding the entire timeline
+        // again or losing the user's preview playhead.
+        let sourcesChanged = value.assets.count != project.assets.count ||
+            zip(value.assets, project.assets).contains { pair in
+                pair.0.id != pair.1.id || pair.0.filename != pair.1.filename ||
+                pair.0.kind != pair.1.kind || pair.0.durationTicks != pair.1.durationTicks
+            }
+        let mediaChanged = sourcesChanged || value.clips != project.clips ||
+            value.canvasWidth != project.canvasWidth || value.canvasHeight != project.canvasHeight ||
+            (!value.clips.isEmpty && prepared == nil)
         let next: PreparedMedia?
-        if value.clips.isEmpty { next = nil } else { next = try await MediaPipeline.prepare(value) }
+        if mediaChanged {
+            if value.clips.isEmpty { next = nil } else { next = try await MediaPipeline.prepare(value) }
+        } else { next = prepared }
         if persist { try JSONEncoder().encode(value).write(to: storage(), options: .atomic) }
+        if value != project { exportedSRT = nil }
+        let previousSelection = selectedID
         prepared = next
         project = value
-        if let exported { try? FileManager.default.removeItem(at: exported) }
-        exported = nil
-        player.replaceCurrentItem(with: next?.makePlayerItem())
+        captionTimeline = CaptionPreviewIndex(cues: nextCaptions)
+        refreshBeatGuide()
+        if mediaChanged {
+            seekToken = UUID()
+            seekPending = false
+            if let exported { try? FileManager.default.removeItem(at: exported) }
+            exported = nil
+            player.replaceCurrentItem(with: next?.makePlayerItem())
+        }
         let focus = value.clips.first { $0.id == id } ?? ordered.first
         selectedID = focus?.id
-        if let focus { seek(to: focus.timelineStartTicks) }
+        if let focus, mediaChanged || focus.id != previousSelection { seek(to: focus.timelineStartTicks) }
     }
     private func commit(_ value: Project, selecting id: UUID?) async throws {
         guard value != project else { return }
@@ -177,12 +220,105 @@ private final class CutDesk: ObservableObject {
     }
     func choose(_ clip: Clip) {
         guard busy == nil, project.clips.contains(clip) else { return }
+        refreshBeatGuide()
         player.pause()
         selectedID = clip.id
         seek(to: clip.timelineStartTicks)
     }
     func seek(to ticks: Int64) {
-        player.seek(to: CMTime(value: ticks, timescale: Project.timescale), toleranceBefore: .zero, toleranceAfter: .zero)
+        // The regular seek and Split here semantics stay unchanged. Beat
+        // controls additionally wait for this precise seek to finish rather
+        // than reading an old AVPlayer time while a requested jump is pending.
+        let token = UUID()
+        seekToken = token
+        seekPending = true
+        player.seek(to: CMTime(value: ticks, timescale: Project.timescale),
+                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.seekToken == token else { return }
+                self.seekPending = false
+            }
+        }
+    }
+
+    /// Check the exact source clip snapshot and source identity, not merely its
+    /// asset ID. Call on edits, navigation/actions and returning to the app.
+    func refreshBeatGuide() {
+        guard let result = beatResult else { return }
+        if !BeatScan.isCurrent(result, project: project) {
+            beatResult = nil
+            beatNotice = "Beat guide cleared because its source clip or audio changed. Find beats again."
+        }
+    }
+
+    func clearBeatGuide() {
+        guard busy == nil else { return }
+        beatResult = nil
+        beatNotice = nil
+    }
+
+    func findBeats() async {
+        await run("Finding beat markers") {
+            guard let clip = selection, let medium = asset(clip), medium.kind != .image, !clip.reversed
+            else { throw DeskError.invalidBeatSource }
+            refreshBeatGuide()
+            scanningBeats = true
+            defer { scanningBeats = false }
+            let result = try await BeatScan.analyze(asset: medium, clip: clip)
+            try Task.checkCancellation()
+            guard selection == clip, BeatScan.isCurrent(result, project: project)
+            else { throw DeskError.staleBeatGuide }
+            guard let guide = result.guide, !guide.timelineTicks.isEmpty else {
+                beatNotice = "No reliable beat markers were found from \(result.observationCount) measured audio windows." +
+                    (beatResult == nil ? " No guide was created." : " Your existing guide is unchanged.")
+                return
+            }
+            beatResult = result
+            beatNotice = nil
+        }
+    }
+
+    private func playheadTick() -> Int64? {
+        let tick = CMTimeConvertScale(player.currentTime(), timescale: Project.timescale,
+                                      method: .roundHalfAwayFromZero)
+        guard tick.isNumeric, tick.value >= 0 else { return nil }
+        return tick.value
+    }
+
+    func navigateBeat(forward: Bool) {
+        guard busy == nil, !seekPending else { return }
+        refreshBeatGuide()
+        guard let guide = beatGuide else { note = DeskError.staleBeatGuide.localizedDescription; return }
+        player.pause()
+        guard let tick = playheadTick() else { return }
+        let marker = forward ? guide.next(after: tick) : guide.previous(before: tick)
+        guard let marker else {
+            beatNotice = forward ? "No later beat marker." : "No earlier beat marker."
+            return
+        }
+        beatNotice = nil
+        seek(to: marker)
+    }
+
+    func splitOnBeat() async {
+        guard !seekPending else { note = DeskError.seekInProgress.localizedDescription; return }
+        await run("Splitting on beat") {
+            refreshBeatGuide()
+            guard let guide = beatGuide else { throw DeskError.staleBeatGuide }
+            // run() has paused playback; capture once, then split at the
+            // confirmed project tick. There is no seek-then-read operation.
+            guard let clip = selection, let tick = playheadTick(),
+                  let marker = guide.nearest(to: tick, within: 120, inside: clip),
+                  marker > clip.timelineStartTicks,
+                  marker < clip.timelineStartTicks + clip.sourceDurationTicks,
+                  abs(marker - tick) <= 120 else { throw DeskError.noNearbyBeat }
+            var value = project
+            let right = try value.split(clipID: clip.id, atTimelineTick: marker)
+            try await commit(value, selecting: right)
+            let label = timeLabel(Double(marker) / Double(Project.timescale))
+            beatNotice = "Split on beat at " + label + ". Undo is available." +
+                (beatResult == nil ? " The source guide was cleared because its clip changed." : "")
+        }
     }
     private func append(_ urls: [URL]) async throws {
         var next = project
@@ -299,19 +435,47 @@ private final class CutDesk: ObservableObject {
             note = "Border crop applied to the primary view from sampled media. Check the preview; Undo restores the previous framing."
         }
     }
-    func scanHighlights() async {
-        await run("Finding local highlights") {
+    func scanHighlights(profile: EditingProfile = .highlights) async {
+        let title: String
+        switch profile {
+        case .highlights: title = "Finding quick highlights"
+        case .gameEvents: title = "Finding game events"
+        case .removeSilence: title = "Finding quiet gaps"
+        }
+        await run(title) {
             guard let clip = selection, let medium = asset(clip), medium.kind == .video, !clip.reversed
             else { throw DeskError.invalidHighlightSource }
-            scanningHighlights = true
+            activeScanProfile = profile
             highlightReview = nil
-            defer { scanningHighlights = false }
-            let suggestions = try await HighlightScan.scan(asset: medium, clip: clip)
+            defer { activeScanProfile = nil }
+            let result = try await HighlightScan.suggest(asset: medium, clip: clip, profile: profile)
             try Task.checkCancellation()
             guard selection == clip, asset(clip) == medium else { throw DeskError.staleHighlights }
+            let scanSummary: String
+            if profile == .gameEvents {
+                scanSummary = "\n" + (result.cacheHit ? "Reused sound/motion evidence" : "Fresh sound/motion scan") +
+                    " · Fresh on-device text scan · \(result.observationCount) total observations."
+            } else {
+                scanSummary = "\n" + (result.cacheHit ? "Reused local evidence" : "Fresh local scan") +
+                    " · \(result.observationCount) observations."
+            }
+            if result.suggestions.isEmpty {
+                let explanation: String
+                switch profile {
+                case .highlights:
+                    explanation = "No reliable moments with matching cues in the selected clip. Silent footage may return none. Your timeline is unchanged."
+                case .removeSilence:
+                    explanation = "No safely shortened edit was proposed. Quiet, fully unknown or wholly silent recordings may be kept unchanged. Your timeline is untouched."
+                case .gameEvents:
+                    explanation = "No game-event candidates met both a newly recognized event phrase and a sound or motion cue. Brief events or unsupported wording may be missed. This does not mean no kills or wins occurred. Your timeline is unchanged."
+                }
+                note = explanation + scanSummary
+                return
+            }
             guard let request = HighlightReviewRequest(original: clip, asset: medium, project: project,
-                                                       suggestions: suggestions) else {
-                note = "No reliable moments with matching cues in the selected clip. Silent footage may return none. Your timeline is unchanged."
+                                                       suggestions: result.suggestions, profile: profile,
+                                                       cacheHit: result.cacheHit, observationCount: result.observationCount) else {
+                note = "The proposed edit could not be represented safely. Your source and timeline remain unchanged." + scanSummary
                 return
             }
             highlightReview = request
@@ -319,7 +483,8 @@ private final class CutDesk: ObservableObject {
     }
 
     func appendHighlights(_ request: HighlightReviewRequest, ids: [UUID]) async {
-        await run("Appending highlight clips") {
+        let pacing = request.profile == .removeSilence
+        await run(pacing ? "Appending shorter edit" : "Appending highlight clips") {
             guard selection == request.original, asset(request.original) == request.asset,
                   project.canvasWidth == request.canvasWidth, project.canvasHeight == request.canvasHeight
             else { throw DeskError.staleHighlights }
@@ -342,9 +507,69 @@ private final class CutDesk: ObservableObject {
                 position = next
             }
             try await commit(value, selecting: first)
-            note = cuts.count == 1
-                ? "One moment appended. The original clip remains. Undo removes the new clip."
-                : "\(cuts.count) moments appended. The original clip remains. Undo removes the new clips together."
+            if pacing {
+                note = cuts.count == request.candidates.count
+                    ? "The shorter montage was appended in one edit. Original media and existing clips remain. Undo removes the montage."
+                    : "Selected retained segment appended. Original media and existing clips remain. Undo removes the new segment."
+            } else {
+                note = cuts.count == 1
+                    ? "One moment appended. The original clip remains. Undo removes the new clip."
+                    : "\(cuts.count) moments appended. The original clip remains. Undo removes the new clips together."
+            }
+        }
+    }
+    func autoCaptions(localeIdentifier: String) async {
+        await run("Generating on-device captions") {
+            guard let clip = selection, let medium = asset(clip), medium.kind != .image, !clip.reversed
+            else { throw DeskError.invalidCaptionSource }
+            transcribingCaptions = true
+            captionReview = nil
+            defer { transcribingCaptions = false }
+            let cues = try await SpeechTranscriber.transcribe(asset: medium, clip: clip,
+                                                              localeIdentifier: localeIdentifier)
+            try Task.checkCancellation()
+            guard selection == clip, asset(clip) == medium else { throw DeskError.staleCaptionReview }
+            guard !cues.isEmpty else {
+                note = "No speech captions were recognized on this device. Existing captions and clips remain unchanged."
+                return
+            }
+            captionReview = CaptionReviewRequest(original: clip, asset: medium, cues: cues,
+                                                  localeIdentifier: localeIdentifier)
+        }
+    }
+
+    func applyCaptions(_ request: CaptionReviewRequest, cues: [CaptionCue]) async {
+        await run("Saving caption edits") {
+            guard selection == request.original, asset(request.original) == request.asset
+            else { throw DeskError.staleCaptionReview }
+            var value = project
+            try value.replaceCaptions(assetID: request.original.assetID,
+                                      sourceStartTicks: request.original.sourceStartTicks,
+                                      sourceDurationTicks: request.original.sourceDurationTicks,
+                                      with: cues)
+            try await commit(value, selecting: request.original.id)
+            note = "Captions saved for this source range. Preview and SRT export are available; MP4 does not yet include baked-in subtitles."
+        }
+    }
+
+    func exportCaptions() async {
+        await run("Preparing subtitle file") {
+            guard !captionTimeline.isEmpty else { throw DeskError.noCaptions }
+            let text = try CaptionTimeline.srt(project: project)
+            guard !text.isEmpty else { throw DeskError.noCaptions }
+            let fm = FileManager.default
+            let folder = fm.temporaryDirectory
+                .appendingPathComponent("ZXC-Captions-" + UUID().uuidString, isDirectory: true)
+            guard !fm.fileExists(atPath: folder.path) else { throw DeskError.captionDestinationExists }
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+            let url = folder.appendingPathComponent("ZXC-Captions.srt")
+            do {
+                try Data(text.utf8).write(to: url, options: .atomic)
+                exportedSRT = url
+            } catch {
+                try? fm.removeItem(at: folder)
+                throw error
+            }
         }
     }
 #if DEBUG
@@ -457,7 +682,11 @@ struct EditorView: View {
     @State private var trimming: Clip?
     @State private var framing: FramingSheet?
     @State private var highlightTask: Task<Void, Never>?
+    @State private var captionTask: Task<Void, Never>?
+    @State private var beatTask: Task<Void, Never>?
+    @State private var showCaptions = true
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var scenePhase
     private var scale: Double { Double(Project.timescale) }
     private var count: Int { desk.project.clips.count }
 
@@ -494,8 +723,20 @@ struct EditorView: View {
                         Text(busy).font(.subheadline.weight(.semibold))
                     }.accessibilityElement(children: .combine)
                     if desk.scanningHighlights {
-                        Text("Analyzing the selected video on this device.").font(.caption).foregroundStyle(.secondary)
+                        Text(desk.activeScanProfile == .gameEvents
+                             ? "Checking sound, motion and new on-screen event text locally. Text is scanned fresh each time."
+                             : "Analyzing the selected video on this device.")
+                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         Button("Cancel scan") { highlightTask?.cancel() }
+                            .frame(minHeight: 44)
+                    } else if desk.scanningBeats {
+                        Text("Measuring rhythm from local audio. No media is uploaded.")
+                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        Button("Cancel beat scan") { beatTask?.cancel() }
+                            .frame(minHeight: 44)
+                    } else if desk.transcribingCaptions {
+                        Text("Recognizing speech locally. No media is uploaded.").font(.caption).foregroundStyle(.secondary)
+                        Button("Cancel captions") { captionTask?.cancel() }
                             .frame(minHeight: 44)
                     }
                 }.padding().background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 18))
@@ -514,7 +755,10 @@ struct EditorView: View {
             }
 #endif
         }
-        .onDisappear { desk.player.pause(); highlightTask?.cancel() }
+        .onDisappear { desk.player.pause(); highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { desk.refreshBeatGuide() }
+        }
         .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.movie, .audio, .image], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls): Task { await desk.importFiles(urls) }
@@ -539,6 +783,11 @@ struct EditorView: View {
         .sheet(item: $desk.highlightReview) { request in
             HighlightReview(request: request) { ids in
                 Task { await desk.appendHighlights(request, ids: ids) }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(item: $desk.captionReview) { request in
+            CaptionReview(request: request) { cues in
+                Task { await desk.applyCaptions(request, cues: cues) }
             }.preferredColorScheme(.dark)
         }
         .alert("Editor notice", isPresented: Binding(get: { desk.note != nil }, set: { if !$0 { desk.note = nil } })) {
@@ -566,7 +815,11 @@ struct EditorView: View {
             ZStack {
                 Color.black
                 if count > 0 {
-                    VideoPlayer(player: desk.player)
+                    VideoPlayer(player: desk.player) {
+                        if showCaptions, !desk.captionTimeline.isEmpty {
+                            CaptionOverlay(player: desk.player, timeline: desk.captionTimeline)
+                        }
+                    }
                 } else {
                     VStack(spacing: 10) {
                         Image(systemName: "rectangle.stack.badge.play")
@@ -589,6 +842,13 @@ struct EditorView: View {
                         .font(.caption.monospacedDigit()).frame(minHeight: 44)
                 }.accessibilityLabel("Canvas size")
             }.padding(.horizontal, 12).background(EditorPalette.panel)
+            if !desk.captionTimeline.isEmpty {
+                HStack(spacing: 8) {
+                    Toggle("Preview captions", isOn: $showCaptions).font(.caption.weight(.medium))
+                    Spacer(minLength: 4)
+                    Text("SRT only").font(.caption2.weight(.semibold)).foregroundStyle(EditorPalette.mint)
+                }.padding(.horizontal, 12).padding(.bottom, 8).background(EditorPalette.panel)
+            }
         }.clipShape(RoundedRectangle(cornerRadius: 16)).overlay {
             RoundedRectangle(cornerRadius: 16).strokeBorder(EditorPalette.hairline)
         }
@@ -606,6 +866,21 @@ struct EditorView: View {
                         ForEach(desk.ordered) { clip in clipButton(clip) }
                     }.padding(.vertical, 2)
                 }.scrollIndicators(.visible)
+            }
+            if let guide = desk.beatGuide {
+                BeatGuidePanel(guide: guide,
+                               observationCount: desk.beatResult?.observationCount ?? 0,
+                               sourceName: desk.asset(guide.sourceClip)?.filename ?? "Source clip",
+                               selected: desk.selection,
+                               waitingForSeek: desk.seekPending,
+                               previous: { desk.navigateBeat(forward: false) },
+                               next: { desk.navigateBeat(forward: true) },
+                               split: { Task { await desk.splitOnBeat() } },
+                               clear: { desk.clearBeatGuide() })
+            }
+            if let notice = desk.beatNotice {
+                Text(notice).font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { fileButton; photosButton }
@@ -645,6 +920,83 @@ struct EditorView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    private func startAnalysis(_ profile: EditingProfile) {
+        guard highlightTask == nil, captionTask == nil, beatTask == nil else { return }
+        highlightTask = Task {
+            await desk.scanHighlights(profile: profile)
+            highlightTask = nil
+        }
+    }
+
+    private func startCaptions(_ localeIdentifier: String) {
+        guard highlightTask == nil, captionTask == nil, beatTask == nil else { return }
+        captionTask = Task {
+            await desk.autoCaptions(localeIdentifier: localeIdentifier)
+            captionTask = nil
+        }
+    }
+
+    private func startBeatScan() {
+        guard highlightTask == nil, captionTask == nil, beatTask == nil else { return }
+        beatTask = Task {
+            await desk.findBeats()
+            beatTask = nil
+        }
+    }
+
+    private var captionMenu: some View {
+        Menu {
+            Section("On-device speech · up to 60 seconds") {
+                Button("English (US)") { startCaptions("en-US") }
+                Button("Russian · Русский") { startCaptions("ru-RU") }
+                Button("Polish · Polski") { startCaptions("pl-PL") }
+                Button("Ukrainian · Українська") { startCaptions("uk-UA") }
+            }
+        } label: {
+            Label("Auto captions", systemImage: "captions.bubble")
+                .font(.subheadline.weight(.medium))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 10))
+        }.buttonStyle(.plain)
+        .accessibilityHint("Choose speech language for on-device captions, up to 60 seconds of video or audio")
+    }
+
+    // Keep higher-cost OCR visibly separate from the quick analysis path.
+    // These are optional review tools; none of them changes the timeline on tap.
+    private var smartEditChoices: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionLine(title: "Smart edits", detail: "On-device")
+            HStack(spacing: 8) {
+                DeckButton(title: "Quick highlights", symbol: "sparkle.magnifyingglass") {
+                    startAnalysis(.highlights)
+                }.accessibilityHint("Find potential moments from local sound and visual activity")
+                DeckButton(title: "Remove quiet gaps", symbol: "waveform.path") {
+                    startAnalysis(.removeSilence)
+                }.accessibilityHint("Review a shorter montage without deleting original media or clips")
+            }
+            Button { startAnalysis(.gameEvents) } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "text.viewfinder")
+                        .font(.title3.weight(.medium)).foregroundStyle(EditorPalette.mint)
+                        .frame(width: 32, height: 40)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Game events").font(.subheadline.weight(.semibold))
+                        Text("New event text + sound or motion")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("5 min max").font(.caption2.weight(.semibold))
+                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                    }.foregroundStyle(.secondary)
+                }.padding(.horizontal, 10).frame(minHeight: 55)
+                    .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(EditorPalette.hairline) }
+            }.buttonStyle(.plain)
+                .accessibilityHint("Use fresh, local screen text recognition and matching activity to suggest game moments, up to 5 minutes")
+        }.padding(.top, 5)
+    }
+
     private var inspector: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionLine(title: "Clip tools", detail: "Non-destructive")
@@ -655,22 +1007,23 @@ struct EditorView: View {
                 DeckButton(title: "Split here", symbol: "scissors") { Task { await desk.split() } }
                 DeckButton(title: "Duplicate", symbol: "plus.square.on.square") { Task { await desk.duplicate() } }
                 DeckButton(title: "Remove", symbol: "minus.circle") { Task { await desk.remove() } }
+                if let clip = desk.selection, let asset = desk.asset(clip),
+                   asset.kind != .image, !clip.reversed {
+                    captionMenu
+                    DeckButton(title: "Find beats", symbol: "metronome") { startBeatScan() }
+                        .accessibilityHint("Create a non-destructive local beat guide from the selected video or audio, up to 5 minutes")
+                }
                 if let clip = desk.selection, let asset = desk.asset(clip), asset.kind != .audio {
                     DeckButton(title: "Smart Crop", symbol: "crop") { Task { await desk.smartCrop() } }
                     DeckButton(title: "Framing", symbol: "rectangle.split.1x2") {
                         desk.player.pause()
                         framing = FramingSheet(clip: clip, asset: asset)
                     }
-                    if asset.kind == .video, !clip.reversed {
-                        DeckButton(title: "Find highlights", symbol: "sparkle.magnifyingglass") {
-                            guard highlightTask == nil else { return }
-                            highlightTask = Task {
-                                await desk.scanHighlights()
-                                highlightTask = nil
-                            }
-                        }.accessibilityHint("Scan local sound and visual activity for potential moments to review")
-                    }
+
                 }
+            }
+            if let clip = desk.selection, let asset = desk.asset(clip), asset.kind == .video, !clip.reversed {
+                smartEditChoices
             }
             if let layout = desk.selection?.visualLayout {
                 HStack(spacing: 6) {
@@ -697,6 +1050,21 @@ struct EditorView: View {
                     Label("Export MP4", systemImage: "arrow.up.right.square")
                         .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
                 }.buttonStyle(.borderedProminent).tint(EditorPalette.mint).foregroundStyle(.black).disabled(count == 0)
+            }
+            if !desk.captionTimeline.isEmpty {
+                if let srt = desk.exportedSRT {
+                    ShareLink(item: srt) {
+                        Label("Share or save SRT", systemImage: "doc.text")
+                            .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
+                    }.buttonStyle(.bordered)
+                } else {
+                    Button { Task { await desk.exportCaptions() } } label: {
+                        Label("Export captions (.srt)", systemImage: "doc.text")
+                            .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
+                    }.buttonStyle(.bordered)
+                }
+                Text("Subtitles are a separate SRT file. MP4 export does not burn them into the video.")
+                    .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             Text("Local workspace · Changes are saved automatically.")
                 .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)

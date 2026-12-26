@@ -6,12 +6,14 @@ import CoreMedia
 import EditingCore
 
 private enum AudioEvidenceIssue: LocalizedError {
-    case invalidRange, missingFile, cannotRead, unexpectedPCM
+    case invalidRange, invalidBeatRange, missingFile, cannotRead, unexpectedPCM
 
     var errorDescription: String? {
         switch self {
         case .invalidRange:
             return "Choose a valid source range of at most 15 minutes for local audio analysis."
+        case .invalidBeatRange:
+            return "Choose a valid source range of at most 5 minutes for beat analysis."
         case .missingFile:
             return "The original media file is missing or is not local."
         case .cannotRead:
@@ -25,23 +27,43 @@ private enum AudioEvidenceIssue: LocalizedError {
 /// Measures audio energy in a recorded source, off the UI actor. No audio is
 /// stored, uploaded or transcribed. This signal is not an event classifier.
 enum AudioEvidence {
-    private static let maximumDuration = 900.0
-    private static let binSeconds = 0.25
+    private enum Mode: Equatable, Sendable {
+        case quarter, beat
+
+        var binSeconds: Double { self == .beat ? 0.02 : 0.25 }
+        var maximumDuration: Double { self == .beat ? 300 : 900 }
+        var maximumBins: Int { self == .beat ? 15_000 : 3_600 }
+        var invalidRange: AudioEvidenceIssue { self == .beat ? .invalidBeatRange : .invalidRange }
+    }
 
     /// Times are seconds relative to the selected source range, not project
     /// position. Each observation is at the center of its actual quarter-second
     /// bin (the last bin may be shorter). Empty bins and absent audio tracks do
     /// not invent silence. Uses the first audio track, not a mix of all tracks.
     static func samples(url: URL, start: Double, duration: Double) async throws -> [HighlightSample] {
+        try await analyze(url: url, start: start, duration: duration, mode: .quarter)
+    }
+
+    /// The same first-track PCM measurements at a 20ms cadence. At most
+    /// 15,000 bins. Unlike the quarter-second scan, a beat bin is emitted only
+    /// when actual PCM covers essentially its entire selected time interval.
+    /// Missing/gapped or incompatible-format bins remain unknown (omitted).
+    /// The final bin may be shorter and uses that actual interval's center.
+    static func beatSamples(url: URL, start: Double, duration: Double) async throws -> [HighlightSample] {
+        try await analyze(url: url, start: start, duration: duration, mode: .beat)
+    }
+
+    private static func analyze(url: URL, start: Double, duration: Double,
+                                mode: Mode) async throws -> [HighlightSample] {
         guard start.isFinite, start >= 0, duration.isFinite, duration > 0,
-              duration <= maximumDuration, (start + duration).isFinite,
-              start + duration > start else { throw AudioEvidenceIssue.invalidRange }
+              duration <= mode.maximumDuration, (start + duration).isFinite,
+              start + duration > start else { throw mode.invalidRange }
         guard url.isFileURL, FileManager.default.fileExists(atPath: url.path) else {
             throw AudioEvidenceIssue.missingFile
         }
         try Task.checkCancellation()
         let worker = Task.detached(priority: .userInitiated) {
-            try await read(url: url, start: start, duration: duration)
+            try await read(url: url, start: start, duration: duration, mode: mode)
         }
         let result = try await withTaskCancellationHandler(operation: {
             try await worker.value
@@ -55,12 +77,50 @@ enum AudioEvidence {
         var count: Int64 = 0
     }
 
-    private static func read(url: URL, start: Double, duration: Double) async throws -> [HighlightSample] {
+    /// Coverage is kept only for beat analysis, separately from the original
+    /// sums/counts path. Each intersection is backed by a continuous decoded
+    /// PCM buffer and clipped by the actual output trim bounds and cursor.
+    private struct Coverage {
+        var seconds = 0.0
+        var rate = 0.0
+        var channels = 0
+        var consistent = true
+        var hasGap = false
+
+        mutating func include(seconds length: Double, rate: Double, channels: Int) {
+            if self.rate == 0 {
+                self.rate = rate
+                self.channels = channels
+            } else if self.rate != rate || self.channels != channels {
+                consistent = false
+            }
+            seconds += length
+        }
+
+        func isComplete(length: Double, samples: Int64) -> Bool {
+            guard consistent, !hasGap, length > 0, rate > 0, channels > 0, samples > 0,
+                  samples % Int64(channels) == 0 else { return false }
+            // Permit only sub-sample timestamp/rounding noise (at most half
+            // of a PCM sample period and 0.1% of the bin). A real missing PCM
+            // frame, a missing part of the track, or a gap cannot be filled
+            // with zeroes or counted as a complete energy measurement.
+            let tolerance = min(length * 0.001, min(0.00005, 0.5 / rate) + 1e-8)
+            guard abs(seconds - length) <= tolerance else { return false }
+            // A half-open time window on a sample grid can differ from its
+            // exact width in frames by <1 frame at the two boundaries.
+            // Compare measured frames as a second check, independently of
+            // the decoder-declared timestamp coverage.
+            let actualFrames = Double(samples / Int64(channels))
+            return abs(actualFrames - length * rate) <= 1 + tolerance * rate + 1e-7
+        }
+    }
+
+    private static func read(url: URL, start: Double, duration: Double, mode: Mode) async throws -> [HighlightSample] {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let requestedStart = CMTime(seconds: start, preferredTimescale: 600_000)
         let requestedEnd = CMTime(seconds: start + duration, preferredTimescale: 600_000)
         guard requestedStart.isNumeric, requestedEnd.isNumeric, requestedEnd > requestedStart else {
-            throw AudioEvidenceIssue.invalidRange
+            throw mode.invalidRange
         }
         let requested = CMTimeRange(start: requestedStart, end: requestedEnd)
         try Task.checkCancellation()
@@ -72,6 +132,18 @@ enum AudioEvidence {
         let rangeStart = max(0, CMTimeSubtract(selected.start, requestedStart).seconds)
         let rangeEnd = min(duration, CMTimeSubtract(CMTimeRangeGetEnd(selected), requestedStart).seconds)
         guard rangeStart.isFinite, rangeEnd.isFinite, rangeEnd > rangeStart else { return [] }
+        // Some edited containers represent absent sound as empty track
+        // segments. If a reader supplies padded PCM for such an interval,
+        // it must not turn unavailable source data into measured silence.
+        // Query edit mappings only on the new beat path.
+        let segments: [AVAssetTrackSegment]
+        if mode == .beat {
+            segments = try await track.load(.segments)
+            guard segments.count <= 30_000 else { throw AudioEvidenceIssue.unexpectedPCM }
+            try Task.checkCancellation()
+        } else {
+            segments = []
+        }
 
         let reader = try AVAssetReader(asset: asset)
         // Request explicit interleaved little-endian signed 16-bit PCM, keeping
@@ -92,28 +164,75 @@ enum AudioEvidence {
         guard reader.startReading() else { throw reader.error ?? AudioEvidenceIssue.cannotRead }
         defer { if reader.status == .reading { reader.cancelReading() } }
 
-        // At most 3,600 pairs of sum and count (not PCM frames) persist between
-        // buffers. autoreleasepool also releases reader-owned sample objects per
-        // iteration, rather than holding all samples from a long recording.
-        var energy = [Energy](repeating: Energy(), count: Int(ceil(duration / binSeconds)))
+        // Only scalar bins persist between buffers, never decoded samples.
+        // The quarter-second path stays capped at 3,600 sums/counts; beat
+        // analysis adds coverage scalars to at most 15,000 bins.
+        let binSeconds = mode.binSeconds
+        var binCount = Int(ceil(duration / binSeconds))
+        if mode == .beat, binCount > 1 {
+            // Division by 0.02 is not exact in binary floating point. A
+            // nominally aligned interval can otherwise acquire a numerical
+            // ghost bin a few ULPs wide. Preserve any genuine partial bin.
+            let trailing = duration - Double(binCount - 1) * binSeconds
+            if trailing <= max(duration.ulp * 4, binSeconds.ulp * 4) { binCount -= 1 }
+        }
+        guard binCount > 0, binCount <= mode.maximumBins else { throw mode.invalidRange }
+        var energy = [Energy](repeating: Energy(), count: binCount)
+        var coverage: [Coverage]? = mode == .beat ? Array(repeating: Coverage(), count: binCount) : nil
         var cursor = rangeStart
+        // Known unavailable edges belong to the requested clip but not the
+        // audio track. Never treat even a nearly-complete boundary bin as
+        // observed if the track explicitly ends/starts within that bin.
+        markMissing(from: 0, to: rangeStart, binSeconds: binSeconds, coverage: &coverage)
+        markMissing(from: rangeEnd, to: duration, binSeconds: binSeconds, coverage: &coverage)
+        if !segments.isEmpty {
+            var mapped: [(start: Double, end: Double)] = []
+            for segment in segments {
+                try Task.checkCancellation()
+                let intersection = CMTimeRangeGetIntersection(selected, otherRange: segment.timeMapping.target)
+                guard intersection.isValid, intersection.start.isNumeric, intersection.duration.isNumeric,
+                      intersection.duration > .zero else { continue }
+                let a = max(rangeStart, CMTimeSubtract(intersection.start, requestedStart).seconds)
+                let b = min(rangeEnd, CMTimeSubtract(CMTimeRangeGetEnd(intersection), requestedStart).seconds)
+                guard a.isFinite, b.isFinite, b > a else { continue }
+                if segment.isEmpty {
+                    markMissing(from: a, to: b, binSeconds: binSeconds, coverage: &coverage)
+                } else {
+                    mapped.append((a, b))
+                }
+            }
+            // Detect holes between nonempty edit mappings even if the
+            // container omits an explicit empty segment for the gap.
+            var mappedEnd = rangeStart
+            for interval in mapped.sorted(by: { $0.start < $1.start }) {
+                markMissing(from: mappedEnd, to: interval.start, binSeconds: binSeconds, coverage: &coverage)
+                mappedEnd = max(mappedEnd, interval.end)
+            }
+            markMissing(from: mappedEnd, to: rangeEnd, binSeconds: binSeconds, coverage: &coverage)
+        }
         while true {
             try Task.checkCancellation()
             let more = try autoreleasepool {
                 guard let sample = output.copyNextSampleBuffer() else { return false }
                 try accumulate(sample, origin: requestedStart, rangeStart: rangeStart, rangeEnd: rangeEnd,
-                               cursor: &cursor, energy: &energy)
+                               cursor: &cursor, binSeconds: binSeconds,
+                               energy: &energy, coverage: &coverage)
                 return true
             }
             guard more else { break }
         }
         try Task.checkCancellation()
         guard reader.status == .completed else { throw reader.error ?? AudioEvidenceIssue.cannotRead }
+        // A decoded source may finish before its advertised track range.
+        markMissing(from: cursor, to: rangeEnd, binSeconds: binSeconds, coverage: &coverage)
         return energy.enumerated().compactMap { index, value in
             guard value.count > 0 else { return nil }
             let left = Double(index) * binSeconds
             let right = min(duration, left + binSeconds)
             guard right > left else { return nil }
+            if let coverage, !coverage[index].isComplete(length: right - left, samples: value.count) {
+                return nil
+            }
             let rms = sqrt(value.squares / Double(value.count)) / 32768.0
             return HighlightSample(time: (left + right) * 0.5, audioRMS: min(1, max(0, rms)))
         }
@@ -131,9 +250,29 @@ enum AudioEvidence {
         return max(0, Int(ceil(value - 1e-7)))
     }
 
+    /// Mark every intersected bin of an observed hole, including a hole
+    /// that straddles a bin boundary. Thus a whole missing PCM frame cannot
+    /// pass two individual half-sample coverage tolerances. Exclude only
+    /// negligible arithmetic noise at exactly adjoining boundaries.
+    private static func markMissing(from start: Double, to end: Double, binSeconds: Double,
+                                    coverage: inout [Coverage]?) {
+        guard let count = coverage?.count, end - start > 1e-8 else { return }
+        let first = max(0, Int(floor(start / binSeconds)))
+        let last = min(count, Int(ceil(end / binSeconds)))
+        guard first < last else { return }
+        for index in first..<last {
+            let binStart = Double(index) * binSeconds
+            let binEnd = Double(index + 1) * binSeconds
+            if min(binEnd, end) - max(binStart, start) > 1e-8 {
+                coverage?[index].hasGap = true
+            }
+        }
+    }
+
     private static func accumulate(_ sample: CMSampleBuffer, origin: CMTime,
                                    rangeStart: Double, rangeEnd: Double, cursor: inout Double,
-                                   energy: inout [Energy]) throws {
+                                   binSeconds: Double, energy: inout [Energy],
+                                   coverage: inout [Coverage]?) throws {
         let frames = CMSampleBufferGetNumSamples(sample)
         if frames == 0 { return }
         guard frames > 0, let format = CMSampleBufferGetFormatDescription(sample),
@@ -183,6 +322,12 @@ enum AudioEvidence {
         let firstBin = max(0, Int(floor(lower / binSeconds)))
         let endBin = min(energy.count, Int(ceil(upper / binSeconds)))
         guard endBin > firstBin else { return }
+        // A definite inter-buffer discontinuity is missing data, not a
+        // zero-amplitude section of PCM. Half-sample jitter may arise from
+        // rational timestamp rounding; a whole missing sample may not.
+        if lower - cursor > min(0.00005, 0.5 / rate) + 1e-8 {
+            markMissing(from: cursor, to: lower, binSeconds: binSeconds, coverage: &coverage)
+        }
 
         try sample.withAudioBufferList(blockBufferMemoryAllocator: nil,
                                       flags: .audioBufferListAssure16ByteAlignment) { list, _ in
@@ -199,6 +344,12 @@ enum AudioEvidence {
                 let b = min(upper, Double(index + 1) * binSeconds)
                 let lo = frameIndex(a, first: first, rate: rate, count: frames)
                 let hi = frameIndex(b, first: first, rate: rate, count: frames)
+                // A bin boundary can bisect a sample period. Track the
+                // real continuous time covered by this buffer even when
+                // that small intersection selects no sample timestamp.
+                if b > a {
+                    coverage?[index].include(seconds: b - a, rate: rate, channels: channels)
+                }
                 guard hi > lo else { continue }
                 let begin = lo * channels
                 let end = hi * channels
