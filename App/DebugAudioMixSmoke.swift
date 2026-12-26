@@ -195,6 +195,23 @@ enum DebugAudioMixSmoke {
             ratios.append(String(format: "%@ %.3f/%.3f", probe.name, ratio, probe.expected))
         }
 
+        // Independent discontinuity control: a non-unity segment follows
+        // the mute on the SAME adjusted native track. Separating unity alone
+        // cannot satisfy this probe; the explicit constant gain must reset.
+        var quarter = mixed
+        try quarter.setAudioEnvelope(clipID: unity.id, gainPercent: 25, fadeInTicks: 0, fadeOutTicks: 0)
+        let quarterPrepared = try await MediaPipeline.prepare(quarter)
+        let quarterURL = root.appendingPathComponent("quarter-after-mute.mp4")
+        try await MediaPipeline.export(quarterPrepared, to: quarterURL)
+        let quarterRMS = try await rms(quarterURL, start: 4.65)
+        let quarterBaseline = try await rms(baselineURL, start: 4.65)
+        guard quarterBaseline > 0.12 else { throw Failure(detail: "Missing quarter-reset baseline signal.") }
+        let quarterRatio = quarterRMS / quarterBaseline
+        guard abs(quarterRatio - 0.25) <= 0.07 else {
+            throw Failure(detail: "Native adjusted-to-adjusted reset after mute: \(quarterRatio), expected 0.25.")
+        }
+        let resetReceipt = String(format: "Native mute→quarter reset %.3f/0.25.", quarterRatio)
+
         // Composed captions and audio adjustments must survive the same
         // streaming path. Reuse the identical PreparedMedia, with caption
         // metadata added only to the project value used to build the plan.
@@ -259,7 +276,7 @@ enum DebugAudioMixSmoke {
         }
         try Task.checkCancellation()
         return String(format: "Native audio mix: two actual 5s 320×180 MP4s, picture/audio tracks and source-offset baseline verified. Preview default nil and edited mix allocated for exactly one adjusted lane. Observed/expected decoded RMS ratios: %@. Split + non-ripple trim retain source-anchored fades; mute and adjacent unity tested with independent overlap. %@ Both original WAVs byte-identical. Edited export %.3f ms. Original diagnostic PCM only; no music/device performance claim.",
-                      ratios.joined(separator: "; "), captionedMixReceipt + " " + hevcReceipt + " " + delayedReceipt, exportMS)
+                      ratios.joined(separator: "; "), resetReceipt + " " + captionedMixReceipt + " " + hevcReceipt + " " + delayedReceipt, exportMS)
     }
 
     /// Build a small actual delayed embedded audio source without re-encoding

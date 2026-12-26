@@ -256,6 +256,15 @@ enum MediaPipeline {
         let envelope: ClipAudioEnvelope?
     }
 
+    // Unity segments must never share a native track whose volume automation
+    // previously muted it: consecutive 0→0 and 1→1 ramps were observed to
+    // leave the latter segment silent in actual encoded MP4. At most two
+    // native audio tracks per logical lane; the original audio is inserted once.
+    private struct AudioLane: Hashable {
+        let track: Int
+        let adjusted: Bool
+    }
+
     private struct AudioPoint {
         let time: CMTime
         let gain: Float
@@ -329,10 +338,10 @@ enum MediaPipeline {
         return result
     }
 
-    private static func buildAudioMix(lanes: [Int: AVMutableCompositionTrack],
+    private static func buildAudioMix(lanes: [AudioLane: AVMutableCompositionTrack],
                                       segments: [CMPersistentTrackID: [AudioSegment]]) throws -> AVAudioMix? {
         var built: [(track: AVMutableCompositionTrack, points: [[AudioPoint]])] = []
-        for lane in lanes.keys.sorted() {
+        for lane in lanes.keys.sorted(by: { $0.track == $1.track ? !$0.adjusted && $1.adjusted : $0.track < $1.track }) where lane.adjusted {
             try Task.checkCancellation()
             guard let track = lanes[lane], let spans = segments[track.trackID], !spans.isEmpty else {
                 throw PipelineIssue.malformed
@@ -350,8 +359,8 @@ enum MediaPipeline {
                 laneHasNonUnity = laneHasNonUnity || values.contains(where: { $0.gain != 1 })
                 points.append(values)
             }
-            // Tracks not named by an AVAudioMix retain their default unity
-            // gain. Keep explicit resets on every segment of affected lanes.
+            // Neutral tracks have no AVAudioMix parameters at all. Only
+            // actual adjusted segments can enter these native tracks.
             if laneHasNonUnity { built.append((track, points)) }
         }
         // No mix for clean projects, visual-only lanes, or clips whose
@@ -369,13 +378,16 @@ enum MediaPipeline {
                     let range = CMTimeRange(start: a.time, end: b.time)
                     guard range.isValid, range.duration.isNumeric, range.duration > .zero,
                           CMTimeCompare(CMTimeRangeGetEnd(range), b.time) == 0 else { throw PipelineIssue.invalidTime }
-                    // Each range has an explicit initial volume, even the
-                    // first 1→1 range of a default clip following a faded or
-                    // muted clip. A constant ramp resets the lane without an
-                    // overlapping, unbounded setVolume at the same time.
-                    // No ramp straddles a break, gap, or segment boundary.
-                    parameters.setVolumeRamp(fromStartVolume: a.gain, toEndVolume: b.gain,
-                                             timeRange: range)
+                    // Explicit volume events are used for flat ranges rather
+                    // than relying on AVFoundation to reset a constant ramp.
+                    // Events are installed in time order; each changing ramp
+                    // ends at its next boundary. No ramp crosses a segment.
+                    if a.gain == b.gain {
+                        parameters.setVolume(a.gain, at: a.time)
+                    } else {
+                        parameters.setVolumeRamp(fromStartVolume: a.gain, toEndVolume: b.gain,
+                                                 timeRange: range)
+                    }
                 }
             }
             inputParameters.append(parameters)
@@ -441,14 +453,14 @@ enum MediaPipeline {
         var opened: [UUID: AVURLAsset] = [:]
         var temporaryFiles: RenderTemporaryFiles?
         var videoLanes: [PictureLane: AVMutableCompositionTrack] = [:]
-        var audioLanes: [Int: AVMutableCompositionTrack] = [:]
+        var audioLanes: [AudioLane: AVMutableCompositionTrack] = [:]
         let evaluateAudioEnvelopes = project.clips.contains { clip in
             guard let envelope = clip.audioEnvelope else { return false }
             return envelope.gainPercent != 100 || envelope.fadeInTicks > 0 || envelope.fadeOutTicks > 0
         }
-        // The default all-unity project allocates neither segment records nor
-        // AVAudioMix input parameters. When needed, collect every actual lane
-        // segment, including defaults, to reset their gain at each boundary.
+        // Default all-unity projects allocate neither segment records nor
+        // AVAudioMix input parameters. Adjusted audio is routed separately
+        // from neutral audio on each lane, including trimmed-to-unity clips.
         var audioSegments: [CMPersistentTrackID: [AudioSegment]] = [:]
         var metadata: [UUID: VideoMetadata] = [:]
         var insertedEnds: [CMPersistentTrackID: CMTime] = [:]
@@ -532,16 +544,19 @@ enum MediaPipeline {
                 guard portion.isValid, portion.duration > .zero else { continue }
                 let position = at + (portion.start - source.start)
                 if type == .audio {
-                    let dest = try lane(clip.track, type, in: &audioLanes)
-                    try append(portion, of: src, to: dest, at: position)
-                    if evaluateAudioEnvelopes {
+                    var adjusted: AudioSegment?
+                    if evaluateAudioEnvelopes, clip.audioEnvelope != nil {
                         let offset = portion.start - source.start
                         guard offset.isNumeric, position.isNumeric,
                               CMTimeCompare(source.start + offset, portion.start) == 0,
                               CMTimeCompare(position - at, offset) == 0 else { throw PipelineIssue.invalidTime }
-                        audioSegments[dest.trackID, default: []].append(AudioSegment(
-                            source: portion, timelineStart: position, envelope: clip.audioEnvelope))
+                        let segment = AudioSegment(source: portion, timelineStart: position, envelope: clip.audioEnvelope)
+                        if try audioPoints(segment).contains(where: { $0.gain != 1 }) { adjusted = segment }
                     }
+                    let key = AudioLane(track: clip.track, adjusted: adjusted != nil)
+                    let dest = try lane(key, type, in: &audioLanes)
+                    try append(portion, of: src, to: dest, at: position)
+                    if let adjusted { audioSegments[dest.trackID, default: []].append(adjusted) }
                     continue
                 }
 
