@@ -81,9 +81,11 @@ struct HighlightReviewRequest: Identifiable {
     let profile: EditingProfile
     let cacheHit: Bool
     let observationCount: Int?
+    let evidenceDetail: String?
 
     init?(original: Clip, asset: MediaAsset, project: Project, suggestions: [HighlightSuggestion],
-          profile: EditingProfile = .highlights, cacheHit: Bool = false, observationCount: Int? = nil) {
+          profile: EditingProfile = .highlights, cacheHit: Bool = false, observationCount: Int? = nil,
+          evidenceDetail: String? = nil) {
         guard asset.kind == .video, asset.id == original.assetID, project.clips.contains(original),
               project.assets.contains(asset) else { return nil }
         guard suggestions.count <= 64 else { return nil }
@@ -119,6 +121,7 @@ struct HighlightReviewRequest: Identifiable {
         self.profile = profile
         self.cacheHit = cacheHit
         self.observationCount = observationCount
+        self.evidenceDetail = evidenceDetail
     }
 
     func hasProjectedCaptions(ids: [UUID]) -> Bool {
@@ -304,6 +307,10 @@ struct HighlightReview: View {
     }
 
     @ViewBuilder private var evidenceStatus: some View {
+        if let detail = request.evidenceDetail {
+            Text(detail).font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
         if let count = request.observationCount {
             if gameEvents {
                 VStack(alignment: .leading, spacing: 5) {
@@ -646,7 +653,7 @@ struct HighlightReview: View {
                 guard !fm.fileExists(atPath: folder.path) else { throw MontageIssue.destinationExists }
                 try fm.createDirectory(at: folder, withIntermediateDirectories: false)
                 ownsFolder = true
-                let render = try await MediaPipeline.prepare(montage)
+                let render = try await MediaPipeline.prepare(montage, fullResolutionStills: true)
                 try Task.checkCancellation()
                 try await MediaPipeline.export(render, to: url, captionPlan: plan)
                 try Task.checkCancellation()

@@ -225,6 +225,27 @@ enum DebugAudioMixSmoke {
                                         captionedHalf / captionedUnity, captionedMute / captionedUnity,
                                         captionedOther / captionedUnity)
 
+        // The exact HEVC clean path now receives the same native audio mix.
+        // Run small real exports only when the Simulator exposes an encoder;
+        // this is not a physical 8K qualification.
+        DebugHighlightSmoke.stage("audio mix: exact HEVC routing")
+        let hevcBase = root.appendingPathComponent("hevc-unity.mp4")
+        let hevcMix = root.appendingPathComponent("hevc-mixed.mp4")
+        let hevcStatus = try await MediaPipeline.qualifyExactHEVC(basePrepared, to: hevcBase)
+        var hevcReceipt = hevcStatus
+        if fm.fileExists(atPath: hevcBase.path) {
+            let editedStatus = try await MediaPipeline.qualifyExactHEVC(mixPrepared, to: hevcMix)
+            guard fm.fileExists(atPath: hevcMix.path) else { throw Failure(detail: editedStatus) }
+            for probe in probes {
+                let a = try await rms(hevcBase, start: probe.start)
+                let b = try await rms(hevcMix, start: probe.start)
+                guard a > 0.12, abs(b / a - probe.expected) <= probe.tolerance else {
+                    throw Failure(detail: "Exact HEVC path did not preserve native \(probe.name) gain.")
+                }
+            }
+            hevcReceipt = "Exact HEVC: all eight decoded RMS ratios verified at 320×180; not 8K hardware proof."
+        }
+
         // A cheap passthrough container with a delayed embedded audio
         // track exercises source/track intersection without a third full
         // video encode. Its actual native playback ramp is inspected below.
@@ -238,7 +259,7 @@ enum DebugAudioMixSmoke {
         }
         try Task.checkCancellation()
         return String(format: "Native audio mix: two actual 5s 320×180 MP4s, picture/audio tracks and source-offset baseline verified. Preview default nil and edited mix allocated for exactly one adjusted lane. Observed/expected decoded RMS ratios: %@. Split + non-ripple trim retain source-anchored fades; mute and adjacent unity tested with independent overlap. %@ Both original WAVs byte-identical. Edited export %.3f ms. Original diagnostic PCM only; no music/device performance claim.",
-                      ratios.joined(separator: "; "), captionedMixReceipt + " " + delayedReceipt, exportMS)
+                      ratios.joined(separator: "; "), captionedMixReceipt + " " + hevcReceipt + " " + delayedReceipt, exportMS)
     }
 
     /// Build a small actual delayed embedded audio source without re-encoding

@@ -61,7 +61,8 @@ public enum HighlightRanker {
     /// other positive-only event annotations. Sound or motion must still
     /// independently corroborate it. Nil preserves the general ranker behavior.
     public static func suggestions(from samples: [HighlightSample], duration: Double,
-                                   limit: Int = 5, requiredEvidence: HighlightEvidence? = nil) -> [HighlightSuggestion] {
+                                   limit: Int = 5, requiredEvidence: HighlightEvidence? = nil,
+                                   sensitive: Bool = false) -> [HighlightSuggestion] {
         guard duration.isFinite, duration > 0, limit > 0 else { return [] }
         let buckets = coalesce(samples, duration: duration)
         guard !buckets.isEmpty else { return [] }
@@ -93,7 +94,12 @@ public enum HighlightRanker {
                 let history = buckets[previousStart..<previousEnd].compactMap { $0.values[c] }
                 let b = history.count >= 8 ? baseline(history) : global[c]
                 if let b {
-                    let scale = max(noiseFloor[c], b.spread)
+                    // A secondary, explicitly marked review pass may admit
+                    // smaller dual-channel changes in compressed footage.
+                    // Event-text profiles retain the original thresholds.
+                    let floor = sensitive && requiredEvidence == nil
+                        ? [0.020, 0.035, 0.08][c] : noiseFloor[c]
+                    let scale = max(floor, b.spread)
                     row[c] = min(1, max(0, (value - b.center - scale) / (4 * scale)))
                 } else if c == 2 {
                     // A sparse event annotation carries direct evidence even

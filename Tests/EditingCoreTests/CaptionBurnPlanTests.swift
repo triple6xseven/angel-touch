@@ -28,6 +28,22 @@ final class CaptionBurnPlanTests: XCTestCase {
         plan.intervals.first(where: { $0.startTicks <= tick && tick < $0.endTicks })?.text ?? ""
     }
 
+    func testBurnInCanvasBoundaryPreservesOriginalSRTAndRejectsOversize() throws {
+        var p = movie([cue(0, 60, "A")])
+        let original = try CaptionTimeline.srt(project: p)
+        for (width, height) in [(1920,1080),(3840,2160),(2160,3840),(4096,2024)] {
+            p.canvasWidth = width; p.canvasHeight = height
+            XCTAssertNotNil(try CaptionBurnPlan.make(project: p, style: .classic))
+        }
+        for (width, height) in [(4096,2048),(4096,2160),(4032,3024),(5000,1000),(7680,4320),(1921,1080)] {
+            p.canvasWidth = width; p.canvasHeight = height
+            XCTAssertThrowsError(try CaptionBurnPlan.make(project: p, style: .classic)) {
+                XCTAssertEqual($0 as? CaptionBurnPlanError, .canvasLimit)
+            }
+            XCTAssertEqual(try CaptionTimeline.srt(project: p), original)
+        }
+    }
+
     func testNilOnlyWhenNoProjectedCaptionsIncludingUnselectedSourceAndHugeEmptyMovie() throws {
         XCTAssertNil(try CaptionBurnPlan.make(project: .init(), style: .classic))
         XCTAssertNil(try CaptionBurnPlan.make(project: movie(nil), style: .bold))

@@ -37,6 +37,10 @@ enum HighlightScan {
         /// Number of validated scalar observations passed to the policy,
         /// including the separate text observations for Game Events.
         let observationCount: Int
+        let audioCount: Int
+        let motionCount: Int
+        let textCount: Int
+        let sensitiveFallback: Bool
     }
 
     /// Retain the original highlight-only API for callers and diagnostics.
@@ -182,9 +186,14 @@ enum HighlightScan {
     private nonisolated static func makeResult(from tape: EvidenceTape, observations: [HighlightSample],
                                                 profile: EditingProfile, cacheHit: Bool) -> ScanResult {
         let suggestions: [HighlightSuggestion]
+        var sensitiveFallback = false
         switch profile {
         case .highlights:
-            suggestions = HighlightRanker.suggestions(from: observations, duration: tape.duration, limit: 16)
+            let strict = HighlightRanker.suggestions(from: observations, duration: tape.duration, limit: 16)
+            if strict.isEmpty {
+                suggestions = HighlightRanker.suggestions(from: observations, duration: tape.duration, limit: 16, sensitive: true)
+                sensitiveFallback = !suggestions.isEmpty
+            } else { suggestions = strict }
         case .removeSilence:
             suggestions = PacingPlanner.suggestions(from: tape)
         case .gameEvents:
@@ -193,7 +202,11 @@ enum HighlightScan {
             suggestions = HighlightRanker.suggestions(from: observations, duration: tape.duration, limit: 16,
                                                        requiredEvidence: .eventText)
         }
-        return ScanResult(suggestions: suggestions, cacheHit: cacheHit, observationCount: observations.count)
+        return ScanResult(suggestions: suggestions, cacheHit: cacheHit, observationCount: observations.count,
+                          audioCount: observations.filter { $0.audioRMS != nil }.count,
+                          motionCount: observations.filter { $0.sceneActivity != nil }.count,
+                          textCount: observations.filter { $0.textEvidence != nil }.count,
+                          sensitiveFallback: sensitiveFallback)
     }
 
     private nonisolated static func validateSource(url: URL, requestedEnd: CMTime) async throws {

@@ -85,7 +85,7 @@ enum GameEventOCR {
         generator.maximumSize = CGSize(width: maximumDimension, height: maximumDimension)
         defer { generator.cancelAllCGImageGeneration() }
 
-        let rate = duration <= 90 ? 2.0 : 1.0
+        let rate = duration <= 75 ? 4.0 : (duration <= 150 ? 2.0 : 1.0)
         let step = 1 / rate
         let count = min(300, Int(ceil(duration * rate)))
         var frames: [GameEventFrame] = []
@@ -199,7 +199,9 @@ enum GameEventOCR {
         }
         let languages = [
             choose("en", preferred: "en-us"),
-            choose("ru", preferred: "ru-ru")
+            choose("ru", preferred: "ru-ru"),
+            choose("pl", preferred: "pl-pl"),
+            choose("uk", preferred: "uk-ua")
         ].compactMap { $0 }
         guard !languages.isEmpty else { throw Issue.unsupportedLanguages }
         return languages
