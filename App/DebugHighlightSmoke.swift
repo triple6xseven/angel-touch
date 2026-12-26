@@ -225,6 +225,127 @@ enum DebugHighlightSmoke {
             throw Failure(detail: "Shifted key replay changed evidence, source bytes or the source clip/project ranges.")
         }
         notes.append("Shift by one source tick: cache miss, exact repeat hit, original file byte-identical and clip ranges unchanged.")
+        try await qualifyCaptions(asset: asset, clip: trimmed, root: root,
+                                  originalURL: originalURL, originalBytes: originalBytes, notes: &notes)
+    }
+
+    private static func qualifyCaptions(asset: MediaAsset, clip: Clip, root: URL,
+                                        originalURL: URL, originalBytes: Data,
+                                        notes: inout [String]) async throws {
+        // This is the exact native extraction used for recognition, from a
+        // synthetic selected range. CI never asks for Speech authorization or
+        // runs a speech recognizer. Test tones are not a spoken transcript.
+        let audioURL = root.appendingPathComponent("caption-range.m4a")
+        let extractionStarted = ProcessInfo.processInfo.systemUptime
+        try await SpeechTranscriber.extractAudio(asset: asset, clip: clip, to: audioURL)
+        let extractionMS = (ProcessInfo.processInfo.systemUptime - extractionStarted) * 1_000
+        let extracted = AVURLAsset(url: audioURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let extractedTime = try await extracted.load(.duration)
+        let audioTracks = try await extracted.loadTracks(withMediaType: .audio)
+        let videoTracks = try await extracted.loadTracks(withMediaType: .video)
+        let scale = Double(Project.timescale)
+        let expectedDuration = Double(clip.sourceDurationTicks) / scale
+        guard extractedTime.isNumeric, extractedTime.seconds.isFinite,
+              abs(extractedTime.seconds - expectedDuration) <= 0.05,
+              audioTracks.count == 1, videoTracks.isEmpty,
+              let track = audioTracks.first else {
+            throw Failure(detail: "Caption audio extraction must yield the selected audio-only duration.")
+        }
+        let audioRange = try await track.load(.timeRange)
+        guard audioRange.start.isNumeric, audioRange.duration.isNumeric,
+              abs(audioRange.start.seconds) <= 0.05,
+              abs(audioRange.duration.seconds - expectedDuration) <= 0.05 else {
+            throw Failure(detail: "Caption audio track did not begin at zero or span the selected source range.")
+        }
+
+        // Prove rebasing, not merely duration: relative 3.25s lies within the
+        // fixture's original loud 11.25s region; relative 0.5s is quiet. A
+        // mistakenly extracted first seven seconds would fail the loud probe.
+        let quietAudio = try await AudioEvidence.samples(url: audioURL, start: 0.5, duration: 0.5)
+        let loudAudio = try await AudioEvidence.samples(url: audioURL, start: 3.25, duration: 0.5)
+        guard quietAudio.count == 2, loudAudio.count == 2,
+              quietAudio.allSatisfy({ $0.audioRMS.map { $0 < 0.10 } ?? false }),
+              loudAudio.allSatisfy({ $0.audioRMS.map { $0 > 0.30 } ?? false }) else {
+            throw Failure(detail: "Caption audio extraction did not preserve the selected source's quiet and loud probes.")
+        }
+        notes.append(String(format: "Caption audio: %.3fs audio-only M4A, correct source offset and zero-based track, %.3f ms extraction.",
+                            extractedTime.seconds, extractionMS))
+
+        // These are invented word timings, not Speech output. Generate two
+        // separated cues and replace captions inside the selected range only.
+        let first = CaptionWord(timestamp: 0.5, duration: 0.5, text: "First")
+        let second = CaptionWord(timestamp: 3.25, duration: 0.75, text: "Second")
+        let generated = CaptionTimeline.cues(words: [first, second],
+            sourceStartTicks: clip.sourceStartTicks, sourceDurationTicks: clip.sourceDurationTicks)
+        let unit = Int64(Project.timescale)
+        guard generated.count == 2,
+              generated.map(\.startTicks) == [8 * unit + 300, 11 * unit + 150],
+              generated.map(\.durationTicks) == [300, 450],
+              generated.map(\.text) == ["First", "Second"] else {
+            throw Failure(detail: "Synthetic relative word times were not rebased to exact source captions.")
+        }
+
+        var captioned = asset
+        captioned.captionCues = [
+            CaptionCue(startTicks: unit, durationTicks: 300, text: "Before"),
+            CaptionCue(startTicks: 9 * unit + 300, durationTicks: 300, text: "Stale"),
+            CaptionCue(startTicks: 16 * unit, durationTicks: 300, text: "After")
+        ]
+        var work = Project(assets: [captioned], clips: [clip], canvasWidth: 320, canvasHeight: 180)
+        try work.validate()
+        try work.replaceCaptions(assetID: captioned.id, sourceStartTicks: clip.sourceStartTicks,
+                                 sourceDurationTicks: clip.sourceDurationTicks, with: generated)
+        let stored = work.assets.first?.captionCues ?? []
+        guard stored.map(\.text) == ["Before", "First", "Second", "After"],
+              stored.map(\.startTicks) == [unit, 8 * unit + 300, 11 * unit + 150, 16 * unit],
+              stored.map(\.durationTicks) == [300, 300, 450, 300] else {
+            throw Failure(detail: "Range-limited caption replacement lost unrelated cues or kept the stale cue.")
+        }
+
+        // Exercise real timeline edits, not precomputed projection records.
+        // A duplicate follows the original 7s clip. A second duplicate is
+        // non-ripple trimmed at 8.75–9.25, retaining only the latter half of
+        // the first caption at timeline 14.75–15.0.
+        _ = try work.duplicate(clipID: clip.id)
+        let cropped = try work.duplicate(clipID: clip.id)
+        try work.trim(clipID: cropped, sourceStartTicks: 8 * unit + 450, sourceDurationTicks: 300)
+        try work.validate()
+        let projected = try CaptionTimeline.projected(project: work)
+        let expectedStarts: [Int64] = [300, 3 * unit + 150, 7 * unit + 300,
+                                      10 * unit + 150, 14 * unit + 450]
+        guard projected.map(\.startTicks) == expectedStarts,
+              projected.map(\.durationTicks) == [300, 450, 300, 450, 150],
+              projected.map(\.text) == ["First", "Second", "First", "Second", "First"],
+              projected.allSatisfy({ $0.track == clip.track }),
+              CaptionTimeline.activeText(at: 299, cues: projected).isEmpty,
+              CaptionTimeline.activeText(at: 300, cues: projected) == "First",
+              CaptionTimeline.activeText(at: 600, cues: projected).isEmpty,
+              CaptionTimeline.activeText(at: 10 * unit + 150, cues: projected) == "Second",
+              CaptionTimeline.activeText(at: 14 * unit + 450, cues: projected) == "First",
+              CaptionTimeline.activeText(at: 15 * unit, cues: projected).isEmpty else {
+            throw Failure(detail: "Projected or active captions no longer match duplicate/trim source boundaries.")
+        }
+
+        let previewIndex = CaptionPreviewIndex(cues: projected)
+        for tick in 0...(16 * unit) {
+            guard previewIndex.activeText(at: tick) == CaptionTimeline.activeText(at: tick, cues: projected) else {
+                throw Failure(detail: "Indexed caption preview diverged from canonical projection at tick \(tick).")
+            }
+        }
+        notes.append("Caption preview index agrees with the canonical projection over 9,601 ticks.")
+        let srt = try CaptionTimeline.srt(project: work)
+        let lines = srt.split(whereSeparator: \.isNewline).map(String.init)
+        guard lines == [
+            "1", "00:00:00,500 --> 00:00:01,000", "First",
+            "2", "00:00:03,250 --> 00:00:04,000", "Second",
+            "3", "00:00:07,500 --> 00:00:08,000", "First",
+            "4", "00:00:10,250 --> 00:00:11,000", "Second",
+            "5", "00:00:14,750 --> 00:00:15,000", "First"
+        ], work.assets.count == 1, work.clips.count == 3,
+              try Data(contentsOf: originalURL) == originalBytes else {
+            throw Failure(detail: "SRT timestamps differ from the actual projected timeline, or the source media changed.")
+        }
+        notes.append("Caption timeline: two synthetic source cues; preserved out-of-range captions, exact duplicated and clipped projection, active half-open intervals and five exact SRT entries. Original media unchanged. No speech recognition or authorization used.")
     }
 
     private static func writeAudio(_ path: URL) throws {

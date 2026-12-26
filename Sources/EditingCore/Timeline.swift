@@ -8,12 +8,57 @@ public struct MediaAsset: Identifiable, Codable, Equatable, Sendable {
     public var filename: String
     public var kind: Kind
     public var durationTicks: Int64
+    /// Absolute source-time observations. Nil means no caption data stored;
+    /// an empty list records an explicit empty/cleared caption result.
+    public var captionCues: [CaptionCue]?
 
-    public init(id: UUID = UUID(), filename: String, kind: Kind, durationTicks: Int64) {
+    public init(id: UUID = UUID(), filename: String, kind: Kind, durationTicks: Int64,
+                captionCues: [CaptionCue]? = nil) {
         self.id = id
         self.filename = filename
         self.kind = kind
         self.durationTicks = durationTicks
+        self.captionCues = captionCues
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, filename, kind, durationTicks, captionCues }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        filename = try c.decode(String.self, forKey: .filename)
+        kind = try c.decode(Kind.self, forKey: .kind)
+        durationTicks = try c.decode(Int64.self, forKey: .durationTicks)
+        if !c.contains(.captionCues) {
+            captionCues = nil
+        } else if try c.decodeNil(forKey: .captionCues) {
+            captionCues = nil
+        } else {
+            // Bound the cue list we allocate also when an unkeyed decoder
+            // cannot report a count in advance.
+            var input = try c.nestedUnkeyedContainer(forKey: .captionCues)
+            var cues: [CaptionCue] = []
+            if let count = input.count {
+                guard count >= 0, count <= CaptionCue.maximumCountPerAsset
+                else { throw TimelineError.captionLimitExceeded }
+                cues.reserveCapacity(count)
+            }
+            while !input.isAtEnd {
+                guard cues.count < CaptionCue.maximumCountPerAsset
+                else { throw TimelineError.captionLimitExceeded }
+                cues.append(try input.decode(CaptionCue.self))
+            }
+            captionCues = cues
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(filename, forKey: .filename)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(durationTicks, forKey: .durationTicks)
+        try c.encodeIfPresent(captionCues, forKey: .captionCues)
     }
 }
 
@@ -49,6 +94,8 @@ public enum TimelineError: Error, Equatable, Sendable {
     case duplicateClipID, missingAsset, missingClip, invalidRange, rangeOverflow
     case overlappingClips, invalidTrack, splitOutsideClip, trimOutsideClip
     case visualLayoutOnAudio
+    case captionsOnImage, captionLimitExceeded, invalidCaptionText, captionOutsideRange
+    case unsortedOrOverlappingCaptions, duplicateCaptionID
 }
 
 private func checkedEnd(_ start: Int64, _ duration: Int64) throws -> Int64 {
@@ -107,6 +154,7 @@ public struct Project: Codable, Equatable, Sendable {
     public func validate() throws {
         guard canvasWidth > 0, canvasHeight > 0 else { throw TimelineError.invalidCanvas }
         var assetsByID: [UUID: MediaAsset] = [:]
+        var captionIDs = Set<UUID>()
         for asset in assets {
             guard asset.durationTicks > 0, !asset.filename.isEmpty, asset.filename != ".",
                   asset.filename != "..", !asset.filename.contains("/"),
@@ -114,6 +162,10 @@ public struct Project: Codable, Equatable, Sendable {
             else { throw TimelineError.invalidAsset }
             guard assetsByID.updateValue(asset, forKey: asset.id) == nil
             else { throw TimelineError.duplicateAssetID }
+            if let cues = asset.captionCues {
+                guard asset.kind != .image else { throw TimelineError.captionsOnImage }
+                try CaptionCue.validate(cues, start: 0, end: asset.durationTicks, seen: &captionIDs)
+            }
         }
         var seen = Set<UUID>()
         var endsByTrack: [Int: Int64] = [:]
@@ -134,6 +186,66 @@ public struct Project: Codable, Equatable, Sendable {
             }
             endsByTrack[clip.track] = timelineEnd
         }
+    }
+
+    /// Replaces only the selected half-open source interval. Incoming cues must
+    /// be sorted, disjoint, and completely within that interval (exact endpoints
+    /// are permitted). Unselected portions of old cues retain their text and
+    /// identity; when one old cue spans both boundaries, its right fragment
+    /// receives a fresh identity. Neither source files nor clip timing changes.
+    public mutating func replaceCaptions(assetID: UUID, sourceStartTicks: Int64,
+                                         sourceDurationTicks: Int64, with cues: [CaptionCue]) throws {
+        try validate()
+        guard let index = assets.firstIndex(where: { $0.id == assetID }) else {
+            throw TimelineError.missingAsset
+        }
+        let asset = assets[index]
+        guard asset.kind != .image else { throw TimelineError.captionsOnImage }
+        let sliceEnd = try checkedEnd(sourceStartTicks, sourceDurationTicks)
+        guard sliceEnd <= asset.durationTicks else { throw TimelineError.captionOutsideRange }
+
+        var incomingIDs = Set<UUID>()
+        try CaptionCue.validate(cues, start: sourceStartTicks, end: sliceEnd, seen: &incomingIDs)
+        var before: [CaptionCue] = [], after: [CaptionCue] = []
+        for old in asset.captionCues ?? [] {
+            let oldEnd = try old.checkedEndTicks()
+            if oldEnd <= sourceStartTicks {
+                before.append(old)
+            } else if old.startTicks >= sliceEnd {
+                after.append(old)
+            } else {
+                if old.startTicks < sourceStartTicks {
+                    var prefix = old
+                    prefix.durationTicks = sourceStartTicks - old.startTicks
+                    before.append(prefix)
+                }
+                if oldEnd > sliceEnd {
+                    var suffix = old
+                    suffix.startTicks = sliceEnd
+                    suffix.durationTicks = oldEnd - sliceEnd
+                    if old.startTicks < sourceStartTicks {
+                        // Only a spanning cue needs an additional ID. Check it
+                        // against the project's existing and incoming IDs.
+                        repeat {
+                            suffix.id = UUID()
+                        } while incomingIDs.contains(suffix.id) || assets.contains(where: {
+                            $0.captionCues?.contains(where: { $0.id == suffix.id }) == true
+                        })
+                    }
+                    after.append(suffix)
+                }
+            }
+        }
+        guard before.count + cues.count + after.count <= CaptionCue.maximumCountPerAsset
+        else { throw TimelineError.captionLimitExceeded }
+        // Three already sorted, nonoverlapping groups. No sort or extra copy
+        // of unrelated assets' transcript arrays is needed.
+        before.append(contentsOf: cues)
+        before.append(contentsOf: after)
+        var candidate = self
+        candidate.assets[index].captionCues = before
+        try candidate.validate() // also protects IDs in preserved fragments/other assets
+        self = candidate
     }
 
     private func index(_ id: UUID) throws -> Int {
