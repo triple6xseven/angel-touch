@@ -14,7 +14,12 @@ jobs:
       - uses: actions/checkout@v4
       - run: swift test
   ios-native:
-    runs-on: macos-26
+    # Keep release builds on Apple Silicon. PRs can run the same Xcode and
+    # Simulator checks on the Intel pool when arm64 allocation is saturated.
+    runs-on: ${{ github.event_name == 'pull_request' && 'macos-26-intel' || 'macos-26' }}
+    concurrency:
+      group: ios-native-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
