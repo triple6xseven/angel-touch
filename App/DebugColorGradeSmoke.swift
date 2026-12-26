@@ -185,6 +185,15 @@ enum DebugColorGradeSmoke {
         let beforeBottom = try pixel(baselineStack, x: side / 2, y: side * 3 / 4)
         let afterTop = try pixel(resultStack, x: side / 2, y: side / 4)
         let afterBottom = try pixel(resultStack, x: side / 2, y: side * 3 / 4)
+        // A neutral clip in the custom graph uses exactly the same source
+        // and layout as the first clip. Measure this independently so a
+        // transfer-function mismatch is distinguishable from grade math.
+        let customNeutral = try await frame(resultGenerator, tick: 1_500)
+        let customTop = try pixel(customNeutral, x: side / 2, y: side / 4)
+        let customBottom = try pixel(customNeutral, x: side / 2, y: side * 3 / 4)
+        let previewNeutral = try await frame(preview, tick: 1_500)
+        let customPreviewTop = try pixel(previewNeutral, x: side / 2, y: side / 4)
+        let customPreviewBottom = try pixel(previewNeutral, x: side / 2, y: side * 3 / 4)
         let expectedTop = encode(luminance(beforeTop)) * 255
         let expectedBottom = encode(luminance(beforeBottom)) * 255
         guard isGreen(beforeTop), isRed(beforeBottom),
@@ -192,7 +201,7 @@ enum DebugColorGradeSmoke {
               abs(afterTop.mean - expectedTop) <= 16,
               abs(afterBottom.mean - expectedBottom) <= 16,
               afterTop.mean - afterBottom.mean >= 40 else {
-            throw Failure(detail: "Saturation-zero export did not preserve the real MultiView geometry or luminance: neutral top \(beforeTop.description), bottom \(beforeBottom.description); graded top \(afterTop.description), bottom \(afterBottom.description).")
+            throw Failure(detail: "Saturation-zero export did not preserve the real MultiView geometry or luminance: neutral top \(beforeTop.description), bottom \(beforeBottom.description); graded top \(afterTop.description), bottom \(afterBottom.description); expected \(expectedTop)/\(expectedBottom); custom neutral encoded \(customTop.description)/\(customBottom.description); custom neutral preview \(customPreviewTop.description)/\(customPreviewBottom.description); custom neutral predicted grayscale \(encode(luminance(customTop)) * 255)/\(encode(luminance(customBottom)) * 255).")
         }
         let previewTop = try pixel(previewGray, x: side / 2, y: side / 4)
         let previewBottom = try pixel(previewGray, x: side / 2, y: side * 3 / 4)

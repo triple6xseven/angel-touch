@@ -374,6 +374,8 @@ final class GradeVideoCompositor: NSObject, AVVideoCompositing, @unchecked Senda
         // Output is explicitly SDR Rec.709; this must agree with the
         // AVVideoComposition's color properties. CI converts source
         // frames from their indicated colors into linear-sRGB working space.
+        CVBufferSetAttachment(output, kCVImageBufferCGColorSpaceKey,
+                              rendering.outputColorSpace, .shouldPropagate)
         CVBufferSetAttachment(output, kCVImageBufferColorPrimariesKey,
                               kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
         CVBufferSetAttachment(output, kCVImageBufferTransferFunctionKey,
