@@ -95,6 +95,57 @@ enum DebugHighlightSmoke {
         }
         notes.append("One dual-cue video suggestion; two negative-control single-cue events suppressed.")
 
+        // The separate motion profile can reuse a full tape but must not
+        // interpret sound-only peaks as visual activity.
+        let motionFromFull = try await HighlightScan.suggest(asset: asset, clip: clip, profile: .motionPicks)
+        guard motionFromFull.cacheHit, motionFromFull.audioCount == 0,
+              motionFromFull.suggestions.contains(where: { (10...13).contains($0.peakTime) }),
+              motionFromFull.suggestions.contains(where: { (16...19).contains($0.peakTime) }),
+              !motionFromFull.suggestions.contains(where: { (5...7).contains($0.peakTime) }),
+              motionFromFull.suggestions.allSatisfy({ $0.evidence == [.motion] }) else {
+            throw Failure(detail: "Motion picks failed to distinguish observed moving shots from an audio-only peak.")
+        }
+        // Scan actual video-only media, not fabricated timestamp samples. A
+        // motion-only cache hit must not contaminate the dual-cue cache.
+        let silent = try await MediaPipeline.importFile(video)
+        defer { try? MediaPipeline.discardUncommittedImport(silent) }
+        let silentClip = Clip(assetID: silent.id, sourceDurationTicks: silent.durationTicks)
+        let silentURL = try MediaPipeline.mediaURL(for: silent)
+        let silentBytes = try Data(contentsOf: silentURL)
+        let freshMotion = try await HighlightScan.suggest(asset: silent, clip: silentClip, profile: .motionPicks)
+        let repeatedMotion = try await HighlightScan.suggest(asset: silent, clip: silentClip, profile: .motionPicks)
+        guard !freshMotion.cacheHit, repeatedMotion.cacheHit,
+              freshMotion.audioCount == 0, freshMotion.motionCount > 0,
+              freshMotion.suggestions == repeatedMotion.suggestions,
+              freshMotion.suggestions.contains(where: { (16...19).contains($0.peakTime) }) else {
+            throw Failure(detail: "Silent motion-only decode/repeat did not return real moving shots.")
+        }
+        let strictSilent = try await HighlightScan.suggest(asset: silent, clip: silentClip, profile: .highlights)
+        guard !strictSilent.cacheHit, strictSilent.suggestions.isEmpty else {
+            throw Failure(detail: "Motion-only cache incorrectly became a full audio/motion cache or minted a dual-cue event.")
+        }
+        let silentProject = Project(assets: [silent], clips: [silentClip], canvasWidth: 320, canvasHeight: 180)
+        guard let motionReview = HighlightReviewRequest(original: silentClip, asset: silent, project: silentProject,
+            suggestions: freshMotion.suggestions, profile: .motionPicks) else {
+            throw Failure(detail: "Observed motion could not be represented in review.")
+        }
+        let motionIndices = HighlightDraftPlanner.select(durations: motionReview.candidates.map(\.durationTicks),
+            scores: motionReview.candidates.map { $0.suggestion.score }, budgetTicks: 9000)
+        let silentDraft = try motionReview.montageProject(ids: motionIndices.map { motionReview.candidates[$0].id })
+        let rendered = try await MediaPipeline.prepare(silentDraft, fullResolutionStills: true)
+        let silentMP4 = root.appendingPathComponent("motion-only-draft.mp4")
+        try await MediaPipeline.export(rendered, to: silentMP4)
+        let output = AVURLAsset(url: silentMP4)
+        let outputDuration = try await output.load(.duration).seconds
+        let expectedDuration = Double(silentDraft.clips.reduce(Int64.zero) { $0 + $1.sourceDurationTicks }) / Double(Project.timescale)
+        guard !motionIndices.isEmpty, outputDuration <= 15.1, abs(outputDuration - expectedDuration) < 0.1,
+              !(try await output.loadTracks(withMediaType: .video)).isEmpty,
+              (try await output.loadTracks(withMediaType: .audio)).isEmpty,
+              silentProject.clips == [silentClip], try Data(contentsOf: silentURL) == silentBytes else {
+            throw Failure(detail: "Video-only motion draft did not export the reviewed whole intervals or preserve original bytes.")
+        }
+        notes.append("Native silent video: motion-only candidates at actual moving intervals, separate repeat cache, dual-cue negative intact, real MP4 \(outputDuration)s, no audio invented.")
+
         // Reuse the measurements but change what they mean: removal of known
         // quiet intervals proposes the retained windows, not the quiet gaps.
         // Our fixture contains known quiet < .03 RMS, nearly static video,

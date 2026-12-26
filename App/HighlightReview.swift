@@ -26,6 +26,10 @@ struct ReviewCandidate: Identifiable {
         switch profile {
         case .highlights:
             guard distinctCues.count >= 2 else { return nil }
+        case .motionPicks:
+            // A separately labeled visual review has one real channel.
+            // Never admit a lone motion cue into ordinary/event highlights.
+            guard suggestion.evidence == [.motion] else { return nil }
         case .gameEvents:
             // Require a genuine new event-text cue and at least one separate
             // sound/motion observation; duplicate labels are not corroboration.
@@ -194,8 +198,10 @@ struct HighlightReview: View {
     }
     private var pacing: Bool { request.profile == .removeSilence }
     private var gameEvents: Bool { request.profile == .gameEvents }
+    private var motionPicks: Bool { request.profile == .motionPicks }
     private var reviewTitle: String {
         if pacing { return "Review quiet gaps" }
+        if motionPicks { return "Review motion picks" }
         return gameEvents ? "Review game events" : "Review highlights"
     }
     private var explanation: String {
@@ -204,8 +210,10 @@ struct HighlightReview: View {
             return "Only intervals with consistently observed quiet sound and low motion are excluded. Unobserved sections stay in the proposal. This does not identify speech or silence with certainty."
         case .highlights:
             return "Potential exciting moments with matching signals. Scores rank activity, not the certainty of a kill, win or other event."
+        case .motionPicks:
+            return "Motion-only candidates: repeated visible activity in measured frames, even in a silent recording. They are editorial options, not verified events or a guarantee of good composition. Review the suggested 15-second draft before exporting."
         case .gameEvents:
-            return "Suggestions require a newly recognized game-event phrase plus sound or motion activity. The matcher has a small exact phrase list. The local text reader targets English and Russian where the device supports them. Other localized wording and brief or stylized events may be missed. Scores are relative activity ranks, never proof of a kill or win."
+            return "Suggestions require a newly recognized game-event phrase plus sound or motion activity. The matcher has a small exact phrase list. The local text reader targets English, Russian, Polish and Ukrainian where the device supports them. Other localized wording and brief or stylized events may be missed. Scores are relative activity ranks, never proof of a kill or win."
         }
     }
     private var keptTicks: Int64 { request.candidates.reduce(.zero) { $0 + $1.durationTicks } }
@@ -236,7 +244,7 @@ struct HighlightReview: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
-                    Text(pacing ? "Proposed shorter edit" : gameEvents ? "Game-event candidates" : "Local suggestions")
+                    Text(pacing ? "Proposed shorter edit" : gameEvents ? "Game-event candidates" : motionPicks ? "Motion-only candidates" : "Local suggestions")
                         .font(.title2.bold())
                     Text(explanation).font(.subheadline).foregroundStyle(.secondary)
                     evidenceStatus
@@ -271,6 +279,9 @@ struct HighlightReview: View {
                     Button("Close") { dismiss() }.disabled(exporting)
                 }
             }
+        }
+        .onAppear {
+            if motionPicks && draft == nil && draftNotice == nil { chooseDraft(seconds: 15) }
         }
         .task(id: selectedID) { await preparePreview() }
         .onDisappear { exportTask?.cancel(); releasePreview() }

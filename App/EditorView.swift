@@ -640,6 +640,7 @@ private final class CutDesk: ObservableObject {
         let title: String
         switch profile {
         case .highlights: title = "Finding quick highlights"
+        case .motionPicks: title = "Finding visually active shots"
         case .gameEvents: title = "Finding game events"
         case .removeSilence: title = "Finding quiet gaps"
         }
@@ -658,6 +659,9 @@ private final class CutDesk: ObservableObject {
             if profile == .gameEvents {
                 scanSummary = "\n" + (result.cacheHit ? "Reused sound/motion evidence" : "Fresh sound/motion scan") +
                     " · Fresh on-device text scan · \(result.observationCount) total observations."
+            } else if profile == .motionPicks {
+                scanSummary = "\n" + (result.cacheHit ? "Reused visual evidence" : "Fresh visual-only scan") +
+                    " · \(result.observationCount) observations. Audio and OCR not analyzed."
             } else {
                 scanSummary = "\n" + (result.cacheHit ? "Reused local evidence" : "Fresh local scan") +
                     " · \(result.observationCount) observations."
@@ -666,7 +670,9 @@ private final class CutDesk: ObservableObject {
                 let explanation: String
                 switch profile {
                 case .highlights:
-                    explanation = "No reliable moments with matching cues in the selected clip. Silent footage may return none. Your timeline is unchanged."
+                    explanation = "No reliable moments with matching cues in the selected clip. Try Motion picks for silent or visually active footage. Your timeline is unchanged."
+                case .motionPicks:
+                    explanation = "The selected source did not contain enough repeated measured motion for a motion-only review. Try a longer or more active range. Your timeline is unchanged."
                 case .removeSilence:
                     explanation = "No safely shortened edit was proposed. Quiet, fully unknown or wholly silent recordings may be kept unchanged. Your timeline is untouched."
                 case .gameEvents:
@@ -1631,7 +1637,7 @@ struct EditorView: View {
                     }
                 }
                 if shownGroup == .ai {
-                    Text("Game events reads fresh on-screen text · Up to 5 min")
+                    Text("Motion picks works without sound · Game events reads on-screen text")
                         .font(.caption2).foregroundStyle(.secondary)
                 } else if shownGroup == .audio {
                     Text("Speech ≤60 sec · Beat guide ≤5 min · On-device")
@@ -1705,6 +1711,9 @@ struct EditorView: View {
                 }
             }
         case .ai:
+            tool("Motion picks", icon: "film.stack", accent: EditorPalette.mint) {
+                startAnalysis(.motionPicks)
+            }.accessibilityHint("Find active shots without requiring sound; create a reviewable fifteen second draft")
             tool("Highlights", icon: "sparkle.magnifyingglass", accent: EditorPalette.mint) {
                 startAnalysis(.highlights)
             }.accessibilityHint("Review potential moments from sound and motion")
@@ -1732,6 +1741,8 @@ struct EditorView: View {
                 if desk.scanningHighlights {
                     Text(desk.activeScanProfile == .gameEvents
                          ? "Checking sound, motion and new on-screen event text locally. Text is scanned fresh each time."
+                         : desk.activeScanProfile == .motionPicks
+                         ? "Scanning visible movement only. No sound or event-text analysis."
                          : "Analyzing the selected video on this device.")
                         .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     Button("Cancel scan") { highlightTask?.cancel() }.frame(minHeight: 44)

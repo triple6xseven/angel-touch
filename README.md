@@ -111,3 +111,22 @@ after all assets have been uploaded.
   atomic rejection. Native simulator smoke exports a reordered green 3-second
   still + red 7-second still and checks the actual red frame at second 8.
   Physical iPhone touch/codec performance is separate.
+
+## 0.2.3 — Motion picks for silent/visually active videos
+
+Select a video, open AI, and choose **Motion picks**. This mode scans
+observed visual movement alone, without decoding sound or running OCR, ranks
+whole nonoverlapping 2–5 second windows, and opens an editable 15-second
+draft by default. Change its budget to 30/60 seconds, preview each shot,
+export a separate MP4 or append the chosen windows. No originals are changed.
+
+Motion picks is deliberately distinct from dual-cue Highlights and
+Game Events. A candidate is not a classified event or promise of virality.
+Repeated motion across time bins and sufficient known-frame coverage are
+required; static video, one-frame flashes, duplicate timestamps, unknown
+frames and audio-only peaks cannot manufacture a suggestion. The small
+visual-only cache cannot be mistaken for a full audio/motion evidence tape.
+The portable test exercises silent, static, sparse and continuous inputs,
+and native CI uses a real generated silent video plus MP4 export/readback.
+Physical gameplay still needs testing; for some very slow scenes a manual
+selection may be more appropriate.
