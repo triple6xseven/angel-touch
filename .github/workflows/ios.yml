@@ -42,7 +42,7 @@ jobs:
           APP="$RUNNER_TEMP/zxc-build/Build/Products/Release-iphoneos/AngelTouch.app"
           test -f "$APP/AngelTouch"
           test -f "$APP/Info.plist"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = io.github.triple6xseven.angeltouch
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = io.github.triple6xseven.zxctouch
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")" = AngelTouch
           /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist"
           lipo "$APP/AngelTouch" -verify_arch arm64
