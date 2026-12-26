@@ -1,0 +1,368 @@
+import Foundation
+@preconcurrency import AVFoundation
+import CoreGraphics
+import CoreVideo
+import ImageIO
+import UniformTypeIdentifiers
+import EditingCore
+
+private enum PipelineIssue: LocalizedError {
+    case unsupported(String), missing, invalidTime, malformed, cannotRender, empty, alreadyExists
+    var errorDescription: String? {
+        switch self {
+        case .unsupported(let reason): return reason
+        case .missing: return "The selected file is no longer available."
+        case .invalidTime: return "The recording has no usable duration."
+        case .malformed: return "Invalid project media reference."
+        case .cannotRender: return "This device could not prepare the media for rendering."
+        case .empty: return "Add a clip before previewing or exporting."
+        case .alreadyExists: return "An export with this filename already exists."
+        }
+    }
+}
+
+private func validateName(_ name: String) throws {
+    guard !name.isEmpty, name != ".", name != "..", !name.contains("/"),
+          !name.contains("\\"), !name.utf8.contains(0) else { throw PipelineIssue.malformed }
+}
+
+private func tick(_ value: Int64) -> CMTime { CMTime(value: value, timescale: Project.timescale) }
+
+private func mediaFolder() throws -> URL {
+    let fm = FileManager.default
+    let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                             appropriateFor: nil, create: true)
+    let directory = support.appendingPathComponent("ZXC-Media", isDirectory: true)
+    try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    return directory
+}
+
+// File providers can vend cloud-backed URLs. Keep the scope and coordination alive
+// for the entire copy, not for the lifetime of a project or a player.
+private func stageFile(_ source: URL, to destination: URL) throws {
+    let scope = source.startAccessingSecurityScopedResource()
+    defer { if scope { source.stopAccessingSecurityScopedResource() } }
+    var coordinationError: NSError?
+    var copyError: Error?
+    NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: source, options: [], error: &coordinationError) { url in
+        do {
+            let resource = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard resource.isRegularFile == true, resource.isSymbolicLink != true
+            else { throw PipelineIssue.unsupported("Choose a media file, not a folder or link.") }
+            try FileManager.default.copyItem(at: url, to: destination)
+        } catch { copyError = error }
+    }
+    if let copyError { throw copyError }
+    if let coordinationError { throw coordinationError }
+}
+
+// ImageIO downsamples while decoding and normalizes EXIF orientation. Never expand
+// the full-resolution photo into memory just to produce a 1080p-class still proxy.
+private func loadPoster(_ url: URL) throws -> CGImage {
+    let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: 1920,
+        kCGImageSourceShouldCacheImmediately: true
+    ]
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    else { throw PipelineIssue.unsupported("This image could not be decoded.") }
+    return image
+}
+
+// A still is a real H.264 video source. One immutable pixel buffer is reused;
+// no frames are retained in a timeline array. The duration is exactly 3 seconds.
+private func writeStillMovie(imageAt source: URL?, to output: URL) async throws {
+    let poster = try source.map(loadPoster)
+    let w = max(16, ((poster?.width ?? 16) + 1) / 2 * 2)
+    let h = max(16, ((poster?.height ?? 16) + 1) / 2 * 2)
+    let writer = try AVAssetWriter(outputURL: output, fileType: .mov)
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+        AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: w, AVVideoHeightKey: h
+    ])
+    input.expectsMediaDataInRealTime = false
+    let bgra = kCVPixelFormatType_32BGRA
+    let attributes: [String: Any] = [
+        kCVPixelBufferPixelFormatTypeKey as String: bgra,
+        kCVPixelBufferWidthKey as String: w, kCVPixelBufferHeightKey as String: h,
+        kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+        kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]
+    ]
+    let adapter = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: attributes)
+    guard writer.canAdd(input) else { throw PipelineIssue.cannotRender }
+    writer.add(input)
+    guard writer.startWriting() else { throw writer.error ?? PipelineIssue.cannotRender }
+    writer.startSession(atSourceTime: .zero)
+    var finished = false
+    defer {
+        if !finished {
+            if writer.status == .writing { writer.cancelWriting() }
+            try? FileManager.default.removeItem(at: output)
+        }
+    }
+    var slot: CVPixelBuffer?
+    guard let pool = adapter.pixelBufferPool,
+          CVPixelBufferPoolCreatePixelBuffer(nil, pool, &slot) == kCVReturnSuccess, let buffer = slot
+    else { throw PipelineIssue.cannotRender }
+    do {
+        guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { throw PipelineIssue.cannotRender }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let base = CVPixelBufferGetBaseAddress(buffer),
+              let ctx = CGContext(data: base, width: w, height: h, bitsPerComponent: 8,
+                                  bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info)
+        else { throw PipelineIssue.cannotRender }
+        let bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+        ctx.fill(bounds)
+        if let poster { ctx.draw(poster, in: bounds) }
+    }
+    // A one-frame-per-second constant signal needs only three input samples.
+    // The video composition supplies a 30fps clock for the finished edit.
+    for second in 0..<3 {
+        let deadline = Date().addingTimeInterval(30)
+        while !input.isReadyForMoreMediaData {
+            try Task.checkCancellation()
+            guard writer.status == .writing, Date() < deadline else { throw writer.error ?? PipelineIssue.cannotRender }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        try Task.checkCancellation()
+        guard adapter.append(buffer, withPresentationTime: CMTime(value: Int64(second), timescale: 1))
+        else { throw writer.error ?? PipelineIssue.cannotRender }
+    }
+    writer.endSession(atSourceTime: CMTime(value: 3, timescale: 1))
+    input.markAsFinished()
+    await writer.finishWriting()
+    guard writer.status == .completed else { throw writer.error ?? PipelineIssue.cannotRender }
+    finished = true
+}
+
+@MainActor
+struct PreparedMedia {
+    fileprivate let composition: AVMutableComposition
+    fileprivate let visuals: AVMutableVideoComposition
+    fileprivate let duration: CMTime
+    fileprivate let hasAudio: Bool
+    // AVAssetTrack references an owning asset; keep inputs alive through export.
+    fileprivate let sources: [AVURLAsset]
+    func makePlayerItem() -> AVPlayerItem {
+        let item = AVPlayerItem(asset: composition)
+        item.videoComposition = visuals
+        return item
+    }
+}
+
+@MainActor
+enum MediaPipeline {
+    static func mediaURL(for asset: MediaAsset) throws -> URL {
+        try validateName(asset.filename)
+        return try mediaFolder().appendingPathComponent(asset.id.uuidString, isDirectory: true)
+            .appendingPathComponent("original", isDirectory: true).appendingPathComponent(asset.filename)
+    }
+
+    /// Roll back an import exclusively owned by an edit that never committed.
+    /// Do not call for a clip deletion: other clips can reference the same asset.
+    static func discardUncommittedImport(_ asset: MediaAsset) throws {
+        let folder = try mediaFolder().appendingPathComponent(asset.id.uuidString, isDirectory: true)
+        if FileManager.default.fileExists(atPath: folder.path) { try FileManager.default.removeItem(at: folder) }
+    }
+
+    static func importFile(_ source: URL) async throws -> MediaAsset {
+        guard source.isFileURL else { throw PipelineIssue.unsupported("Choose an item from Files or Photos.") }
+        let filename = source.lastPathComponent
+        try validateName(filename)
+        let id = UUID()
+        let folder = try mediaFolder().appendingPathComponent(id.uuidString, isDirectory: true)
+        let originals = folder.appendingPathComponent("original", isDirectory: true)
+        let target = originals.appendingPathComponent(filename)
+        try FileManager.default.createDirectory(at: originals, withIntermediateDirectories: true)
+        do {
+            try await Task.detached(priority: .userInitiated) { try stageFile(source, to: target) }.value
+            try Task.checkCancellation()
+            if UTType(filenameExtension: target.pathExtension)?.conforms(to: .image) == true {
+                try await writeStillMovie(imageAt: target, to: folder.appendingPathComponent("still.mov"))
+                try Task.checkCancellation()
+                return MediaAsset(id: id, filename: filename, kind: .image, durationTicks: 1_800)
+            }
+            let av = AVURLAsset(url: target, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            let videos = try await av.loadTracks(withMediaType: .video)
+            let kind: MediaAsset.Kind
+            if !videos.isEmpty { kind = .video }
+            else if !(try await av.loadTracks(withMediaType: .audio)).isEmpty { kind = .audio }
+            else { throw PipelineIssue.unsupported("This file has no video or audio track.") }
+            let duration = try await av.load(.duration)
+            guard duration.isNumeric, duration > .zero else { throw PipelineIssue.invalidTime }
+            let ticks = CMTimeConvertScale(duration, timescale: Project.timescale, method: .roundTowardZero)
+            guard ticks.isNumeric, ticks.value > 0 else { throw PipelineIssue.invalidTime }
+            try Task.checkCancellation()
+            return MediaAsset(id: id, filename: filename, kind: kind, durationTicks: ticks.value)
+        } catch {
+            // This directory was created for this import only.
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
+    }
+
+    private struct Layer {
+        var start: CMTime
+        var end: CMTime
+        var order: Int
+        var track: AVMutableCompositionTrack
+        var transform: CGAffineTransform
+    }
+
+    private static func fit(_ track: AVAssetTrack, to canvas: CGSize) async throws -> CGAffineTransform {
+        let size = try await track.load(.naturalSize)
+        let src = try await track.load(.preferredTransform)
+        let bounds = CGRect(origin: .zero, size: size).applying(src).standardized
+        guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0
+        else { throw PipelineIssue.cannotRender }
+        let scale = min(canvas.width / bounds.width, canvas.height / bounds.height)
+        let dx = (canvas.width - bounds.width * scale) / 2
+        let dy = (canvas.height - bounds.height * scale) / 2
+        return CGAffineTransform(a: src.a * scale, b: src.b * scale, c: src.c * scale, d: src.d * scale,
+                                 tx: (src.tx - bounds.minX) * scale + dx, ty: (src.ty - bounds.minY) * scale + dy)
+    }
+
+    private static func blackSource() async throws -> AVURLAsset {
+        let root = try mediaFolder()
+        let path = root.appendingPathComponent("black-v1.mov")
+        if !FileManager.default.fileExists(atPath: path.path) {
+            let temp = root.appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
+            defer { try? FileManager.default.removeItem(at: temp) }
+            try await writeStillMovie(imageAt: nil, to: temp)
+            if !FileManager.default.fileExists(atPath: path.path) { try FileManager.default.moveItem(at: temp, to: path) }
+        }
+        return AVURLAsset(url: path, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+    }
+
+    static func prepare(_ project: Project) async throws -> PreparedMedia {
+        try project.validate()
+        guard !project.clips.isEmpty else { throw PipelineIssue.empty }
+        guard !project.clips.contains(where: { $0.reversed }) else {
+            throw PipelineIssue.unsupported("Reverse rendering is not available in this build. Undo the reverse edit.")
+        }
+        guard project.canvasWidth <= 4096, project.canvasHeight <= 4096,
+              project.canvasWidth.isMultiple(of: 2), project.canvasHeight.isMultiple(of: 2)
+        else { throw PipelineIssue.unsupported("Use an even canvas size up to 4096 pixels per side.") }
+        let comp = AVMutableComposition()
+        let canvas = CGSize(width: project.canvasWidth, height: project.canvasHeight)
+        let assets = Dictionary(uniqueKeysWithValues: project.assets.map { ($0.id, $0) })
+        var opened: [UUID: AVURLAsset] = [:]
+        var videoLanes: [Int: AVMutableCompositionTrack] = [:], audioLanes: [Int: AVMutableCompositionTrack] = [:]
+        var layers: [Layer] = []
+        let totalTicks = project.clips.map { $0.timelineStartTicks + $0.sourceDurationTicks }.max()!
+        let end = tick(totalTicks)
+        var cuts = [CMTime.zero, end]
+        func lane(_ number: Int, _ type: AVMediaType, in lanes: inout [Int: AVMutableCompositionTrack]) throws -> AVMutableCompositionTrack {
+            if let existing = lanes[number] { return existing }
+            guard let dest = comp.addMutableTrack(withMediaType: type, preferredTrackID: kCMPersistentTrackID_Invalid)
+            else { throw PipelineIssue.cannotRender }
+            lanes[number] = dest
+            return dest
+        }
+        for clip in project.clips.sorted(by: { $0.timelineStartTicks < $1.timelineStartTicks }) {
+            try Task.checkCancellation()
+            guard let asset = assets[clip.assetID] else { throw PipelineIssue.malformed }
+            let av: AVURLAsset
+            if let cached = opened[asset.id] { av = cached }
+            else {
+                let orig = try mediaURL(for: asset)
+                let url = asset.kind == .image
+                    ? orig.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("still.mov") : orig
+                guard FileManager.default.fileExists(atPath: url.path) else { throw PipelineIssue.missing }
+                av = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+                opened[asset.id] = av
+            }
+            let source = CMTimeRange(start: tick(clip.sourceStartTicks), duration: tick(clip.sourceDurationTicks))
+            let at = tick(clip.timelineStartTicks)
+            // Track start times need not match asset start: preserve delayed audio
+            // and trim offsets instead of moving a soundtrack ahead of its picture.
+            for type in [AVMediaType.video, AVMediaType.audio] {
+                guard let src = try await av.loadTracks(withMediaType: type).first else { continue }
+                let actual = try await src.load(.timeRange)
+                let portion = CMTimeRangeGetIntersection(source, otherRange: actual)
+                guard portion.isValid, portion.duration > .zero else { continue }
+                let position = at + (portion.start - source.start)
+                let dest: AVMutableCompositionTrack
+                if type == .video { dest = try lane(clip.track, type, in: &videoLanes) }
+                else { dest = try lane(clip.track, type, in: &audioLanes) }
+                try dest.insertTimeRange(portion, of: src, at: position)
+                if type == .video {
+                    let until = position + portion.duration
+                    let transform = try await fit(src, to: canvas)
+                    layers.append(Layer(start: position, end: until, order: clip.track, track: dest, transform: transform))
+                    cuts.append(contentsOf: [position, until])
+                }
+            }
+        }
+        // Explicit black plate: leading gaps, gaps after a non-ripple trim, and
+        // audio-only edits have real video frames rather than undefined pixels.
+        let backgroundAsset = try await blackSource()
+        guard let black = try await backgroundAsset.loadTracks(withMediaType: .video).first else { throw PipelineIssue.cannotRender }
+        let plate = try lane(-1, .video, in: &videoLanes)
+        let blackRange = try await black.load(.timeRange)
+        guard blackRange.duration > .zero else { throw PipelineIssue.invalidTime }
+        try plate.insertTimeRange(blackRange, of: black, at: .zero)
+        plate.scaleTimeRange(CMTimeRange(start: .zero, duration: blackRange.duration), toDuration: end)
+        let plateInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: plate)
+        let blackSize = try await black.load(.naturalSize)
+        plateInstruction.setTransform(CGAffineTransform(scaleX: canvas.width / blackSize.width,
+                                                         y: canvas.height / blackSize.height), at: .zero)
+        let sorted = cuts.sorted(by: <)
+        var instructions: [AVMutableVideoCompositionInstruction] = []
+        for (start, until) in zip(sorted, sorted.dropFirst()) where until > start {
+            let instruction = AVMutableVideoCompositionInstruction()
+            instruction.timeRange = CMTimeRange(start: start, end: until)
+            let active = layers.filter { $0.start <= start && start < $0.end }.sorted { $0.order > $1.order }
+            var stack = active.map { layer -> AVVideoCompositionLayerInstruction in
+                let l = AVMutableVideoCompositionLayerInstruction(assetTrack: layer.track)
+                l.setTransform(layer.transform, at: start)
+                return l
+            }
+            stack.append(plateInstruction)
+            instruction.layerInstructions = stack
+            instructions.append(instruction)
+        }
+        let visuals = AVMutableVideoComposition()
+        visuals.renderSize = canvas
+        visuals.frameDuration = CMTime(value: 1, timescale: 30)
+        visuals.instructions = instructions
+        try Task.checkCancellation()
+        return PreparedMedia(composition: comp, visuals: visuals, duration: end,
+                             hasAudio: !audioLanes.isEmpty, sources: Array(opened.values) + [backgroundAsset])
+    }
+
+    static func export(_ prepared: PreparedMedia, to destination: URL) async throws {
+        guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4" else {
+            throw PipelineIssue.unsupported("Choose a local MP4 export destination.")
+        }
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath: destination.path) else { throw PipelineIssue.alreadyExists }
+        let scratch = destination.deletingLastPathComponent()
+            .appendingPathComponent("zxc-export-" + UUID().uuidString).appendingPathExtension("mp4")
+        defer { try? fm.removeItem(at: scratch) }
+        guard let session = AVAssetExportSession(asset: prepared.composition, presetName: AVAssetExportPresetHighestQuality),
+              session.supportedFileTypes.contains(.mp4) else { throw PipelineIssue.cannotRender }
+        session.videoComposition = prepared.visuals
+        session.shouldOptimizeForNetworkUse = true
+        try Task.checkCancellation()
+        try await session.export(to: scratch, as: .mp4)
+        // Re-open our temporary output; a successful callback alone does not
+        // prove a muxed video and any expected audio survived the round trip.
+        let encoded = AVURLAsset(url: scratch, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let seconds = try await encoded.load(.duration).seconds
+        let validVideo = !(try await encoded.loadTracks(withMediaType: .video)).isEmpty
+        guard validVideo, seconds.isFinite, seconds > 0,
+              abs(seconds - prepared.duration.seconds) <= 0.10 else {
+            throw PipelineIssue.unsupported("The exported video did not match the timeline duration.")
+        }
+        if prepared.hasAudio, (try await encoded.loadTracks(withMediaType: .audio)).isEmpty {
+            throw PipelineIssue.unsupported("The export lost its audio track.")
+        }
+        try Task.checkCancellation()
+        try fm.moveItem(at: scratch, to: destination)
+    }
+}
