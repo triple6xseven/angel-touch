@@ -76,11 +76,13 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
     public var visualLayout: ClipVisualLayout?
     /// A source-anchored linear amplitude envelope. Nil is unity gain, no fades.
     public var audioEnvelope: ClipAudioEnvelope?
+    /// A non-destructive linear SDR color grade. Nil preserves original color.
+    public var colorGrade: ClipColorGrade?
 
     public init(id: UUID = UUID(), assetID: UUID, sourceStartTicks: Int64 = 0,
                 sourceDurationTicks: Int64, timelineStartTicks: Int64 = 0,
                 track: Int = 0, reversed: Bool = false, visualLayout: ClipVisualLayout? = nil,
-                audioEnvelope: ClipAudioEnvelope? = nil) {
+                audioEnvelope: ClipAudioEnvelope? = nil, colorGrade: ClipColorGrade? = nil) {
         self.id = id
         self.assetID = assetID
         self.sourceStartTicks = sourceStartTicks
@@ -90,6 +92,7 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
         self.reversed = reversed
         self.visualLayout = visualLayout
         self.audioEnvelope = audioEnvelope
+        self.colorGrade = colorGrade
     }
 }
 
@@ -98,6 +101,7 @@ public enum TimelineError: Error, Equatable, Sendable {
     case duplicateClipID, missingAsset, missingClip, invalidRange, rangeOverflow
     case overlappingClips, invalidTrack, splitOutsideClip, trimOutsideClip
     case visualLayoutOnAudio
+    case colorGradeOnAudio, colorGradeOnReversedClip
     case invalidAudioEnvelope, audioEnvelopeOutsideRange, audioEnvelopeOnImage, audioEnvelopeOnReversedClip
     case captionsOnImage, captionLimitExceeded, invalidCaptionText, captionOutsideRange
     case unsortedOrOverlappingCaptions, duplicateCaptionID
@@ -182,6 +186,10 @@ public struct Project: Codable, Equatable, Sendable {
             guard let asset = assetsByID[clip.assetID] else { throw TimelineError.missingAsset }
             guard clip.visualLayout == nil || asset.kind != .audio
             else { throw TimelineError.visualLayoutOnAudio }
+            if clip.colorGrade != nil {
+                guard asset.kind != .audio else { throw TimelineError.colorGradeOnAudio }
+                guard !clip.reversed else { throw TimelineError.colorGradeOnReversedClip }
+            }
             guard clip.track >= 0 else { throw TimelineError.invalidTrack }
             let sourceEnd = try checkedEnd(clip.sourceStartTicks, clip.sourceDurationTicks)
             guard sourceEnd <= asset.durationTicks else { throw TimelineError.invalidRange }
@@ -286,6 +294,18 @@ public struct Project: Codable, Equatable, Sendable {
         self = candidate
     }
 
+    /// Sets a non-destructive color grade on a forward picture clip. Nil and
+    /// the exact neutral grade both clear the optional value; invalid changes
+    /// leave the project untouched.
+    public mutating func setColorGrade(clipID: UUID, grade: ClipColorGrade?) throws {
+        try validate()
+        let i = try index(clipID)
+        var candidate = self
+        candidate.clips[i].colorGrade = grade?.isNeutral == false ? grade : nil
+        try candidate.validate()
+        self = candidate
+    }
+
     /// Restricts the existing source interval (does not extend it). Non-ripple:
     /// the first remaining source frame stays where it was on the timeline.
     public mutating func trim(clipID: UUID, sourceStartTicks: Int64, sourceDurationTicks: Int64) throws {
@@ -359,6 +379,7 @@ public struct Project: Codable, Equatable, Sendable {
         try validate()
         let i = try index(clipID)
         guard clips[i].audioEnvelope == nil else { throw TimelineError.audioEnvelopeOnReversedClip }
+        guard clips[i].colorGrade == nil else { throw TimelineError.colorGradeOnReversedClip }
         clips[i].reversed.toggle()
     }
 }

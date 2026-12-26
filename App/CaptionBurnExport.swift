@@ -141,6 +141,9 @@ enum CaptionBurnExport {
         guard let exportVisuals = input.visuals.mutableCopy() as? AVMutableVideoComposition,
               exportVisuals !== input.visuals, exportVisuals.animationTool == nil,
               exportVisuals.renderSize == input.visuals.renderSize,
+              exportVisuals.instructions.count == input.visuals.instructions.count,
+              exportVisuals.customVideoCompositorClass.map({ ObjectIdentifier($0) }) ==
+                  input.visuals.customVideoCompositorClass.map({ ObjectIdentifier($0) }),
               CMTimeCompare(exportVisuals.frameDuration, input.visuals.frameDuration) == 0 else {
             throw CaptionStreamIssue.invalidTimeline
         }

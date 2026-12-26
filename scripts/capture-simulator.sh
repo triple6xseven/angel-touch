@@ -189,4 +189,31 @@ wait_file "$DATA/tmp/zxc-mix-demo-ready" 60
 sleep 2
 screenshot "$OUT/04-audio-mix.png"
 assert_alive
-printf '%s\n' "Captured empty, populated and audio mix iOS Simulator screens plus decoded captioned MP4 frame; app alive."
+# Color grade uses an independent process/receipt, leaving every prior gate
+# unchanged and making native compositor failures attributable to this tool.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --zxc-grade-smoke --zxc-grade-demo
+grade="$DATA/tmp/zxc-color-grade-receipt.json"
+wait_file "$grade" 210
+cp "$grade" "$OUT/ZXC-color-grade-receipt.json"
+python3 - "$OUT/ZXC-color-grade-receipt.json" <<'PYGRADE'
+import json, sys
+with open(sys.argv[1]) as file:
+    receipt = json.load(file)
+if not isinstance(receipt, dict) or receipt.get("ok") is not True:
+    sys.exit("Native color grade smoke did not pass; see ZXC-color-grade-receipt.json")
+print("Native color grade smoke receipt passed")
+PYGRADE
+for name in ZXC-grade-baseline.png ZXC-grade-result.png; do
+  actual="$DATA/Documents/$name"
+  wait_file "$actual" 30
+  image_size=$(stat -f '%z' "$actual")
+  [[ "$image_size" -le 4000000 ]] || { echo "Decoded color frame exceeds 4 MB" >&2; exit 1; }
+  file -b "$actual" | grep -q '^PNG image data,'
+  cp "$actual" "$OUT/$name"
+done
+wait_file "$DATA/tmp/zxc-grade-demo-ready" 60
+sleep 2
+screenshot "$OUT/05-color-grade.png"
+assert_alive
+printf '%s\n' "Captured native editor and audio/color tools, plus decoded caption/color MP4 proof; app alive."

@@ -223,6 +223,9 @@ enum MediaPipeline {
         var track: AVMutableCompositionTrack
         var sourceCrop: CGRect?
         var transform: CGAffineTransform
+        var sourceSize: CGSize
+        var grade: ClipColorGrade?
+        var supportsGradeGeometry: Bool
     }
 
     /// One actual, inserted native audio segment (not the whole clip when
@@ -366,9 +369,10 @@ enum MediaPipeline {
         let naturalSize: CGSize
         let preferredTransform: CGAffineTransform
         let supportsPixelCrop: Bool
+        let supportsGradeGeometry: Bool
     }
 
-    private static func videoMetadata(_ track: AVAssetTrack) async throws -> VideoMetadata {
+    private static func videoMetadata(_ track: AVAssetTrack, checkGradeGeometry: Bool = false) async throws -> VideoMetadata {
         let naturalSize = try await track.load(.naturalSize)
         let preferred = try await track.load(.preferredTransform)
         let formats = try await track.load(.formatDescriptions)
@@ -387,8 +391,33 @@ enum MediaPipeline {
                 format, usePixelAspectRatio: true, useCleanAperture: true)
             return near(aperture, presented) && near(aperture, naturalSize)
         }
+        // A custom frame compositor receives decoded pixel buffers, not a
+        // clean-aperture-adjusted view of them. Require an unambiguous full
+        // pixel grid for every participating picture on the graded path. Do
+        // not run these extra format checks on the neutral native path.
+        let supportsGradeGeometry: Bool
+        if checkGradeGeometry, supportsPixelCrop,
+           let w = Int(exactly: Double(naturalSize.width)),
+           let h = Int(exactly: Double(naturalSize.height)), w > 0, h > 0 {
+            func matches(_ size: CGSize) -> Bool {
+                abs(size.width - naturalSize.width) <= 1e-6 && abs(size.height - naturalSize.height) <= 1e-6
+            }
+            supportsGradeGeometry = formats.allSatisfy { format in
+                guard CMFormatDescriptionGetMediaType(format) == kCMMediaType_Video else { return false }
+                let pixels = CMVideoFormatDescriptionGetDimensions(format)
+                let aperture = CMVideoFormatDescriptionGetCleanAperture(format, originIsAtTopLeft: true)
+                let presentation = CMVideoFormatDescriptionGetPresentationDimensions(
+                    format, usePixelAspectRatio: true, useCleanAperture: true)
+                return Int(pixels.width) == w && Int(pixels.height) == h &&
+                    matches(aperture.size) && matches(presentation) &&
+                    abs(aperture.minX) <= 1e-6 && abs(aperture.minY) <= 1e-6
+            }
+        } else {
+            supportsGradeGeometry = false
+        }
         return VideoMetadata(naturalSize: naturalSize,
-                             preferredTransform: preferred, supportsPixelCrop: supportsPixelCrop)
+                             preferredTransform: preferred, supportsPixelCrop: supportsPixelCrop,
+                             supportsGradeGeometry: supportsGradeGeometry)
     }
 
     private static func blackSource() async throws -> AVURLAsset {
@@ -426,6 +455,10 @@ enum MediaPipeline {
         // AVAudioMix input parameters. When needed, collect every actual lane
         // segment, including defaults, to reset their gain at each boundary.
         var audioSegments: [CMPersistentTrackID: [AudioSegment]] = [:]
+        // A candidate only requests metadata validation. The actual choice
+        // of compositor is made from inserted picture layers below, so a
+        // trimmed-out or otherwise absent graded picture does not activate it.
+        let hasGradeCandidate = project.clips.contains { $0.colorGrade.map { !$0.isNeutral } ?? false }
         var metadata: [UUID: VideoMetadata] = [:]
         var insertedEnds: [CMPersistentTrackID: CMTime] = [:]
         var layers: [Layer] = []
@@ -491,7 +524,7 @@ enum MediaPipeline {
                 let info: VideoMetadata
                 if let cached = metadata[asset.id] { info = cached }
                 else {
-                    info = try await videoMetadata(src)
+                    info = try await videoMetadata(src, checkGradeGeometry: hasGradeCandidate)
                     metadata[asset.id] = info
                 }
                 let geometry = try ClipGeometry.layers(layout: clip.visualLayout,
@@ -502,17 +535,28 @@ enum MediaPipeline {
                     throw PipelineIssue.unsupported("Cropping requires a video with stable square-pixel dimensions.")
                 }
 
-                // Both views use exactly the same source interval; splitting
-                // the visual never advances, repeats or doubles the soundtrack.
+                let grade: ClipColorGrade? = clip.colorGrade.flatMap { $0.isNeutral ? nil : $0 }
+                // Both views use exactly the same source interval and grade;
+                // splitting the visual never advances, repeats or doubles sound.
                 for (index, picture) in geometry.enumerated() {
                     let key = PictureLane(track: clip.track, layer: index)
                     let dest = try lane(key, .video, in: &videoLanes)
                     try append(portion, of: src, to: dest, at: position)
                     layers.append(Layer(start: position, end: position + portion.duration,
                         order: clip.track, picture: index, track: dest,
-                        sourceCrop: picture.sourceCrop, transform: picture.transform))
+                        sourceCrop: picture.sourceCrop, transform: picture.transform,
+                        sourceSize: info.naturalSize, grade: grade,
+                        supportsGradeGeometry: info.supportsGradeGeometry))
                 }
             }
+        }
+        let useGradeCompositor = layers.contains { $0.grade != nil }
+        if useGradeCompositor, !layers.allSatisfy({ $0.supportsGradeGeometry }) {
+            // Every currently visible source (graded or not) will use the
+            // custom compositor. Reject ambiguous source coordinates instead
+            // of rendering a padded/offset/anisotropic frame against the
+            // clean-aperture transform or silently falling back to no grade.
+            throw PipelineIssue.unsupported("Color grading requires all picture sources to have stable, square-pixel full-frame dimensions.")
         }
         // Explicit black plate: leading gaps, gaps after a non-ripple trim, and
         // audio-only edits have real video frames rather than undefined pixels.
@@ -523,48 +567,92 @@ enum MediaPipeline {
         guard blackRange.duration > .zero else { throw PipelineIssue.invalidTime }
         try plate.insertTimeRange(blackRange, of: black, at: .zero)
         plate.scaleTimeRange(CMTimeRange(start: .zero, duration: blackRange.duration), toDuration: end)
-        let blackSize = try await black.load(.naturalSize)
+        let blackSize: CGSize
+        if useGradeCompositor {
+            let info = try await videoMetadata(black, checkGradeGeometry: true)
+            guard info.supportsGradeGeometry else { throw PipelineIssue.cannotRender }
+            blackSize = info.naturalSize
+        } else {
+            blackSize = try await black.load(.naturalSize)
+        }
         guard blackSize.width.isFinite, blackSize.height.isFinite,
               blackSize.width > 0, blackSize.height > 0 else { throw PipelineIssue.cannotRender }
         let blackTransform = CGAffineTransform(scaleX: canvas.width / blackSize.width,
                                                y: canvas.height / blackSize.height)
-        var instructions: [AVMutableVideoCompositionInstruction] = []
-        let spans = layers.map { BoundarySweep.Span(start: $0.start, end: $0.end) }
-        try BoundarySweep.forEach(from: CMTime.zero, to: end, spans: spans,
-            orderedBefore: { lhs, rhs in
-                let a = layers[lhs], b = layers[rhs]
-                return a.order == b.order ? a.picture < b.picture : a.order > b.order
-            }) { start, until, active in
-            try Task.checkCancellation()
-            let instruction = AVMutableVideoCompositionInstruction()
-            instruction.timeRange = CMTimeRange(start: start, end: until)
-            var stack = active.map { index -> AVVideoCompositionLayerInstruction in
-                let layer = layers[index]
-                let l = AVMutableVideoCompositionLayerInstruction(assetTrack: layer.track)
-                // Crop in raw-source coordinates (before display orientation),
-                // then map the visible pixels onto the canvas. A new
-                // instruction per interval prevents leaking one clip's crop
-                // into a following clip sharing the same native picture lane.
-                if let crop = layer.sourceCrop { l.setCropRectangle(crop, at: start) }
-                l.setTransform(layer.transform, at: start)
-                return l
-            }
-            // The built-in compositor's background is opaque black. Use
-            // the plate only in intervals without any picture, not as a
-            // third decoded layer during ordinary two-view playback.
-            instruction.backgroundColor = CGColor(gray: 0, alpha: 1)
-            if stack.isEmpty {
-                let plateInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: plate)
-                plateInstruction.setTransform(blackTransform, at: start)
-                stack.append(plateInstruction)
-            }
-            instruction.layerInstructions = stack
-            instructions.append(instruction)
-        }
         let visuals = AVMutableVideoComposition()
         visuals.renderSize = canvas
         visuals.frameDuration = CMTime(value: 1, timescale: 30)
-        visuals.instructions = instructions
+        let spans = layers.map { BoundarySweep.Span(start: $0.start, end: $0.end) }
+        if useGradeCompositor {
+            var instructions: [GradeVideoInstruction] = []
+            // The very same boundary sweep and front-to-back ordering as the
+            // native graph. Ungraded layers stay nil; the black plate is a
+            // neutral source only when no picture is active.
+            try BoundarySweep.forEach(from: CMTime.zero, to: end, spans: spans,
+                orderedBefore: { lhs, rhs in
+                    let a = layers[lhs], b = layers[rhs]
+                    return a.order == b.order ? a.picture < b.picture : a.order > b.order
+                }) { start, until, active in
+                try Task.checkCancellation()
+                var stack = active.map { index in
+                    let layer = layers[index]
+                    return GradeCompositionLayer(trackID: layer.track.trackID,
+                                                 sourceSize: layer.sourceSize, sourceCrop: layer.sourceCrop,
+                                                 transform: layer.transform, grade: layer.grade)
+                }
+                if stack.isEmpty {
+                    stack.append(GradeCompositionLayer(trackID: plate.trackID,
+                                                       sourceSize: blackSize, sourceCrop: nil,
+                                                       transform: blackTransform, grade: nil))
+                }
+                let instruction = GradeVideoInstruction(timeRange: CMTimeRange(start: start, end: until),
+                                                        canvasSize: canvas, layers: stack)
+                try instruction.validate()
+                instructions.append(instruction)
+            }
+            visuals.customVideoCompositorClass = GradeVideoCompositor.self
+            // The grade math is defined in a linear Rec.709 working pipeline;
+            // the custom compositor and streaming caption export use SDR
+            // signaling, without changing the neutral native path's colors.
+            visuals.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+            visuals.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+            visuals.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+            visuals.instructions = instructions
+        } else {
+            var instructions: [AVMutableVideoCompositionInstruction] = []
+            try BoundarySweep.forEach(from: CMTime.zero, to: end, spans: spans,
+                orderedBefore: { lhs, rhs in
+                    let a = layers[lhs], b = layers[rhs]
+                    return a.order == b.order ? a.picture < b.picture : a.order > b.order
+                }) { start, until, active in
+                try Task.checkCancellation()
+                let instruction = AVMutableVideoCompositionInstruction()
+                instruction.timeRange = CMTimeRange(start: start, end: until)
+                var stack = active.map { index -> AVVideoCompositionLayerInstruction in
+                    let layer = layers[index]
+                    let l = AVMutableVideoCompositionLayerInstruction(assetTrack: layer.track)
+                    // Crop in raw-source coordinates (before display orientation),
+                    // then map the visible pixels onto the canvas. A new
+                    // instruction per interval prevents leaking one clip's crop
+                    // into a following clip sharing the same native picture lane.
+                    if let crop = layer.sourceCrop { l.setCropRectangle(crop, at: start) }
+                    l.setTransform(layer.transform, at: start)
+                    return l
+                }
+                // The built-in compositor's background is opaque black. Use
+                // the plate only in intervals without any picture, not as a
+                // third decoded layer during ordinary two-view playback.
+                instruction.backgroundColor = CGColor(gray: 0, alpha: 1)
+                if stack.isEmpty {
+                    let plateInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: plate)
+                    plateInstruction.setTransform(blackTransform, at: start)
+                    stack.append(plateInstruction)
+                }
+                instruction.layerInstructions = stack
+                instructions.append(instruction)
+            }
+            visuals.instructions = instructions
+        }
         let audioMix: AVAudioMix?
         if evaluateAudioEnvelopes {
             audioMix = try buildAudioMix(lanes: audioLanes, segments: audioSegments)
