@@ -74,10 +74,13 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
     public var reversed: Bool
     /// A frame-space crop or synchronized two-region stack. Nil preserves the original framing.
     public var visualLayout: ClipVisualLayout?
+    /// A source-anchored linear amplitude envelope. Nil is unity gain, no fades.
+    public var audioEnvelope: ClipAudioEnvelope?
 
     public init(id: UUID = UUID(), assetID: UUID, sourceStartTicks: Int64 = 0,
                 sourceDurationTicks: Int64, timelineStartTicks: Int64 = 0,
-                track: Int = 0, reversed: Bool = false, visualLayout: ClipVisualLayout? = nil) {
+                track: Int = 0, reversed: Bool = false, visualLayout: ClipVisualLayout? = nil,
+                audioEnvelope: ClipAudioEnvelope? = nil) {
         self.id = id
         self.assetID = assetID
         self.sourceStartTicks = sourceStartTicks
@@ -86,6 +89,7 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
         self.track = track
         self.reversed = reversed
         self.visualLayout = visualLayout
+        self.audioEnvelope = audioEnvelope
     }
 }
 
@@ -94,6 +98,7 @@ public enum TimelineError: Error, Equatable, Sendable {
     case duplicateClipID, missingAsset, missingClip, invalidRange, rangeOverflow
     case overlappingClips, invalidTrack, splitOutsideClip, trimOutsideClip
     case visualLayoutOnAudio
+    case invalidAudioEnvelope, audioEnvelopeOutsideRange, audioEnvelopeOnImage, audioEnvelopeOnReversedClip
     case captionsOnImage, captionLimitExceeded, invalidCaptionText, captionOutsideRange
     case unsortedOrOverlappingCaptions, duplicateCaptionID
 }
@@ -180,6 +185,14 @@ public struct Project: Codable, Equatable, Sendable {
             guard clip.track >= 0 else { throw TimelineError.invalidTrack }
             let sourceEnd = try checkedEnd(clip.sourceStartTicks, clip.sourceDurationTicks)
             guard sourceEnd <= asset.durationTicks else { throw TimelineError.invalidRange }
+            if let envelope = clip.audioEnvelope {
+                guard asset.kind != .image else { throw TimelineError.audioEnvelopeOnImage }
+                guard !clip.reversed else { throw TimelineError.audioEnvelopeOnReversedClip }
+                guard envelope.sourceStartTicks <= clip.sourceStartTicks,
+                      envelope.sourceEndTicks >= sourceEnd,
+                      envelope.sourceEndTicks <= asset.durationTicks
+                else { throw TimelineError.audioEnvelopeOutsideRange }
+            }
             let timelineEnd = try checkedEnd(clip.timelineStartTicks, clip.sourceDurationTicks)
             if let prior = endsByTrack[clip.track], clip.timelineStartTicks < prior {
                 throw TimelineError.overlappingClips
@@ -251,6 +264,26 @@ public struct Project: Codable, Equatable, Sendable {
     private func index(_ id: UUID) throws -> Int {
         guard let i = clips.firstIndex(where: { $0.id == id }) else { throw TimelineError.missingClip }
         return i
+    }
+
+    /// Reanchors gain/fades to the clip's current source interval. Unity gain
+    /// with no fades resets the optional envelope. Custom gain/fades require
+    /// forward video or audio; failed changes leave the project untouched.
+    public mutating func setAudioEnvelope(clipID: UUID, gainPercent: Int,
+                                          fadeInTicks: Int64, fadeOutTicks: Int64) throws {
+        try validate()
+        let i = try index(clipID)
+        let clip = clips[i]
+        guard let envelope = ClipAudioEnvelope(sourceStartTicks: clip.sourceStartTicks,
+                                               sourceDurationTicks: clip.sourceDurationTicks,
+                                               gainPercent: gainPercent,
+                                               fadeInTicks: fadeInTicks, fadeOutTicks: fadeOutTicks)
+        else { throw TimelineError.invalidAudioEnvelope }
+        var candidate = self
+        candidate.clips[i].audioEnvelope = gainPercent == 100 && fadeInTicks == 0 && fadeOutTicks == 0
+            ? nil : envelope
+        try candidate.validate()
+        self = candidate
     }
 
     /// Restricts the existing source interval (does not extend it). Non-ripple:
@@ -325,6 +358,7 @@ public struct Project: Codable, Equatable, Sendable {
     public mutating func reverse(clipID: UUID) throws {
         try validate()
         let i = try index(clipID)
+        guard clips[i].audioEnvelope == nil else { throw TimelineError.audioEnvelopeOnReversedClip }
         clips[i].reversed.toggle()
     }
 }
