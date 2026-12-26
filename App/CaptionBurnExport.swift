@@ -123,10 +123,45 @@ enum CaptionBurnExport {
         guard duration.isNumeric, CMTimeCompare(duration, input.duration) == 0 else {
             throw CaptionStreamIssue.invalidTimeline
         }
-        let videoTracks = try await input.composition.loadTracks(withMediaType: .video)
-        let audioTracks = try await input.composition.loadTracks(withMediaType: .audio)
-        guard !videoTracks.isEmpty else { throw CaptionStreamIssue.cannotRead }
-        let reader = try AVAssetReader(asset: input.composition)
+        // A 12fps source actually produced composed PTS 0/1, 3/30,
+        // omitting two required ticks despite frameDuration = 1/30. Drive
+        // the native compositor from a real, tiny CFR clock on an export-only
+        // composition copy. It is never a visible layer or an audio source.
+        let clockURL = input.destination.deletingLastPathComponent()
+            .appendingPathComponent("zxc-clock-" + UUID().uuidString).appendingPathExtension("mov")
+        defer { try? fm.removeItem(at: clockURL) }
+        try await makeClock(at: clockURL)
+        let clockAsset = AVURLAsset(url: clockURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        guard let sourceClock = try await clockAsset.loadTracks(withMediaType: .video).first,
+              let exportComposition = input.composition.mutableCopy() as? AVMutableComposition,
+              exportComposition !== input.composition,
+              let clock = exportComposition.addMutableTrack(withMediaType: .video,
+                    preferredTrackID: kCMPersistentTrackID_Invalid) else { throw CaptionStreamIssue.cannotRead }
+        defer { withExtendedLifetime(clockAsset) {} }
+        let clockRange = try await sourceClock.load(.timeRange)
+        let clockDuration = CMTime(value: 6_000, timescale: Project.timescale)
+        guard clockRange.start == .zero, CMTimeCompare(clockRange.duration, clockDuration) == 0 else {
+            throw CaptionStreamIssue.frameGrid("Dedicated timing source did not have its exact ten-second duration.")
+        }
+        var position = CMTime.zero
+        while position < input.duration {
+            try Task.checkCancellation()
+            let remaining = input.duration - position
+            let length = min(remaining, clockDuration)
+            try clock.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: sourceClock, at: position)
+            position = position + length
+        }
+        let videoTracks = try await exportComposition.loadTracks(withMediaType: .video)
+        let audioTracks = try await exportComposition.loadTracks(withMediaType: .audio)
+        let originalVideos = try await input.composition.loadTracks(withMediaType: .video)
+        let originalAudios = try await input.composition.loadTracks(withMediaType: .audio)
+        guard !originalVideos.isEmpty,
+              Set(videoTracks.map(\.trackID)) == Set(originalVideos.map(\.trackID) + [clock.trackID]),
+              Set(audioTracks.map(\.trackID)) == Set(originalAudios.map(\.trackID)),
+              CMTimeCompare(try await exportComposition.load(.duration), input.duration) == 0 else {
+            throw CaptionStreamIssue.invalidTimeline
+        }
+        let reader = try AVAssetReader(asset: exportComposition)
         cancellation.register(reader)
         defer { cancellation.clear() }
         reader.timeRange = CMTimeRange(start: .zero, duration: input.duration)
@@ -146,7 +181,7 @@ enum CaptionBurnExport {
         }
         // A clip timeline has a fixed 30fps output schedule, regardless of
         // source frame timing. Set this on the export-only copy explicitly.
-        exportVisuals.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
+        exportVisuals.sourceTrackIDForFrameTiming = clock.trackID
         exportVisuals.frameDuration = CMTime(value: CaptionBurnPlan.frameTicks, timescale: Project.timescale)
         exportVisuals.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
         exportVisuals.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
@@ -373,6 +408,71 @@ enum CaptionBurnExport {
         try Task.checkCancellation()
         guard writer.status == .completed else { throw writer.error ?? CaptionStreamIssue.cannotWrite }
         published = true
+    }
+
+    /// Encode only a 16x16 constant timing signal, not the user's pixels.
+    /// A ten-second source caps composition edits at 360 for a one-hour plan.
+    /// Exact 600Hz timestamps and disabled frame reordering are deliberate.
+    private nonisolated static func makeClock(at url: URL) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        writer.movieTimeScale = Project.timescale
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 16, AVVideoHeightKey: 16,
+            AVVideoCompressionPropertiesKey: [AVVideoExpectedSourceFrameRateKey: 30,
+                AVVideoAllowFrameReorderingKey: false, AVVideoMaxKeyFrameIntervalKey: 30]
+        ])
+        input.expectsMediaDataInRealTime = false
+        input.mediaTimeScale = Project.timescale
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input,
+            sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: 16, kCVPixelBufferHeightKey as String: 16,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]])
+        guard writer.canAdd(input) else { throw CaptionStreamIssue.unsupportedVideo }
+        writer.add(input)
+        guard writer.startWriting() else { throw writer.error ?? CaptionStreamIssue.cannotWrite }
+        var complete = false
+        defer { if !complete && writer.status == .writing { writer.cancelWriting() } }
+        writer.startSession(atSourceTime: .zero)
+        guard let pool = adaptor.pixelBufferPool else { throw CaptionStreamIssue.invalidBuffer }
+        var slot: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &slot) == kCVReturnSuccess, let buffer = slot,
+              CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { throw CaptionStreamIssue.invalidBuffer }
+        do {
+            defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+            guard let base = CVPixelBufferGetBaseAddress(buffer) else { throw CaptionStreamIssue.invalidBuffer }
+            let row = CVPixelBufferGetBytesPerRow(buffer)
+            for y in 0..<16 {
+                let pixels = base.advanced(by: y * row).assumingMemoryBound(to: UInt8.self)
+                for x in 0..<16 { pixels[x * 4] = 0; pixels[x * 4 + 1] = 0; pixels[x * 4 + 2] = 0; pixels[x * 4 + 3] = 255 }
+            }
+        }
+        for frame in Int64(0)..<300 {
+            let deadline = ProcessInfo.processInfo.systemUptime + 30
+            while !input.isReadyForMoreMediaData {
+                try Task.checkCancellation()
+                guard writer.status == .writing, ProcessInfo.processInfo.systemUptime < deadline else {
+                    throw writer.error ?? CaptionStreamIssue.stalled
+                }
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+            try Task.checkCancellation()
+            guard adaptor.append(buffer, withPresentationTime: CMTime(value: frame * CaptionBurnPlan.frameTicks,
+                                                                          timescale: Project.timescale)) else {
+                throw writer.error ?? CaptionStreamIssue.cannotWrite
+            }
+        }
+        writer.endSession(atSourceTime: CMTime(value: 6_000, timescale: Project.timescale))
+        input.markAsFinished()
+        writer.finishWriting { }
+        let deadline = ProcessInfo.processInfo.systemUptime + 30
+        while writer.status == .writing {
+            try Task.checkCancellation()
+            guard ProcessInfo.processInfo.systemUptime < deadline else { throw CaptionStreamIssue.stalled }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        try Task.checkCancellation()
+        guard writer.status == .completed else { throw writer.error ?? CaptionStreamIssue.cannotWrite }
+        complete = true
     }
 
     /// Returns false only for temporary pool backpressure. Do not advance the
