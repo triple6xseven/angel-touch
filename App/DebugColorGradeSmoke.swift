@@ -186,29 +186,36 @@ enum DebugColorGradeSmoke {
         let beforeBottom = try pixel(baselineStack, x: side / 2, y: side * 3 / 4)
         let afterTop = try pixel(resultStack, x: side / 2, y: side / 4)
         let afterBottom = try pixel(resultStack, x: side / 2, y: side * 3 / 4)
-        // A neutral clip in the custom graph uses exactly the same source
-        // and layout as the first clip. Measure this independently so a
-        // transfer-function mismatch is distinguishable from grade math.
-        let customNeutral = try await heldStillFrame(resultGenerator, url: gradeURL, tick: 1_500, clipStart: 1_200, clipEnd: 1_800)
-        let customTop = try pixel(customNeutral, x: side / 2, y: side / 4)
-        let customBottom = try pixel(customNeutral, x: side / 2, y: side * 3 / 4)
-        let previewNeutral = try await frame(preview, tick: 1_200)
-        let customPreviewTop = try pixel(previewNeutral, x: side / 2, y: side / 4)
-        let customPreviewBottom = try pixel(previewNeutral, x: side / 2, y: side * 3 / 4)
         let expectedTop = encode(luminance(beforeTop)) * 255
         let expectedBottom = encode(luminance(beforeBottom)) * 255
+        let previewTop = try pixel(previewGray, x: side / 2, y: side / 4)
+        let previewBottom = try pixel(previewGray, x: side / 2, y: side * 3 / 4)
         guard isGreen(beforeTop), isRed(beforeBottom),
               afterTop.spread <= 8, afterBottom.spread <= 8,
               abs(afterTop.mean - expectedTop) <= 16,
               abs(afterBottom.mean - expectedBottom) <= 16,
               afterTop.mean - afterBottom.mean >= 40 else {
-            throw Failure(detail: "Saturation-zero export did not preserve the real MultiView geometry or luminance: neutral top \(beforeTop.description), bottom \(beforeBottom.description); graded top \(afterTop.description), bottom \(afterBottom.description); expected \(expectedTop)/\(expectedBottom); custom neutral encoded \(customTop.description)/\(customBottom.description); custom neutral preview \(customPreviewTop.description)/\(customPreviewBottom.description); custom neutral predicted grayscale \(encode(luminance(customTop)) * 255)/\(encode(luminance(customBottom)) * 255).")
+            // Diagnostics must not obscure the primary measured failure.
+            // Static 2–3s clip was observed to encode a sample at exactly
+            // 2.0s; request that exact timestamp, not its assumed duration.
+            var diagnostic = "custom neutral unavailable"
+            do {
+                let custom = try await frame(resultGenerator, tick: 1_200)
+                let native = try await frame(preview, tick: 1_200)
+                let t = try pixel(custom, x: side / 2, y: side / 4)
+                let b = try pixel(custom, x: side / 2, y: side * 3 / 4)
+                let pt = try pixel(native, x: side / 2, y: side / 4)
+                let pb = try pixel(native, x: side / 2, y: side * 3 / 4)
+                diagnostic = "custom neutral encoded \(t.description)/\(b.description); custom neutral preview \(pt.description)/\(pb.description); custom neutral predicted grayscale \(encode(luminance(t)) * 255)/\(encode(luminance(b)) * 255)"
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                diagnostic += ": \(error.localizedDescription)"
+            }
+            throw Failure(detail: "Saturation-zero export did not preserve the real MultiView geometry or luminance: neutral top \(beforeTop.description), bottom \(beforeBottom.description); graded top \(afterTop.description), bottom \(afterBottom.description); expected \(expectedTop)/\(expectedBottom); graded preview \(previewTop.description)/\(previewBottom.description); \(diagnostic).")
         }
-        let previewTop = try pixel(previewGray, x: side / 2, y: side / 4)
-        let previewBottom = try pixel(previewGray, x: side / 2, y: side * 3 / 4)
         guard previewTop.spread <= 8, previewBottom.spread <= 8,
               previewTop.distance(to: afterTop) <= 14, previewBottom.distance(to: afterBottom) <= 14 else {
-            throw Failure(detail: "Actual preview-composition grayscale frame disagreed with the decoded graded MP4.")
+            throw Failure(detail: "Actual preview-composition grayscale frame disagreed with the decoded graded MP4: \(previewTop.description)/\(previewBottom.description) vs \(afterTop.description)/\(afterBottom.description).")
         }
 
         let baselineFit = try await frame(referenceGenerator, tick: 900)
@@ -243,15 +250,20 @@ enum DebugColorGradeSmoke {
         // The graph uses the custom compositor for the entire project; the
         // adjacent ungraded MultiView clip must still have its original colors
         // and layout, not inherit the previous frame's grading state.
-        let neutralAdjacent = try await heldStillFrame(referenceGenerator, url: neutralURL, tick: 1_500, clipStart: 1_200, clipEnd: 1_800)
-        let gradedAdjacent = customNeutral
+        // Exact sample at the beginning of the static third clip. No
+        // unsupported assumption about an encoded still's sample duration.
+        let neutralAdjacent = try await frame(referenceGenerator, tick: 1_200)
+        let gradedAdjacent = try await frame(resultGenerator, tick: 1_200)
+        let previewAdjacent = try await frame(preview, tick: 1_200)
         let neutralAdjacentTop = try pixel(neutralAdjacent, x: side / 2, y: side / 4)
         let neutralAdjacentBottom = try pixel(neutralAdjacent, x: side / 2, y: side * 3 / 4)
         let adjacentTop = try pixel(gradedAdjacent, x: side / 2, y: side / 4)
         let adjacentBottom = try pixel(gradedAdjacent, x: side / 2, y: side * 3 / 4)
         guard isGreen(adjacentTop), isRed(adjacentBottom),
               adjacentTop.distance(to: neutralAdjacentTop) <= 14,
-              adjacentBottom.distance(to: neutralAdjacentBottom) <= 14 else {
+              adjacentBottom.distance(to: neutralAdjacentBottom) <= 14,
+              try pixel(previewAdjacent, x: side / 2, y: side / 4).distance(to: adjacentTop) <= 14,
+              try pixel(previewAdjacent, x: side / 2, y: side * 3 / 4).distance(to: adjacentBottom) <= 14 else {
             throw Failure(detail: "Grade leaked into an adjacent neutral clip or changed its MultiView placement.")
         }
 
@@ -487,48 +499,6 @@ enum DebugColorGradeSmoke {
     /// accept a nearest frame from another clip or a real timing gap.
     /// This helper is ONLY for the explicitly static third diagnostic still.
     /// All graded, moving, transition and caption checks retain exact times.
-    private static func heldStillFrame(_ generator: AVAssetImageGenerator, url: URL,
-                                       tick requestedTick: Int64, clipStart: Int64,
-                                       clipEnd: Int64) async throws -> CGImage {
-        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        let requested = CMTime(value: requestedTick, timescale: Project.timescale)
-        let lower = CMTime(value: clipStart, timescale: Project.timescale)
-        let upper = CMTime(value: clipEnd, timescale: Project.timescale)
-        let tracks = try await asset.loadTracks(withMediaType: .video)
-        guard tracks.count == 1, let track = tracks.first, lower <= requested, requested < upper
-        else { throw Failure(detail: "Invalid still-coverage diagnostic.") }
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
-        guard reader.canAdd(output) else { throw Failure(detail: "Cannot read encoded still presentation intervals.") }
-        reader.add(output)
-        guard reader.startReading() else { throw reader.error ?? Failure(detail: "Cannot start still interval reader.") }
-        defer { if reader.status == .reading { reader.cancelReading() } }
-        var selected: CMTime?
-        var count = 0
-        while let sample = output.copyNextSampleBuffer() {
-            try Task.checkCancellation()
-            count += 1
-            guard count <= 200 else { throw Failure(detail: "Unexpected sample count for 3s diagnostic.") }
-            let start = CMSampleBufferGetPresentationTimeStamp(sample)
-            let duration = CMSampleBufferGetDuration(sample)
-            guard start.isNumeric, duration.isNumeric, duration > .zero else {
-                throw Failure(detail: "Encoded still sample has no valid presentation interval.")
-            }
-            if lower <= start, start <= requested, requested < start + duration,
-               start + duration <= upper, selected == nil || start > selected! {
-                selected = start
-            }
-        }
-        guard reader.status == .completed, let selected else {
-            throw Failure(detail: "Encoded still has no verified sample covering \(requested.seconds)s within its own clip.")
-        }
-        let onGrid = CMTimeConvertScale(selected, timescale: Project.timescale, method: .roundTowardZero)
-        guard CMTimeCompare(onGrid, selected) == 0 else {
-            throw Failure(detail: "Encoded still presentation timestamp is not on the project clock.")
-        }
-        return try await frame(generator, tick: onGrid.value)
-    }
-
     private static func pixel(_ image: CGImage, x: Int, y: Int) throws -> RGB {
         // Small interior patch averages resist codec/chroma rounding without
         // hiding color-channel separation or a misplaced layout.
