@@ -80,12 +80,14 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
     public var colorGrade: ClipColorGrade?
     /// A source-space green-screen matte; nil leaves the picture opaque.
     public var chromaKey: ChromaKeySettings?
+    /// Camera movement on the selected source interval, preserved by trims and splits.
+    public var motion: ClipMotion?
 
     public init(id: UUID = UUID(), assetID: UUID, sourceStartTicks: Int64 = 0,
                 sourceDurationTicks: Int64, timelineStartTicks: Int64 = 0,
                 track: Int = 0, reversed: Bool = false, visualLayout: ClipVisualLayout? = nil,
                 audioEnvelope: ClipAudioEnvelope? = nil, colorGrade: ClipColorGrade? = nil,
-                chromaKey: ChromaKeySettings? = nil) {
+                chromaKey: ChromaKeySettings? = nil, motion: ClipMotion? = nil) {
         self.id = id
         self.assetID = assetID
         self.sourceStartTicks = sourceStartTicks
@@ -97,6 +99,7 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
         self.audioEnvelope = audioEnvelope
         self.colorGrade = colorGrade
         self.chromaKey = chromaKey
+        self.motion = motion
     }
 }
 
@@ -110,7 +113,7 @@ public enum TimelineError: Error, Equatable, Sendable {
     case invalidAudioEnvelope, audioEnvelopeOutsideRange, audioEnvelopeOnImage, audioEnvelopeOnReversedClip
     case captionsOnImage, captionLimitExceeded, invalidCaptionText, captionOutsideRange
     case unsortedOrOverlappingCaptions, duplicateCaptionID
-    case invalidTransition
+    case invalidTransition, invalidMotion
 }
 
 private func checkedEnd(_ start: Int64, _ duration: Int64) throws -> Int64 {
@@ -125,6 +128,8 @@ public struct Project: Codable, Equatable, Sendable {
     public static let formatVersion: Int = 1
     public static let transitionFormatVersion: Int = 2
     public static let extendedPhotoFormatVersion: Int = 3
+    // v3 is reserved by the extended-duration photo development builds.
+    public static let motionFormatVersion: Int = 4
 
     public var assets: [MediaAsset]
     public var clips: [Clip]
@@ -149,12 +154,12 @@ public struct Project: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let version = try c.decode(Int.self, forKey: .version)
-        guard [Self.formatVersion, Self.transitionFormatVersion, Self.extendedPhotoFormatVersion].contains(version),
+        guard [Self.formatVersion, Self.transitionFormatVersion, Self.extendedPhotoFormatVersion,
+               Self.motionFormatVersion].contains(version),
               try c.decode(Int32.self, forKey: .timescale) == Self.timescale
         else { throw TimelineError.unsupportedFormat }
-        if version == Self.extendedPhotoFormatVersion {
-            transitions = try c.decodeIfPresent([ClipTransition].self, forKey: .transitions) ?? []
-        } else if version == Self.transitionFormatVersion {
+        if version == Self.transitionFormatVersion ||
+            ([Self.extendedPhotoFormatVersion, Self.motionFormatVersion].contains(version) && c.contains(.transitions)) {
             transitions = try c.decode([ClipTransition].self, forKey: .transitions)
             guard !transitions.isEmpty else { throw TimelineError.unsupportedFormat }
         } else {
@@ -163,9 +168,11 @@ public struct Project: Codable, Equatable, Sendable {
         }
         assets = try c.decode([MediaAsset].self, forKey: .assets)
         clips = try c.decode([Clip].self, forKey: .clips)
+        guard clips.contains(where: { $0.motion != nil }) == (version == Self.motionFormatVersion)
+        else { throw TimelineError.unsupportedFormat }
         canvasWidth = try c.decode(Int.self, forKey: .canvasWidth)
         canvasHeight = try c.decode(Int.self, forKey: .canvasHeight)
-        guard (version == Self.extendedPhotoFormatVersion) == isExtendedPhotoProject
+        guard version == Self.motionFormatVersion || (version == Self.extendedPhotoFormatVersion) == isExtendedPhotoProject
         else { throw TimelineError.unsupportedFormat }
         try validate()
     }
@@ -177,8 +184,9 @@ public struct Project: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         try validate()
         var c = encoder.container(keyedBy: CodingKeys.self)
-        let version = isExtendedPhotoProject ? Self.extendedPhotoFormatVersion :
-            (transitions.isEmpty ? Self.formatVersion : Self.transitionFormatVersion)
+        let version = clips.contains(where: { $0.motion != nil }) ? Self.motionFormatVersion :
+            (isExtendedPhotoProject ? Self.extendedPhotoFormatVersion :
+                (transitions.isEmpty ? Self.formatVersion : Self.transitionFormatVersion))
         try c.encode(version, forKey: .version)
         try c.encode(Self.timescale, forKey: .timescale)
         try c.encode(assets, forKey: .assets)
@@ -227,6 +235,12 @@ public struct Project: Codable, Equatable, Sendable {
             guard clip.track >= 0 else { throw TimelineError.invalidTrack }
             let sourceEnd = try checkedEnd(clip.sourceStartTicks, clip.sourceDurationTicks)
             guard sourceEnd <= asset.durationTicks else { throw TimelineError.invalidRange }
+            if let motion = clip.motion {
+                guard asset.kind != .audio, !clip.reversed, clip.visualLayout?.webcam == nil,
+                      motion.sourceStartTicks >= 0, motion.sourceStartTicks <= clip.sourceStartTicks,
+                      motion.sourceEndTicks >= sourceEnd, motion.sourceEndTicks <= asset.durationTicks
+                else { throw TimelineError.invalidMotion }
+            }
             if let envelope = clip.audioEnvelope {
                 guard asset.kind != .image else { throw TimelineError.audioEnvelopeOnImage }
                 guard !clip.reversed else { throw TimelineError.audioEnvelopeOnReversedClip }
@@ -456,6 +470,7 @@ public struct Project: Codable, Equatable, Sendable {
         guard clips[i].audioEnvelope == nil else { throw TimelineError.audioEnvelopeOnReversedClip }
         guard clips[i].colorGrade == nil else { throw TimelineError.colorGradeOnReversedClip }
         guard clips[i].chromaKey == nil else { throw TimelineError.chromaKeyOnReversedClip }
+        guard clips[i].motion == nil else { throw TimelineError.invalidMotion }
         clips[i].reversed.toggle()
         pruneTransitions()
     }

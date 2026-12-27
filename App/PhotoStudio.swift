@@ -1,0 +1,264 @@
+import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
+import EditingCore
+
+struct PhotoStudio: View {
+    let request: StudioRequest
+    let addToTimeline: ((URL) async throws -> Void)?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @StateObject private var session = StudioSession()
+    @State private var tool = StudioTool.cutout
+    @State private var brush = StudioBrush.select
+    @State private var brushSize = 0.085
+    @State private var comparing = false
+    @State private var filePicker = false
+    @State private var photoItem: PhotosPickerItem?
+    @State private var confirmClose = false
+    @State private var addedToTimeline = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            if session.original == nil {
+                welcome
+            } else {
+                GeometryReader { proxy in
+                    if proxy.size.width >= 680 && proxy.size.width > proxy.size.height && !typeSize.isAccessibilitySize {
+                        HStack(spacing: 10) {
+                            stage
+                            shelf.frame(width: min(390, proxy.size.width * 0.47))
+                        }
+                    } else {
+                        VStack(spacing: 6) {
+                            stage
+                            shelf.frame(height: min(360, max(155, proxy.size.height * 0.45)))
+                        }
+                    }
+                }
+            }
+        }
+        .background(EditorPalette.ground.ignoresSafeArea())
+        .disabled(session.busy != nil)
+        .overlay {
+            if let busy = session.busy {
+                ZStack {
+                    Color.black.opacity(0.5).ignoresSafeArea()
+                    VStack(spacing: 14) {
+                        ProgressView().tint(EditorPalette.mint)
+                        Text(LocalizedStringKey(busy)).font(.headline)
+                        Button("Cancel") { session.cancelOperation() }.frame(minHeight: 44)
+                    }.padding(24).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 20))
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .tint(EditorPalette.mint)
+        .onAppear {
+#if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo") { tool = .looks }
+#endif
+            session.open(request)
+        }
+        .onDisappear { session.close() }
+        .onChange(of: photoItem) { _, item in
+            if let item { session.open(item); photoItem = nil }
+        }
+        .fileImporter(isPresented: $filePicker, allowedContentTypes: [.image]) { result in
+            switch result {
+            case .success(let url): session.open(url)
+            case .failure(let error):
+                if (error as NSError).code != NSUserCancelledError { session.issue = error.localizedDescription }
+            }
+        }
+        .alert("Photo studio", isPresented: Binding(get: { session.issue != nil }, set: { if !$0 { session.issue = nil } })) {
+            Button("OK") { session.issue = nil }
+        } message: { Text(NSLocalizedString(session.issue ?? "", comment: "")) }
+        .confirmationDialog("Close photo studio?", isPresented: $confirmClose, titleVisibility: .visible) {
+            Button("Close studio", role: .destructive) { dismiss() }
+            Button("Keep editing", role: .cancel) {}
+        } message: { Text("Photo edits are temporary. Save or share a PNG to keep a copy.") }
+        .sheet(item: $session.result, onDismiss: { if addedToTimeline { dismiss() } }) { result in
+            StudioShare(result: result, append: addToTimeline) {
+                addedToTimeline = true
+                session.result = nil
+            }.presentationDetents([.large])
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 2) {
+            Button {
+                if session.changed { confirmClose = true } else { dismiss() }
+            } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }
+                .accessibilityLabel("Close photo studio")
+            Text("Photo studio").font(.headline).lineLimit(1).minimumScaleFactor(0.65)
+            Spacer(minLength: 0)
+            if session.original != nil {
+                Button { session.undo(redo: false) } label: {
+                    Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
+                }.disabled(!session.canUndo).accessibilityLabel("Undo")
+                Button { session.undo(redo: true) } label: {
+                    Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
+                }.disabled(!session.canRedo).accessibilityLabel("Redo")
+                Button {
+                    comparing = false
+                    session.export()
+                } label: {
+                    Text("Export").font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.75)
+                        .padding(.horizontal, 11).frame(minHeight: 44)
+                        .foregroundStyle(EditorPalette.ground)
+                        .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 13))
+                }.accessibilityLabel("Export photo")
+                    .disabled(session.pickingMore || session.rendering || session.previewFailed)
+            }
+        }.buttonStyle(.plain).padding(.trailing, 12).padding(.vertical, 6)
+    }
+
+    private var welcome: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                Image(systemName: "person.crop.rectangle.stack.fill").font(.system(size: 62))
+                    .symbolRenderingMode(.hierarchical).foregroundStyle(EditorPalette.lavender)
+                    .padding(.top, 40)
+                Text("Pick a photo").font(.largeTitle.bold())
+                Text("Tap a subject to lift it out. Refine the edges with a brush, try a look or reframe the shot.")
+                    .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                PhotosPicker(selection: $photoItem, matching: .images, preferredItemEncoding: .current) {
+                    Label("Choose from Photos", systemImage: "photo.on.rectangle")
+                        .font(.headline).frame(maxWidth: .infinity, minHeight: 54)
+                        .foregroundStyle(EditorPalette.ground)
+                        .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 15))
+                }.buttonStyle(.plain).padding(.top, 16)
+                Button { filePicker = true } label: {
+                    Label("Browse Files", systemImage: "folder").frame(maxWidth: .infinity, minHeight: 48)
+                }.buttonStyle(.bordered)
+                Label("On device • PNG up to 4096 px", systemImage: "lock")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }.frame(maxWidth: 430).padding(24).frame(maxWidth: .infinity)
+        }
+    }
+
+    private var stage: some View {
+        VStack(spacing: 3) {
+            PhotoStage(session: session, tool: tool, brush: brush, brushSize: brushSize, comparing: comparing)
+                .padding(.horizontal, 10)
+            HStack(spacing: 8) {
+                Button {
+                    comparing.toggle()
+                } label: {
+                    Label(LocalizedStringKey(comparing ? "Show edit" : "Original"), systemImage: "rectangle.lefthalf.inset.filled")
+                        .frame(minHeight: 44)
+                }.foregroundStyle(comparing ? EditorPalette.mint : Color.white)
+                Spacer()
+                if session.rendering { ProgressView().controlSize(.small) }
+                Text(LocalizedStringKey(session.previewFailed ? "RENDER FAILED" : comparing ? "BEFORE" : (session.pickingMore ? "TAP TO ADD" : "PREVIEW")))
+                    .font(.caption2.monospaced().bold()).tracking(1).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Spacer()
+                Button("Reset", systemImage: "arrow.counterclockwise") {
+                    session.showAllForPicking(false)
+                    session.change { $0 = StudioRecipe() }
+                    comparing = false
+                    brush = .select
+                }.frame(minHeight: 44).disabled(!session.changed)
+            }.font(.caption.weight(.semibold)).padding(.horizontal, 18)
+        }
+    }
+
+    private var shelf: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                StudioControls(session: session, tool: tool, brush: $brush, brushSize: $brushSize)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+            }.id(tool).disabled(comparing)
+            Divider()
+            HStack(spacing: 4) {
+                ForEach(StudioTool.allCases, id: \.self) { item in
+                    Button {
+                        if session.pickingMore { session.showAllForPicking(false) }
+                        comparing = false
+                        tool = item
+                    } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: item.icon).font(.title3)
+                            Text(LocalizedStringKey(item.rawValue)).font(.caption.weight(.semibold))
+                                .lineLimit(1).minimumScaleFactor(0.8)
+                        }.frame(maxWidth: .infinity, minHeight: 56)
+                            .foregroundStyle(tool == item ? EditorPalette.mint : Color.secondary)
+                            .background(tool == item ? EditorPalette.mint.opacity(0.10) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 14))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityAddTraits(tool == item ? .isSelected : [])
+                }
+            }.padding(6)
+        }.background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 20))
+    }
+}
+
+private struct StudioShare: View {
+    let result: StudioResult
+    let append: ((URL) async throws -> Void)?
+    let onAdded: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var saving = false
+    @State private var saved = false
+    @State private var adding: Task<Void, Never>?
+    @State private var issue: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        saving = true
+                        Task {
+                            defer { saving = false }
+                            do { try await StudioSource.save(result.url); saved = true }
+                            catch { issue = error.localizedDescription }
+                        }
+                    } label: {
+                        Label(LocalizedStringKey(saved ? "Saved to Photos" : (saving ? "Saving…" : "Save to Photos")),
+                              systemImage: saved ? "checkmark.circle.fill" : "photo.badge.plus")
+                    }.disabled(saving || saved || adding != nil)
+                    ShareLink(item: result.url) {
+                        Label("Share or save to Files", systemImage: "square.and.arrow.up")
+                    }.disabled(adding != nil)
+                    if let adding {
+                        HStack {
+                            ProgressView()
+                            Text("Adding photo…")
+                            Spacer()
+                            Button("Cancel") { adding.cancel() }
+                        }
+                    } else if let append {
+                        Button {
+                            issue = nil
+                            adding = Task {
+                                defer { adding = nil }
+                                do {
+                                    try await append(result.url)
+                                    onAdded()
+                                } catch is CancellationError {
+                                } catch { issue = error.localizedDescription }
+                            }
+                        } label: {
+                            Label("Add a copy to timeline", systemImage: "rectangle.stack.badge.plus")
+                        }.disabled(saving)
+                    }
+                } header: {
+                    Text("PNG • \(result.width) × \(result.height) px")
+                } footer: {
+                    Text(LocalizedStringKey(append != nil
+                         ? "The PNG keeps transparency. The video timeline fills transparent areas with black."
+                         : "The PNG keeps transparency. Save a copy before closing the studio."))
+                }
+                if let issue { Text(NSLocalizedString(issue, comment: "")).font(.footnote).foregroundStyle(.secondary) }
+                StudioJPEGSection(result: result).disabled(saving || adding != nil)
+            }
+            .navigationTitle("Export photo").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() }.disabled(saving || adding != nil) }
+        }.interactiveDismissDisabled(saving || adding != nil)
+    }
+}

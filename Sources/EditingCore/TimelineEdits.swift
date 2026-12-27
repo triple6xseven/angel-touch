@@ -61,6 +61,14 @@ public extension Project {
         try candidate.shiftLane(clip.track, startingAt: prevEnd, by: delta)
         candidate.clips[index].sourceStartTicks = sourceStartTicks
         candidate.clips[index].sourceDurationTicks = sourceDurationTicks
+        // Retain a motion curve on ordinary trims/splits. If the editor
+        // explicitly restores source outside the old anchor, reuse the
+        // preset across the new selection rather than silently dropping it.
+        if let motion = clip.motion,
+           sourceStartTicks < motion.sourceStartTicks || sourceEnd > motion.sourceEndTicks {
+            candidate.clips[index].motion = ClipMotion(preset: motion.preset,
+                sourceStartTicks: sourceStartTicks, sourceEndTicks: sourceEnd)
+        }
         candidate.pruneTransitions()
         try candidate.validate()
         self = candidate
