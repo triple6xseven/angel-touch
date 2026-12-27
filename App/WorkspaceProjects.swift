@@ -119,6 +119,23 @@ enum WorkspaceProjects {
         return newID
     }
 
+    /// Publish an imported draft last, never replacing an existing document.
+    static func publishImported(_ project: Project, title: String, root: URL? = nil) throws -> String {
+        guard let value = validTitle(title) else { throw CocoaError(.fileWriteInvalidFileName) }
+        let bytes = try JSONEncoder().encode(project)
+        let id = UUID().uuidString
+        let destination = try url(for: id, root: root)
+        let name = titleURL(destination)
+        let pending = destination.appendingPathExtension("pending")
+        let fm = FileManager.default
+        try bytes.write(to: pending, options: .withoutOverwriting)
+        defer { try? fm.removeItem(at: pending) }
+        try Data(value.utf8).write(to: name, options: .withoutOverwriting)
+        do { try fm.moveItem(at: pending, to: destination) }
+        catch { try? fm.removeItem(at: name); throw error }
+        return id
+    }
+
     static func list(root: URL? = nil) throws -> [WorkspaceDraft] {
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]
         let urls = try FileManager.default.contentsOfDirectory(at: root ?? folder(), includingPropertiesForKeys: Array(keys))

@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import EditingCore
+import UniformTypeIdentifiers
 
 private enum ProjectOrder: CaseIterable {
     case recent, name, clips
@@ -40,11 +41,17 @@ struct ProjectLibrary: View {
     let open: (String) -> Void
     let studio: () -> Void
     let refresh: () -> Void
+    let backup: (WorkspaceDraft) -> Void
+    let restoreBackup: (URL) -> Void
+    let backupReceipt: URL?
+    let cancelOperation: () -> Void
+    let reportIssue: (String) -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var query = ""
     @State private var order = ProjectOrder.recent
     @State private var naming: DraftNaming?
+    @State private var pickingBackup = false
 
     private var results: [WorkspaceDraft] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -58,6 +65,17 @@ struct ProjectLibrary: View {
                 header
                 if let busy {
                     HStack { ProgressView(); Text(LocalizedStringKey(busy)).font(.subheadline) }
+                }
+                if let backupReceipt, FileManager.default.fileExists(atPath: backupReceipt.path) {
+                    ShareLink(item: backupReceipt) {
+                        Label("Share project backup", systemImage: "square.and.arrow.up")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 46)
+                            .foregroundStyle(EditorPalette.ground)
+                            .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    Text("Save the backup in Files. It contains original media and the editable timeline; it is not encrypted.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 if drafts.isEmpty {
                     ContentUnavailableView("No saved projects", systemImage: "film.stack",
@@ -82,6 +100,23 @@ struct ProjectLibrary: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .disabled(busy != nil)
+        .safeAreaInset(edge: .bottom) {
+            if busy != nil {
+                Button("Cancel operation", action: cancelOperation)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(EditorPalette.panel)
+            }
+        }
+        .fileImporter(isPresented: $pickingBackup, allowedContentTypes: [.data]) { result in
+            switch result {
+            case .success(let url): restoreBackup(url)
+            case .failure(let error):
+                let e = error as NSError
+                if !(e.domain == NSCocoaErrorDomain && e.code == NSUserCancelledError) {
+                    reportIssue(error.localizedDescription)
+                }
+            }
+        }
         .sheet(item: $naming) { action in
             DraftNameEditor(action: action) {
                 query = ""
@@ -115,6 +150,11 @@ struct ProjectLibrary: View {
                         .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 14))
                 }
             }.buttonStyle(.plain).font(.subheadline.weight(.bold))
+            Button { pickingBackup = true } label: {
+                Label("Restore project backup", systemImage: "tray.and.arrow.down")
+                    .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
+                    .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 12))
+            }.buttonStyle(.plain)
         }
     }
 
@@ -182,6 +222,9 @@ struct ProjectLibrary: View {
                     }
                     Button("Save a copy", systemImage: "doc.on.doc") {
                         naming = DraftNaming(id: draft.id, title: draft.title, copy: true)
+                    }
+                    Button("Create project backup", systemImage: "tray.and.arrow.up") {
+                        backup(draft)
                     }
                 } label: {
                     Image(systemName: "ellipsis").font(.headline)

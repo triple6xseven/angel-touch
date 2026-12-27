@@ -436,3 +436,12 @@
 "Border crop applied to the primary view from sampled media. Check the preview; Undo restores the previous framing." = "Края основного кадра обрезаны по образцам. Проверьте результат. Отмена вернёт прежний кадр.";
 "No speech captions were recognized on this device. Existing captions and clips remain unchanged." = "Устройство не распознало речь. Субтитры и клипы не изменились.";
 "Captions saved for this source range. Choose a preview style, then export a captioned MP4, a clean MP4, or a separate SRT file." = "Субтитры сохранены для выбранного фрагмента. Выберите стиль и экспортируйте MP4 с субтитрами или без них либо отдельный SRT.";
+
+"Create project backup" = "Создать резервную копию проекта";
+"Restore project backup" = "Восстановить проект из копии";
+"Share project backup" = "Сохранить резервную копию проекта";
+"Save the backup in Files. It contains original media and the editable timeline; it is not encrypted." = "Сохраните копию в «Файлы». Внутри оригиналы и редактируемый монтаж; файл не зашифрован.";
+"Preparing project backup" = "Создание резервной копии";
+"Restoring project backup" = "Восстановление проекта";
+"Project restored as a separate editable draft." = "Проект восстановлен как отдельный редактируемый черновик.";
+"Cancel operation" = "Отменить операцию";
