@@ -179,6 +179,23 @@ enum CaptionBurnExport {
             }
             exportVisuals.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
             exportVisuals.frameDuration = CMTime(value: CaptionBurnPlan.frameTicks, timescale: Project.timescale)
+            if gradedSRGB {
+                // A custom static instruction can be collapsed by AVFoundation
+                // to one encoded picture for a whole still. The downstream
+                // caption renderer may vary at every tick, so conservatively
+                // require each frame on this private export-only graph.
+                // Keep the clean preview's original non-tweening optimization.
+                exportVisuals.instructions = try exportVisuals.instructions.map { raw in
+                    guard let instruction = raw as? GradeVideoInstruction else {
+                        throw CaptionStreamIssue.invalidTimeline
+                    }
+                    let copy = GradeVideoInstruction(timeRange: instruction.timeRange,
+                        canvasSize: instruction.canvasSize, layers: instruction.layers,
+                        dip: instruction.dip, requiresFrameTicks: true)
+                    try copy.validate()
+                    return copy
+                }
+            }
             exportVisuals.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
             exportVisuals.colorTransferFunction = transfer
             exportVisuals.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2

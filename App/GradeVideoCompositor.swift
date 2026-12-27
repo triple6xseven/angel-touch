@@ -120,12 +120,13 @@ final class GradeVideoInstruction: NSObject, AVVideoCompositionInstructionProtoc
     let requiredSourceTrackIDs: [NSValue]?
     fileprivate let mappings: Result<[GradeFrameMapping], Error>
 
-    init(timeRange: CMTimeRange, canvasSize: CGSize, layers: [GradeCompositionLayer], dip: DipWindow? = nil) {
+    init(timeRange: CMTimeRange, canvasSize: CGSize, layers: [GradeCompositionLayer],
+         dip: DipWindow? = nil, requiresFrameTicks: Bool = false) {
         self.timeRange = timeRange
         self.canvasSize = canvasSize
         self.layers = layers
         self.dip = dip
-        self.containsTweening = dip != nil
+        self.containsTweening = dip != nil || requiresFrameTicks
         var seen = Set<CMPersistentTrackID>()
         self.requiredSourceTrackIDs = layers.compactMap { layer -> NSValue? in
             guard seen.insert(layer.trackID).inserted else { return nil }

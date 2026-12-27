@@ -269,8 +269,14 @@ enum DebugColorGradeSmoke {
 
         // The parallel project update introduced picture-only dips. The
         // custom grade path must not silently discard the same transition.
-        let dipReceipt = try await qualifyGradedDip(project: graded, into: second.id,
+        let dipReceipt: String
+        do {
+            dipReceipt = try await qualifyGradedDip(project: graded, into: second.id,
                                                     left: afterTop, right: resultGray, in: root)
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw Failure(detail: "Clean grade passed the color, geometry, neutral adjacency and audio gates: grayscale \(afterTop.description)/\(afterBottom.description), preview \(previewTop.description)/\(previewBottom.description), exposure \(resultGray.description). Graded dip integration failed: \(error.localizedDescription)")
+        }
 
         // Also qualify the streaming caption exporter with the prepared
         // custom grade graph. A one-second Bold caption must remain yellow
@@ -346,6 +352,10 @@ enum DebugColorGradeSmoke {
         }
         let burned = root.appendingPathComponent("graded-dip-captioned.mp4")
         try await MediaPipeline.export(prepared, to: burned, captionPlan: plan)
+        guard try await DebugCaptionBurnSmoke.verifyFrameClock(burned, plan: plan,
+                    frameWidth: side, frameHeight: side) == 90 else {
+            throw Failure(detail: "Graded dip caption did not decode all 90 exact frames.")
+        }
         let burnedDecoder = generator(burned)
         defer { burnedDecoder.cancelAllCGImageGeneration() }
         let cut = try await frame(burnedDecoder, tick: 600)
@@ -361,7 +371,7 @@ enum DebugColorGradeSmoke {
                   guard let x = pair.0.audioRMS, let y = pair.1.audioRMS else { return false }
                   return abs(x - y) <= 0.05 && abs(pair.0.time - pair.1.time) < 0.002
               }) else { throw Failure(detail: "Graded dip or caption changed actual audio timing/energy.") }
-        return "Actual graded dip: intermediate opacity, black cut, preview/export parity, colored caption over black, audio preserved."
+        return "Actual graded dip: 90/90 exact decoded frames, intermediate opacity, black cut, preview/export parity, colored caption over black, audio preserved."
     }
 
     private static func qualifyGradedCaption(picture: MediaAsset, clip: Clip, audio: MediaAsset,
@@ -389,6 +399,10 @@ enum DebugColorGradeSmoke {
         }
         let output = root.appendingPathComponent("graded-captioned.mp4")
         try await MediaPipeline.export(prepared, to: output, captionPlan: plan)
+        guard try await DebugCaptionBurnSmoke.verifyFrameClock(output, plan: plan,
+                    frameWidth: side, frameHeight: side) == 30 else {
+            throw Failure(detail: "Graded still caption did not decode all 30 exact frames.")
+        }
         let asset = AVURLAsset(url: output, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let duration = try await asset.load(.duration)
         guard duration.isNumeric, abs(duration.seconds - 1) <= 0.1,
@@ -411,7 +425,7 @@ enum DebugColorGradeSmoke {
               prepared.makePlayerItem().videoComposition?.animationTool == nil else {
             throw Failure(detail: "Grade+caption streaming lost grayscale picture/colored overlay ordering, leaked a caption, or contaminated the preview.")
         }
-        return "One-second Bold caption stream: actual grayscale picture under colored caption and audio verified."
+        return "One-second Bold caption stream: 30/30 exact decoded frames, actual grayscale picture under colored caption and audio verified."
     }
 
     // Bold uses yellow font over its dark panel. Grayscale source alone
