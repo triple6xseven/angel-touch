@@ -93,6 +93,18 @@ enum DebugRenderSmoke {
             throw Failure(message: "MultiView top must be green and bottom red; found \(top), \(bottom).")
         }
         observations.append("Actual MultiView MP4: green top \(top), red bottom \(bottom).")
+        let quickFrameURL = root.appendingPathComponent("quick-frame.png")
+        let quickFrame = try await QuickOutput.frame(prepared, requestedTick: 601, durationTicks: 1_800, to: quickFrameURL)
+        guard quickFrame.kind == .frame, quickFrame.detail.hasPrefix("1.00 s"),
+              let quickSource = CGImageSourceCreateWithURL(quickFrameURL as CFURL, nil),
+              let quickImage = CGImageSourceCreateImageAtIndex(quickSource, 0, nil),
+              quickImage.width == 320, quickImage.height == 320,
+              isGreen(try pixel(quickImage, x: 160, y: 80)),
+              isRed(try pixel(quickImage, x: 160, y: 240)) else {
+            throw Failure(message: "Quick PNG did not preserve the actual MultiView picture/time.")
+        }
+        observations.append("Quick clean PNG: exact 1.00s 320×320 frame; both MultiView source colors verified.")
+
 
         // The Photos provider bridge must own a usable extensionless still
         // before its ephemeral provider URL disappears.
@@ -165,6 +177,29 @@ enum DebugRenderSmoke {
         let exactPrepared = try await MediaPipeline.prepare(exactMontage, fullResolutionStills: true)
         observations.append(try await MediaPipeline.qualifyExactHEVC(exactPrepared,
             to: root.appendingPathComponent("exact-hevc.mp4")))
+        // M4A uses the same prepared timeline mix, not just an original
+        // source file. Compare the actual encoded unity and half-gain waves.
+        let audioURL = root.appendingPathComponent("unity.m4a")
+        let mixedURL = root.appendingPathComponent("half.m4a")
+        let first = try await QuickOutput.audio(exactPrepared, durationTicks: 3_600, to: audioURL)
+        guard let audioClip = exactMontage.clips.first(where: { $0.assetID == audio.id }) else {
+            throw Failure(message: "Quick audio fixture lost its selected source.")
+        }
+        let sourceBytes = try Data(contentsOf: MediaPipeline.mediaURL(for: audio))
+        var half = exactMontage
+        try half.setAudioEnvelope(clipID: audioClip.id, gainPercent: 50, fadeInTicks: 0, fadeOutTicks: 0)
+        let halfPrepared = try await MediaPipeline.prepare(half)
+        _ = try await QuickOutput.audio(halfPrepared, durationTicks: 3_600, to: mixedURL)
+        let unityPCM = try await AudioEvidence.samples(url: audioURL, start: 0.125, duration: 0.25)
+        let halfPCM = try await AudioEvidence.samples(url: mixedURL, start: 0.125, duration: 0.25)
+        let unityRMS = unityPCM.compactMap(\.audioRMS).max() ?? 0
+        let halfRMS = halfPCM.compactMap(\.audioRMS).max() ?? 0
+        guard first.kind == .audio, unityRMS > 0.05, abs(halfRMS / unityRMS - 0.5) <= 0.08,
+              try Data(contentsOf: MediaPipeline.mediaURL(for: audio)) == sourceBytes else {
+            throw Failure(message: "Quick M4A did not retain the actual timeline audio mix.")
+        }
+        observations.append("Quick timeline M4A: 6s, one audio/no video, decoded half-gain ratio \(halfRMS / unityRMS), original unchanged.")
+
 
         // Save/reopen two independent draft documents without touching a user's
         // workspace; older project.json is preserved byte for byte.

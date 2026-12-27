@@ -3,6 +3,7 @@
 import Foundation
 @preconcurrency import AVFoundation
 import CoreGraphics
+import CoreMedia
 import ImageIO
 import UniformTypeIdentifiers
 import EditingCore
@@ -187,18 +188,34 @@ enum DebugColorGradeSmoke {
         let afterBottom = try pixel(resultStack, x: side / 2, y: side * 3 / 4)
         let expectedTop = encode(luminance(beforeTop)) * 255
         let expectedBottom = encode(luminance(beforeBottom)) * 255
+        let previewTop = try pixel(previewGray, x: side / 2, y: side / 4)
+        let previewBottom = try pixel(previewGray, x: side / 2, y: side * 3 / 4)
         guard isGreen(beforeTop), isRed(beforeBottom),
               afterTop.spread <= 8, afterBottom.spread <= 8,
               abs(afterTop.mean - expectedTop) <= 16,
               abs(afterBottom.mean - expectedBottom) <= 16,
               afterTop.mean - afterBottom.mean >= 40 else {
-            throw Failure(detail: "Saturation-zero export did not preserve the real MultiView geometry or luminance: neutral top \(beforeTop.description), bottom \(beforeBottom.description); graded top \(afterTop.description), bottom \(afterBottom.description).")
+            // Diagnostics must not obscure the primary measured failure.
+            // Static 2–3s clip was observed to encode a sample at exactly
+            // 2.0s; request that exact timestamp, not its assumed duration.
+            var diagnostic = "custom neutral unavailable"
+            do {
+                let custom = try await frame(resultGenerator, tick: 1_200)
+                let native = try await frame(preview, tick: 1_200)
+                let t = try pixel(custom, x: side / 2, y: side / 4)
+                let b = try pixel(custom, x: side / 2, y: side * 3 / 4)
+                let pt = try pixel(native, x: side / 2, y: side / 4)
+                let pb = try pixel(native, x: side / 2, y: side * 3 / 4)
+                diagnostic = "custom neutral encoded \(t.description)/\(b.description); custom neutral preview \(pt.description)/\(pb.description); custom neutral predicted grayscale \(encode(luminance(t)) * 255)/\(encode(luminance(b)) * 255)"
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                diagnostic += ": \(error.localizedDescription)"
+            }
+            throw Failure(detail: "Saturation-zero export did not preserve the real MultiView geometry or luminance: neutral top \(beforeTop.description), bottom \(beforeBottom.description); graded top \(afterTop.description), bottom \(afterBottom.description); expected \(expectedTop)/\(expectedBottom); graded preview \(previewTop.description)/\(previewBottom.description); \(diagnostic).")
         }
-        let previewTop = try pixel(previewGray, x: side / 2, y: side / 4)
-        let previewBottom = try pixel(previewGray, x: side / 2, y: side * 3 / 4)
         guard previewTop.spread <= 8, previewBottom.spread <= 8,
               previewTop.distance(to: afterTop) <= 14, previewBottom.distance(to: afterBottom) <= 14 else {
-            throw Failure(detail: "Actual preview-composition grayscale frame disagreed with the decoded graded MP4.")
+            throw Failure(detail: "Actual preview-composition grayscale frame disagreed with the decoded graded MP4: \(previewTop.description)/\(previewBottom.description) vs \(afterTop.description)/\(afterBottom.description).")
         }
 
         let baselineFit = try await frame(referenceGenerator, tick: 900)
@@ -233,22 +250,33 @@ enum DebugColorGradeSmoke {
         // The graph uses the custom compositor for the entire project; the
         // adjacent ungraded MultiView clip must still have its original colors
         // and layout, not inherit the previous frame's grading state.
-        let neutralAdjacent = try await frame(referenceGenerator, tick: 1_500)
-        let gradedAdjacent = try await frame(resultGenerator, tick: 1_500)
+        // Exact sample at the beginning of the static third clip. No
+        // unsupported assumption about an encoded still's sample duration.
+        let neutralAdjacent = try await frame(referenceGenerator, tick: 1_200)
+        let gradedAdjacent = try await frame(resultGenerator, tick: 1_200)
+        let previewAdjacent = try await frame(preview, tick: 1_200)
         let neutralAdjacentTop = try pixel(neutralAdjacent, x: side / 2, y: side / 4)
         let neutralAdjacentBottom = try pixel(neutralAdjacent, x: side / 2, y: side * 3 / 4)
         let adjacentTop = try pixel(gradedAdjacent, x: side / 2, y: side / 4)
         let adjacentBottom = try pixel(gradedAdjacent, x: side / 2, y: side * 3 / 4)
         guard isGreen(adjacentTop), isRed(adjacentBottom),
               adjacentTop.distance(to: neutralAdjacentTop) <= 14,
-              adjacentBottom.distance(to: neutralAdjacentBottom) <= 14 else {
+              adjacentBottom.distance(to: neutralAdjacentBottom) <= 14,
+              try pixel(previewAdjacent, x: side / 2, y: side / 4).distance(to: adjacentTop) <= 14,
+              try pixel(previewAdjacent, x: side / 2, y: side * 3 / 4).distance(to: adjacentBottom) <= 14 else {
             throw Failure(detail: "Grade leaked into an adjacent neutral clip or changed its MultiView placement.")
         }
 
         // The parallel project update introduced picture-only dips. The
         // custom grade path must not silently discard the same transition.
-        let dipReceipt = try await qualifyGradedDip(project: graded, into: second.id,
+        let dipReceipt: String
+        do {
+            dipReceipt = try await qualifyGradedDip(project: graded, into: second.id,
                                                     left: afterTop, right: resultGray, in: root)
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw Failure(detail: "Clean grade passed the color, geometry, neutral adjacency and audio gates: grayscale \(afterTop.description)/\(afterBottom.description), preview \(previewTop.description)/\(previewBottom.description), exposure \(resultGray.description). Graded dip integration failed: \(error.localizedDescription)")
+        }
 
         // Also qualify the streaming caption exporter with the prepared
         // custom grade graph. A one-second Bold caption must remain yellow
@@ -324,6 +352,10 @@ enum DebugColorGradeSmoke {
         }
         let burned = root.appendingPathComponent("graded-dip-captioned.mp4")
         try await MediaPipeline.export(prepared, to: burned, captionPlan: plan)
+        guard try await DebugCaptionBurnSmoke.verifyFrameClock(burned, plan: plan,
+                    frameWidth: side, frameHeight: side) == 90 else {
+            throw Failure(detail: "Graded dip caption did not decode all 90 exact frames.")
+        }
         let burnedDecoder = generator(burned)
         defer { burnedDecoder.cancelAllCGImageGeneration() }
         let cut = try await frame(burnedDecoder, tick: 600)
@@ -339,7 +371,7 @@ enum DebugColorGradeSmoke {
                   guard let x = pair.0.audioRMS, let y = pair.1.audioRMS else { return false }
                   return abs(x - y) <= 0.05 && abs(pair.0.time - pair.1.time) < 0.002
               }) else { throw Failure(detail: "Graded dip or caption changed actual audio timing/energy.") }
-        return "Actual graded dip: intermediate opacity, black cut, preview/export parity, colored caption over black, audio preserved."
+        return "Actual graded dip: 90/90 exact decoded frames, intermediate opacity, black cut, preview/export parity, colored caption over black, audio preserved."
     }
 
     private static func qualifyGradedCaption(picture: MediaAsset, clip: Clip, audio: MediaAsset,
@@ -367,6 +399,10 @@ enum DebugColorGradeSmoke {
         }
         let output = root.appendingPathComponent("graded-captioned.mp4")
         try await MediaPipeline.export(prepared, to: output, captionPlan: plan)
+        guard try await DebugCaptionBurnSmoke.verifyFrameClock(output, plan: plan,
+                    frameWidth: side, frameHeight: side) == 30 else {
+            throw Failure(detail: "Graded still caption did not decode all 30 exact frames.")
+        }
         let asset = AVURLAsset(url: output, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let duration = try await asset.load(.duration)
         guard duration.isNumeric, abs(duration.seconds - 1) <= 0.1,
@@ -389,7 +425,7 @@ enum DebugColorGradeSmoke {
               prepared.makePlayerItem().videoComposition?.animationTool == nil else {
             throw Failure(detail: "Grade+caption streaming lost grayscale picture/colored overlay ordering, leaked a caption, or contaminated the preview.")
         }
-        return "One-second Bold caption stream: actual grayscale picture under colored caption and audio verified."
+        return "One-second Bold caption stream: 30/30 exact decoded frames, actual grayscale picture under colored caption and audio verified."
     }
 
     // Bold uses yellow font over its dark panel. Grayscale source alone
@@ -466,11 +502,17 @@ enum DebugColorGradeSmoke {
         try Task.checkCancellation()
         guard result.actualTime.isNumeric, abs(result.actualTime.seconds - requested.seconds) < 0.002,
               result.image.width == side, result.image.height == side else {
-            throw Failure(detail: "Actual preview/encoded frame did not match the exact time or graded canvas size.")
+            throw Failure(detail: "Actual preview/encoded frame did not match the exact time or graded canvas size: requested \(requested.seconds)s, delivered \(result.actualTime.seconds)s, \(result.image.width)×\(result.image.height).")
         }
         return result.image
     }
 
+    /// AVAssetExportSession can encode a completely static still as a sparse
+    /// presentation sample. The native log showed a valid request for 2.5s
+    /// decoding PTS 2.0s. Check actual sample duration for coverage; do not
+    /// accept a nearest frame from another clip or a real timing gap.
+    /// This helper is ONLY for the explicitly static third diagnostic still.
+    /// All graded, moving, transition and caption checks retain exact times.
     private static func pixel(_ image: CGImage, x: Int, y: Int) throws -> RGB {
         // Small interior patch averages resist codec/chroma rounding without
         // hiding color-channel separation or a misplaced layout.

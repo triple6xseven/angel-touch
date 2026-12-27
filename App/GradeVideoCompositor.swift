@@ -122,12 +122,13 @@ final class GradeVideoInstruction: NSObject, AVVideoCompositionInstructionProtoc
     let requiredSourceTrackIDs: [NSValue]?
     fileprivate let mappings: Result<[GradeFrameMapping], Error>
 
-    init(timeRange: CMTimeRange, canvasSize: CGSize, layers: [GradeCompositionLayer], dip: DipWindow? = nil) {
+    init(timeRange: CMTimeRange, canvasSize: CGSize, layers: [GradeCompositionLayer],
+         dip: DipWindow? = nil, requiresFrameTicks: Bool = false) {
         self.timeRange = timeRange
         self.canvasSize = canvasSize
         self.layers = layers
         self.dip = dip
-        self.containsTweening = dip != nil
+        self.containsTweening = dip != nil || requiresFrameTicks
         var seen = Set<CMPersistentTrackID>()
         self.requiredSourceTrackIDs = layers.compactMap { layer -> NSValue? in
             guard seen.insert(layer.trackID).inserted else { return nil }
@@ -231,7 +232,7 @@ final class GradeVideoCompositor: NSObject, AVVideoCompositing, @unchecked Senda
     // CIContext is immutable; only the serial worker uses this instance.
     private lazy var rendering: Rendering? = {
         guard let working = CGColorSpace(name: CGColorSpace.linearSRGB),
-              let output = CGColorSpace(name: CGColorSpace.itur_709)
+              let output = CGColorSpace(name: CGColorSpace.sRGB)
         else { return nil }
         return Rendering(context: CIContext(options: [
             .workingColorSpace: working,
@@ -374,13 +375,15 @@ final class GradeVideoCompositor: NSObject, AVVideoCompositing, @unchecked Senda
             }
         }
         guard isCurrent(ticket) else { throw CancellationError() }
-        // Output is explicitly SDR Rec.709; this must agree with the
+        // Output is explicitly SDR IEC sRGB (Rec.709 primaries); this must agree with the
         // AVVideoComposition's color properties. CI converts source
         // frames from their indicated colors into linear-sRGB working space.
+        CVBufferSetAttachment(output, kCVImageBufferCGColorSpaceKey,
+                              rendering.outputColorSpace, .shouldPropagate)
         CVBufferSetAttachment(output, kCVImageBufferColorPrimariesKey,
                               kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
         CVBufferSetAttachment(output, kCVImageBufferTransferFunctionKey,
-                              kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+                              kCVImageBufferTransferFunction_sRGB, .shouldPropagate)
         CVBufferSetAttachment(output, kCVImageBufferYCbCrMatrixKey,
                               kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
         let destination = CIRenderDestination(pixelBuffer: output)

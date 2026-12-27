@@ -4,12 +4,12 @@
 set -euo pipefail
 
 if [[ $# -ne 2 ]]; then
-  echo "Usage: $0 /path/to/ZXCTouch.app /path/to/artifacts" >&2
+  echo "Usage: $0 /path/to/AngelTouch.app /path/to/artifacts" >&2
   exit 2
 fi
 APP="$1"
 OUT="$2"
-[[ -f "$APP/Info.plist" && -f "$APP/ZXCTouch" ]] || { echo "Missing built simulator app" >&2; exit 2; }
+[[ -f "$APP/Info.plist" && -f "$APP/AngelTouch" ]] || { echo "Missing built simulator app" >&2; exit 2; }
 mkdir -p "$OUT"
 BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
 
@@ -37,7 +37,7 @@ print(runtime, kind)
 ')
 read -r RUNTIME DEVICE_TYPE <<< "$selection"
 [[ -n "$RUNTIME" && -n "$DEVICE_TYPE" ]] || exit 2
-DEVICE=$(xcrun simctl create "ZXC Touch CI ${RANDOM}" "$DEVICE_TYPE" "$RUNTIME")
+DEVICE=$(xcrun simctl create "Angel Touch CI ${RANDOM}" "$DEVICE_TYPE" "$RUNTIME")
 cleanup() {
   local status=$?
   # Preserve bounded, synthetic-only failure evidence before deleting the VM.
@@ -53,7 +53,7 @@ out = pathlib.Path(out)
 # The disposable simulator contains only our fixture. Match the precise app PID.
 for attempt in range(3):
     found = False
-    for p in pathlib.Path.home().joinpath("Library/Logs/DiagnosticReports").glob("ZXCTouch*.ips"):
+    for p in pathlib.Path.home().joinpath("Library/Logs/DiagnosticReports").glob("AngelTouch*.ips"):
         try:
             if p.stat().st_size > 2_000_000 or time.time() - p.stat().st_mtime > 900:
                 continue
@@ -70,7 +70,7 @@ for attempt in range(3):
     time.sleep(2)
 try:
     log = subprocess.run(["xcrun", "simctl", "spawn", udid, "log", "show", "--last", "4m",
-                          "--style", "compact", "--predicate", 'process == "ZXCTouch"'],
+                          "--style", "compact", "--predicate", 'process == "AngelTouch"'],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20, check=False)
     (out / "ZXC-native-log.txt").write_bytes(log.stdout[-150_000:])
 except (OSError, subprocess.TimeoutExpired):

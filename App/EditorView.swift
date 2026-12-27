@@ -133,8 +133,9 @@ private func pruneExpiredMovieExports() {
         let name = folder.lastPathComponent
         let movies = name.hasPrefix("ZXC-Movie-")
         let montages = name.hasPrefix("ZXC-Montage-")
-        guard movies || montages else { continue }
-        let prefix = movies ? "ZXC-Movie-" : "ZXC-Montage-"
+        let quick = name.hasPrefix("Angel-Quick-")
+        guard movies || montages || quick else { continue }
+        let prefix = movies ? "ZXC-Movie-" : (montages ? "ZXC-Montage-" : "Angel-Quick-")
         guard UUID(uuidString: String(name.dropFirst(prefix.count))) != nil,
               folder.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath().path == root.path,
               folder.standardizedFileURL.resolvingSymlinksInPath().deletingLastPathComponent().path == root.path,
@@ -147,7 +148,8 @@ private func pruneExpiredMovieExports() {
         else { continue }
         let knownNames: Set<String> = movies
             ? ["ZXC-Clean.mp4", "ZXC-Captioned.mp4", "Angel-Clean.mp4", "Angel-Captioned.mp4"]
-            : ["ZXC-Montage.mp4", "ZXC-Montage-Clean.mp4", "ZXC-Montage-Captioned.mp4"]
+            : (montages ? ["ZXC-Montage.mp4", "ZXC-Montage-Clean.mp4", "ZXC-Montage-Captioned.mp4"]
+                        : ["Angel-Timeline.m4a", "Angel-Frame.png"])
         let canonicalFolder = folder.standardizedFileURL.resolvingSymlinksInPath()
         guard !files.isEmpty, files.allSatisfy({ file in
             guard knownNames.contains(file.lastPathComponent),
@@ -195,6 +197,7 @@ private final class CutDesk: ObservableObject {
     // Keep at most one clean and one captioned receipt. Sharing a newly
     // rendered file cannot obscure a still-valid clean render.
     @Published private(set) var movieExports: [MovieExport] = []
+    @Published private(set) var quickExports: [QuickOutputReceipt] = []
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
     @Published var note: String?
@@ -245,7 +248,7 @@ private final class CutDesk: ObservableObject {
         beatResult = nil; beatNotice = nil
         seekToken = UUID(); seekPending = false
         // Shared movie URLs survive project navigation until temporary-file pruning.
-        movieExports.removeAll(); exportedSRT = nil
+        movieExports.removeAll(); quickExports.removeAll(); exportedSRT = nil
         refreshDrafts()
     }
 
@@ -330,6 +333,7 @@ private final class CutDesk: ObservableObject {
         if value != project { exportedSRT = nil }
         if mediaChanged {
             movieExports.removeAll()
+            quickExports.removeAll()
         } else if captionMetadataChanged {
             movieExports.removeAll { $0.captionStyle != nil }
         }
@@ -936,7 +940,36 @@ private final class CutDesk: ObservableObject {
 #endif
     func refreshMovieReceipts() {
         movieExports.removeAll { !FileManager.default.fileExists(atPath: $0.url.path) }
+        quickExports.removeAll { !FileManager.default.fileExists(atPath: $0.url.path) }
     }
+    func exportQuick(_ kind: QuickOutputKind) async {
+        await run(kind == .audio ? "Extracting timeline audio" : "Saving clean frame") { [self] in
+            guard let prepared, length > 0 else { throw DeskError.empty }
+            let at = playheadTick()
+            if kind == .frame, seekPending || at == nil { throw QuickOutputIssue.invalidTime }
+            let fm = FileManager.default
+            let folder = fm.temporaryDirectory.appendingPathComponent("Angel-Quick-" + UUID().uuidString, isDirectory: true)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+            let destination = folder.appendingPathComponent(kind.filename)
+            do {
+                let receipt: QuickOutputReceipt
+                switch kind {
+                case .audio:
+                    receipt = try await QuickOutput.audio(prepared, durationTicks: length, to: destination)
+                case .frame:
+                    guard let at else { throw QuickOutputIssue.invalidTime }
+                    receipt = try await QuickOutput.frame(prepared, requestedTick: at, durationTicks: length, to: destination)
+                }
+                try Task.checkCancellation()
+                quickExports.removeAll { $0.kind == kind }
+                quickExports.append(receipt)
+            } catch {
+                try? fm.removeItem(at: folder)
+                throw error
+            }
+        }
+    }
+
     func exportMovie(captionStyle: CaptionBurnStyle? = nil) async {
         await run(captionStyle == nil ? "Rendering clean MP4" : "Rendering MP4 with captions") { [self] in
             guard let preview = prepared else { throw DeskError.empty }
@@ -1387,7 +1420,7 @@ struct EditorView: View {
             if let busy = desk.busy {
                 HStack { ProgressView(); Text(busy + " · finishing safely").font(.caption) }
             }
-            if let releases = URL(string: "https://github.com/triple6xseven/zxc-touch/releases/latest") {
+            if let releases = URL(string: "https://github.com/triple6xseven/angel-touch/releases/latest") {
                 Link(destination: releases) {
                     Label("Check updates", systemImage: "arrow.down.app")
                         .font(.subheadline.weight(.semibold))
@@ -1443,52 +1476,41 @@ struct EditorView: View {
     }
 
     private var exportAction: some View {
-        Group {
-            if !desk.captionTimeline.isEmpty {
-                // Both choices are explicit: hiding the captions in preview
-                // does not change the export request.
-                Menu {
-                    if !desk.movieExports.isEmpty {
-                        Section("Ready to share") {
-                            ForEach(desk.movieExports.reversed()) { movie in
-                                ShareLink(item: movie.url) {
-                                    Label("Share " + movie.name, systemImage: "square.and.arrow.up")
-                                }
-                            }
-                        }
+        Menu {
+            if !desk.movieExports.isEmpty || !desk.quickExports.isEmpty {
+                Section("Ready to share") {
+                    ForEach(desk.movieExports.reversed()) { movie in
+                        ShareLink(item: movie.url) { Label("Share " + movie.name, systemImage: "square.and.arrow.up") }
                     }
-                    Section("Render a separate MP4") {
-                        Button {
-                            Task { await desk.exportMovie(captionStyle: captionStyle) }
-                        } label: {
-                            Label("With captions · " + captionStyle.rawValue.capitalized,
-                                  systemImage: "captions.bubble")
-                        }
-                        Button {
-                            Task { await desk.exportMovie() }
-                        } label: {
-                            Label("Clean MP4", systemImage: "film")
-                        }
+                    ForEach(desk.quickExports.reversed()) { output in
+                        ShareLink(item: output.url) { Label(output.kind.name + " · " + output.detail, systemImage: output.kind.icon) }
                     }
-                } label: {
-                    exportLabel("Export", detail: readyExportLabel, menu: true)
-                }.accessibilityLabel("Export or share a clean or captioned MP4")
-            } else if let movie = desk.movieExports.last {
-                ShareLink(item: movie.url) {
-                    exportLabel("Share", detail: "Clean")
-                }.accessibilityLabel("Share or save " + movie.name)
-            } else {
-                Button { Task { await desk.exportMovie() } } label: { exportLabel("Export") }
-                    .disabled(count == 0).opacity(count == 0 ? 0.45 : 1)
-                    .accessibilityLabel("Export clean MP4")
+                }
             }
+            Section("Video") {
+                Button { Task { await desk.exportMovie() } } label: { Label("Clean MP4", systemImage: "film") }
+                if !desk.captionTimeline.isEmpty {
+                    Button { Task { await desk.exportMovie(captionStyle: captionStyle) } } label: {
+                        Label("With captions · " + captionStyle.rawValue.capitalized, systemImage: "captions.bubble")
+                    }
+                }
+            }
+            Section("Quick outputs") {
+                Button { Task { await desk.exportQuick(.audio) } } label: { Label("Timeline audio · M4A", systemImage: "waveform") }
+                    .disabled(!desk.project.clips.contains { desk.asset($0)?.kind != .image })
+                Button { Task { await desk.exportQuick(.frame) } } label: { Label("Clean frame · PNG (up to 1920 px)", systemImage: "photo") }
+                    .disabled(desk.seekPending || !desk.project.clips.contains { desk.asset($0)?.kind != .audio })
+            }
+        } label: {
+            exportLabel("Export", detail: readyExportLabel, menu: true)
         }.buttonStyle(.plain)
+            .disabled(count == 0).opacity(count == 0 ? 0.45 : 1)
+            .accessibilityLabel("Export video, timeline audio or clean frame")
     }
 
     private var readyExportLabel: String? {
-        if desk.movieExports.count > 1 { return "2 ready" }
-        guard let movie = desk.movieExports.first else { return nil }
-        return movie.captionStyle == nil ? "Clean ready" : "Captions ready"
+        let ready = desk.movieExports.count + desk.quickExports.count
+        return ready > 0 ? "\(ready) ready" : nil
     }
 
     private func exportLabel(_ title: String, detail: String? = nil, menu: Bool = false) -> some View {
