@@ -18,6 +18,8 @@ The editor workspace uses a time-proportional, zoomable multi-lane timeline, a r
 
 The audio mixer adds independent clip volume (0–100%), mute, and linear fade-in/fade-out in the Audio tools. These are non-destructive, source-time edits shared by native playback and MP4 export. Cutting or duplicating a clip keeps its existing gain curve instead of restarting its fades; applying new settings deliberately re-anchors the curve. Overlapping audio lanes are mixed independently; no loudness normalization or automatic limiter is implied. Local highlight, speech and beat analysis still reads the original source. See [architecture](docs/ARCHITECTURE.md).
 
+The Color Grade tool offers non-destructive per-picture exposure, contrast, saturation and warmth, plus editable presets. Applying changes uses the same native composition in playback and MP4 export, including captioned output. Neutral editing retains the original built-in composition path. Graded rendering is an explicitly SDR, square-pixel workflow up to UHD 4K; unsupported formats fail clearly rather than silently dropping the grade.
+
 ## 0.2 device-feedback update
 
 - Photos and video import are explicitly available from the system Photos

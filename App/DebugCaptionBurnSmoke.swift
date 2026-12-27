@@ -144,7 +144,7 @@ enum DebugCaptionBurnSmoke {
         }
 
         DebugHighlightSmoke.stage("caption burn: independent decoded frame clock")
-        let decodedFrameCount = try await verifyFrameClock(burnURL, plan: plan)
+        let decodedFrameCount = try await verifyFrameClock(burnURL, plan: plan, frameWidth: width, frameHeight: height)
         DebugHighlightSmoke.stage("caption burn: frame probes and Vision OCR")
         let base = generator(for: baselineURL)
         let burned = generator(for: burnURL)
@@ -263,7 +263,8 @@ enum DebugCaptionBurnSmoke {
     /// pictures. An entirely separate native reader decodes the final MP4
     /// rather than counting buffers submitted by the renderer. H.264
     /// decoding may reorder samples, so compare sorted presentation ticks.
-    private static func verifyFrameClock(_ url: URL, plan: CaptionBurnPlan) async throws -> Int {
+    static func verifyFrameClock(_ url: URL, plan: CaptionBurnPlan,
+                                 frameWidth: Int, frameHeight: Int) async throws -> Int {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let source = try await asset.loadTracks(withMediaType: .video).first else {
             throw Failure(detail: "No encoded video track for independent frame-timestamp verification.")
@@ -301,8 +302,8 @@ enum DebugCaptionBurnSmoke {
                 guard CMSampleBufferGetNumSamples(sample) == 1,
                       CMSampleBufferDataIsReady(sample),
                       let image = CMSampleBufferGetImageBuffer(sample),
-                      CVPixelBufferGetWidth(image) == width,
-                      CVPixelBufferGetHeight(image) == height,
+                      CVPixelBufferGetWidth(image) == frameWidth,
+                      CVPixelBufferGetHeight(image) == frameHeight,
                       pts.isNumeric, converted.isNumeric, CMTimeCompare(pts, converted) == 0,
                       converted.value >= 0, converted.value < plan.durationTicks
                 else { throw Failure(detail: "Independent decoder returned an unexpected video frame size or presentation timestamp.") }

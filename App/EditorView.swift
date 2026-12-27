@@ -91,7 +91,7 @@ private enum DeskError: LocalizedError {
     case invalidCaptionSource, staleCaptionReview, noCaptions, captionDestinationExists
     case noBurnCaptions, movieDestinationExists
     case invalidBeatSource, staleBeatGuide, noNearbyBeat, seekInProgress
-    case staleAudioMix
+    case staleAudioMix, staleColorGrade
     var errorDescription: String? {
         switch self {
         case .empty: return "Add a video, photo or audio file first."
@@ -112,6 +112,7 @@ private enum DeskError: LocalizedError {
         case .noNearbyBeat: return "No beat marker is within 200 ms of the playhead and strictly inside the selected clip. Navigate closer to a marker or use Split here."
         case .seekInProgress: return "Wait for the current timeline seek to finish before using a beat marker."
         case .staleAudioMix: return "The selected source clip changed. Open Audio mix again."
+        case .staleColorGrade: return "The selected source clip changed. Open Color grade again."
         }
     }
 }
@@ -664,6 +665,18 @@ private final class CutDesk: ObservableObject {
         }
         try await commit(value, selecting: clip.id)
     }
+    func applyColorGrade(_ request: ColorGradeRequest, grade: ClipColorGrade) async {
+        await run("Applying color grade") { [self] in
+            guard selection == request.clip, asset(request.clip) == request.asset,
+                  request.asset.kind != .audio, !request.clip.reversed
+            else { throw DeskError.staleColorGrade }
+            let position = seekPending ? nil : playheadTick()
+            var value = project
+            try value.setColorGrade(clipID: request.clip.id, grade: grade)
+            try await commit(value, selecting: request.clip.id, preservingPlayhead: position)
+        }
+    }
+
     func applyAudioMix(_ request: AudioMixRequest, gainPercent: Int,
                        fadeInTicks: Int64, fadeOutTicks: Int64) async {
         await run("Applying audio mix") { [self] in
@@ -1072,6 +1085,7 @@ struct EditorView: View {
     @State private var trimming: Clip?
     @State private var framing: FramingSheet?
     @State private var audioMixRequest: AudioMixRequest?
+    @State private var colorGradeRequest: ColorGradeRequest?
     @State private var highlightTask: Task<Void, Never>?
     @State private var captionTask: Task<Void, Never>?
     @State private var beatTask: Task<Void, Never>?
@@ -1204,6 +1218,30 @@ struct EditorView: View {
                     try? Data("ready".utf8).write(to: marker, options: .atomic)
                 }
             }
+            if ProcessInfo.processInfo.arguments.contains("--zxc-grade-smoke") {
+                DebugHighlightSmoke.stage("color grade: native fixture")
+                let receiptPath = FileManager.default.temporaryDirectory.appendingPathComponent("zxc-color-grade-receipt.json")
+                let receipt: DebugHighlightSmoke.Receipt
+                do {
+                    receipt = DebugHighlightSmoke.Receipt(ok: true, observations: [try await DebugColorGradeSmoke.run()])
+                } catch {
+                    receipt = DebugHighlightSmoke.Receipt(ok: false, observations: [error.localizedDescription])
+                }
+                if let bytes = try? JSONEncoder().encode(receipt) {
+                    try? bytes.write(to: receiptPath, options: .atomic)
+                }
+            }
+            // Open the normal Color Grade sheet for a real demo source. Its
+            // DEBUG sample task signals readiness only after both actual
+            // thumbnail comparisons have rendered; no fixture edit is saved.
+            if ProcessInfo.processInfo.arguments.contains("--zxc-grade-demo"),
+               let clip = desk.project.clips.first(where: { desk.asset($0)?.kind == .video && !$0.reversed }),
+               let asset = desk.asset(clip) {
+                DebugHighlightSmoke.stage("color grade: native editor controls")
+                desk.choose(clip)
+                toolGroup = .frame
+                colorGradeRequest = ColorGradeRequest(clip: clip, asset: asset)
+            }
 #endif
         }
         .onDisappear { desk.player.pause(); highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel() }
@@ -1213,7 +1251,7 @@ struct EditorView: View {
         .onChange(of: desk.isProjectOpen) { _, open in
             if !open {
                 pickingFiles = false; pickingPhotos = false; pickerEpoch = nil
-                photosItems = []; trimming = nil; framing = nil; audioMixRequest = nil
+                photosItems = []; trimming = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil
                 highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel()
             }
         }
@@ -1259,6 +1297,11 @@ struct EditorView: View {
             AudioMixPanel(request: request) { gain, fadeIn, fadeOut in
                 Task { await desk.applyAudioMix(request, gainPercent: gain,
                                                 fadeInTicks: fadeIn, fadeOutTicks: fadeOut) }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(item: $colorGradeRequest) { request in
+            ColorGradePanel(request: request) { grade in
+                Task { await desk.applyColorGrade(request, grade: grade) }
             }.preferredColorScheme(.dark)
         }
         .sheet(item: $desk.highlightReview) { request in
@@ -1791,7 +1834,7 @@ struct EditorView: View {
         let count: Int
         switch group {
         case .edit: count = 4
-        case .frame: count = clip.visualLayout == nil ? 2 : 3
+        case .frame: count = 2 + (clip.visualLayout == nil ? 0 : 1) + (clip.reversed ? 0 : 1)
         case .ai: count = 3
         case .audio: count = 3
         }
@@ -1837,9 +1880,13 @@ struct EditorView: View {
                     } else if shownGroup == .audio {
                         Text("Speech ≤60 sec · Beat guide ≤5 min · On-device")
                             .font(.caption2).foregroundStyle(.secondary)
-                    } else if shownGroup == .frame, let layout = clip.visualLayout {
-                        Text(layout.webcam == nil ? "Custom crop applied" : "MultiView applied")
-                            .font(.caption2).foregroundStyle(EditorPalette.mint)
+                    } else if shownGroup == .frame {
+                        let framingStatus = clip.visualLayout.map { $0.webcam == nil ? "Custom crop applied" : "MultiView applied" }
+                        let gradeStatus = clip.colorGrade?.isNeutral == false ? "Color grade applied" : nil
+                        let status = [framingStatus, gradeStatus].compactMap { $0 }.joined(separator: " · ")
+                        if !status.isEmpty {
+                            Text(status).font(.caption2).foregroundStyle(EditorPalette.mint)
+                        }
                     }
                 }
             }
@@ -1877,6 +1924,15 @@ struct EditorView: View {
             }.accessibilityHint("Remove selected clip; Undo restores it")
         case .frame:
             tool("Smart crop", icon: "crop", accent: EditorPalette.mint) { Task { await desk.smartCrop() } }
+            if !clip.reversed {
+                tool("Color grade", icon: "circle.lefthalf.filled",
+                     accent: clip.colorGrade?.isNeutral == false ? EditorPalette.mint : EditorPalette.lavender) {
+                    if let asset = desk.asset(clip), asset.kind != .audio {
+                        desk.player.pause()
+                        colorGradeRequest = ColorGradeRequest(clip: clip, asset: asset)
+                    }
+                }.accessibilityHint("Review editable exposure, contrast, saturation, warmth and color looks")
+            }
             tool("Framing", icon: "rectangle.split.1x2") {
                 if let asset = desk.asset(clip) {
                     desk.player.pause(); framing = FramingSheet(clip: clip, asset: asset)
