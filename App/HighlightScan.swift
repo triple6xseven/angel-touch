@@ -22,6 +22,25 @@ private enum HighlightScanIssue: LocalizedError {
     }
 }
 
+/// Deliberately separate memory-only cache: a visual-only scan must never
+/// be mistaken for a full audio/motion tape by Highlights or Quiet Gaps.
+private actor MotionReviewCache {
+    static let shared = MotionReviewCache()
+    private var entries: [(EvidenceCache.Key, EvidenceTape)] = []
+    func read(_ key: EvidenceCache.Key) -> EvidenceTape? {
+        guard let i = entries.firstIndex(where: { $0.0 == key }) else { return nil }
+        let entry = entries.remove(at: i); entries.insert(entry, at: 0)
+        return entry.1
+    }
+    func write(_ tape: EvidenceTape, key: EvidenceCache.Key) {
+        guard !Task.isCancelled else { return }
+        entries.removeAll(where: { $0.0 == key })
+        entries.insert((key, tape), at: 0)
+        if entries.count > 3 { entries.removeLast() }
+    }
+    func remove(_ key: EvidenceCache.Key) { entries.removeAll { $0.0 == key } }
+}
+
 /// Local, opt-in analysis of a selected source interval. One reusable tape
 /// of native sound and motion observations feeds separate editing policies.
 /// Game Events adds a fresh, separate on-device text scan only on request.
@@ -110,6 +129,33 @@ enum HighlightScan {
         try verifyUnchanged()
         let cached = await EvidenceCache.shared.load(key)
         try verifyUnchanged()
+        if profile == .motionPicks {
+            // Use an already observed motion channel if it belongs to this
+            // exact source and trim; otherwise decode only video, never audio/OCR.
+            if let tape = cached, tape.duration == seconds, let rows = reusableSamples(tape),
+               rows.contains(where: { $0.sceneActivity != nil }) {
+                let motion = rows.filter { $0.sceneActivity != nil }
+                try verifyUnchanged()
+                return makeResult(from: tape, observations: motion, profile: profile, cacheHit: true)
+            }
+            if let tape = await MotionReviewCache.shared.read(key), tape.duration == seconds {
+                try verifyUnchanged()
+                return makeResult(from: tape, observations: tape.samples, profile: profile, cacheHit: true)
+            }
+            let rows = try await VideoEvidence.samples(url: url, start: offset, duration: seconds)
+            try verifyUnchanged()
+            let motion = rows.map { HighlightSample(time: $0.time, sceneActivity: $0.sceneActivity) }
+            guard let tape = EvidenceTape(duration: seconds, samples: motion) else {
+                throw HighlightScanIssue.invalidEvidence
+            }
+            await MotionReviewCache.shared.write(tape, key: key)
+            do { try verifyUnchanged() }
+            catch {
+                if currentKey() != key { await MotionReviewCache.shared.remove(key) }
+                throw error
+            }
+            return makeResult(from: tape, observations: motion, profile: profile, cacheHit: false)
+        }
         let baseTape: EvidenceTape
         let baseObservations: [HighlightSample]
         let cacheHit: Bool
@@ -194,6 +240,8 @@ enum HighlightScan {
                 suggestions = HighlightRanker.suggestions(from: observations, duration: tape.duration, limit: 16, sensitive: true)
                 sensitiveFallback = !suggestions.isEmpty
             } else { suggestions = strict }
+        case .motionPicks:
+            suggestions = MotionRanker.suggestions(from: observations, duration: tape.duration, limit: 16)
         case .removeSilence:
             suggestions = PacingPlanner.suggestions(from: tape)
         case .gameEvents:

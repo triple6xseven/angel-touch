@@ -586,13 +586,46 @@ private final class CutDesk: ObservableObject {
             try await commit(value, selecting: nil)
         }
     }
-    func trim(_ clip: Clip, start: Int64, end: Int64) async {
-        await run("Trimming clip") { [self] in
+    func moveSelected(_ direction: ClipDirection) async {
+        guard let clip = selection else { return }
+        await run("Moving clip") { [self] in
             var value = project
-            try value.trim(clipID: clip.id, sourceStartTicks: start, sourceDurationTicks: end - start)
+            guard try value.moveClip(clip.id, direction: direction) else { return }
             try await commit(value, selecting: clip.id)
         }
     }
+
+    func rippleRemove() async {
+        guard let clip = selection else { return }
+        await run("Removing clip and closing time") { [self] in
+            var value = project
+            try value.rippleDelete(clipID: clip.id)
+            try await commit(value, selecting: nil)
+        }
+    }
+
+    func trim(_ clip: Clip, start: Int64, end: Int64, ripple: Bool) async {
+        await run("Trimming clip") { [self] in
+            guard selection == clip, start >= 0, end > start else { throw DeskError.selectionChanged }
+            var value = project
+            if ripple {
+                try value.rippleTrim(clipID: clip.id, sourceStartTicks: start, sourceDurationTicks: end - start)
+            } else {
+                try value.trim(clipID: clip.id, sourceStartTicks: start, sourceDurationTicks: end - start)
+            }
+            try await commit(value, selecting: clip.id)
+        }
+    }
+
+    func photoDuration(_ clip: Clip, duration: Int64) async {
+        await run("Changing photo duration") { [self] in
+            guard selection == clip else { throw DeskError.selectionChanged }
+            var value = project
+            try value.setPhotoDuration(clipID: clip.id, durationTicks: duration)
+            try await commit(value, selecting: clip.id)
+        }
+    }
+
     func toggleDip() async {
         guard let clip = selection else { return }
         await run("Preparing transition") { [self] in
@@ -745,6 +778,7 @@ private final class CutDesk: ObservableObject {
         let title: String
         switch profile {
         case .highlights: title = "Finding quick highlights"
+        case .motionPicks: title = "Finding visually active shots"
         case .gameEvents: title = "Finding game events"
         case .removeSilence: title = "Finding quiet gaps"
         }
@@ -754,6 +788,13 @@ private final class CutDesk: ObservableObject {
             activeScanProfile = profile
             highlightReview = nil
             defer { activeScanProfile = nil }
+            // Start the optional manual shot at the paused, selected clip's
+            // playhead, not at a scanner-selected event.
+            let initialPinOffset: Int64
+            if !seekPending, let tick = playheadTick(), tick >= clip.timelineStartTicks,
+               tick - clip.timelineStartTicks < clip.sourceDurationTicks {
+                initialPinOffset = tick - clip.timelineStartTicks
+            } else { initialPinOffset = 0 }
             let result = try await HighlightScan.suggest(asset: medium, clip: clip, profile: profile)
             try Task.checkCancellation()
             guard selection == clip, asset(clip) == medium else { throw DeskError.staleHighlights }
@@ -763,15 +804,20 @@ private final class CutDesk: ObservableObject {
             if profile == .gameEvents {
                 scanSummary = "\n" + (result.cacheHit ? "Reused sound/motion evidence" : "Fresh sound/motion scan") +
                     " · Fresh on-device text scan · \(result.observationCount) total observations."
+            } else if profile == .motionPicks {
+                scanSummary = "\n" + (result.cacheHit ? "Reused visual evidence" : "Fresh visual-only scan") +
+                    " · \(result.observationCount) observations. Audio and OCR not analyzed."
             } else {
                 scanSummary = "\n" + (result.cacheHit ? "Reused local evidence" : "Fresh local scan") +
                     " · \(result.observationCount) observations."
             }
-            if result.suggestions.isEmpty {
+            if result.suggestions.isEmpty && profile != .motionPicks {
                 let explanation: String
                 switch profile {
                 case .highlights:
-                    explanation = "No reliable moments with matching cues in the selected clip. Silent footage may return none. Your timeline is unchanged."
+                    explanation = "No reliable moments with matching cues in the selected clip. Try Motion picks for silent or visually active footage. Your timeline is unchanged."
+                case .motionPicks:
+                    explanation = "No repeated measured motion was found. You can still select a shot manually."
                 case .removeSilence:
                     explanation = "No safely shortened edit was proposed. Quiet, fully unknown or wholly silent recordings may be kept unchanged. Your timeline is untouched."
                 case .gameEvents:
@@ -783,7 +829,7 @@ private final class CutDesk: ObservableObject {
             guard let request = HighlightReviewRequest(original: clip, asset: medium, project: project,
                                                        suggestions: result.suggestions, profile: profile,
                                                        cacheHit: result.cacheHit, observationCount: result.observationCount,
-                                                       evidenceDetail: detail) else {
+                                                       evidenceDetail: detail, preferredPinOffset: initialPinOffset) else {
                 note = "The proposed edit could not be represented safely. Your source and timeline remain unchanged." + scanSummary
                 return
             }
@@ -800,7 +846,8 @@ private final class CutDesk: ObservableObject {
             let accepted = Set(ids)
             let cuts = request.candidates.filter { accepted.contains($0.id) }
                 .sorted { $0.sourceStartTicks < $1.sourceStartTicks }
-            guard !cuts.isEmpty else { return }
+            guard !cuts.isEmpty, accepted.count == ids.count, cuts.count == accepted.count
+            else { throw DeskError.staleHighlights }
             var value = project
             try value.validate()
             // Append beyond the current project's end, not just the end of one
@@ -1017,42 +1064,73 @@ private final class CutDesk: ObservableObject {
 
 private struct TrimPanel: View {
     let clip: Clip
-    let apply: (Int64, Int64) -> Void
+    let assetDuration: Int64
+    let apply: (Int64, Int64, Bool) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var left: Double = 0
-    @State private var right: Double = 1
+    @State private var left: Double
+    @State private var right: Double
+    @State private var ripple = true
+
+    init(clip: Clip, assetDuration: Int64, apply: @escaping (Int64, Int64, Bool) -> Void) {
+        let full = max(1, assetDuration)
+        self.clip = clip
+        self.assetDuration = full
+        self.apply = apply
+        _left = State(initialValue: Double(clip.sourceStartTicks) / Double(full))
+        _right = State(initialValue: Double(clip.sourceStartTicks + clip.sourceDurationTicks) / Double(full))
+    }
 
     private var start: Int64 { clip.sourceStartTicks }
     private var end: Int64 { start + clip.sourceDurationTicks }
-    // Normalized sliders keep the controls valid even on one-tick clips.
+    private var minFraction: Double { ripple ? 0 : Double(start) / Double(assetDuration) }
+    private var maxFraction: Double { ripple ? 1 : Double(end) / Double(assetDuration) }
+
     private func tick(_ fraction: Double) -> Int64 {
-        if fraction <= 0 { return start }
-        if fraction >= 1 { return end }
-        let offset = Double(clip.sourceDurationTicks) * fraction
-        guard offset < Double(Int64.max) else { return end }
-        return start + min(clip.sourceDurationTicks, Int64(offset.rounded()))
+        if fraction <= 0 { return 0 }
+        if fraction >= 1 { return assetDuration }
+        let value = Double(assetDuration) * fraction
+        guard value < Double(Int64.max) else { return assetDuration }
+        return max(0, min(assetDuration, Int64(value.rounded())))
     }
-    private var leftTick: Int64 { min(tick(left), end - 1) }
-    private var rightTick: Int64 { max(tick(right), leftTick + 1) }
+    private var leftTick: Int64 {
+        max(ripple ? 0 : start, min(tick(left), (ripple ? assetDuration : end) - 1))
+    }
+    private var rightTick: Int64 {
+        min(ripple ? assetDuration : end, max(tick(right), leftTick + 1))
+    }
     private func seconds(_ t: Int64) -> String { timeLabel(Double(t) / Double(Project.timescale)) }
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 18) {
+                Toggle("Ripple trim", isOn: $ripple)
+                    .onChange(of: ripple) { _, enabled in
+                        if !enabled {
+                            left = max(left, minFraction)
+                            right = min(right, maxFraction)
+                            if left > right { left = minFraction; right = maxFraction }
+                        }
+                    }
                 SectionLine(title: "Source in", detail: seconds(leftTick))
-                Slider(value: Binding(get: { left }, set: { left = min($0, right) }), in: 0...1)
+                Slider(value: Binding(get: { left }, set: { left = max(minFraction, min($0, right)) }), in: minFraction...maxFraction)
                     .accessibilityLabel("Trim start").accessibilityValue(seconds(leftTick))
                 SectionLine(title: "Source out", detail: seconds(rightTick))
-                Slider(value: Binding(get: { right }, set: { right = max($0, left) }), in: 0...1)
+                Slider(value: Binding(get: { right }, set: { right = min(maxFraction, max($0, left)) }), in: minFraction...maxFraction)
                     .accessibilityLabel("Trim end").accessibilityValue(seconds(rightTick))
-                Label("Keeps " + seconds(rightTick - leftTick) + ". Other clips stay in place.", systemImage: "timeline.selection")
+                Label("Keeps " + seconds(rightTick - leftTick) +
+                      (ripple ? ". Later clips on this lane move; other lanes stay fixed." : ". Other clips stay in place."),
+                      systemImage: "timeline.selection")
                     .font(.footnote).foregroundStyle(.secondary)
+                if ripple {
+                    Text("Drag to restore previously trimmed source material. No original media is changed.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer(minLength: 0)
             }
             .padding(22).navigationTitle("Trim clip").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Apply") { apply(leftTick, rightTick); dismiss() }
+                    Button("Apply") { apply(leftTick, rightTick, ripple); dismiss() }
                         .disabled(leftTick == start && rightTick == end)
                 }
             }
@@ -1060,6 +1138,41 @@ private struct TrimPanel: View {
     }
 }
 
+private struct PhotoDurationPanel: View {
+    let clip: Clip
+    let apply: (Int64) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var seconds: Double
+    init(clip: Clip, apply: @escaping (Int64) -> Void) {
+        self.clip = clip; self.apply = apply
+        _seconds = State(initialValue: min(60, max(0.25, Double(clip.sourceDurationTicks) / Double(Project.timescale))))
+    }
+    private var ticks: Int64 { Int64((seconds * Double(Project.timescale)).rounded()) }
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 18) {
+                SectionLine(title: "Duration", detail: String(format: "%.2f s", seconds))
+                Slider(value: $seconds, in: 0.25...60, step: 0.25)
+                    .accessibilityLabel("Photo duration")
+                HStack {
+                    ForEach([1, 3, 5, 10, 30], id: \.self) { value in
+                        Button("\(value)s") { seconds = Double(value) }.buttonStyle(.bordered)
+                    }
+                }
+                Text("The photo remains still for this duration. Later clips on this lane move; separate audio remains fixed.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }.padding(22)
+            .navigationTitle("Photo duration").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Apply") { apply(ticks); dismiss() }.disabled(ticks == clip.sourceDurationTicks)
+                }
+            }
+        }.presentationDetents([.medium, .large])
+    }
+}
 private struct FramingSheet: Identifiable {
     let clip: Clip
     let asset: MediaAsset
@@ -1104,6 +1217,7 @@ struct EditorView: View {
     @State private var pickerEpoch: UUID?
     @State private var photosItems: [PhotosPickerItem] = []
     @State private var trimming: Clip?
+    @State private var durationPhoto: Clip?
     @State private var framing: FramingSheet?
     @State private var audioMixRequest: AudioMixRequest?
     @State private var colorGradeRequest: ColorGradeRequest?
@@ -1282,7 +1396,7 @@ struct EditorView: View {
         .onChange(of: desk.isProjectOpen) { _, open in
             if !open {
                 pickingFiles = false; pickingPhotos = false; pickerEpoch = nil
-                photosItems = []; trimming = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; greenScreenRequest = nil
+                photosItems = []; trimming = nil; durationPhoto = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; greenScreenRequest = nil
                 highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel()
             }
         }
@@ -1316,8 +1430,22 @@ struct EditorView: View {
             }
         }
         .sheet(item: $trimming) { clip in
-            TrimPanel(clip: clip) { start, end in Task { await desk.trim(clip, start: start, end: end) } }
-                .preferredColorScheme(.dark)
+            let epoch = desk.workspaceEpoch
+            TrimPanel(clip: clip, assetDuration: desk.asset(clip)?.durationTicks ?? clip.sourceStartTicks + clip.sourceDurationTicks) { start, end, ripple in
+                Task {
+                    guard desk.workspaceEpoch == epoch else { return }
+                    await desk.trim(clip, start: start, end: end, ripple: ripple)
+                }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(item: $durationPhoto) { clip in
+            let epoch = desk.workspaceEpoch
+            PhotoDurationPanel(clip: clip) { duration in
+                Task {
+                    guard desk.workspaceEpoch == epoch else { return }
+                    await desk.photoDuration(clip, duration: duration)
+                }
+            }.preferredColorScheme(.dark)
         }
         .sheet(item: $framing) { request in
             RegionEditor(clip: request.clip, asset: request.asset) { layout in
@@ -1341,8 +1469,8 @@ struct EditorView: View {
             }.preferredColorScheme(.dark)
         }
         .sheet(item: $desk.highlightReview) { request in
-            HighlightReview(request: request) { ids in
-                Task { await desk.appendHighlights(request, ids: ids) }
+            HighlightReview(request: request) { updated, ids in
+                Task { await desk.appendHighlights(updated, ids: ids) }
             }.preferredColorScheme(.dark)
         }
         .sheet(item: $desk.captionReview) { request in
@@ -1911,7 +2039,7 @@ struct EditorView: View {
                         }
                     }
                     if shownGroup == .ai {
-                        Text("Game events reads fresh on-screen text · Up to 5 min")
+                        Text("Motion picks works without sound · Game events reads on-screen text")
                             .font(.caption2).foregroundStyle(.secondary)
                     } else if shownGroup == .audio {
                         Text("Speech ≤60 sec · Beat guide ≤5 min · On-device")
@@ -1943,9 +2071,28 @@ struct EditorView: View {
     @ViewBuilder private func tools(for group: ToolGroup, clip: Clip) -> some View {
         switch group {
         case .edit:
-            tool("Trim", icon: "slider.horizontal.3") {
-                desk.player.pause(); trimming = clip
+            if desk.asset(clip)?.kind == .image {
+                tool("Duration", icon: "timer") {
+                    desk.player.pause(); durationPhoto = clip
+                }
+            } else {
+                tool("Trim", icon: "slider.horizontal.3") {
+                    desk.player.pause(); trimming = clip
+                }
             }
+            Menu {
+                Button("Move earlier", systemImage: "arrow.left") { Task { await desk.moveSelected(.earlier) } }
+                    .disabled(!desk.project.clips.contains { $0.track == clip.track && $0.timelineStartTicks < clip.timelineStartTicks })
+                Button("Move later", systemImage: "arrow.right") { Task { await desk.moveSelected(.later) } }
+                    .disabled(!desk.project.clips.contains { $0.track == clip.track && $0.timelineStartTicks > clip.timelineStartTicks })
+                Button(role: .destructive) {
+                    Task { await desk.rippleRemove() }
+                } label: { Label("Delete and close gap", systemImage: "scissors") }
+            } label: {
+                ShelfTile(title: "Arrange", icon: "arrow.left.arrow.right", accent: EditorPalette.mint)
+                    .frame(minWidth: typeSize.isAccessibilitySize ? nil : 100)
+            }.buttonStyle(.plain)
+                .accessibilityHint("Reorder or ripple-delete the selected clip on this lane. Undo restores changes.")
             tool("Split here", icon: "scissors") { Task { await desk.split() } }
                 .disabled(desk.seekPending).opacity(desk.seekPending ? 0.5 : 1)
             tool("Duplicate", icon: "plus.square.on.square") { Task { await desk.duplicate() } }
@@ -1990,6 +2137,9 @@ struct EditorView: View {
                 }
             }
         case .ai:
+            tool("Motion picks", icon: "film.stack", accent: EditorPalette.mint) {
+                startAnalysis(.motionPicks)
+            }.accessibilityHint("Find active shots without requiring sound; create a reviewable fifteen second draft")
             tool("Highlights", icon: "sparkle.magnifyingglass", accent: EditorPalette.mint) {
                 startAnalysis(.highlights)
             }.accessibilityHint("Review potential moments from sound and motion")
@@ -2023,6 +2173,8 @@ struct EditorView: View {
                 if desk.scanningHighlights {
                     Text(desk.activeScanProfile == .gameEvents
                          ? "Checking sound, motion and new on-screen event text locally. Text is scanned fresh each time."
+                         : desk.activeScanProfile == .motionPicks
+                         ? "Scanning visible movement only. No sound or event-text analysis."
                          : "Analyzing the selected video on this device.")
                         .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     Button("Cancel scan") { highlightTask?.cancel() }.frame(minHeight: 44)

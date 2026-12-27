@@ -4,6 +4,7 @@ import Foundation
 /// A choice of analysis over shared source observations; not part of the evidence.
 public enum EditingProfile: String, Codable, Equatable, Sendable {
     case highlights
+    case motionPicks
     case removeSilence
     /// Opt-in, fresh local game-event OCR combined with the reusable base tape.
     case gameEvents
