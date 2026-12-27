@@ -251,6 +251,7 @@ enum MediaPipeline {
         var transform: CGAffineTransform
         var sourceSize: CGSize
         var grade: ClipColorGrade?
+        var chromaKey: ChromaKeySettings?
         var supportsGradeGeometry: Bool
     }
 
@@ -478,9 +479,9 @@ enum MediaPipeline {
         }
         guard let resolution = CanvasResolution(width: project.canvasWidth, height: project.canvasHeight)
         else { throw PipelineIssue.unsupported("Use even dimensions within the 7680 × 4320 UHD 8K pixel budget.") }
-        let hasGradeCandidate = project.clips.contains { $0.colorGrade.map { !$0.isNeutral } ?? false }
+        let hasGradeCandidate = project.clips.contains { ($0.colorGrade.map { !$0.isNeutral } ?? false) || $0.chromaKey != nil }
         if hasGradeCandidate, resolution.exceedsUHD {
-            throw PipelineIssue.unsupported("Color grade currently supports up to 4K. Choose a smaller canvas or reset grades before Original/8K export.")
+            throw PipelineIssue.unsupported("Color grade and green screen currently support up to 4K. Choose a smaller canvas or reset these effects before Original/8K export.")
         }
         let preflight = fullResolutionStills && resolution.exceedsUHD
         if preflight { try await requireHighResolutionEncoder(resolution) }
@@ -624,12 +625,12 @@ enum MediaPipeline {
                     layers.append(Layer(start: position, end: position + portion.duration,
                         order: clip.track, picture: index, track: dest,
                         sourceCrop: picture.sourceCrop, transform: picture.transform,
-                        sourceSize: info.naturalSize, grade: grade,
+                        sourceSize: info.naturalSize, grade: grade, chromaKey: clip.chromaKey,
                         supportsGradeGeometry: info.supportsGradeGeometry))
                 }
             }
         }
-        let useGradeCompositor = layers.contains { $0.grade != nil }
+        let useGradeCompositor = layers.contains { $0.grade != nil || $0.chromaKey != nil }
         if useGradeCompositor, !layers.allSatisfy({ $0.supportsGradeGeometry }) {
             // Every currently visible source (graded or not) will use the
             // custom compositor. Reject ambiguous source coordinates instead
@@ -679,7 +680,7 @@ enum MediaPipeline {
                     let layer = layers[index]
                     return GradeCompositionLayer(trackID: layer.track.trackID,
                                                  sourceSize: layer.sourceSize, sourceCrop: layer.sourceCrop,
-                                                 transform: layer.transform, grade: layer.grade)
+                                                 transform: layer.transform, grade: layer.grade, chromaKey: layer.chromaKey)
                 }
                 if stack.isEmpty {
                     stack.append(GradeCompositionLayer(trackID: plate.trackID,

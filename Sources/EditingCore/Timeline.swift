@@ -78,11 +78,14 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
     public var audioEnvelope: ClipAudioEnvelope?
     /// A non-destructive linear SDR color grade. Nil preserves original color.
     public var colorGrade: ClipColorGrade?
+    /// A source-space green-screen matte; nil leaves the picture opaque.
+    public var chromaKey: ChromaKeySettings?
 
     public init(id: UUID = UUID(), assetID: UUID, sourceStartTicks: Int64 = 0,
                 sourceDurationTicks: Int64, timelineStartTicks: Int64 = 0,
                 track: Int = 0, reversed: Bool = false, visualLayout: ClipVisualLayout? = nil,
-                audioEnvelope: ClipAudioEnvelope? = nil, colorGrade: ClipColorGrade? = nil) {
+                audioEnvelope: ClipAudioEnvelope? = nil, colorGrade: ClipColorGrade? = nil,
+                chromaKey: ChromaKeySettings? = nil) {
         self.id = id
         self.assetID = assetID
         self.sourceStartTicks = sourceStartTicks
@@ -93,6 +96,7 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
         self.visualLayout = visualLayout
         self.audioEnvelope = audioEnvelope
         self.colorGrade = colorGrade
+        self.chromaKey = chromaKey
     }
 }
 
@@ -102,6 +106,7 @@ public enum TimelineError: Error, Equatable, Sendable {
     case overlappingClips, invalidTrack, splitOutsideClip, trimOutsideClip
     case visualLayoutOnAudio
     case colorGradeOnAudio, colorGradeOnReversedClip
+    case chromaKeyOnAudio, chromaKeyOnReversedClip, overlayUnavailable
     case invalidAudioEnvelope, audioEnvelopeOutsideRange, audioEnvelopeOnImage, audioEnvelopeOnReversedClip
     case captionsOnImage, captionLimitExceeded, invalidCaptionText, captionOutsideRange
     case unsortedOrOverlappingCaptions, duplicateCaptionID
@@ -200,6 +205,10 @@ public struct Project: Codable, Equatable, Sendable {
             guard let asset = assetsByID[clip.assetID] else { throw TimelineError.missingAsset }
             guard clip.visualLayout == nil || asset.kind != .audio
             else { throw TimelineError.visualLayoutOnAudio }
+            if clip.chromaKey != nil {
+                guard asset.kind != .audio else { throw TimelineError.chromaKeyOnAudio }
+                guard !clip.reversed else { throw TimelineError.chromaKeyOnReversedClip }
+            }
             if clip.colorGrade != nil {
                 guard asset.kind != .audio else { throw TimelineError.colorGradeOnAudio }
                 guard !clip.reversed else { throw TimelineError.colorGradeOnReversedClip }
@@ -321,6 +330,40 @@ public struct Project: Codable, Equatable, Sendable {
         self = candidate
     }
 
+    /// One reversible project edit, without altering the media or clip timing.
+    public mutating func setChromaKey(clipID: UUID, settings: ChromaKeySettings?) throws {
+        try validate()
+        var candidate = self
+        candidate.clips[try index(clipID)].chromaKey = settings
+        try candidate.validate()
+        self = candidate
+    }
+
+    /// Relocate existing picture media to the first free overlay lane at an
+    /// explicit timeline tick. Never copy a soundtrack or overwrite another
+    /// clip. Lane 1 remains the default audio lane; cap overlay lane growth.
+    public mutating func moveVisualToOverlay(clipID: UUID, at tick: Int64) throws {
+        try validate()
+        let i = try index(clipID)
+        let clip = clips[i]
+        guard assets.first(where: { $0.id == clip.assetID })?.kind != .audio,
+              !clip.reversed else { throw TimelineError.overlayUnavailable }
+        let end = try checkedEnd(tick, clip.sourceDurationTicks)
+        guard let lane = (2...9).first(where: { lane in
+            !clips.contains { other in
+                other.id != clipID && other.track == lane &&
+                other.timelineStartTicks < end &&
+                tick < other.timelineStartTicks + other.sourceDurationTicks
+            }
+        }) else { throw TimelineError.overlayUnavailable }
+        var candidate = self
+        candidate.clips[i].track = lane
+        candidate.clips[i].timelineStartTicks = tick
+        candidate.pruneTransitions()
+        try candidate.validate()
+        self = candidate
+    }
+
     /// Restricts the existing source interval (does not extend it). Non-ripple:
     /// the first remaining source frame stays where it was on the timeline.
     public mutating func trim(clipID: UUID, sourceStartTicks: Int64, sourceDurationTicks: Int64) throws {
@@ -401,6 +444,7 @@ public struct Project: Codable, Equatable, Sendable {
         let i = try index(clipID)
         guard clips[i].audioEnvelope == nil else { throw TimelineError.audioEnvelopeOnReversedClip }
         guard clips[i].colorGrade == nil else { throw TimelineError.colorGradeOnReversedClip }
+        guard clips[i].chromaKey == nil else { throw TimelineError.chromaKeyOnReversedClip }
         clips[i].reversed.toggle()
         pruneTransitions()
     }

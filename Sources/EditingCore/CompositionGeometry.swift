@@ -124,7 +124,7 @@ public enum CompositionGeometry {
 /// Portable green-screen reference, using straight (not premultiplied)
 /// display RGB values in 0...1. It is an opacity matte, not a despill filter.
 /// Neutral/barely-green pixels are retained; dark noise is not treated as a key.
-public struct ChromaKeySettings: Equatable, Sendable {
+public struct ChromaKeySettings: Codable, Equatable, Sendable {
     public let lowDominance, highDominance, shadowFloor: Double
     public init?(lowDominance: Double, highDominance: Double, shadowFloor: Double) {
         guard [lowDominance, highDominance, shadowFloor].allSatisfy(\.isFinite),
@@ -149,4 +149,27 @@ public struct ChromaKeySettings: Equatable, Sendable {
         let light = smooth(green, shadowFloor, min(1, shadowFloor + 0.10))
         return alpha * (1 - chroma * light)
     }
+    /// The native compositor's working space is linear SDR. Convert back
+    /// into display RGB before applying the existing reference threshold.
+    public func outputAlphaLinear(red: Double, green: Double, blue: Double, alpha: Double = 1) -> Double? {
+        guard [red, green, blue, alpha].allSatisfy({ $0.isFinite && (0...1).contains($0) }) else { return nil }
+        func display(_ x: Double) -> Double {
+            x <= 0.0031308 ? 12.92 * x : 1.055 * pow(x, 1 / 2.4) - 0.055
+        }
+        return outputAlpha(red: display(red), green: display(green), blue: display(blue), alpha: alpha)
+    }
+
+    private enum CodingKeys: String, CodingKey { case lowDominance, highDominance, shadowFloor }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let value = Self(lowDominance: try c.decode(Double.self, forKey: .lowDominance),
+                               highDominance: try c.decode(Double.self, forKey: .highDominance),
+                               shadowFloor: try c.decode(Double.self, forKey: .shadowFloor)) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath,
+                debugDescription: "Invalid green screen matte limits"))
+        }
+        self = value
+    }
+
 }

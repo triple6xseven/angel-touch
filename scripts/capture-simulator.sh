@@ -216,4 +216,26 @@ wait_file "$DATA/tmp/zxc-grade-demo-ready" 60
 sleep 2
 screenshot "$OUT/05-color-grade.png"
 assert_alive
-printf '%s\n' "Captured native editor and audio/color tools, plus decoded caption/color MP4 proof; app alive."
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --zxc-key-smoke
+key="$DATA/tmp/zxc-green-screen-receipt.json"
+wait_file "$key" 180
+cp "$key" "$OUT/ZXC-green-screen-receipt.json"
+python3 - "$OUT/ZXC-green-screen-receipt.json" <<'PYKEY'
+import json, sys
+with open(sys.argv[1]) as file:
+    receipt = json.load(file)
+if not isinstance(receipt, dict) or receipt.get("ok") is not True:
+    sys.exit("Native green screen smoke did not pass; see ZXC-green-screen-receipt.json")
+print("Native green screen smoke receipt passed")
+PYKEY
+for name in ZXC-key-before.png ZXC-key-after.png; do
+  actual="$DATA/Documents/$name"
+  wait_file "$actual" 30
+  image_size=$(stat -f '%z' "$actual")
+  [[ "$image_size" -le 4000000 ]] || { echo "Decoded key frame exceeds 4 MB" >&2; exit 1; }
+  file -b "$actual" | grep -q '^PNG image data,'
+  cp "$actual" "$OUT/$name"
+done
+assert_alive
+printf '%s\n' "Captured native editor plus decoded caption, color and green screen MP4 proof; app alive."
