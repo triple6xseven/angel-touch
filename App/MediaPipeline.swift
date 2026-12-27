@@ -693,11 +693,12 @@ enum MediaPipeline {
                 instructions.append(instruction)
             }
             visuals.customVideoCompositorClass = GradeVideoCompositor.self
-            // The grade math is defined in a linear Rec.709 working pipeline;
-            // the custom compositor and streaming caption export use SDR
-            // signaling, without changing the neutral native path's colors.
+            // The matrix uses linear sRGB/Rec.709 primaries. Match the
+            // compositor's actual nonlinear IEC sRGB output contract;
+            // do not reinterpret its RGB samples as a 709 transfer curve.
+            // Neutral native projects keep their existing color path.
             visuals.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
-            visuals.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+            visuals.colorTransferFunction = AVVideoTransferFunction_IEC_sRGB
             visuals.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
             visuals.instructions = instructions
         } else {

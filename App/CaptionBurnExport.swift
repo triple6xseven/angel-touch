@@ -135,6 +135,12 @@ enum CaptionBurnExport {
         defer { try? fm.removeItem(at: intermediateURL) }
         let audioTracks = try await input.composition.loadTracks(withMediaType: .audio)
         let highResolution = max(input.overlay.width, input.overlay.height) > 1920
+        // Preserve the actual graded compositor's explicit sRGB transfer;
+        // neutral and black-only projects retain the qualified 709 path.
+        let gradedSRGB = input.visuals.customVideoCompositorClass.map { ObjectIdentifier($0) } ==
+            ObjectIdentifier(GradeVideoCompositor.self)
+        let transfer = gradedSRGB ? AVVideoTransferFunction_IEC_sRGB : AVVideoTransferFunction_ITU_R_709_2
+        let bufferTransfer = gradedSRGB ? kCVImageBufferTransferFunction_sRGB : kCVImageBufferTransferFunction_ITU_R_709_2
         let bgra = kCVPixelFormatType_32BGRA
         var reader: AVAssetReader?
         var videoOutput: AVAssetReaderTrackOutput?
@@ -174,7 +180,7 @@ enum CaptionBurnExport {
             exportVisuals.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
             exportVisuals.frameDuration = CMTime(value: CaptionBurnPlan.frameTicks, timescale: Project.timescale)
             exportVisuals.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
-            exportVisuals.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+            exportVisuals.colorTransferFunction = transfer
             exportVisuals.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
             let picturePreset = highResolution ? AVAssetExportPresetHEVCHighestQuality : AVAssetExportPresetHighestQuality
             guard let pictureExport = AVAssetExportSession(asset: pictureComposition, presetName: picturePreset),
@@ -258,7 +264,7 @@ enum CaptionBurnExport {
             AVVideoWidthKey: w, AVVideoHeightKey: h,
             AVVideoColorPropertiesKey: [
                 AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoTransferFunctionKey: transfer,
                 AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
             ],
             AVVideoCompressionPropertiesKey: [
@@ -310,7 +316,7 @@ enum CaptionBurnExport {
         }
         try Task.checkCancellation()
         let ci = CIContext(options: [.cacheIntermediates: false])
-        guard let color = CGColorSpace(name: CGColorSpace.itur_709) else { throw CaptionStreamIssue.unsupportedVideo }
+        guard let color = CGColorSpace(name: gradedSRGB ? CGColorSpace.sRGB : CGColorSpace.itur_709) else { throw CaptionStreamIssue.unsupportedVideo }
         // Bound the output pool. Uniformly color-convert/render even gaps
         // without captions; the same declared SDR input/output path prevents
         // a color flash when transitioning between direct and composited BGRA.
@@ -402,7 +408,8 @@ enum CaptionBurnExport {
                 do {
                     appended = try autoreleasepool {
                         try appendVideo(pendingVideo, blackOnly: input.blackOnly, time: time, tick: tick, overlay: input.overlay,
-                                        adaptor: adaptor, pool: pool, poolLimit: poolLimit, context: ci, color: color)
+                                        adaptor: adaptor, pool: pool, poolLimit: poolLimit, context: ci, color: color,
+                                        transfer: bufferTransfer)
                     }
                 } catch {
                     throw writer.error ?? error
@@ -466,7 +473,7 @@ enum CaptionBurnExport {
     private nonisolated static func appendVideo(_ sample: CMSampleBuffer?, blackOnly: Bool, time: CMTime, tick: Int64,
                                                overlay: CaptionFrameOverlay, adaptor: AVAssetWriterInputPixelBufferAdaptor,
                                                pool: CVPixelBufferPool, poolLimit: CFDictionary,
-                                               context: CIContext, color: CGColorSpace) throws -> Bool {
+                                               context: CIContext, color: CGColorSpace, transfer: CFString) throws -> Bool {
         try Task.checkCancellation()
         let bounds = CGRect(x: 0, y: 0, width: overlay.width, height: overlay.height)
         let frame: CIImage
@@ -476,7 +483,14 @@ enum CaptionBurnExport {
                   CVPixelBufferGetPixelFormatType(source) == kCVPixelFormatType_32BGRA,
                   CVPixelBufferGetWidth(source) == overlay.width,
                   CVPixelBufferGetHeight(source) == overlay.height else { throw CaptionStreamIssue.invalidBuffer }
-            frame = CIImage(cvPixelBuffer: source, options: [.colorSpace: color])
+            // Do not relabel an already coded graded intermediate; the
+            // decoder tags identify its actual color space. Existing
+            // neutral 709 path deliberately retains its established route.
+            if CFEqual(transfer, kCVImageBufferTransferFunction_sRGB) {
+                frame = CIImage(cvPixelBuffer: source)
+            } else {
+                frame = CIImage(cvPixelBuffer: source, options: [.colorSpace: color])
+            }
         } else {
             guard blackOnly else { throw CaptionStreamIssue.invalidBuffer }
             frame = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1)).cropped(to: bounds)
@@ -495,7 +509,7 @@ enum CaptionBurnExport {
         CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey,
                               kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
         CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey,
-                              kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+                              transfer, .shouldPropagate)
         CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey,
                               kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
         try Task.checkCancellation()

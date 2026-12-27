@@ -229,7 +229,7 @@ final class GradeVideoCompositor: NSObject, AVVideoCompositing, @unchecked Senda
     // CIContext is immutable; only the serial worker uses this instance.
     private lazy var rendering: Rendering? = {
         guard let working = CGColorSpace(name: CGColorSpace.linearSRGB),
-              let output = CGColorSpace(name: CGColorSpace.itur_709)
+              let output = CGColorSpace(name: CGColorSpace.sRGB)
         else { return nil }
         return Rendering(context: CIContext(options: [
             .workingColorSpace: working,
@@ -371,7 +371,7 @@ final class GradeVideoCompositor: NSObject, AVVideoCompositing, @unchecked Senda
             }
         }
         guard isCurrent(ticket) else { throw CancellationError() }
-        // Output is explicitly SDR Rec.709; this must agree with the
+        // Output is explicitly SDR IEC sRGB (Rec.709 primaries); this must agree with the
         // AVVideoComposition's color properties. CI converts source
         // frames from their indicated colors into linear-sRGB working space.
         CVBufferSetAttachment(output, kCVImageBufferCGColorSpaceKey,
@@ -379,7 +379,7 @@ final class GradeVideoCompositor: NSObject, AVVideoCompositing, @unchecked Senda
         CVBufferSetAttachment(output, kCVImageBufferColorPrimariesKey,
                               kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
         CVBufferSetAttachment(output, kCVImageBufferTransferFunctionKey,
-                              kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+                              kCVImageBufferTransferFunction_sRGB, .shouldPropagate)
         CVBufferSetAttachment(output, kCVImageBufferYCbCrMatrixKey,
                               kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
         let destination = CIRenderDestination(pixelBuffer: output)
