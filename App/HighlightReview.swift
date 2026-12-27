@@ -6,7 +6,9 @@ import EditingCore
 /// scanner's times are relative to the selected clip, not absolute asset time.
 struct ReviewCandidate: Identifiable {
     let id = UUID()
-    let suggestion: HighlightSuggestion
+    let suggestion: HighlightSuggestion?
+    var rankScore: Double { suggestion?.score ?? 0 }
+    var isPinned: Bool { suggestion == nil }
     let sourceStartTicks: Int64
     let durationTicks: Int64
 
@@ -26,6 +28,10 @@ struct ReviewCandidate: Identifiable {
         switch profile {
         case .highlights:
             guard distinctCues.count >= 2 else { return nil }
+        case .motionPicks:
+            // A separately labeled visual review has one real channel.
+            // Never admit a lone motion cue into ordinary/event highlights.
+            guard suggestion.evidence == [.motion] else { return nil }
         case .gameEvents:
             // Require a genuine new event-text cue and at least one separate
             // sound/motion observation; duplicate labels are not corroboration.
@@ -55,6 +61,19 @@ struct ReviewCandidate: Identifiable {
         self.durationTicks = end - start
     }
 
+    /// An exact user-authored range, never represented as detected evidence.
+    init?(pinOffsetTicks: Int64, durationTicks: Int64, original: Clip) {
+        let (endOffset, offsetOverflow) = pinOffsetTicks.addingReportingOverflow(durationTicks)
+        let (start, startOverflow) = original.sourceStartTicks.addingReportingOverflow(pinOffsetTicks)
+        let (_, endOverflow) = original.sourceStartTicks.addingReportingOverflow(endOffset)
+        guard !original.reversed, original.sourceStartTicks >= 0,
+              pinOffsetTicks >= 0, durationTicks > 0, !offsetOverflow, !startOverflow, !endOverflow,
+              endOffset <= original.sourceDurationTicks else { return nil }
+        self.suggestion = nil
+        self.sourceStartTicks = start
+        self.durationTicks = durationTicks
+    }
+
     func clip(from original: Clip, at position: Int64) -> Clip {
         // A highlight is a non-destructive source slice, like a split/trim,
         // not an import of fresh media. Retain all original clip settings,
@@ -82,15 +101,19 @@ struct HighlightReviewRequest: Identifiable {
     let cacheHit: Bool
     let observationCount: Int?
     let evidenceDetail: String?
+    let preferredPinOffset: Int64
 
     init?(original: Clip, asset: MediaAsset, project: Project, suggestions: [HighlightSuggestion],
           profile: EditingProfile = .highlights, cacheHit: Bool = false, observationCount: Int? = nil,
-          evidenceDetail: String? = nil) {
+          evidenceDetail: String? = nil, preferredPinOffset: Int64 = 0) {
         guard asset.kind == .video, asset.id == original.assetID, project.clips.contains(original),
-              project.assets.contains(asset) else { return nil }
+              project.assets.contains(asset), !original.reversed,
+              original.sourceStartTicks >= 0, original.sourceDurationTicks > 0 else { return nil }
+        let (sourceEnd, overflow) = original.sourceStartTicks.addingReportingOverflow(original.sourceDurationTicks)
+        guard !overflow, sourceEnd <= asset.durationTicks else { return nil }
         guard suggestions.count <= 64 else { return nil }
         let cuts = suggestions.compactMap { ReviewCandidate($0, original: original, profile: profile) }
-        guard !cuts.isEmpty else { return nil }
+        guard !cuts.isEmpty || profile == .motionPicks else { return nil }
         // Never silently drop a KEEP interval in a pacing montage. If a
         // malformed or overlapping interval can't be represented, leave the
         // complete original alone instead of unexpectedly losing content.
@@ -107,7 +130,7 @@ struct HighlightReviewRequest: Identifiable {
             }
             nonOverlapping.append(cut)
         }
-        guard !nonOverlapping.isEmpty else { return nil }
+        guard !nonOverlapping.isEmpty || profile == .motionPicks else { return nil }
         if profile == .removeSilence {
             nonOverlapping.sort { $0.sourceStartTicks < $1.sourceStartTicks }
             let kept = nonOverlapping.reduce(Int64.zero) { $0 + $1.durationTicks }
@@ -122,6 +145,49 @@ struct HighlightReviewRequest: Identifiable {
         self.cacheHit = cacheHit
         self.observationCount = observationCount
         self.evidenceDetail = evidenceDetail
+        self.preferredPinOffset = min(original.sourceDurationTicks, max(0, preferredPinOffset))
+    }
+
+    private init(copying originalRequest: HighlightReviewRequest, candidates: [ReviewCandidate]) {
+        self.original = originalRequest.original
+        self.asset = originalRequest.asset
+        self.canvasWidth = originalRequest.canvasWidth
+        self.canvasHeight = originalRequest.canvasHeight
+        self.profile = originalRequest.profile
+        self.cacheHit = originalRequest.cacheHit
+        self.observationCount = originalRequest.observationCount
+        self.evidenceDetail = originalRequest.evidenceDetail
+        self.preferredPinOffset = originalRequest.preferredPinOffset
+        self.candidates = candidates
+    }
+
+    /// Keep a manual shot alongside disjoint detected moments. Overlapping
+    /// detections remain available in the base request when the pin is removed.
+    func withPin(offset: Int64, duration: Int64) -> HighlightReviewRequest? {
+        guard profile == .motionPicks,
+              let pin = ReviewCandidate(pinOffsetTicks: offset, durationTicks: duration, original: original)
+        else { return nil }
+        let end = pin.sourceStartTicks + pin.durationTicks
+        let disjoint = candidates.filter {
+            !$0.isPinned && ($0.sourceStartTicks + $0.durationTicks <= pin.sourceStartTicks ||
+                            $0.sourceStartTicks >= end)
+        }
+        return HighlightReviewRequest(copying: self, candidates: [pin] + disjoint)
+    }
+
+    func draftIDs(budgetTicks: Int64) -> [UUID]? {
+        let durations = candidates.map(\.durationTicks)
+        let scores = candidates.map(\.rankScore)
+        let indices: [Int]
+        if let pin = candidates.firstIndex(where: { $0.isPinned }) {
+            guard let selected = HighlightDraftPlanner.selectKeeping(
+                starts: candidates.map(\.sourceStartTicks), durations: durations, scores: scores,
+                requiredIndex: pin, budgetTicks: budgetTicks) else { return nil }
+            indices = selected
+        } else {
+            indices = HighlightDraftPlanner.select(durations: durations, scores: scores, budgetTicks: budgetTicks)
+        }
+        return indices.isEmpty ? nil : indices.map { candidates[$0].id }
     }
 
     func hasProjectedCaptions(ids: [UUID]) -> Bool {
@@ -189,7 +255,7 @@ private struct ReviewDraft {
 
 struct HighlightReview: View {
     let request: HighlightReviewRequest
-    let add: ([UUID]) -> Void
+    let add: (HighlightReviewRequest, [UUID]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var selectedID: UUID?
     @State private var player = AVPlayer()
@@ -207,19 +273,42 @@ struct HighlightReview: View {
     @State private var exportError: String?
     @State private var draft: ReviewDraft?
     @State private var draftNotice: String?
+    @State private var pinnedRequest: HighlightReviewRequest?
+    @State private var pinPosition: Double = 0
+    @State private var pinSeconds = 3
+    @State private var pinNotice: String?
+    private var activeRequest: HighlightReviewRequest { pinnedRequest ?? request }
+    private var pinDurationTicks: Int64 {
+        min(request.original.sourceDurationTicks, Int64(pinSeconds) * Int64(Project.timescale))
+    }
+    private var pinOffsetTicks: Int64 {
+        let available = max(0, request.original.sourceDurationTicks - pinDurationTicks)
+        // The slider is normalized, avoiding huge ranges or a degenerate
+        // interval for clips shorter than the requested shot.
+        let fraction = min(1, max(0, pinPosition))
+        if fraction >= 1 { return available }
+        let rounded = (Double(available) * fraction).rounded()
+        guard rounded >= 0, rounded < Double(Int64.max) else { return 0 }
+        return min(available, Int64(rounded))
+    }
 
-    init(request: HighlightReviewRequest, add: @escaping ([UUID]) -> Void) {
+    init(request: HighlightReviewRequest, add: @escaping (HighlightReviewRequest, [UUID]) -> Void) {
         self.request = request; self.add = add
         _selectedID = State(initialValue: request.candidates.first?.id)
+        let available = max(0, request.original.sourceDurationTicks - 3 * Int64(Project.timescale))
+        _pinPosition = State(initialValue: available > 0
+            ? Double(min(available, request.preferredPinOffset)) / Double(available) : 0)
     }
 
     private var selected: ReviewCandidate? {
-        request.candidates.first { $0.id == selectedID }
+        activeRequest.candidates.first { $0.id == selectedID }
     }
     private var pacing: Bool { request.profile == .removeSilence }
     private var gameEvents: Bool { request.profile == .gameEvents }
+    private var motionPicks: Bool { request.profile == .motionPicks }
     private var reviewTitle: String {
         if pacing { return "Review quiet gaps" }
+        if motionPicks { return "Review motion picks" }
         return gameEvents ? "Review game events" : "Review highlights"
     }
     private var explanation: String {
@@ -228,11 +317,13 @@ struct HighlightReview: View {
             return "Only intervals with consistently observed quiet sound and low motion are excluded. Unobserved sections stay in the proposal. This does not identify speech or silence with certainty."
         case .highlights:
             return "Potential exciting moments with matching signals. Scores rank activity, not the certainty of a kill, win or other event."
+        case .motionPicks:
+            return "Motion-only candidates: repeated visible activity in measured frames, even in a silent recording. They are editorial options, not verified events or a guarantee of good composition. Review the suggested 15-second draft before exporting. You can pin a quiet shot even if no motion was detected."
         case .gameEvents:
-            return "Suggestions require a newly recognized game-event phrase plus sound or motion activity. The matcher has a small exact phrase list. The local text reader targets English and Russian where the device supports them. Other localized wording and brief or stylized events may be missed. Scores are relative activity ranks, never proof of a kill or win."
+            return "Suggestions require a newly recognized game-event phrase plus sound or motion activity. The matcher has a small exact phrase list. The local text reader targets English, Russian, Polish and Ukrainian where the device supports them. Other localized wording and brief or stylized events may be missed. Scores are relative activity ranks, never proof of a kill or win."
         }
     }
-    private var keptTicks: Int64 { request.candidates.reduce(.zero) { $0 + $1.durationTicks } }
+    private var keptTicks: Int64 { activeRequest.candidates.reduce(.zero) { $0 + $1.durationTicks } }
     private var omittedTicks: Int64 { request.original.sourceDurationTicks - keptTicks }
 
     private func timestamp(_ ticks: Int64) -> String {
@@ -260,20 +351,21 @@ struct HighlightReview: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
-                    Text(pacing ? "Proposed shorter edit" : gameEvents ? "Game-event candidates" : "Local suggestions")
+                    Text(pacing ? "Proposed shorter edit" : gameEvents ? "Game-event candidates" : motionPicks ? "Motion-only candidates" : "Local suggestions")
                         .font(.title2.bold())
                     Text(explanation).font(.subheadline).foregroundStyle(.secondary)
                     evidenceStatus
-                    if pacing { pacingSummary } else { draftPanel }
+                    if motionPicks { pinPanel }
                     previewPanel
+                    if pacing { pacingSummary } else { draftPanel }
                     HStack {
                         Text(pacing ? "Kept intervals" : "Candidates").font(.headline)
                         Spacer()
-                        Text("\(request.candidates.count) " + (pacing ? "segments" : "suggestions"))
+                        Text("\(activeRequest.candidates.count) " + (pacing ? "segments" : "shots"))
                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
-                    ForEach(request.candidates.indices, id: \.self) { index in
-                        candidateRow(request.candidates[index], rank: index + 1)
+                    ForEach(activeRequest.candidates) { candidate in
+                        candidateRow(candidate, rank: (activeRequest.candidates.firstIndex { $0.id == candidate.id } ?? 0) + 1)
                     }
                     Text(pacing
                          ? "Export makes a separate gapless MP4 of the kept intervals. Append adds the montage after your existing timeline. No original media or clips are deleted."
@@ -295,6 +387,9 @@ struct HighlightReview: View {
                     Button("Close") { dismiss() }.disabled(exporting)
                 }
             }
+        }
+        .onAppear {
+            if motionPicks && draft == nil && draftNotice == nil { chooseDraft(seconds: 15) }
         }
         .task(id: selectedID) { await preparePreview() }
         .onDisappear { exportTask?.cancel(); releasePreview() }
@@ -342,20 +437,16 @@ struct HighlightReview: View {
         return String(format: "%lld.%03lld s", whole, millis)
     }
 
-    private func chooseDraft(seconds: Int) {
+    private func chooseDraft(seconds: Int, source: HighlightReviewRequest? = nil) {
         guard !pacing, [15, 30, 60].contains(seconds) else { return }
         let budget = Int64(seconds) * Int64(Project.timescale)
-        let indices = HighlightDraftPlanner.select(durations: request.candidates.map(\.durationTicks),
-                                                    scores: request.candidates.map { $0.suggestion.score },
-                                                    budgetTicks: budget)
-        guard !indices.isEmpty, Set(indices).count == indices.count,
-              indices.allSatisfy({ request.candidates.indices.contains($0) })
-        else {
+        let review = source ?? activeRequest
+        guard let ids = review.draftIDs(budgetTicks: budget) else {
             draft = nil
-            draftNotice = "No whole candidate fits this duration. Try a longer draft."
+            draftNotice = "No whole shot fits this duration. Try a longer draft or choose a source range."
             return
         }
-        let chosen = indices.map { request.candidates[$0] }
+        let chosen = review.candidates.filter { ids.contains($0.id) }
         let ticks = chosen.reduce(Int64.zero) { $0 + $1.durationTicks }
         guard ticks > 0, ticks <= budget else {
             draft = nil
@@ -365,6 +456,88 @@ struct HighlightReview: View {
         draft = ReviewDraft(ids: chosen.map(\.id), durationTicks: ticks, budgetSeconds: seconds)
         draftNotice = nil
         selectedID = chosen.first?.id
+    }
+
+    private var pinPanel: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Label("Keep this shot", systemImage: "pin.fill").font(.headline)
+            Text("Choose a source range to reserve in the auto draft, even if the scanner found no movement.")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text("Start " + timestamp(request.original.sourceStartTicks + pinOffsetTicks))
+                    .font(.caption.monospacedDigit())
+                Spacer()
+                Menu {
+                    ForEach([1, 2, 3, 5, 8], id: \.self) { seconds in
+                        Button("\(seconds) s") {
+                            let oldOffset = pinOffsetTicks
+                            pinSeconds = seconds
+                            setPinOffset(oldOffset)
+                        }
+                    }
+                } label: {
+                    Label(draftDuration(pinDurationTicks), systemImage: "timer")
+                        .font(.caption.weight(.semibold)).frame(minHeight: 44)
+                }.accessibilityLabel("Pinned shot duration")
+            }
+            Slider(value: $pinPosition, in: 0...1)
+                .disabled(request.original.sourceDurationTicks <= pinDurationTicks)
+                .accessibilityLabel("Pinned shot source start")
+                .accessibilityValue(timestamp(request.original.sourceStartTicks + pinOffsetTicks))
+                .tint(EditorPalette.mint)
+            HStack {
+                Button("−0.1 s") { setPinOffset(max(0, pinOffsetTicks - Int64(Project.timescale) / 10)) }
+                    .disabled(pinOffsetTicks == 0)
+                    .frame(minHeight: 44)
+                Spacer()
+                Button("+0.1 s") {
+                    let available = max(0, request.original.sourceDurationTicks - pinDurationTicks)
+                    let increment = min(available - pinOffsetTicks, Int64(Project.timescale) / 10)
+                    setPinOffset(pinOffsetTicks + increment)
+                }.disabled(pinOffsetTicks >= request.original.sourceDurationTicks - pinDurationTicks)
+                    .frame(minHeight: 44)
+            }.font(.caption.monospacedDigit())
+            HStack {
+                Button {
+                    applyPin()
+                } label: {
+                    Label(pinnedRequest == nil ? "Pin and preview" : "Update pin", systemImage: "pin")
+                        .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+                }.buttonStyle(.borderedProminent).tint(EditorPalette.mint).foregroundStyle(.black)
+                if pinnedRequest != nil {
+                    Button("Remove pin") {
+                        let budget = draft?.budgetSeconds ?? 15
+                        pinnedRequest = nil
+                        pinNotice = nil
+                        selectedID = request.candidates.first?.id
+                        chooseDraft(seconds: budget, source: request)
+                    }.frame(minHeight: 44)
+                }
+            }
+            if let pin = pinnedRequest?.candidates.first(where: { $0.isPinned }) {
+                Text("Pinned: " + range(pin) + " · overlapping detections excluded from this draft.")
+                    .font(.caption).foregroundStyle(EditorPalette.mint)
+            }
+            if let pinNotice { Text(pinNotice).font(.caption).foregroundStyle(.secondary) }
+        }.padding(12).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 11))
+    }
+
+    private func setPinOffset(_ tick: Int64) {
+        let available = max(0, request.original.sourceDurationTicks - pinDurationTicks)
+        pinPosition = available > 0 ? Double(min(available, max(0, tick))) / Double(available) : 0
+    }
+
+    private func applyPin() {
+        let budget = draft?.budgetSeconds ?? 15
+        guard let pinned = request.withPin(offset: pinOffsetTicks, duration: pinDurationTicks),
+              let pin = pinned.candidates.first(where: { $0.isPinned }) else {
+            pinNotice = "This source range cannot be represented. Nothing was changed."
+            return
+        }
+        pinnedRequest = pinned
+        pinNotice = nil
+        chooseDraft(seconds: budget, source: pinned)
+        selectedID = pin.id
     }
 
     private var draftPanel: some View {
@@ -446,11 +619,11 @@ struct HighlightReview: View {
                                            name: "Auto draft · " + draftDuration(draft.durationTicks),
                                            title: "Export auto draft", icon: "sparkles")
                     }
-                    montageExportEntry(ids: request.candidates.map(\.id),
+                    montageExportEntry(ids: activeRequest.candidates.map(\.id),
                                        name: pacing ? "Kept montage" : gameEvents ? "Game events montage" : "Highlights montage",
                                        title: pacing ? "Export all kept intervals" : "Export all moments",
                                        icon: "rectangle.stack")
-                    if request.candidates.count > 1, let selectedID {
+                    if activeRequest.candidates.count > 1, let selectedID {
                         montageExportEntry(ids: [selectedID], name: pacing ? "Selected interval" : "Selected moment",
                                            title: pacing ? "Export selected interval" : "Export selected moment", icon: "film")
                     }
@@ -458,13 +631,14 @@ struct HighlightReview: View {
                     Label(exportedURL == nil ? "Export selected montage" : "Export another montage", systemImage: "square.and.arrow.up")
                         .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
                 }.buttonStyle(.borderedProminent).tint(EditorPalette.mint).foregroundStyle(.black)
+                    .disabled(activeRequest.candidates.isEmpty)
                 appendControls
             }
         }.padding(.horizontal, 16).padding(.vertical, 8).background(EditorPalette.panel)
     }
 
     @ViewBuilder private func montageExportEntry(ids: [UUID], name: String, title: String, icon: String) -> some View {
-        if request.hasProjectedCaptions(ids: ids) {
+        if activeRequest.hasProjectedCaptions(ids: ids) {
             Menu {
                 Button {
                     startExport(ids: ids, name: name, captionStyle: .classic)
@@ -489,8 +663,8 @@ struct HighlightReview: View {
     private var appendControls: some View {
         Menu {
             if pacing {
-                Button("Append kept montage") { append(request.candidates.map(\.id)) }
-                if request.candidates.count > 1 {
+                Button("Append kept montage") { append(activeRequest.candidates.map(\.id)) }
+                if activeRequest.candidates.count > 1 {
                     Button("Append selected segment only") {
                         if let selectedID { append([selectedID]) }
                     }.disabled(selectedID == nil)
@@ -502,16 +676,16 @@ struct HighlightReview: View {
                 Button("Add selected moment") {
                     if let selectedID { append([selectedID]) }
                 }.disabled(selectedID == nil)
-                if request.candidates.count > 1 {
-                    Button("Add all \(request.candidates.count) moments") {
-                        append(request.candidates.map(\.id))
+                if activeRequest.candidates.count > 1 {
+                    Button("Add all \(activeRequest.candidates.count) moments") {
+                        append(activeRequest.candidates.map(\.id))
                     }
                 }
             }
         } label: {
             Label("Append to timeline", systemImage: "plus.app")
                 .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
-        }.buttonStyle(.bordered)
+        }.buttonStyle(.bordered).disabled(activeRequest.candidates.isEmpty)
     }
 
     private var previewPanel: some View {
@@ -551,7 +725,7 @@ struct HighlightReview: View {
 
     private func candidateRow(_ candidate: ReviewCandidate, rank: Int) -> some View {
         let active = candidate.id == selectedID
-        let score = candidate.suggestion.score.formatted(.number.precision(.fractionLength(2)))
+        let score = candidate.suggestion?.score.formatted(.number.precision(.fractionLength(2))) ?? "—"
         return Button {
             selectedID = candidate.id
         } label: {
@@ -562,9 +736,9 @@ struct HighlightReview: View {
                         .font(.title2).foregroundStyle(EditorPalette.mint)
                 }.frame(width: 44, height: 48)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text((pacing ? "Segment " : "Moment ") + "\(rank) · " + range(candidate))
+                    Text((candidate.isPinned ? "Pinned shot" : (pacing ? "Segment " : "Moment ") + "\(rank)") + " · " + range(candidate))
                         .font(.subheadline.monospacedDigit().weight(.semibold))
-                    Text(pacing ? "Kept in the shorter edit" : candidate.suggestion.evidence.map(cueLabel).joined(separator: " + "))
+                    Text(candidate.isPinned ? "Selected by you" : pacing ? "Kept in the shorter edit" : (candidate.suggestion?.evidence.map(cueLabel).joined(separator: " + ") ?? ""))
                         .font(.caption).foregroundStyle(.secondary)
                     if draft?.ids.contains(candidate.id) == true {
                         Label("In draft", systemImage: "checkmark.circle.fill")
@@ -573,8 +747,8 @@ struct HighlightReview: View {
                 }
                 Spacer(minLength: 4)
                 VStack(alignment: .trailing, spacing: 3) {
-                    Text(pacing ? timestamp(candidate.durationTicks) : score).font(.headline.monospacedDigit())
-                    Text(pacing ? "Duration" : "Rank score").font(.caption2).foregroundStyle(.secondary)
+                    Text(pacing || candidate.isPinned ? timestamp(candidate.durationTicks) : score).font(.headline.monospacedDigit())
+                    Text(pacing || candidate.isPinned ? "Duration" : "Rank score").font(.caption2).foregroundStyle(.secondary)
                 }
             }.padding(9).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 11))
                 .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(active ? EditorPalette.mint : EditorPalette.hairline) }
@@ -598,7 +772,7 @@ struct HighlightReview: View {
         loading = true
         previewError = nil
         do {
-            let preview = request.previewProject(candidate)
+            let preview = activeRequest.previewProject(candidate)
             let captions = try CaptionTimeline.projected(project: preview)
             let item = try await MediaPipeline.prepare(preview)
             try Task.checkCancellation()
@@ -641,7 +815,7 @@ struct HighlightReview: View {
                 exportTask = nil
             }
             do {
-                let montage = try request.montageProject(ids: ids)
+                let montage = try activeRequest.montageProject(ids: ids)
                 let plan: CaptionBurnPlan?
                 if let style = captionStyle {
                     guard let captionPlan = try CaptionBurnPlan.make(project: montage, style: style)
@@ -675,7 +849,7 @@ struct HighlightReview: View {
         guard !exporting else { return }
         selectedID = nil
         releasePreview()
-        add(ids)
+        add(activeRequest, ids)
         dismiss()
     }
 }

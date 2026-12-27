@@ -519,14 +519,19 @@ enum MediaPipeline {
         // Never insert into a previously written segment: that would silently
         // shift later samples on the same AVMutableCompositionTrack.
         func append(_ portion: CMTimeRange, of source: AVAssetTrack,
-                    to destination: AVMutableCompositionTrack, at position: CMTime) throws {
+                    to destination: AVMutableCompositionTrack, at position: CMTime,
+                    stillDuration: CMTime? = nil) throws {
             let previous = insertedEnds[destination.trackID] ?? .zero
             guard position >= previous else { throw PipelineIssue.malformed }
             if position > previous {
                 destination.insertEmptyTimeRange(CMTimeRange(start: previous, end: position))
             }
             try destination.insertTimeRange(portion, of: source, at: position)
-            insertedEnds[destination.trackID] = position + portion.duration
+            if let stillDuration, stillDuration != portion.duration {
+                destination.scaleTimeRange(CMTimeRange(start: position, duration: portion.duration),
+                                           toDuration: stillDuration)
+            }
+            insertedEnds[destination.trackID] = position + (stillDuration ?? portion.duration)
         }
         for clip in project.clips.sorted(by: { $0.timelineStartTicks < $1.timelineStartTicks }) {
             try Task.checkCancellation()
@@ -581,9 +586,10 @@ enum MediaPipeline {
             for type in [AVMediaType.video, AVMediaType.audio] {
                 guard let src = try await av.loadTracks(withMediaType: type).first else { continue }
                 let actual = try await src.load(.timeRange)
-                let portion = CMTimeRangeGetIntersection(source, otherRange: actual)
+                let still = asset.kind == .image && type == .video
+                let portion = still ? actual : CMTimeRangeGetIntersection(source, otherRange: actual)
                 guard portion.isValid, portion.duration > .zero else { continue }
-                let position = at + (portion.start - source.start)
+                let position = still ? at : at + (portion.start - source.start)
                 if type == .audio {
                     var adjusted: AudioSegment?
                     if evaluateAudioEnvelopes, clip.audioEnvelope != nil {
@@ -621,8 +627,9 @@ enum MediaPipeline {
                 for (index, picture) in geometry.enumerated() {
                     let key = PictureLane(track: clip.track, layer: index)
                     let dest = try lane(key, .video, in: &videoLanes)
-                    try append(portion, of: src, to: dest, at: position)
-                    layers.append(Layer(start: position, end: position + portion.duration,
+                    try append(portion, of: src, to: dest, at: position,
+                               stillDuration: still ? source.duration : nil)
+                    layers.append(Layer(start: position, end: position + (still ? source.duration : portion.duration),
                         order: clip.track, picture: index, track: dest,
                         sourceCrop: picture.sourceCrop, transform: picture.transform,
                         sourceSize: info.naturalSize, grade: grade, chromaKey: clip.chromaKey,

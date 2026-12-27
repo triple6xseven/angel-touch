@@ -109,3 +109,59 @@ The Export menu offers clean/captioned MP4, timeline audio as M4A using the actu
 ### Green screen and overlays
 
 Select a picture clip, scrub to the intended timeline time and use **Frame → Overlay at playhead** to place it on an available upper picture lane without copying its audio. Open **Frame → Green screen** to review a local source sample on a checkerboard, adjust green threshold, edge softness and shadow protection, then Apply. The actual lower picture appears through keyed areas; without a lower picture the canvas stays black. Undo restores edit state, not the original file. Native SDR effect canvases are bounded to 4K.
+
+
+## 0.2.2 — basic timeline editing
+
+- Arrange moves a selected clip earlier/later within its lane and can delete
+  it while closing the time it occupied. Original media, unrelated gaps and
+  other lanes are unchanged; all edits participate in Undo/Redo.
+- Ripple trim opens the entire source range again, allowing previously
+  removed footage to be restored. It keeps the selected clip anchored and
+  shifts later clips on that lane by the exact duration delta. Disable
+  ripple to trim within the current interval without moving other clips.
+- A photo duration can be set from 0.25 to 60 seconds. Its native still proxy
+  is stretched in the actual AVFoundation composition, not padded with black.
+  Extended photo projects use format v3 to avoid silent misrender in old
+  versions; other photo instances, source bytes and separate audio remain
+  unchanged.
+- The portable core tests ordering, gap preservation, undo, overflow and
+  atomic rejection. Native simulator smoke exports a reordered green 3-second
+  still + red 7-second still and checks the actual red frame at second 8.
+  Physical iPhone touch/codec performance is separate.
+
+## 0.2.3 — Motion picks for silent/visually active videos
+
+Select a video, open AI, and choose **Motion picks**. This mode scans
+observed visual movement alone, without decoding sound or running OCR, ranks
+whole nonoverlapping 2–5 second windows, and opens an editable 15-second
+draft by default. Change its budget to 30/60 seconds, preview each shot,
+export a separate MP4 or append the chosen windows. No originals are changed.
+
+Motion picks is deliberately distinct from dual-cue Highlights and
+Game Events. A candidate is not a classified event or promise of virality.
+Repeated motion across time bins and sufficient known-frame coverage are
+required; static video, one-frame flashes, duplicate timestamps, unknown
+frames and audio-only peaks cannot manufacture a suggestion. The small
+visual-only cache cannot be mistaken for a full audio/motion evidence tape.
+The portable test exercises silent, static, sparse and continuous inputs,
+and native CI uses a real generated silent video plus MP4 export/readback.
+Physical gameplay still needs testing; for some very slow scenes a manual
+selection may be more appropriate.
+
+## 0.2.4 — Keep this shot
+
+In AI → Motion picks, **Keep this shot** starts from the paused playhead
+in the selected video. Adjust the source start and 1/2/3/5/8-second duration,
+use ±0.1-second nudges, then **Pin and preview**. The chosen source interval
+remains whole in the 15/30/60-second auto draft, before time is allocated to
+ranked detections. If it overlaps a detection, that detection is temporarily
+excluded rather than duplicated or cut. Removing the pin restores the
+original ranked candidates. This also works when motion scanning returns
+no suggestions. The pin is a manual creative decision, not an AI event.
+
+The portable planner checks exact budget reservation, overlap and invalid
+ranges. Native CI checks a real quiet source interval mixed with motion
+candidates, including the resulting decoded MP4 image. The original source
+and timeline remain untouched until an explicit append. Physical phone
+interaction and real-gameplay editorial quality still require testing.

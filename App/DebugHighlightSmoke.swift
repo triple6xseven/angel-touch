@@ -109,6 +109,107 @@ enum DebugHighlightSmoke {
         }
         notes.append("One dual-cue video suggestion; two negative-control single-cue events suppressed.")
 
+        // The separate motion profile can reuse a full tape but must not
+        // interpret sound-only peaks as visual activity.
+        let motionFromFull = try await HighlightScan.suggest(asset: asset, clip: clip, profile: .motionPicks)
+        guard motionFromFull.cacheHit, motionFromFull.audioCount == 0,
+              motionFromFull.suggestions.contains(where: { (10...13).contains($0.peakTime) }),
+              motionFromFull.suggestions.contains(where: { (16...19).contains($0.peakTime) }),
+              !motionFromFull.suggestions.contains(where: { (5...7).contains($0.peakTime) }),
+              motionFromFull.suggestions.allSatisfy({ $0.evidence == [.motion] }) else {
+            throw Failure(detail: "Motion picks failed to distinguish observed moving shots from an audio-only peak.")
+        }
+        // Scan actual video-only media, not fabricated timestamp samples. A
+        // motion-only cache hit must not contaminate the dual-cue cache.
+        let silent = try await MediaPipeline.importFile(video)
+        defer { try? MediaPipeline.discardUncommittedImport(silent) }
+        let silentClip = Clip(assetID: silent.id, sourceDurationTicks: silent.durationTicks)
+        let silentURL = try MediaPipeline.mediaURL(for: silent)
+        let silentBytes = try Data(contentsOf: silentURL)
+        let freshMotion = try await HighlightScan.suggest(asset: silent, clip: silentClip, profile: .motionPicks)
+        let repeatedMotion = try await HighlightScan.suggest(asset: silent, clip: silentClip, profile: .motionPicks)
+        guard !freshMotion.cacheHit, repeatedMotion.cacheHit,
+              freshMotion.audioCount == 0, freshMotion.motionCount > 0,
+              freshMotion.suggestions == repeatedMotion.suggestions,
+              freshMotion.suggestions.contains(where: { (16...19).contains($0.peakTime) }) else {
+            throw Failure(detail: "Silent motion-only decode/repeat did not return real moving shots.")
+        }
+        let strictSilent = try await HighlightScan.suggest(asset: silent, clip: silentClip, profile: .highlights)
+        guard !strictSilent.cacheHit, strictSilent.suggestions.isEmpty else {
+            throw Failure(detail: "Motion-only cache incorrectly became a full audio/motion cache or minted a dual-cue event.")
+        }
+        let silentProject = Project(assets: [silent], clips: [silentClip], canvasWidth: 320, canvasHeight: 180)
+        guard let motionReview = HighlightReviewRequest(original: silentClip, asset: silent, project: silentProject,
+            suggestions: freshMotion.suggestions, profile: .motionPicks) else {
+            throw Failure(detail: "Observed motion could not be represented in review.")
+        }
+        let motionIndices = HighlightDraftPlanner.select(durations: motionReview.candidates.map(\.durationTicks),
+            scores: motionReview.candidates.map(\.rankScore), budgetTicks: 9000)
+        let silentDraft = try motionReview.montageProject(ids: motionIndices.map { motionReview.candidates[$0].id })
+        let rendered = try await MediaPipeline.prepare(silentDraft, fullResolutionStills: true)
+        let silentMP4 = root.appendingPathComponent("motion-only-draft.mp4")
+        try await MediaPipeline.export(rendered, to: silentMP4)
+        let output = AVURLAsset(url: silentMP4)
+        let outputDuration = try await output.load(.duration).seconds
+        let expectedDuration = Double(silentDraft.clips.reduce(Int64.zero) { $0 + $1.sourceDurationTicks }) / Double(Project.timescale)
+        guard !motionIndices.isEmpty, outputDuration <= 15.1, abs(outputDuration - expectedDuration) < 0.1,
+              !(try await output.loadTracks(withMediaType: .video)).isEmpty,
+              (try await output.loadTracks(withMediaType: .audio)).isEmpty,
+              silentProject.clips == [silentClip], try Data(contentsOf: silentURL) == silentBytes else {
+            throw Failure(detail: "Video-only motion draft did not export the reviewed whole intervals or preserve original bytes.")
+        }
+        notes.append("Native silent video: motion-only candidates at actual moving intervals, separate repeat cache, dual-cue negative intact, real MP4 \(outputDuration)s, no audio invented.")
+
+        // An explicitly selected quiet shot is not an inferred event. Use
+        // an exact source interval absent from the observed motion candidates,
+        // render it through the same review/export path, and decode its image.
+        let pinStart: Int64 = 1950 // 3.25s, inside the static grey fixture
+        let pinLength: Int64 = 1200
+        guard !motionReview.candidates.contains(where: {
+            $0.sourceStartTicks < pinStart + pinLength &&
+                pinStart < $0.sourceStartTicks + $0.durationTicks
+        }), let pinned = motionReview.withPin(offset: pinStart, duration: pinLength),
+              let shot = pinned.candidates.first, shot.isPinned, shot.suggestion == nil,
+              shot.sourceStartTicks == pinStart, shot.durationTicks == pinLength,
+              let pinnedIDs = pinned.draftIDs(budgetTicks: 9000), pinnedIDs.contains(shot.id),
+              pinned.draftIDs(budgetTicks: pinLength - 1) == nil,
+              pinned.draftIDs(budgetTicks: pinLength) == [shot.id],
+              motionReview.withPin(offset: silentClip.sourceDurationTicks, duration: 1) == nil
+        else { throw Failure(detail: "A quiet user-selected shot vanished, became evidence, or was shortened to fit.") }
+        let pinnedDraft = try pinned.montageProject(ids: pinnedIDs)
+        guard pinnedDraft.clips.first?.sourceStartTicks == pinStart,
+              pinnedDraft.clips.first?.sourceDurationTicks == pinLength,
+              pinnedDraft.clips.first?.timelineStartTicks == 0,
+              pinnedDraft.clips.count >= 2,
+              pinnedDraft.clips.reduce(Int64.zero, { $0 + $1.sourceDurationTicks }) <= 9000
+        else { throw Failure(detail: "Pin was not in the native draft's exact chronological range.") }
+        // Verify a pin can be made even if the scanner emitted zero candidates.
+        guard let blank = HighlightReviewRequest(original: silentClip, asset: silent, project: silentProject,
+                                                 suggestions: [], profile: .motionPicks),
+              let manual = blank.withPin(offset: pinStart, duration: pinLength),
+              let manualIDs = manual.draftIDs(budgetTicks: 9000), manualIDs.count == 1,
+              try manual.montageProject(ids: manualIDs).clips.first?.sourceStartTicks == pinStart
+        else { throw Failure(detail: "A source with zero candidates cannot be pinned manually.") }
+
+        let pinnedMedia = try await MediaPipeline.prepare(pinnedDraft, fullResolutionStills: true)
+        let pinnedMP4 = root.appendingPathComponent("pinned-draft.mp4")
+        try await MediaPipeline.export(pinnedMedia, to: pinnedMP4)
+        let pinnedOutput = AVURLAsset(url: pinnedMP4)
+        let pinOutputDuration = try await pinnedOutput.load(.duration).seconds
+        let pinExpectedDuration = Double(pinnedDraft.clips.reduce(Int64.zero) { $0 + $1.sourceDurationTicks }) / Double(Project.timescale)
+        let actual = try await thumbnail(pinnedOutput, at: 0.75)
+        let pinPreview = try await MediaPipeline.prepare(pinned.previewProject(shot))
+        let previewItem = pinPreview.makePlayerItem()
+        let preview = try await thumbnail(previewItem.asset, at: 0.75, composition: previewItem.videoComposition)
+        let source = try await thumbnail(AVURLAsset(url: silentURL), at: 4.0)
+        let moving = try await thumbnail(AVURLAsset(url: silentURL), at: 11.0)
+        guard abs(pinOutputDuration - pinExpectedDuration) < 0.1,
+              thumbnailDifference(actual, source) < 10, thumbnailDifference(actual, preview) < 10,
+              thumbnailDifference(actual, moving) > 25,
+              silentProject.clips == [silentClip], try Data(contentsOf: silentURL) == silentBytes
+        else { throw Failure(detail: "Exported pin failed decoded quiet-shot comparison or modified the source.") }
+        notes.append("Native pinned draft: quiet 3.25–5.25s source interval retained with no fabricated evidence, preview and real MP4 frame matched the quiet source rather than moving checkerboard, original unchanged.")
+
         // Reuse the measurements but change what they mean: removal of known
         // quiet intervals proposes the retained windows, not the quiet gaps.
         // Our fixture contains known quiet < .03 RMS, nearly static video,
@@ -223,7 +324,7 @@ enum DebugHighlightSmoke {
         notes.append("Trimmed 8–15s event at \(localized.peakTime)s; review converts to actual source ticks.")
         let draftBudget = Int64(Project.timescale) * 15
         let draftIndices = HighlightDraftPlanner.select(durations: review.candidates.map(\.durationTicks),
-            scores: review.candidates.map { $0.suggestion.score }, budgetTicks: draftBudget)
+            scores: review.candidates.map(\.rankScore), budgetTicks: draftBudget)
         let draft = try review.montageProject(ids: draftIndices.map { review.candidates[$0].id })
         guard draft.clips.count == 1, let draftClip = draft.clips.first,
               draftClip.timelineStartTicks == 0, draftClip.sourceStartTicks == candidate.sourceStartTicks,
@@ -394,6 +495,36 @@ enum DebugHighlightSmoke {
             u16(UInt16(bitPattern: sample)); u16(UInt16(bitPattern: -sample))
         }
         try data.write(to: path, options: .atomic)
+    }
+
+    private static func thumbnail(_ asset: AVAsset, at seconds: Double, composition: AVVideoComposition? = nil) async throws -> [UInt8] {
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.videoComposition = composition
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let (image, _) = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600))
+        // Preserve the checkerboard's spatial contrast while comparing decoded
+        // images with tolerance for H.264 re-encoding/color quantization.
+        let width = 32, height = 24
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = bytes.withUnsafeMutableBytes { raw -> Bool in
+            guard let context = CGContext(data: raw.baseAddress, width: width, height: height,
+                bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue |
+                    CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.interpolationQuality = .low
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { throw Failure(detail: "Cannot decode thumbnail for pinned-shot pixel verification.") }
+        return bytes
+    }
+
+    private static func thumbnailDifference(_ a: [UInt8], _ b: [UInt8]) -> Double {
+        guard a.count == b.count, !a.isEmpty else { return .infinity }
+        let delta = a.indices.filter { $0 % 4 != 3 }.reduce(0) { $0 + abs(Int(a[$1]) - Int(b[$1])) }
+        return Double(delta) / Double(a.count * 3 / 4)
     }
 
     private static func writeVideo(_ path: URL) async throws {

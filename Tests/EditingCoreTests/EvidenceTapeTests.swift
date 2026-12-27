@@ -9,7 +9,7 @@ final class EvidenceTapeTests: XCTestCase {
     }
 
     func testProfilesAreDistinctStableCodableSelections() throws {
-        for profile in [EditingProfile.highlights, .removeSilence] {
+        for profile in [EditingProfile.highlights, .motionPicks, .removeSilence] {
             let data = try JSONEncoder().encode(profile)
             XCTAssertEqual(try JSONDecoder().decode(EditingProfile.self, from: data), profile)
         }

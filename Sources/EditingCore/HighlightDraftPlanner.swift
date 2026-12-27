@@ -9,6 +9,44 @@ public enum HighlightDraftPlanner {
     private static let maximumCandidates = 64
     private static let maximumBudgetTicks = Int64(Project.timescale) * 60
 
+    /// Reserve one explicit source interval before ranking the detected ones.
+    /// No detector score is assigned to the required shot. Half-open source
+    /// intervals that overlap it are excluded rather than shortened. A nil
+    /// result denotes an invalid selection or a pin that cannot fit.
+    public static func selectKeeping(starts: [Int64], durations: [Int64],
+                                     scores: [Double], requiredIndex: Int,
+                                     budgetTicks: Int64) -> [Int]? {
+        guard starts.count == durations.count, durations.count == scores.count,
+              durations.count <= maximumCandidates + 1,
+              starts.indices.contains(requiredIndex),
+              budgetTicks > 0, budgetTicks <= maximumBudgetTicks,
+              durations.allSatisfy({ $0 > 0 }),
+              scores.allSatisfy({ $0.isFinite && (0...1).contains($0) })
+        else { return nil }
+        var ends: [Int64] = []
+        for i in starts.indices {
+            let (end, overflow) = starts[i].addingReportingOverflow(durations[i])
+            guard starts[i] >= 0, !overflow else { return nil }
+            ends.append(end)
+        }
+        let required = durations[requiredIndex]
+        guard required <= budgetTicks else { return nil }
+        let eligible = starts.indices.filter { i in
+            i != requiredIndex &&
+                (ends[i] <= starts[requiredIndex] || starts[i] >= ends[requiredIndex])
+        }
+        // Detected candidates have always been disjoint. Fail closed if a
+        // caller supplies incompatible intervals rather than repeating footage.
+        let sorted = eligible.sorted { starts[$0] < starts[$1] }
+        guard zip(sorted, sorted.dropFirst()).allSatisfy({ ends[$0.0] <= starts[$0.1] })
+        else { return nil }
+        let remaining = budgetTicks - required
+        guard remaining > 0, !eligible.isEmpty else { return [requiredIndex] }
+        let selected = select(durations: eligible.map { durations[$0] },
+                              scores: eligible.map { scores[$0] }, budgetTicks: remaining)
+        return ([requiredIndex] + selected.map { eligible[$0] }).sorted()
+    }
+
     /// Maximize the sum of ranking scores under an exact tick budget.
     /// Scores are rounded to millionths for deterministic integer arithmetic.
     /// If utility ties, prefer more covered time, then earlier input ranks.
