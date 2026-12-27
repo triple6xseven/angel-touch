@@ -56,13 +56,13 @@ enum DebugGreenScreenSmoke {
         try await MediaPipeline.export(a, to: beforeURL)
         try await MediaPipeline.export(b, to: afterURL)
         try await MediaPipeline.export(c, to: monoURL)
-        let before = try await decode(beforeURL)
-        let after = try await decode(afterURL)
-        let graded = try await decode(monoURL)
+        let before = try await decode(beforeURL, label: "neutral")
+        let after = try await decode(afterURL, label: "keyed")
+        let graded = try await decode(monoURL, label: "keyed monochrome")
         let item = b.makePlayerItem()
         let preview = AVAssetImageGenerator(asset: item.asset)
         preview.videoComposition = item.videoComposition
-        let live = try await frame(preview)
+        let live = try await frame(preview, tick: 0, label: "keyed preview start")
         let aLeft = try pixel(before, x: 80), aRight = try pixel(before, x: 240)
         let bLeft = try pixel(after, x: 80), bRight = try pixel(after, x: 240)
         let cLeft = try pixel(graded, x: 80), cRight = try pixel(graded, x: 240)
@@ -84,17 +84,29 @@ enum DebugGreenScreenSmoke {
 
     private static func isBlue(_ p: [Int]) -> Bool { p[2] > 100 && p[2] > max(p[0], p[1]) + 65 }
     private static func isRed(_ p: [Int]) -> Bool { p[0] > 100 && p[0] > max(p[1], p[2]) + 65 }
-    private static func decode(_ url: URL) async throws -> CGImage {
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-        return try await frame(generator)
+    private static func decode(_ url: URL, label: String) async throws -> CGImage {
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let duration = try await asset.load(.duration)
+        guard duration.isNumeric, abs(duration.seconds - 1) <= 0.1,
+              try await asset.loadTracks(withMediaType: .video).count == 1 else {
+            throw Failure(detail: "\(label): expected a real one-second picture stream.")
+        }
+        let generator = AVAssetImageGenerator(asset: asset)
+        defer { generator.cancelAllCGImageGeneration() }
+        // Both picture sources are deliberately static from 0 to 1s;
+        // AVFoundation may store a single held sample at t=0. Require that
+        // exact frame instead of assuming a compressed sample at t=0.5.
+        return try await frame(generator, tick: 0, label: label)
     }
-    private static func frame(_ generator: AVAssetImageGenerator) async throws -> CGImage {
+    private static func frame(_ generator: AVAssetImageGenerator, tick: Int64, label: String) async throws -> CGImage {
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
-        let t = CMTime(value: 300, timescale: 600)
+        let t = CMTime(value: tick, timescale: Project.timescale)
         let result = try await generator.image(at: t)
-        guard abs(result.actualTime.seconds - 0.5) < 0.002, result.image.width == side, result.image.height == side
-        else { throw Failure(detail: "Green screen output has incorrect time or geometry.") }
+        guard result.actualTime.isNumeric, abs(result.actualTime.seconds - t.seconds) < 0.002,
+              result.image.width == side, result.image.height == side else {
+            throw Failure(detail: "\(label): requested \(t.seconds)s, got \(result.actualTime.seconds)s, \(result.image.width)×\(result.image.height).")
+        }
         return result.image
     }
 
