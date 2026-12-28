@@ -623,3 +623,17 @@
 "Background export stopped to protect available memory. Use regular Export to retry." = "Фоновый экспорт остановлен для экономии памяти. Повторите обычным экспортом.";
 "Background time ended. Start a new export when you return." = "Время работы в фоне истекло. Запустите экспорт снова после возвращения.";
 "Finish or cancel background export before starting another media scan." = "Завершите или отмените фоновый экспорт перед сканированием.";
+
+"Applying video effect" = "Применение видеоэффекта";
+"Cinematic glow" = "Кинематографическое свечение";
+"Soft highlight bloom, rendered in the actual video." = "Мягкое свечение светлых участков в итоговом видео.";
+"Envelope" = "Огибающая";
+"Steady" = "Постоянно";
+"Breathe" = "Дыхание";
+"Glow strength" = "Сила свечения";
+"The effect follows source time through cuts and speed changes. Apply to the selected clip, then play the actual preview." = "Эффект привязан ко времени исходника, даже после нарезки или изменения скорости. Примените его и запустите предпросмотр.";
+"Remove effect" = "Удалить эффект";
+"Video effects" = "Видеоэффекты";
+"Remove video effect before applying green screen" = "Уберите видеоэффект перед хромакеем";
+"Source-timed cinematic glow with adjustable strength" = "Свечение с регулируемой силой, привязанное ко времени исходника";
+"The native picture effect could not render." = "Не удалось отрисовать видеоэффект.";

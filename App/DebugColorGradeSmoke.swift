@@ -297,9 +297,64 @@ enum DebugColorGradeSmoke {
         // instant. Do not construct an image to imitate a successful render.
         try savePair(baseline: baselineStack, graded: resultStack, temporaryDirectory: root,
                      baselineURL: baselineArtifact, gradedURL: gradedArtifact)
+        let effectReceipt = try await qualifyTimedGlow(in: root, documents: documents)
         return String(format: "Native color grade: neutral compositor bypass, actual preview custom compositor, 3s 320×320 MP4s with matching decoded diagnostic audio. MultiView green/red %@/%@ → grayscale %@/%@; exposure +1 stop gray %@ → %@ (linear-SDR predicted %@). Black letterbox, explicit inside crop, adjacent ungraded clip, preview/export agreement and original bytes verified. %@ Same-time decoded PNGs in Documents. Graded export %.3f ms. Synthetic-only, no device performance claim.",
                       beforeTop.description, beforeBottom.description, afterTop.description, afterBottom.description,
-                      baselineGray.description, resultGray.description, expectedExposure.description, captionReceipt + " " + dipReceipt, exportMS)
+                      baselineGray.description, resultGray.description, expectedExposure.description, captionReceipt + " " + dipReceipt + " " + effectReceipt, exportMS)
+    }
+
+    private static func qualifyTimedGlow(in root: URL, documents: URL) async throws -> String {
+        let path = root.appendingPathComponent("glow-fixture.png")
+        let space = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: nil, width: 320, height: 192, bitsPerComponent: 8,
+                                  bytesPerRow: 320 * 4, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw Failure(detail: "Cannot create glow fixture.") }
+        ctx.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 320, height: 192))
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ctx.fill(CGRect(x: 140, y: 76, width: 40, height: 40))
+        guard let image = ctx.makeImage(), let writer = CGImageDestinationCreateWithURL(path as CFURL,
+            UTType.png.identifier as CFString, 1, nil) else { throw Failure(detail: "Cannot render glow fixture.") }
+        CGImageDestinationAddImage(writer, image, nil)
+        guard CGImageDestinationFinalize(writer) else { throw Failure(detail: "Cannot write glow fixture.") }
+        let asset = try await MediaPipeline.importFile(path)
+        defer { try? MediaPipeline.discardUncommittedImport(asset) }
+        let source = try MediaPipeline.mediaURL(for: asset)
+        let bytes = try Data(contentsOf: source)
+        let clip = Clip(assetID: asset.id, sourceDurationTicks: 1800)
+        var project = Project(assets: [asset], clips: [clip], canvasWidth: side, canvasHeight: side)
+        guard let effect = TimedPictureEffect(intensityPercent: 100, envelope: .breathe, sourceStart: 0, sourceDuration: 1800)
+        else { throw Failure(detail: "Invalid timed glow.") }
+        try project.setPictureEffect(clipID: clip.id, effect: effect)
+        let decoded = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
+        guard decoded == project else { throw Failure(detail: "Timed effect project roundtrip failed.") }
+        let prepared = try await MediaPipeline.prepare(decoded)
+        let item = prepared.makePlayerItem()
+        let preview = AVAssetImageGenerator(asset: item.asset)
+        preview.videoComposition = item.videoComposition
+        setExactTime(preview)
+        let peakPreview = try await frame(preview, tick: 900)
+        let movie = root.appendingPathComponent("glow.mp4")
+        try await MediaPipeline.export(prepared, to: movie)
+        let exported = generator(movie)
+        let start = try await frame(exported, tick: 0), peak = try await frame(exported, tick: 900)
+        // The probe lies directly outside the bright square, entirely in
+        // originally black content. It must gain light, while letterbox
+        // remains black and native preview agrees with the decoded output.
+        let a = try pixel(start, x: 136, y: 160)
+        let b = try pixel(peak, x: 136, y: 160)
+        let c = try pixel(peakPreview, x: 136, y: 160)
+        let letter = try pixel(peak, x: 160, y: 20)
+        guard a.mean < 15, b.mean >= a.mean + 10,
+              b.distance(to: c) <= 16, letter.maximum <= 10,
+              try Data(contentsOf: source) == bytes else {
+            throw Failure(detail: "Timed bloom did not alter only the intended native picture: start \(a.description), peak \(b.description), preview \(c.description), bar \(letter.description).")
+        }
+        try savePair(baseline: start, graded: peak, temporaryDirectory: root,
+                     baselineURL: documents.appendingPathComponent("ZXC-effect-start.png"),
+                     gradedURL: documents.appendingPathComponent("ZXC-effect-peak.png"))
+        return "TIMED_GLOW_V1: actual native preview and MP4 at source start/peak: \(a.description) to \(b.description), preview \(c.description); black letterbox and original PNG preserved."
     }
 
     private static func qualifyGradedDip(project: Project, into clipID: UUID,

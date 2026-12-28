@@ -90,12 +90,13 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
     public var playbackSpeed: PlaybackSpeed?
     /// Exact piecewise forward rate, mutually exclusive with playbackSpeed.
     public var velocityPlan: VelocityPlan?
+    public var pictureEffect: TimedPictureEffect?
 
     public init(id: UUID = UUID(), assetID: UUID, sourceStartTicks: Int64 = 0,
                 sourceDurationTicks: Int64, timelineStartTicks: Int64 = 0,
                 track: Int = 0, reversed: Bool = false, visualLayout: ClipVisualLayout? = nil,
                 audioEnvelope: ClipAudioEnvelope? = nil, colorGrade: ClipColorGrade? = nil,
-                chromaKey: ChromaKeySettings? = nil, motion: ClipMotion? = nil, privacyMask: PrivacyMask? = nil, cleanPlate: CleanPlate? = nil, playbackSpeed: PlaybackSpeed? = nil, velocityPlan: VelocityPlan? = nil) {
+                chromaKey: ChromaKeySettings? = nil, motion: ClipMotion? = nil, privacyMask: PrivacyMask? = nil, cleanPlate: CleanPlate? = nil, playbackSpeed: PlaybackSpeed? = nil, velocityPlan: VelocityPlan? = nil, pictureEffect: TimedPictureEffect? = nil) {
         self.id = id
         self.assetID = assetID
         self.sourceStartTicks = sourceStartTicks
@@ -112,6 +113,7 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
         self.cleanPlate = cleanPlate
         self.playbackSpeed = playbackSpeed
         self.velocityPlan = velocityPlan
+        self.pictureEffect = pictureEffect
     }
 }
 
@@ -125,7 +127,7 @@ public enum TimelineError: Error, Equatable, Sendable {
     case invalidAudioEnvelope, audioEnvelopeOutsideRange, audioEnvelopeOnImage, audioEnvelopeOnReversedClip
     case captionsOnImage, captionLimitExceeded, invalidCaptionText, captionOutsideRange
     case unsortedOrOverlappingCaptions, duplicateCaptionID
-    case invalidTransition, invalidMotion, invalidPrivacyMask, invalidCleanPlate
+    case invalidTransition, invalidMotion, invalidPrivacyMask, invalidCleanPlate, invalidPictureEffect
 }
 
 private func checkedEnd(_ start: Int64, _ duration: Int64) throws -> Int64 {
@@ -146,6 +148,7 @@ public struct Project: Codable, Equatable, Sendable {
     public static let cleanPlateFormatVersion: Int = 6
     public static let speedFormatVersion: Int = 7
     public static let velocityFormatVersion: Int = 8
+    public static let pictureEffectFormatVersion: Int = 9
 
     public var assets: [MediaAsset]
     public var clips: [Clip]
@@ -171,11 +174,11 @@ public struct Project: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let version = try c.decode(Int.self, forKey: .version)
         guard [Self.formatVersion, Self.transitionFormatVersion, Self.extendedPhotoFormatVersion,
-               Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion, Self.velocityFormatVersion].contains(version),
+               Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion, Self.velocityFormatVersion, Self.pictureEffectFormatVersion].contains(version),
               try c.decode(Int32.self, forKey: .timescale) == Self.timescale
         else { throw TimelineError.unsupportedFormat }
         if version == Self.transitionFormatVersion ||
-            ([Self.extendedPhotoFormatVersion, Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion, Self.velocityFormatVersion].contains(version) && c.contains(.transitions)) {
+            ([Self.extendedPhotoFormatVersion, Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion, Self.velocityFormatVersion, Self.pictureEffectFormatVersion].contains(version) && c.contains(.transitions)) {
             transitions = try c.decode([ClipTransition].self, forKey: .transitions)
             guard !transitions.isEmpty else { throw TimelineError.unsupportedFormat }
         } else {
@@ -184,16 +187,16 @@ public struct Project: Codable, Equatable, Sendable {
         }
         assets = try c.decode([MediaAsset].self, forKey: .assets)
         clips = try c.decode([Clip].self, forKey: .clips)
-        guard clips.contains(where: { $0.velocityPlan != nil }) == (version == Self.velocityFormatVersion),
-              version == Self.velocityFormatVersion || clips.contains(where: { $0.playbackSpeed != nil }) == (version == Self.speedFormatVersion),
-              [Self.velocityFormatVersion, Self.speedFormatVersion].contains(version) || clips.contains(where: { $0.cleanPlate != nil }) == (version == Self.cleanPlateFormatVersion),
-              [Self.velocityFormatVersion, Self.speedFormatVersion, Self.cleanPlateFormatVersion].contains(version) || clips.contains(where: { $0.privacyMask != nil }) == (version == Self.privacyFormatVersion),
-              [Self.velocityFormatVersion, Self.speedFormatVersion, Self.cleanPlateFormatVersion, Self.privacyFormatVersion].contains(version) ||
-                clips.contains(where: { $0.motion != nil }) == (version == Self.motionFormatVersion)
+        guard clips.contains(where: { $0.pictureEffect != nil }) == (version == Self.pictureEffectFormatVersion),
+              version > Self.velocityFormatVersion || clips.contains(where: { $0.velocityPlan != nil }) == (version == Self.velocityFormatVersion),
+              version > Self.speedFormatVersion || clips.contains(where: { $0.playbackSpeed != nil }) == (version == Self.speedFormatVersion),
+              version > Self.cleanPlateFormatVersion || clips.contains(where: { $0.cleanPlate != nil }) == (version == Self.cleanPlateFormatVersion),
+              version > Self.privacyFormatVersion || clips.contains(where: { $0.privacyMask != nil }) == (version == Self.privacyFormatVersion),
+              version > Self.motionFormatVersion || clips.contains(where: { $0.motion != nil }) == (version == Self.motionFormatVersion)
         else { throw TimelineError.unsupportedFormat }
         canvasWidth = try c.decode(Int.self, forKey: .canvasWidth)
         canvasHeight = try c.decode(Int.self, forKey: .canvasHeight)
-        guard [Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion, Self.velocityFormatVersion].contains(version) || (version == Self.extendedPhotoFormatVersion) == isExtendedPhotoProject
+        guard [Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion, Self.velocityFormatVersion, Self.pictureEffectFormatVersion].contains(version) || (version == Self.extendedPhotoFormatVersion) == isExtendedPhotoProject
         else { throw TimelineError.unsupportedFormat }
         try validate()
     }
@@ -206,7 +209,8 @@ public struct Project: Codable, Equatable, Sendable {
         try validate()
         var c = encoder.container(keyedBy: CodingKeys.self)
         let version: Int
-        if clips.contains(where: { $0.velocityPlan != nil }) { version = Self.velocityFormatVersion }
+        if clips.contains(where: { $0.pictureEffect != nil }) { version = Self.pictureEffectFormatVersion }
+        else if clips.contains(where: { $0.velocityPlan != nil }) { version = Self.velocityFormatVersion }
         else if clips.contains(where: { $0.playbackSpeed != nil }) { version = Self.speedFormatVersion }
         else if clips.contains(where: { $0.cleanPlate != nil }) { version = Self.cleanPlateFormatVersion }
         else if clips.contains(where: { $0.privacyMask != nil }) { version = Self.privacyFormatVersion }
@@ -261,6 +265,12 @@ public struct Project: Codable, Equatable, Sendable {
             guard clip.track >= 0 else { throw TimelineError.invalidTrack }
             let sourceEnd = try checkedEnd(clip.sourceStartTicks, clip.sourceDurationTicks)
             guard sourceEnd <= asset.durationTicks else { throw TimelineError.invalidRange }
+            if let effect = clip.pictureEffect {
+                // Initial bloom implementation is on opaque forward picture
+                // sources; never change key alpha/overlay semantics implicitly.
+                guard asset.kind != .audio, !clip.reversed, clip.chromaKey == nil,
+                      effect.sourceEnd <= asset.durationTicks else { throw TimelineError.invalidPictureEffect }
+            }
             if let speed = clip.playbackSpeed {
                 guard asset.kind != .image, !clip.reversed else { throw PlaybackSpeedError.unsupportedClip }
                 guard speed.duration(forSourceTicks: clip.sourceDurationTicks) != nil
@@ -397,6 +407,14 @@ public struct Project: Codable, Equatable, Sendable {
         let i = try index(clipID)
         var candidate = self
         candidate.clips[i].colorGrade = grade?.isNeutral == false ? grade : nil
+        try candidate.validate()
+        self = candidate
+    }
+
+    public mutating func setPictureEffect(clipID: UUID, effect: TimedPictureEffect?) throws {
+        try validate()
+        var candidate = self
+        candidate.clips[try index(clipID)].pictureEffect = effect
         try candidate.validate()
         self = candidate
     }
@@ -539,6 +557,7 @@ public struct Project: Codable, Equatable, Sendable {
         guard clips[i].motion == nil else { throw TimelineError.invalidMotion }
         guard clips[i].privacyMask == nil else { throw TimelineError.invalidPrivacyMask }
         guard clips[i].cleanPlate == nil else { throw TimelineError.invalidCleanPlate }
+        guard clips[i].pictureEffect == nil else { throw TimelineError.invalidPictureEffect }
         guard clips[i].playbackSpeed == nil, clips[i].velocityPlan == nil else { throw PlaybackSpeedError.unsupportedClip }
         clips[i].reversed.toggle()
         pruneTransitions()

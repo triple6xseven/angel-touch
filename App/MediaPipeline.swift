@@ -254,6 +254,7 @@ enum MediaPipeline {
         var chromaKey: ChromaKeySettings?
         var privacyMask: PrivacyMask?
         var cleanPlatePatch: CleanPlatePatch?
+        var pictureEffect: TimedPictureEffect?
         let timeMap: ClipTimeMap
         var supportsGradeGeometry: Bool
         let motion: MotionPath?
@@ -526,7 +527,7 @@ enum MediaPipeline {
         }
         guard let resolution = CanvasResolution(width: project.canvasWidth, height: project.canvasHeight)
         else { throw PipelineIssue.unsupported("Use even dimensions within the 7680 × 4320 UHD 8K pixel budget.") }
-        let hasGradeCandidate = project.clips.contains { ($0.colorGrade.map { !$0.isNeutral } ?? false) || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlate != nil }
+        let hasGradeCandidate = project.clips.contains { ($0.colorGrade.map { !$0.isNeutral } ?? false) || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlate != nil || $0.pictureEffect != nil }
         if hasGradeCandidate, resolution.exceedsUHD {
             throw PipelineIssue.unsupported("Color grade, green screen, privacy masks and background repair currently support up to 4K. Choose a smaller canvas; effects are never silently removed.")
         }
@@ -735,14 +736,14 @@ enum MediaPipeline {
                             order: clip.track, picture: index, track: dest,
                             sourceCrop: picture.sourceCrop, transform: picture.transform,
                             sourceSize: info.naturalSize, grade: grade, chromaKey: clip.chromaKey,
-                            privacyMask: clip.privacyMask, cleanPlatePatch: patch, timeMap: timeMap,
+                            privacyMask: clip.privacyMask, cleanPlatePatch: patch, pictureEffect: clip.pictureEffect, timeMap: timeMap,
                             supportsGradeGeometry: info.supportsGradeGeometry,
                             motion: motionPath, fittedSize: bounds.applying(picture.transform).size))
                     }
                 }
             }
         }
-        let useGradeCompositor = layers.contains { $0.grade != nil || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlatePatch != nil }
+        let useGradeCompositor = layers.contains { $0.grade != nil || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlatePatch != nil || $0.pictureEffect != nil }
         if useGradeCompositor, !layers.allSatisfy({ $0.supportsGradeGeometry }) {
             // Every currently visible source (graded or not) will use the
             // custom compositor. Reject ambiguous source coordinates instead
@@ -800,7 +801,7 @@ enum MediaPipeline {
                                                  grade: layer.grade, chromaKey: layer.chromaKey,
                                                  endTransform: try layer.placement(at: until, canvas: canvas),
                                                  privacyMask: layer.privacyMask, cleanPlatePatch: layer.cleanPlatePatch,
-                                                 timeMap: layer.timeMap)
+                                                 timeMap: layer.timeMap, pictureEffect: layer.pictureEffect)
                 }
                 if stack.isEmpty {
                     stack.append(GradeCompositionLayer(trackID: plate.trackID,

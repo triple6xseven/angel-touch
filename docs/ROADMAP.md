@@ -541,3 +541,20 @@ noticeable lag. The resizable landscape workspace and compact preview/transport
 were particularly well received. This is qualitative hands-on feedback about
 the version tested, not a measured FPS, thermal, memory or all-device guarantee.
 The next workspace candidate still requires its own qualification.
+
+### Timed picture effect foundation (candidate)
+
+The first effect is Cinematic Glow (real Core Image bloom), with adjustable
+strength and a steady or smooth attack/release envelope. The canonical
+source clock, not a second per-frame clock, drives the envelope through cuts
+and velocity. Schema v9 is emitted only for an effect-bearing project;
+earlier projects remain compatible. The native custom compositor applies
+the effect after privacy redaction and crop, before placement; letterboxing
+and other layers stay untouched. The initial effect is not combinable with
+chroma-key transparency: explicitly remove it before using green screen.
+The Frame tools and configurable Quick Pocket reach the same compact panel.
+No new GPU context or texture cache. Android/desktop/server runtimes are
+not added. Native qualification requires actual decoded start/peak MP4
+frames, pre-encode preview agreement and unchanged source bytes, and saves
+the real comparison PNGs. More timed styles, keyframes and motion-dependent
+sampling are subsequent work; physical-device performance is not measured.

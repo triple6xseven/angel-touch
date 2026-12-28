@@ -1099,6 +1099,18 @@ private final class CutDesk: ObservableObject {
         }
     }
 
+    func applyPictureEffect(_ request: ColorGradeRequest, effect: TimedPictureEffect?) async {
+        await run("Applying video effect") { [self] in
+            guard selection == request.clip, asset(request.clip) == request.asset,
+                  request.asset.kind != .audio, !request.clip.reversed, request.clip.chromaKey == nil
+            else { throw DeskError.selectionChanged }
+            let position = seekPending ? nil : playheadTick()
+            var value = project
+            try value.setPictureEffect(clipID: request.clip.id, effect: effect)
+            try await commit(value, selecting: request.clip.id, preservingPlayhead: position)
+        }
+    }
+
     func applyQuickGain(_ request: AudioMixRequest, gainPercent: Int) async {
         await run("Changing volume") { [self] in
             guard selection == request.clip, asset(request.clip) == request.asset
@@ -1897,6 +1909,7 @@ struct EditorView: View {
     @State private var framing: FramingSheet?
     @State private var audioMixRequest: AudioMixRequest?
     @State private var colorGradeRequest: ColorGradeRequest?
+    @State private var timedEffectRequest: ColorGradeRequest?
     @State private var greenScreenRequest: GreenScreenRequest?
     @State private var privacyMaskRequest: PrivacyMaskRequest?
     @State private var cleanPlateRequest: PrivacyMaskRequest?
@@ -2319,7 +2332,7 @@ struct EditorView: View {
         .onChange(of: desk.isProjectOpen) { _, open in
             if !open {
                 pickingFiles = false; pickingPhotos = false; pickerEpoch = nil
-                photosItems = []; trimming = nil; durationPhoto = nil; inlineDurationPhoto = nil; inlineAudioMix = nil; inlineVelocity = nil; sheetVelocity = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; greenScreenRequest = nil; privacyMaskRequest = nil; cleanPlateRequest = nil
+                photosItems = []; trimming = nil; durationPhoto = nil; inlineDurationPhoto = nil; inlineAudioMix = nil; inlineVelocity = nil; sheetVelocity = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; timedEffectRequest = nil; greenScreenRequest = nil; privacyMaskRequest = nil; cleanPlateRequest = nil
                 highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel(); cropTask?.cancel()
             }
         }
@@ -2448,6 +2461,11 @@ struct EditorView: View {
         .sheet(item: $colorGradeRequest) { request in
             ColorGradePanel(request: request) { grade in
                 Task { await desk.applyColorGrade(request, grade: grade) }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(item: $timedEffectRequest) { request in
+            TimedPicturePanel(request: request) { effect in
+                Task { await desk.applyPictureEffect(request, effect: effect) }
             }.preferredColorScheme(.dark)
         }
         .sheet(item: $desk.highlightReview) { request in
@@ -2748,6 +2766,7 @@ struct EditorView: View {
         if asset.kind != .audio {
             result.formUnion([.smartCrop, .framing])
             if !clip.reversed { result.formUnion([.colorGrade, .photoStudio, .privacyMask]) }
+            if !clip.reversed && clip.chromaKey == nil { result.insert(.videoEffects) }
         }
         if !clip.reversed && asset.kind != .image { result.formUnion([.audioMix, .beats]) }
         if !clip.reversed && asset.kind == .video { result.formUnion([.highlights, .gameEvents]) }
@@ -2771,6 +2790,8 @@ struct EditorView: View {
             desk.player.pause(); framing = FramingSheet(clip: clip, asset: asset)
         case .colorGrade:
             desk.player.pause(); colorGradeRequest = ColorGradeRequest(clip: clip, asset: asset)
+        case .videoEffects:
+            desk.player.pause(); timedEffectRequest = ColorGradeRequest(clip: clip, asset: asset)
         case .photoStudio:
             if asset.kind == .image || !desk.seekPending { studio = desk.studioRequest(for: clip) }
         case .audioMix:
@@ -3785,7 +3806,8 @@ struct EditorView: View {
                         desk.player.pause()
                         greenScreenRequest = GreenScreenRequest(clip: clip, asset: asset)
                     }
-                }.accessibilityHint("Preview and remove a green backdrop with adjustable edge softness")
+                }.disabled(clip.pictureEffect != nil)
+                    .accessibilityHint(clip.pictureEffect != nil ? "Remove video effect before applying green screen" : "Preview and remove a green backdrop with adjustable edge softness")
                 tool("Overlay at playhead", icon: "square.on.square") {
                     Task { await desk.moveToOverlay() }
                 }.disabled(desk.seekPending).accessibilityHint("Move selected picture to a free overlay lane at the paused playhead without duplicating sound")
@@ -3796,6 +3818,15 @@ struct EditorView: View {
                         colorGradeRequest = ColorGradeRequest(clip: clip, asset: asset)
                     }
                 }.accessibilityHint("Review editable exposure, contrast, saturation, warmth and color looks")
+                if clip.chromaKey == nil {
+                    tool("Video effects", icon: "sparkles",
+                         accent: clip.pictureEffect != nil ? palette.mint : palette.lavender) {
+                        if let asset = desk.asset(clip), asset.kind != .audio {
+                            desk.player.pause()
+                            timedEffectRequest = ColorGradeRequest(clip: clip, asset: asset)
+                        }
+                    }.accessibilityHint("Source-timed cinematic glow with adjustable strength")
+                }
             }
             tool("Framing", icon: "rectangle.split.1x2") {
                 if let asset = desk.asset(clip) {

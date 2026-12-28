@@ -623,3 +623,17 @@
 "Background export stopped to protect available memory. Use regular Export to retry." = "Background export stopped to protect available memory. Use regular Export to retry.";
 "Background time ended. Start a new export when you return." = "Background time ended. Start a new export when you return.";
 "Finish or cancel background export before starting another media scan." = "Finish or cancel background export before starting another media scan.";
+
+"Applying video effect" = "Applying video effect";
+"Cinematic glow" = "Cinematic glow";
+"Soft highlight bloom, rendered in the actual video." = "Soft highlight bloom, rendered in the actual video.";
+"Envelope" = "Envelope";
+"Steady" = "Steady";
+"Breathe" = "Breathe";
+"Glow strength" = "Glow strength";
+"The effect follows source time through cuts and speed changes. Apply to the selected clip, then play the actual preview." = "The effect follows source time through cuts and speed changes. Apply to the selected clip, then play the actual preview.";
+"Remove effect" = "Remove effect";
+"Video effects" = "Video effects";
+"Remove video effect before applying green screen" = "Remove video effect before applying green screen";
+"Source-timed cinematic glow with adjustable strength" = "Source-timed cinematic glow with adjustable strength";
+"The native picture effect could not render." = "The native picture effect could not render.";

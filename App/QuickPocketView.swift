@@ -16,6 +16,7 @@ extension QuickTool {
         case .highlights: return "Highlights"
         case .gameEvents: return "Game events"
         case .privacyMask: return "Privacy mask"
+        case .videoEffects: return "Video effects"
         }
     }
 
@@ -33,6 +34,7 @@ extension QuickTool {
         case .highlights: return "sparkle.magnifyingglass"
         case .gameEvents: return "text.viewfinder"
         case .privacyMask: return "eye.slash"
+        case .videoEffects: return "sparkles"
         }
     }
 }

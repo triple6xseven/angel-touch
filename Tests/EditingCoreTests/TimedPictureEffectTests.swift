@@ -1,0 +1,66 @@
+import XCTest
+@testable import EditingCore
+
+final class TimedPictureEffectTests: XCTestCase {
+    private func fixture() -> (Project, Clip) {
+        let asset = MediaAsset(filename: "clip.mov", kind: .video, durationTicks: 10_000)
+        let clip = Clip(assetID: asset.id, sourceStartTicks: 600, sourceDurationTicks: 1200, timelineStartTicks: 200)
+        return (Project(assets: [asset], clips: [clip]), clip)
+    }
+    private func schema(_ p: Project) throws -> Int {
+        let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as! [String: Any]
+        return object["version"] as! Int
+    }
+    func testEnvelopeBoundariesAndHalfOpenRange() throws {
+        let fx = try XCTUnwrap(TimedPictureEffect(intensityPercent: 80, envelope: .breathe, sourceStart: 600, sourceDuration: 1200))
+        let clock = try XCTUnwrap(ClipTimeMap(sourceStart: 600, sourceDuration: 1200, timelineStart: 200, timelineDuration: 1200))
+        XCTAssertEqual(fx.amount(clock: clock, elapsedTimelineTicks: 0), 0)
+        XCTAssertEqual(fx.amount(clock: clock, elapsedTimelineTicks: 120), 0.4, accuracy: 1e-12)
+        XCTAssertEqual(fx.amount(clock: clock, elapsedTimelineTicks: 240), 0.8, accuracy: 1e-12)
+        XCTAssertEqual(fx.amount(clock: clock, elapsedTimelineTicks: 960), 0.8, accuracy: 1e-12)
+        XCTAssertEqual(fx.amount(clock: clock, elapsedTimelineTicks: 1080), 0.4, accuracy: 1e-12)
+        XCTAssertEqual(fx.amount(clock: clock, elapsedTimelineTicks: 1200), 0)
+        XCTAssertEqual(fx.amount(clock: clock, elapsedTimelineTicks: .nan), 0)
+    }
+    func testSplitRetimingPreservesSourceAnchor() throws {
+        let (p0, clip) = fixture()
+        var p = p0
+        let fx = try XCTUnwrap(TimedPictureEffect(intensityPercent: 100, envelope: .breathe, sourceStart: 600, sourceDuration: 1200))
+        try p.setPictureEffect(clipID: clip.id, effect: fx)
+        let steady = try XCTUnwrap(VelocityPiece(sourceTicks: 600, timelineTicks: 1200))
+        let fast = try XCTUnwrap(VelocityPiece(sourceTicks: 600, timelineTicks: 300))
+        let plan = try XCTUnwrap(VelocityPlan(pieces: [steady, fast]))
+        p.clips[0].velocityPlan = plan
+        try p.validate()
+        let original = try XCTUnwrap(p.clips[0].timeMap)
+        XCTAssertEqual(fx.amount(clock: original, elapsedTimelineTicks: 240), 0.5, accuracy: 1e-12)
+        let right = try p.split(clipID: clip.id, atTimelineTick: 1400)
+        let next = try XCTUnwrap(p.clips.first(where: { $0.id == right }))
+        XCTAssertEqual(next.pictureEffect, fx)
+        let map = try XCTUnwrap(next.timeMap)
+        XCTAssertEqual(fx.amount(clock: map, elapsedTimelineTicks: 240),
+                       fx.amount(clock: original, elapsedTimelineTicks: 1440), accuracy: 1e-12)
+        XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p)), p)
+        XCTAssertEqual(try schema(p), Project.pictureEffectFormatVersion)
+    }
+    func testVersionGateRemovalAndMalformedAnchor() throws {
+        let (p0, clip) = fixture()
+        var p = p0
+        let fx = try XCTUnwrap(TimedPictureEffect(intensityPercent: 55, envelope: .steady, sourceStart: 600, sourceDuration: 1200))
+        XCTAssertEqual(try schema(p), 1)
+        try p.setPictureEffect(clipID: clip.id, effect: fx)
+        XCTAssertEqual(try schema(p), 9)
+        var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as! [String:Any]
+        object["version"] = 8
+        XCTAssertThrowsError(try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: object)))
+        try p.setPictureEffect(clipID: clip.id, effect: nil)
+        XCTAssertEqual(p, p0)
+        XCTAssertEqual(try schema(p), 1)
+        XCTAssertNil(TimedPictureEffect(intensityPercent: 0, envelope: .steady, sourceStart: 0, sourceDuration: 1))
+        XCTAssertNil(TimedPictureEffect(intensityPercent: 101, envelope: .steady, sourceStart: 0, sourceDuration: 1))
+        XCTAssertNil(TimedPictureEffect(intensityPercent: 100, envelope: .steady, sourceStart: Int64.max, sourceDuration: 1))
+        let outside = try XCTUnwrap(TimedPictureEffect(intensityPercent: 55, envelope: .steady, sourceStart: 9_999, sourceDuration: 2))
+        XCTAssertThrowsError(try p.setPictureEffect(clipID: clip.id, effect: outside))
+        XCTAssertEqual(p,p0)
+    }
+}

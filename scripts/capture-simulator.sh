@@ -221,9 +221,11 @@ with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native color grade smoke did not pass; see ZXC-color-grade-receipt.json")
-print("Native color grade smoke receipt passed")
+if not any("TIMED_GLOW_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Timed glow native receipt missing")
+print("Native color grade and timed glow smoke receipt passed")
 PYGRADE
-for name in ZXC-grade-baseline.png ZXC-grade-result.png; do
+for name in ZXC-grade-baseline.png ZXC-grade-result.png ZXC-effect-start.png ZXC-effect-peak.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   image_size=$(stat -f '%z' "$actual")
