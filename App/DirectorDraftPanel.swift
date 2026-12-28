@@ -14,7 +14,14 @@ struct DirectorDraftPanel: View {
     /// Optional host adapter commits a complete caption-only project value
     /// through the editor's undo stack. Never send it to the montage callback.
     var onApplySpeechCaptions: ((Project, Project) -> Void)? = nil
+    /// Optional host adapter, using the same global media admission lane as
+    /// import, export, crop and other analysis workers. No silent auto-scan.
+    var mayStartRhythmWork: (() -> Bool)? = nil
+    var onPreviewRhythmMontage: ((DirectorRhythmHostRequest) -> Void)? = nil
+    var onApplyRhythmMontage: ((DirectorRhythmHostRequest) -> Void)? = nil
     @State private var includeGameEvents = false
+    @State private var showingRhythm = false
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var selected: DirectorRange?
     @State private var applyIssue: String?
     @State private var captionEdits: [UUID: String] = [:]
@@ -23,6 +30,8 @@ struct DirectorDraftPanel: View {
         session.snapshot?.sourceClip == clip && session.snapshot?.asset == asset
     }
 
+    private var rhythmVisible: Bool { showingRhythm && currentSelection && mayStartRhythmWork != nil }
+
     private var chosen: DirectorShot? {
         session.draft?.shots.first { $0.range == selected }
     }
@@ -30,13 +39,51 @@ struct DirectorDraftPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Draft Plan").font(.headline)
+                Text(rhythmVisible ? "Beat Sync" : "Draft Plan").font(.headline)
                 Spacer(minLength: 4)
-                Button("Scan") {
-                    session.start(asset: asset, clip: clip,
-                                  options: DirectorScanOptions(beats: true, gameEvents: includeGameEvents))
-                }.buttonStyle(.bordered).disabled(session.isBusy)
+                if mayStartRhythmWork != nil && currentSelection {
+                    Button(rhythmVisible ? "Draft" : "Beat Sync") {
+                        showingRhythm.toggle()
+                    }.frame(minHeight: 44).disabled(session.isBusy)
+                        .accessibilityHint("Switches review in the same editor panel")
+                }
+                if !rhythmVisible {
+                    Button("Scan") {
+                        session.start(asset: asset, clip: clip,
+                                      options: DirectorScanOptions(beats: true, gameEvents: includeGameEvents))
+                    }.buttonStyle(.bordered).disabled(session.isBusy)
+                }
             }
+            if rhythmVisible, let mayStartRhythmWork {
+                if let progress = session.progress {
+                    EditorTaskBar(title: progress.title, completed: progress.completed,
+                                  total: progress.total, cancel: session.cancel)
+                }
+                if let issue = session.issue {
+                    Text(issue).font(.caption).foregroundStyle(.secondary)
+                }
+                DirectorRhythmReviewPanel(session: session, project: project,
+                    mayStartWork: mayStartRhythmWork, onPreviewMontage: onPreviewRhythmMontage,
+                    onApply: onApplyRhythmMontage, onPreviewSource: onPreview)
+                    .frame(maxHeight: verticalSizeClass == .compact ? 228 : 420)
+            } else {
+                baselineContent
+            }
+        }
+        .padding(8)
+        .onDisappear { session.cancel() }
+        .onChange(of: clip) { _, _ in session.reconcileSource(asset: asset, clip: clip); selected = nil; showingRhythm = false }
+        .onChange(of: asset) { _, _ in session.reconcileSource(asset: asset, clip: clip); selected = nil; showingRhythm = false }
+        .onChange(of: session.speechCaptionDraft?.cues.map(\.id) ?? []) { _, _ in captionEdits.removeAll() }
+        .onChange(of: session.revision) { _, _ in
+            if session.draft?.shots.contains(where: { $0.range == selected }) != true {
+                selected = session.draft?.shots.first?.range
+            }
+        }
+    }
+
+    private var baselineContent: some View {
+        VStack(alignment: .leading, spacing: 8) {
             ViewThatFits(in: .horizontal) {
                 HStack { modePicker; durationPicker }
                 VStack(alignment: .leading) { modePicker; durationPicker }
@@ -151,6 +198,11 @@ struct DirectorDraftPanel: View {
                 Text("Scan the selected recording to propose an editable montage.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            if let snapshot = session.snapshot, snapshot.evidence.rawSpeech != nil,
+               session.speechCaptionDraft == nil, asset.captionCues == nil {
+                Text("Reported speech has no safe caption grouping; timing evidence remains protected.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
             if let snapshot = session.snapshot {
                 Text("Source scans: \(session.scanCount) · speech: \(snapshot.speechPasses) · plans: \(session.planCount)")
                     .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
@@ -162,23 +214,13 @@ struct DirectorDraftPanel: View {
                 Button("Rebuild") { session.rebuild() }
                     .buttonStyle(.bordered).disabled(session.snapshot == nil || session.isBusy)
                 Spacer(minLength: 4)
-                Button("Apply draft") {
+                Button(mayStartRhythmWork == nil ? "Apply draft" : "Apply without soundtrack") {
                     guard currentSelection else { applyIssue = "Choose the current source and scan again."; return }
                     do { onApply(try session.montage(project: project, revision: session.revision)); applyIssue = nil }
                     catch { applyIssue = "The source or draft is no longer current." }
                 }.buttonStyle(.borderedProminent)
                     .disabled(!session.canApply || !currentSelection)
                     .accessibilityHint("Create a reviewed editable montage")
-            }
-        }
-        .padding(8)
-        .onDisappear { session.cancel() }
-        .onChange(of: clip) { _, _ in session.reconcileSource(asset: asset, clip: clip); selected = nil }
-        .onChange(of: asset) { _, _ in session.reconcileSource(asset: asset, clip: clip); selected = nil }
-        .onChange(of: session.speechCaptionDraft?.cues.map(\.id) ?? []) { _, _ in captionEdits.removeAll() }
-        .onChange(of: session.revision) { _, _ in
-            if session.draft?.shots.contains(where: { $0.range == selected }) != true {
-                selected = session.draft?.shots.first?.range
             }
         }
     }
@@ -283,7 +325,7 @@ struct DirectorDraftPanel: View {
 /// Existing 2-decoder/4MiB thumbnail cache. Request a point whose ±100ms
 /// tolerated native frame remains within the selected shot; label requested
 /// source time elsewhere as approximate, not an exact decoded PTS.
-private struct DirectorShotThumbnail: View {
+struct DirectorShotThumbnail: View {
     let asset: MediaAsset
     let range: DirectorRange
     let tick: Int64
