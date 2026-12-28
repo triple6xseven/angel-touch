@@ -5,7 +5,7 @@ import Foundation
 /// independent of the renderer and survives a clip split or speed edit.
 public struct TimedPictureEffect: Codable, Equatable, Sendable {
     public enum Style: String, Codable, CaseIterable, Hashable, Sendable { case cinematicGlow, rgbSplit, cameraShake, cameraMotionBlur, filmGrain }
-    public enum Envelope: String, Codable, CaseIterable, Hashable, Sendable { case steady, breathe, custom }
+    public enum Envelope: String, Codable, CaseIterable, Hashable, Sendable { case steady, breathe, custom, keyframes }
     public static let maximumStackCount = 3
 
     /// A bounded ordered, nonduplicated stack. Camera blur already
@@ -31,6 +31,7 @@ public struct TimedPictureEffect: Codable, Equatable, Sendable {
     /// Fixed source-relative positions: 0%, 25%, 50%, 75%, 100%.
     /// Values are relative to the selected overall strength.
     public let controlPoints: [Int]?
+    public let keyframeCurve: EffectKeyframeCurve?
     public let style: Style
     public let intensityPercent: Int
     public let envelope: Envelope
@@ -38,21 +39,40 @@ public struct TimedPictureEffect: Codable, Equatable, Sendable {
     public let sourceDuration: Int64
 
     public init?(style: Style = .cinematicGlow, intensityPercent: Int, envelope: Envelope,
-                 sourceStart: Int64, sourceDuration: Int64, controlPoints: [Int]? = nil) {
+                 sourceStart: Int64, sourceDuration: Int64, controlPoints: [Int]? = nil,
+                 keyframeCurve: EffectKeyframeCurve? = nil) {
         guard (1...100).contains(intensityPercent), sourceStart >= 0, sourceDuration > 0,
               !sourceStart.addingReportingOverflow(sourceDuration).overflow else { return nil }
         if envelope == .custom {
             guard let controlPoints, controlPoints.count == Self.controlPointCount,
                   controlPoints.allSatisfy({ (0...100).contains($0) }) else { return nil }
         } else if controlPoints != nil { return nil }
+        guard (envelope == .keyframes) == (keyframeCurve != nil) else { return nil }
         self.style = style
         self.intensityPercent = intensityPercent
         self.envelope = envelope
         self.sourceStart = sourceStart
         self.sourceDuration = sourceDuration
         self.controlPoints = controlPoints
+        self.keyframeCurve = keyframeCurve
     }
     public var sourceEnd: Int64 { sourceStart + sourceDuration }
+
+    /// Open free-position editing without altering any existing envelope.
+    public var editableKeyframes: EffectKeyframeCurve? {
+        switch envelope {
+        case .steady:
+            return EffectKeyframeCurve(points: [.init(position: 0, value: 100), .init(position: 1000, value: 100)])
+        case .breathe:
+            return EffectKeyframeCurve(points: [.init(position: 0, value: 0), .init(position: 200, value: 100),
+                .init(position: 800, value: 100), .init(position: 1000, value: 0)])
+        case .custom:
+            return controlPoints.flatMap(EffectKeyframeCurve.fixed)
+        case .keyframes:
+            return keyframeCurve
+        }
+    }
+
 
     /// The canonical clock maps timeline time to the original source.
     /// Subtract integer origins first; no separate effect clock or frame index.
@@ -66,20 +86,22 @@ public struct TimedPictureEffect: Codable, Equatable, Sendable {
         let relative = Double(clock.sourceStart - sourceStart) + offset
         guard relative.isFinite, relative >= 0, relative < Double(sourceDuration) else { return nil }
         let amount = Double(intensityPercent) / 100 *
-            Self.multiplier(envelope: envelope, progress: relative / Double(sourceDuration), controlPoints: controlPoints)
+            Self.multiplier(envelope: envelope, progress: relative / Double(sourceDuration), controlPoints: controlPoints, keyframeCurve: keyframeCurve)
         return Sample(amount: amount, sourceSeconds: relative / Double(Project.timescale))
     }
 
     /// The inspector renders the exact same curve as the compositor.
     /// Smoothstep per segment gives continuously differentiable, bounded
     /// interpolation without spline overshoot; no allocation per sample.
-    public static func multiplier(envelope: Envelope, progress: Double, controlPoints: [Int]? = nil) -> Double {
+    public static func multiplier(envelope: Envelope, progress: Double, controlPoints: [Int]? = nil,
+                                  keyframeCurve: EffectKeyframeCurve? = nil) -> Double {
         guard progress.isFinite, (0...1).contains(progress) else { return 0 }
         func smooth(_ x: Double) -> Double { x * x * (3 - 2 * x) }
         switch envelope {
         case .steady: return 1
         case .breathe:
             return smooth(min(1, max(0, min(progress, 1 - progress) / 0.2)))
+        case .keyframes: return keyframeCurve?.multiplier(progress: progress) ?? 0
         case .custom:
             guard let points = controlPoints, points.count == controlPointCount else { return 0 }
             let scaled = progress * Double(controlPointCount - 1)
@@ -205,7 +227,7 @@ public struct TimedPictureEffect: Codable, Equatable, Sendable {
         return min(24, shortEdge * 0.04) * amount
     }
 
-    private enum CodingKeys: String, CodingKey { case style, intensityPercent, envelope, sourceStart, sourceDuration, controlPoints }
+    private enum CodingKeys: String, CodingKey { case style, intensityPercent, envelope, sourceStart, sourceDuration, controlPoints, keyframeCurve }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         guard let value = Self(style: try c.decode(Style.self, forKey: .style),
@@ -213,7 +235,8 @@ public struct TimedPictureEffect: Codable, Equatable, Sendable {
                                envelope: try c.decode(Envelope.self, forKey: .envelope),
                                sourceStart: try c.decode(Int64.self, forKey: .sourceStart),
                                sourceDuration: try c.decode(Int64.self, forKey: .sourceDuration),
-                               controlPoints: try c.decodeIfPresent([Int].self, forKey: .controlPoints))
+                               controlPoints: try c.decodeIfPresent([Int].self, forKey: .controlPoints),
+                               keyframeCurve: try c.decodeIfPresent(EffectKeyframeCurve.self, forKey: .keyframeCurve))
         else { throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "Invalid picture effect anchor or intensity")) }
         self = value
     }
