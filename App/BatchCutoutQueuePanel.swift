@@ -245,7 +245,7 @@ private struct BatchCutoutQueuePanel: View {
         case .invalidMask: return "foreground mask unavailable"
         case .writeFailed: return "output could not be written"
         case .corruptResult: return "result no longer verified"
-        case .outputLimit: return "batch output limit reached"
+        case .outputLimit: return "PNG exceeds file or batch limit"
         case nil: return "unavailable"
         }
     }

@@ -168,6 +168,80 @@ final class BatchCutoutDiskStoreTests: XCTestCase {
         XCTAssertEqual(limited.items.last?.failure, .outputLimit)
     }
 
+    func testPositiveRemainingOutputQuotaRefusalDoesNotBlockSmallerNextResult() async throws {
+        let root = try root(); defer { try? FileManager.default.removeItem(at: root) }
+        let provider = root.appendingPathComponent("original.png"); try Self.source.write(to: provider)
+        let store = try makeStore(root, count: 12)
+        let batch = await store.snapshot()
+        let mib: Int64 = 1024 * 1024
+        // Sparse orphan payloads model 480 MiB of owned physical output
+        // without allocating hundreds of MiB or claiming verified PNGs.
+        for i in 0..<8 {
+            let orphan = store.folder.appendingPathComponent(batch.items[i].id.uuidString + ".result")
+            try FileManager.default.createDirectory(at: orphan, withIntermediateDirectories: false)
+            let payload = orphan.appendingPathComponent("result.png")
+            XCTAssertTrue(FileManager.default.createFile(atPath: payload.path, contents: nil))
+            let handle = try FileHandle(forWritingTo: payload)
+            try handle.truncate(atOffset: UInt64(60 * mib)); try handle.close()
+        }
+        let first = Self.input(batch, index: 8), oversized = Self.input(batch, index: 9)
+        let small = Self.input(batch, index: 10), ioFailure = Self.input(batch, index: 11)
+        for input in [first, oversized, small, ioFailure] { try await store.stage(source: provider, receipt: input) }
+        let firstResult = try await store.render(first.itemID) { _, destination, input, options, _ in
+            try Self.result.write(to: destination); return Self.receipt(input, options: options)
+        }
+        do {
+            try await store.render(oversized.itemID) { _, destination, _, _, budget in
+                guard budget == 32 * mib - Int64(Self.result.count), budget < 40 * mib else {
+                    throw BatchCutoutDiskIssue.invalidReceipt
+                }
+                // A bounded sink may have written a prefix before refusing
+                // the next chunk. The prefix must not become a final pair.
+                try Self.result.prefix(16).write(to: destination)
+                throw BatchCutoutDiskIssue.quotaExceeded
+            }
+            XCTFail("oversized encoded output was accepted")
+        } catch {
+            XCTAssertEqual(error as? BatchCutoutDiskIssue, .quotaExceeded)
+        }
+        let refused = await store.snapshot()
+        XCTAssertEqual(refused.items[9].phase, .failed)
+        XCTAssertEqual(refused.items[9].failure, .outputLimit)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.folder.appendingPathComponent(oversized.itemID.uuidString + ".result").path))
+        let entries = try FileManager.default.contentsOfDirectory(atPath: store.folder.path)
+        XCTAssertFalse(entries.contains { $0.hasPrefix(oversized.itemID.uuidString + ".result.pending-") })
+        let secondResult = try await store.render(small.itemID) { _, destination, input, options, budget in
+            guard budget == 32 * mib - Int64(Self.result.count) else { throw BatchCutoutDiskIssue.invalidReceipt }
+            try Self.result.write(to: destination); return Self.receipt(input, options: options)
+        }
+        do {
+            try await store.render(ioFailure.itemID) { _, _, _, _, _ in
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            XCTFail("I/O failure was accepted")
+        } catch { XCTAssertEqual((error as? CocoaError)?.code, .fileWriteOutOfSpace) }
+        let state = await store.snapshot(), files = try await store.publicFiles()
+        XCTAssertEqual(state.readyIDs, [first.itemID, small.itemID])
+        XCTAssertEqual(state.items[9].failure, .outputLimit)
+        XCTAssertEqual(state.items[11].failure, .writeFailed)
+        XCTAssertEqual(Set(files.keys), Set([first.itemID, small.itemID]))
+        XCTAssertEqual(try Data(contentsOf: firstResult.url), Self.result)
+        XCTAssertEqual(try Data(contentsOf: secondResult.url), Self.result)
+        XCTAssertEqual(try Data(contentsOf: provider), Self.source)
+        let restored = try await reopen(root, id: batch.id)
+        let restoredState = await restored.snapshot(), restoredFiles = try await restored.publicFiles()
+        XCTAssertEqual(restoredState.items[9].failure, .outputLimit)
+        XCTAssertEqual(Set(restoredFiles.keys), Set([first.itemID, small.itemID]))
+        let shareRoot = root.appendingPathComponent("share")
+        do {
+            _ = try await restored.prepareShare(ids: [first.itemID, oversized.itemID], root: shareRoot)
+            XCTFail("capacity-refused item was accepted for sharing")
+        } catch { XCTAssertEqual(error as? BatchCutoutDiskIssue, .invalidReceipt) }
+        let lease = try await restored.prepareShare(ids: [first.itemID, small.itemID], root: shareRoot)
+        XCTAssertEqual(lease.files.count, 2)
+        for file in lease.files { XCTAssertEqual(try Data(contentsOf: file), Self.result) }
+    }
+
     private actor Gate {
         private var continuation: CheckedContinuation<Void, Never>?
         private var started = false

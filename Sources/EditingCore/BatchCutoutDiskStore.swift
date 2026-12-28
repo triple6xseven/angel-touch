@@ -309,9 +309,19 @@ public actor BatchCutoutDiskStore {
         active = attempt
         defer { active = nil }
         var published = false
+        var rendererRefusedOutputBudget = false
         do {
-            let receipt = try await renderer(sourceDir.appendingPathComponent(Self.sourceName),
+            let receipt: BatchCutoutResultReceipt
+            do {
+                receipt = try await renderer(sourceDir.appendingPathComponent(Self.sourceName),
                                              scratch.appendingPathComponent(Self.pngName), input, journal.options, outputBudget)
+            } catch BatchCutoutDiskIssue.quotaExceeded {
+                // The bounded PNG sink can refuse a chunk even though the
+                // starting budget was positive. Preserve the capacity reason,
+                // without relabeling unrelated store or filesystem errors.
+                rendererRefusedOutputBudget = true
+                throw BatchCutoutDiskIssue.quotaExceeded
+            }
             try Task.checkCancellation()
             guard active == attempt, receipt.input == input, receipt.file.bytes <= outputBudget,
                   try checkedInput(at: sourceDir) == input else { throw BatchCutoutDiskIssue.invalidReceipt }
@@ -333,7 +343,11 @@ public actor BatchCutoutDiskStore {
                 let retryable = error is CancellationError || Task.isCancelled || Self.isAccessUnavailable(error)
                 let ok: Bool
                 if retryable { ok = failed.pause(itemID, attempt: attempt) }
-                else { ok = failed.fail(itemID, attempt: attempt, reason: (error as? BatchCutoutRenderFailure)?.reason ?? .writeFailed) }
+                else {
+                    let reason: BatchCutoutJournal.Failure = rendererRefusedOutputBudget ? .outputLimit :
+                        (error as? BatchCutoutRenderFailure)?.reason ?? .writeFailed
+                    ok = failed.fail(itemID, attempt: attempt, reason: reason)
+                }
                 if ok { try save(failed) }
             }
             throw error

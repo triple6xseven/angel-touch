@@ -365,6 +365,8 @@ final class BatchCutoutController: ObservableObject {
                    current.items.first(where: { $0.id == item.id })?.phase == .staged {
                     try await store.recordOutputLimit(item.id)
                     notice = "The batch output limit is reached. Ready PNGs can still be shared."
+                } else if current.items.first(where: { $0.id == item.id })?.failure == .outputLimit {
+                    notice = "A PNG exceeded the output limit. Ready PNGs can still be shared."
                 } else if current.items.first(where: { $0.id == item.id })?.phase != .failed {
                     try await store.reconcileLive(preservingAwaiting: Set(providers.keys))
                     let recovered = await store.snapshot()
