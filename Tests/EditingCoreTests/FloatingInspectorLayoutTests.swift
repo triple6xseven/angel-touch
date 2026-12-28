@@ -85,3 +85,21 @@ final class FloatingInspectorLayoutTests: XCTestCase {
     }
 
 }
+
+extension FloatingInspectorLayoutTests {
+    func testMagneticDividerAndWindowPresentation() throws {
+        let start = try XCTUnwrap(FloatingInspectorLayout(containerWidth: 800, containerHeight: 320,
+                       horizontal: 0.5, vertical: 0.4, widthFraction: 0.4, heightFraction: 0.7))
+        let right = start.moved(dx: 390 - start.x, dy: 0)
+        XCTAssertTrue(right.meetsInspectorDivider(390, inspectorOnRight: true))
+        XCTAssertFalse(right.meetsInspectorDivider(430, inspectorOnRight: true))
+        let left = start.moved(dx: 410 - start.x - start.width, dy: 0)
+        XCTAssertTrue(left.meetsInspectorDivider(410, inspectorOnRight: false))
+        XCTAssertFalse(left.meetsInspectorDivider(410, inspectorOnRight: true))
+        XCTAssertFalse(start.meetsInspectorDivider(.nan, inspectorOnRight: true))
+        XCTAssertEqual(FloatingWindowMode.normal.toggledMinimize.toggledMinimize, .normal)
+        XCTAssertEqual(FloatingWindowMode.normal.toggledMaximize.toggledMaximize, .normal)
+        XCTAssertEqual(FloatingWindowMode.maximized.toggledMinimize, .minimized)
+        XCTAssertEqual(FloatingWindowMode.minimized.toggledMaximize, .maximized)
+    }
+}

@@ -10,6 +10,20 @@ final class QuickPocketTests: XCTestCase {
         XCTAssertEqual(QuickPocket(stored: pocket.stored), pocket)
     }
 
+    func testDirectDropReordersWithoutLosingUnavailablePins() {
+        var pocket = QuickPocket(stored: "split,audioMix,framing,smartCrop")
+        pocket.move(.split, to: .smartCrop)
+        XCTAssertEqual(pocket.tools, [.audioMix, .framing, .smartCrop, .split])
+        pocket.move(.split, to: .framing)
+        XCTAssertEqual(pocket.tools, [.audioMix, .split, .framing, .smartCrop])
+        let saved = pocket
+        pocket.move(.split, to: .split)
+        pocket.move(.beats, to: .split)
+        pocket.move(.split, to: .beats)
+        XCTAssertEqual(pocket, saved)
+        XCTAssertEqual(QuickPocket(stored: pocket.stored), saved)
+    }
+
     func testBoundedAndDeterministicReordering() {
         var pocket = QuickPocket(stored: QuickTool.allCases.map(\.rawValue).joined(separator: ","))
         XCTAssertEqual(pocket.tools.count, QuickPocket.capacity)
