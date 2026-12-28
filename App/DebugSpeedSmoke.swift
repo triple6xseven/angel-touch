@@ -2,6 +2,8 @@
 import Foundation
 @preconcurrency import AVFoundation
 import CoreGraphics
+import AudioToolbox
+import CoreMedia
 import EditingCore
 
 /// Actual native preview + MP4 decode at four playback speeds. The expected
@@ -39,6 +41,75 @@ enum DebugSpeedSmoke {
         }
         // Blue field has high B-R; checkerboard reduces it.
         return sum
+    }
+
+    /// Read actual pre-encode mixed PCM through AVAssetReader, independently
+    /// of AVAssetExportSession and the MP4 RMS window. Synthetic fixture only.
+    private static func mixRMS(_ item: AVPlayerItem, start: Double) async throws -> Double {
+        let tracks = try await item.asset.loadTracks(withMediaType: .audio)
+        let reader = try AVAssetReader(asset: item.asset)
+        reader.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 48_000),
+                                       duration: CMTime(value: 12_000, timescale: 48_000))
+        let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000,
+            AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ])
+        output.audioMix = item.audioMix
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { throw Failure(detail: "Cannot read native mixed PCM.") }
+        reader.add(output)
+        guard reader.startReading() else { throw reader.error ?? Failure(detail: "Cannot start native mix reader.") }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        var squares = 0.0, count = 0
+        while let sample = output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+            guard let block = CMSampleBufferGetDataBuffer(sample) else { throw Failure(detail: "Mixed PCM lacks data.") }
+            let bytes = CMBlockBufferGetDataLength(block)
+            guard bytes > 0, bytes <= 2 * 1024 * 1024, bytes.isMultiple(of: 2)
+            else { throw Failure(detail: "Unexpected native PCM size.") }
+            var pcm = [Int16](repeating: 0, count: bytes / 2)
+            let status = pcm.withUnsafeMutableBytes { raw -> OSStatus in
+                guard let address = raw.baseAddress else { return -1 }
+                return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: bytes, destination: address)
+            }
+            guard status == noErr else { throw Failure(detail: "Mixed PCM copy failed.") }
+            for value in pcm {
+                let v = Double(Int16(littleEndian: value)) / 32768
+                squares += v * v
+            }
+            count += pcm.count
+        }
+        guard reader.status == .completed, (19_200...33_600).contains(count)
+        else { throw Failure(detail: "Native mixed PCM coverage failed: \(count) samples.") }
+        return sqrt(squares / Double(count))
+    }
+
+    /// The actual native composition must contain exactly the expected
+    /// source/target mappings on three distinct tracks, not duplicated
+    /// overlapping audio. All times compare rationally.
+    private static func verifyMappedAudio(_ item: AVPlayerItem) async throws {
+        let tracks = try await item.asset.loadTracks(withMediaType: .audio)
+        guard tracks.count == 3, item.audioMix?.inputParameters.count == 3,
+              let params = item.audioMix?.inputParameters,
+              Set(params.map(\.trackID)) == Set(tracks.map(\.trackID))
+        else { throw Failure(detail: "Variable-rate audio did not use three independent native rate lanes.") }
+        var mappings: [CMTimeMapping] = []
+        for track in tracks {
+            guard let compositionTrack = track as? AVCompositionTrack else { throw Failure(detail: "Expected composition audio track.") }
+            let spans = compositionTrack.segments.filter { !$0.isEmpty }
+            guard spans.count == 1, let span = spans.first else { throw Failure(detail: "Variable fixture had duplicate/merged source spans.") }
+            mappings.append(span.timeMapping)
+        }
+        mappings.sort { $0.target.start < $1.target.start }
+        let expected: [(Int64,Int64,Int64,Int64)] = [(0,600,0,1200),(600,300,1200,150),(900,300,1350,300)]
+        func t(_ value: Int64) -> CMTime { CMTime(value:value,timescale:Project.timescale) }
+        for (m,e) in zip(mappings,expected) {
+            guard CMTimeCompare(m.source.start,t(e.0)) == 0, CMTimeCompare(m.source.duration,t(e.1)) == 0,
+                  CMTimeCompare(m.target.start,t(e.2)) == 0, CMTimeCompare(m.target.duration,t(e.3)) == 0
+            else { throw Failure(detail: "Native variable-rate source/target audio mapping mismatch.") }
+        }
     }
 
     static func run() async throws -> String {
@@ -152,10 +223,9 @@ enum DebugSpeedSmoke {
         let control = Project(assets: [captioned, audio], clips: [picture, sound], canvasWidth: 320, canvasHeight: 180)
         let controlPrepared = try await MediaPipeline.prepare(control)
         let controlMovie = root.appendingPathComponent("velocity-control.mp4")
-        guard let neutralMix = controlPrepared.makePlayerItem().audioMix,
-              neutralMix.inputParameters.count == 1 else {
-            throw Failure(detail: "Variable-rate unity audio did not use an explicit native mix.")
-        }
+        let neutralPlayer = controlPrepared.makePlayerItem()
+        try await verifyMappedAudio(neutralPlayer)
+        try await verifyMappedAudio(varPlayer)
         try await MediaPipeline.export(controlPrepared, to: controlMovie)
         // These are synthetic fixtures, never operator media. Keep both
         // encoded outputs in the disposable simulator for failure analysis.
@@ -172,7 +242,14 @@ enum DebugSpeedSmoke {
         let varMiddle = try await DebugAudioMixSmoke.rms(varMovie, start: 2)
         let controlMiddle = try await DebugAudioMixSmoke.rms(controlMovie, start: 2)
         let middleRatio = varMiddle / controlMiddle
-        guard controlQuiet > 0.01, controlMiddle > 0.01, controlLoud > 0.01,
+        // Native mixture before AAC export; if the final encode fails again,
+        // the retained proof and these values distinguish composition/reader
+        // from the export session's output path.
+        let preHalf = try await mixRMS(varPlayer, start: 2.35)
+        let preUnity = try await mixRMS(neutralPlayer, start: 2.35)
+        let preRatio = preHalf / preUnity
+        guard preUnity > 0.01, (0.35...0.65).contains(preRatio),
+              controlQuiet > 0.01, controlMiddle > 0.01, controlLoud > 0.01,
               (0.35...0.65).contains(middleRatio),
               (0.35...0.65).contains(quietRatio), (0.35...0.65).contains(loudRatio),
               abs(varDuration - 2.75) < 0.08,
@@ -180,8 +257,8 @@ enum DebugSpeedSmoke {
               varAbsent - varPresent > 1200, abs(varPreview - varPresent) < 650,
               varQuiet > 0.004, varLoud > varQuiet * 1.8,
               try Data(contentsOf: vOriginal) == vBytes, try Data(contentsOf: aOriginal) == aBytes
-        else { throw Failure(detail: "Variable-rate native MP4 parity, duration, audio or original bytes failed; gain ratios \(quietRatio), \(middleRatio), \(loudRatio); mixed RMS \(varQuiet), \(varMiddle), \(varLoud); unity RMS \(controlQuiet), \(controlMiddle), \(controlLoud); duration \(varDuration).") }
-        let curveProof = " | VELOCITY_V1: actual single-clip three-rate MP4 2.75s, source caption 1200→1650, preview/decoded visual step, gain and A/V source energy step, v8 roundtrip and unchanged original; RMS \(varQuiet)→\(varLoud), 50% gain/control ratios \(quietRatio), \(middleRatio), \(loudRatio)."
+        else { throw Failure(detail: "Variable-rate native MP4 parity, duration, audio or original bytes failed; gain ratios \(quietRatio), \(middleRatio), \(loudRatio); mixed RMS \(varQuiet), \(varMiddle), \(varLoud); unity RMS \(controlQuiet), \(controlMiddle), \(controlLoud); duration \(varDuration), pre-encode native mix \(preHalf)/\(preUnity).") }
+        let curveProof = " | VELOCITY_V1: actual single-clip three-rate MP4 2.75s, source caption 1200→1650, preview/decoded visual step, gain and A/V source energy step, v8 roundtrip and unchanged original; RMS \(varQuiet)→\(varLoud), 50% gain/control ratios \(quietRatio), \(middleRatio), \(loudRatio); independent pre-encode PCM ratio \(preRatio); three exact separate native source/target mappings."
         return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No pitch or optical-flow guarantee." + curveProof
     }
 }

@@ -310,13 +310,16 @@ enum MediaPipeline {
         return target
     }
 
-    // Unity segments must never share a native track whose volume automation
-    // previously muted it: consecutive 0→0 and 1→1 ramps were observed to
-    // leave the latter segment silent in actual encoded MP4. At most two
-    // native audio tracks per logical lane; the original audio is inserted once.
+    // Separate gain and rate routing. Two independently decoded native
+    // exports lost the unity-speed tail on a track containing earlier scaled
+    // segments (even explicit unity mix events did not fix it). Keep the
+    // ordinary fast path, isolate variable unity and alternate scaled spans.
+    // Bound tracks to four rate slots × two gain classes per logical lane,
+    // creating only occupied slots and inserting each source span once.
     private struct AudioLane: Hashable {
         let track: Int
         let adjusted: Bool
+        let rate: VelocityAudioLane
     }
 
     private struct AudioPoint {
@@ -397,7 +400,11 @@ enum MediaPipeline {
                                       segments: [CMPersistentTrackID: [AudioSegment]],
                                       explicitVariableRates: Set<CMPersistentTrackID>) throws -> AVAudioMix? {
         var built: [(track: AVMutableCompositionTrack, points: [[AudioPoint]])] = []
-        for lane in lanes.keys.sorted(by: { $0.track == $1.track ? !$0.adjusted && $1.adjusted : $0.track < $1.track }) {
+        for lane in lanes.keys.sorted(by: {
+            if $0.track != $1.track { return $0.track < $1.track }
+            if $0.rate != $1.rate { return $0.rate.rawValue < $1.rate.rawValue }
+            return !$0.adjusted && $1.adjusted
+        }) {
             try Task.checkCancellation()
             guard let track = lanes[lane] else { throw PipelineIssue.malformed }
             let variable = explicitVariableRates.contains(track.trackID)
@@ -418,11 +425,9 @@ enum MediaPipeline {
                 laneHasNonUnity = laneHasNonUnity || values.contains(where: { $0.gain != 1 })
                 points.append(values)
             }
-            // Native export of a three-rate unity clip produced a nearly
-            // silent final rate span with nil audioMix; the otherwise identical
-            // 50% mix retained the signal. Explicit unity events use the same
-            // render path at each variable-rate span. Ordinary neutral tracks
-            // still avoid a mix, and adjusted lanes stay separate.
+            // Explicit mix and separate native rate lanes are complementary.
+            // Neutral variable lanes must participate in the final mix;
+            // ordinary unadjusted projects still need no mix.
             if laneHasNonUnity || variable { built.append((track, points)) }
         }
         // No mix for ordinary clean projects, visual-only lanes, or clips
@@ -670,7 +675,7 @@ enum MediaPipeline {
                 // native track range, preserving delayed/short embedded audio.
                 // Append and scale strictly in chronological order, never
                 // mutate previously inserted segments, reuse same track key.
-                for span in rateSpans {
+                for (spanIndex, span) in rateSpans.enumerated() {
                     try Task.checkCancellation()
                     let portion = still ? actual : CMTimeRangeGetIntersection(span.source, otherRange: actual)
                     guard portion.isValid, portion.duration > .zero else { continue }
@@ -690,11 +695,13 @@ enum MediaPipeline {
                                                        envelope: clip.audioEnvelope, speed: clip.playbackSpeed, velocity: span.velocity)
                             if try audioPoints(segment).contains(where: { $0.gain != 1 }) { adjusted = segment }
                         }
-                        let key = AudioLane(track: clip.track, adjusted: adjusted != nil)
+                        let key = AudioLane(track: clip.track, adjusted: adjusted != nil,
+                                            rate: VelocityAudioLane.route(piece: span.velocity, index: spanIndex))
                         let dest = try lane(key, type, in: &audioLanes)
                         try append(portion, of: src, to: dest, at: position, outputDuration: outputDuration)
                         if let adjusted {
                             audioSegments[dest.trackID, default: []].append(adjusted)
+                            if span.velocity != nil { explicitVariableRates.insert(dest.trackID) }
                         } else if let velocity = span.velocity {
                             // Insert only the original audio once. A unity event
                             // resets the native mix at each verified rate boundary.
