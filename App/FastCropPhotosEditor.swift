@@ -141,15 +141,29 @@ enum FastCropPhotosEditor {
         }
         let w=image.width,h=image.height
         guard w>0,h>0,w<=4096,h<=4096 else { return false }
-        var pixels=[UInt8](repeating:0,count:w*h)
-        try pixels.withUnsafeMutableBytes { base in
-            guard let ptr=base.baseAddress,
-                  let ctx=CGContext(data:ptr,width:w,height:h,bitsPerComponent:8,bytesPerRow:w,
-                                    space:nil,bitmapInfo:CGImageAlphaInfo.alphaOnly.rawValue) else { throw Issue.output }
-            ctx.setBlendMode(.copy)
-            ctx.draw(image,in:CGRect(x:0,y:0,width:w,height:h))
+        // CGContext requires a real color space in Swift. Decode RGBA in
+        // bounded strips instead of a full 64 MiB image or unsupported
+        // alpha-only context. Every alpha byte must be fully opaque.
+        let rows=min(64,h), stride=w*4
+        let colorSpace=CGColorSpaceCreateDeviceRGB()
+        let bitmap=CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        var pixels=[UInt8](repeating:0,count:stride*rows)
+        for y in Swift.stride(from:0,to:h,by:rows) {
+            try Task.checkCancellation()
+            let count=min(rows,h-y)
+            guard let strip=image.cropping(to:CGRect(x:0,y:y,width:w,height:count)) else { throw Issue.output }
+            let clear=try pixels.withUnsafeMutableBytes { base -> Bool in
+                guard let ptr=base.baseAddress,
+                      let ctx=CGContext(data:ptr,width:w,height:count,bitsPerComponent:8,bytesPerRow:stride,
+                                        space:colorSpace,bitmapInfo:bitmap) else { throw Issue.output }
+                ctx.setBlendMode(.copy)
+                ctx.draw(strip,in:CGRect(x:0,y:0,width:w,height:count))
+                let bytes=base.bindMemory(to:UInt8.self)
+                return Swift.stride(from:3,to:stride*count,by:4).allSatisfy{ bytes[$0]==255 }
+            }
+            if !clear { return false }
         }
-        return pixels.allSatisfy{ $0==255 }
+        return true
     }
 
     private nonisolated static func renderVerified(_ file:FastCropOriginalFile,source:URL,
@@ -191,6 +205,21 @@ extension FastCropPhotosEditor {
     /// does not grant Photos access or claim a real library edit was tested.
     static func qualify(source:URL,in root:URL) async throws -> String {
         let task=Task.detached(priority:.utility) {
+            // Exercise the real alpha conversion at a strip boundary and
+            // in the last partial strip. JPEG must never flatten transparent
+            // source content in this reversible original-edit mode.
+            let bitmap=CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            guard let ctx=CGContext(data:nil,width:16,height:129,bitsPerComponent:8,bytesPerRow:64,
+                                    space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:bitmap) else { throw Issue.output }
+            ctx.setFillColor(red:1,green:0.5,blue:0.2,alpha:1)
+            ctx.fill(CGRect(x:0,y:0,width:16,height:129))
+            guard let solid=ctx.makeImage(),try opaque(solid) else { throw Issue.output }
+            ctx.clear(CGRect(x:7,y:0,width:1,height:1))
+            guard let transparent=ctx.makeImage(),try !opaque(transparent) else { throw Issue.output }
+            ctx.setFillColor(red:1,green:0.5,blue:0.2,alpha:1)
+            ctx.fill(CGRect(x:7,y:0,width:1,height:1))
+            ctx.clear(CGRect(x:7,y:64,width:1,height:1))
+            guard let boundary=ctx.makeImage(),try !opaque(boundary) else { throw Issue.output }
             let before=try Data(contentsOf:source)
             let (image,detected)=try MediaAnalysis.exactStillBorderCrop(source)
             guard detected.didCrop,let rect=detected.rect else { throw Issue.output }
@@ -210,7 +239,7 @@ extension FastCropPhotosEditor {
             do { try renderVerified(wrong,source:source,orientation:1,to:rejected);throw Issue.output }
             catch Issue.changed {}
             guard !FileManager.default.fileExists(atPath:rejected.path),try Data(contentsOf:source)==before else { throw Issue.output }
-            return "FAST_CROP_REVERSIBLE_RENDER_V1: actual verified JPEG \(decoded.width)×\(decoded.height), stale crop refusal before file write, source bytes unchanged; Photos commit/revert requires physical device test."
+            return "FAST_CROP_REVERSIBLE_RENDER_V1: actual verified JPEG \(decoded.width)×\(decoded.height), stale crop refusal before file write, transparent strip edges rejected, source bytes unchanged; Photos commit/revert requires physical device test."
         }
         return try await task.value
     }
