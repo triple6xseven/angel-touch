@@ -148,6 +148,35 @@ final class EditingDirectorTests: XCTestCase {
                                                     budgetTicks: 2999, requiredIndex: 0).isEmpty)
     }
 
+    func testReservedEventBudgetAgainstIndependentSubsetEnumeration() {
+        // 64 deterministic fixture families, each checked against every
+        // subset of six intervals. This oracle does not call either planner.
+        for fixture in 0..<64 {
+            let durations: [Int64] = (0..<6).map { i in
+                Int64(1 + ((fixture >> i) + i * 3) % 7)
+            }
+            let scores: [Double] = (0..<6).map { i in Double((fixture + i * 17) % 99 + 1) / 100 }
+            let budget = Int64(1 + fixture % 20)
+            let required = fixture % 6
+            var best: Int64 = 0
+            for mask in 0..<64 where mask & (1 << required) != 0 {
+                var total: Int64 = 0
+                for i in 0..<6 where mask & (1 << i) != 0 { total += durations[i] }
+                if total <= budget { best = max(best, total) }
+            }
+            let result = EditingDirector.selectBudget(durations: durations, scores: scores,
+                                                       budgetTicks: budget, requiredIndex: required)
+            guard result.allSatisfy({ durations.indices.contains($0) }) else {
+                XCTFail("invalid selection index in fixture \(fixture)")
+                continue
+            }
+            XCTAssertEqual(Set(result).count, result.count)
+            XCTAssertEqual(result.reduce(Int64.zero) { $0 + durations[$1] }, best,
+                           "reserved maximum fill fixture \(fixture)")
+            XCTAssertEqual(result.contains(required), durations[required] <= budget)
+        }
+    }
+
     func testUncorroboratedTextIsNotGameEvent() throws {
         let f = try fixture(seconds: 20, known: false, quality: false)
         let tape = try XCTUnwrap(EvidenceTape(duration: 20, samples: [.init(time: 5.125, textEvidence: 1)]))
