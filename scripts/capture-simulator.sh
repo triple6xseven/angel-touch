@@ -306,3 +306,19 @@ for name in Angel-repair-before.png Angel-repair-after.png; do
   cp "$actual" "$OUT/$name"
 done
 assert_alive
+
+# Constant-rate composition, independently decoded picture/audio clock.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-speed-smoke
+speed="$DATA/tmp/angel-speed-receipt.json"
+wait_file "$speed" 180
+cp "$speed" "$OUT/Angel-speed-receipt.json"
+python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
+import json, sys
+with open(sys.argv[1]) as file:
+    receipt = json.load(file)
+if not isinstance(receipt, dict) or receipt.get("ok") is not True:
+    sys.exit("Native speed smoke did not pass; see Angel-speed-receipt.json")
+print("Native playback speed smoke receipt passed")
+PYSPEED
+assert_alive

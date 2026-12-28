@@ -54,13 +54,14 @@ public extension Project {
         guard sourceStartTicks >= 0, sourceDurationTicks > 0 else { throw TimelineError.invalidRange }
         let sourceEnd = try Self.shift(sourceStartTicks, by: sourceDurationTicks)
         guard sourceEnd <= asset.durationTicks else { throw TimelineError.trimOutsideClip }
-        let delta = sourceDurationTicks - clip.sourceDurationTicks
-        if delta == 0 && sourceStartTicks == clip.sourceStartTicks { return }
+        if sourceDurationTicks == clip.sourceDurationTicks && sourceStartTicks == clip.sourceStartTicks { return }
         let prevEnd = clip.timelineStartTicks + clip.timelineDurationTicks
         var candidate = self
-        try candidate.shiftLane(clip.track, startingAt: prevEnd, by: delta)
         candidate.clips[index].sourceStartTicks = sourceStartTicks
         candidate.clips[index].sourceDurationTicks = sourceDurationTicks
+        let newDuration = candidate.clips[index].timelineDurationTicks
+        guard newDuration > 0 else { throw PlaybackSpeedError.unalignedBoundary }
+        try candidate.shiftLane(clip.track, startingAt: prevEnd, by: newDuration - clip.timelineDurationTicks)
         // Retain a motion curve on ordinary trims/splits. If the editor
         // explicitly restores source outside the old anchor, reuse the
         // preset across the new selection rather than silently dropping it.
@@ -69,6 +70,27 @@ public extension Project {
             candidate.clips[index].motion = ClipMotion(preset: motion.preset,
                 sourceStartTicks: sourceStartTicks, sourceEndTicks: sourceEnd)
         }
+        candidate.pruneTransitions()
+        try candidate.validate()
+        self = candidate
+    }
+
+    /// Retiming changes occupancy on only the selected lane. Keep original
+    /// media, source-anchored effects, and other lanes fixed. A failed
+    /// change is transactional; no hidden source trim to fit the rate.
+    mutating func setPlaybackSpeed(clipID: UUID, speed: PlaybackSpeed?) throws {
+        try validate()
+        guard let index = clips.firstIndex(where: { $0.id == clipID }) else { throw TimelineError.missingClip }
+        let clip = clips[index]
+        guard assets.first(where: { $0.id == clip.assetID })?.kind != .image, !clip.reversed
+        else { throw PlaybackSpeedError.unsupportedClip }
+        guard clip.playbackSpeed != speed else { return }
+        var candidate = self
+        candidate.clips[index].playbackSpeed = speed
+        let duration = candidate.clips[index].timelineDurationTicks
+        guard duration > 0 else { throw PlaybackSpeedError.unalignedBoundary }
+        let previousEnd = clip.timelineStartTicks + clip.timelineDurationTicks
+        try candidate.shiftLane(clip.track, startingAt: previousEnd, by: duration - clip.timelineDurationTicks)
         candidate.pruneTransitions()
         try candidate.validate()
         self = candidate

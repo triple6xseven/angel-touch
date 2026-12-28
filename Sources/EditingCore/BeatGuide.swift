@@ -46,9 +46,12 @@ public struct BeatGuide: Equatable, Sendable {
         unique.reserveCapacity(projected.count)
         for tick in projected where unique.last != tick { unique.append(tick) }
 
+        let rate = Double(sourceClip.playbackSpeed?.rawValue ?? 100) / 100
+        let projectedBPM = analysis.estimatedBPM.map { $0 * rate }
+        if let projectedBPM, !projectedBPM.isFinite { return nil }
         self.sourceClip = sourceClip
         self.timelineTicks = unique
-        self.estimatedBPM = analysis.estimatedBPM
+        self.estimatedBPM = projectedBPM
     }
 
     /// Nearest observed marker within maxDistance ticks (inclusive), strictly

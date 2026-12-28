@@ -659,6 +659,15 @@ private final class CutDesk: ObservableObject {
         }
     }
 
+    func playbackSpeed(_ clip: Clip, speed: PlaybackSpeed?) async {
+        await run("Changing playback speed") { [self] in
+            guard selection == clip else { throw DeskError.selectionChanged }
+            var value = project
+            try value.setPlaybackSpeed(clipID: clip.id, speed: speed)
+            try await commit(value, selecting: clip.id)
+        }
+    }
+
     func photoDuration(_ clip: Clip, duration: Int64) async {
         await run("Changing photo duration") { [self] in
             guard selection == clip else { throw DeskError.selectionChanged }
@@ -679,7 +688,7 @@ private final class CutDesk: ObservableObject {
                     note = "Select the second picture clip at an adjacent cut on the primary timeline."
                     return
                 }
-                let half = min(180, previous.sourceDurationTicks / 2, clip.sourceDurationTicks / 2)
+                let half = min(180, previous.timelineDurationTicks / 2, clip.timelineDurationTicks / 2)
                 guard half >= 40 else {
                     note = "The adjacent clips are too short for a transition."
                     return
@@ -896,6 +905,10 @@ private final class CutDesk: ObservableObject {
         await run(title) { [self] in
             guard let clip = selection, let medium = asset(clip), medium.kind == .video, !clip.reversed
             else { throw DeskError.invalidHighlightSource }
+            guard clip.playbackSpeed == nil else {
+                note = "Find highlights before changing speed, or reset the selected clip to 1× first."
+                return
+            }
             activeScanProfile = profile
             highlightReview = nil
             defer { activeScanProfile = nil }
@@ -1438,6 +1451,13 @@ struct EditorView: View {
             }
             if ProcessInfo.processInfo.arguments.contains("--zxc-smoke") {
                 await DebugRenderSmoke.run()
+            }
+            if ProcessInfo.processInfo.arguments.contains("--angel-speed-smoke") {
+                let receiptPath = FileManager.default.temporaryDirectory.appendingPathComponent("angel-speed-receipt.json")
+                let receipt: DebugHighlightSmoke.Receipt
+                do { receipt = .init(ok: true, observations: [try await DebugSpeedSmoke.run()]) }
+                catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
+                if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
             }
             if ProcessInfo.processInfo.arguments.contains("--angel-clean-plate-smoke") {
                 let receiptPath = FileManager.default.temporaryDirectory.appendingPathComponent("angel-clean-plate-receipt.json")
@@ -2124,7 +2144,7 @@ struct EditorView: View {
                         .foregroundStyle(EditorPalette.mint)
                     Text(asset.filename).font(.caption.weight(.medium)).lineLimit(1)
                     Spacer(minLength: 3)
-                    Text(timeLabel(Double(clip.sourceDurationTicks) / scale))
+                    Text(timeLabel(Double(clip.timelineDurationTicks) / scale))
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     if collapsible {
                         Button(action: toggleCompactTools) {
@@ -2189,6 +2209,22 @@ struct EditorView: View {
                 tool("Trim", icon: "slider.horizontal.3") {
                     desk.player.pause(); trimming = clip
                 }
+            }
+            if desk.asset(clip)?.kind != .image && !clip.reversed {
+                Menu {
+                    Button { Task { await desk.playbackSpeed(clip, speed: nil) } } label: {
+                        Label("1×", systemImage: clip.playbackSpeed == nil ? "checkmark" : "speedometer")
+                    }
+                    ForEach(PlaybackSpeed.allCases, id: \.self) { speed in
+                        Button { Task { await desk.playbackSpeed(clip, speed: speed) } } label: {
+                            Label(speed.label, systemImage: clip.playbackSpeed == speed ? "checkmark" : "speedometer")
+                        }.disabled(speed.duration(forSourceTicks: clip.sourceDurationTicks) == nil)
+                    }
+                } label: {
+                    ShelfTile(title: "Speed " + (clip.playbackSpeed?.label ?? "1×"), icon: "speedometer", accent: EditorPalette.mint)
+                        .frame(minWidth: typeSize.isAccessibilitySize ? nil : 100)
+                }.buttonStyle(.plain)
+                    .accessibilityHint("Change playback speed and move later clips on this lane. Undo restores changes.")
             }
             Menu {
                 Button("Move earlier", systemImage: "arrow.left") { Task { await desk.moveSelected(.earlier) } }

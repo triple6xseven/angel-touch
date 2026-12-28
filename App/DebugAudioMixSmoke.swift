@@ -418,7 +418,7 @@ enum DebugAudioMixSmoke {
         sqrt((first * first + first * last + last * last) / 3)
     }
 
-    private static func rms(_ url: URL, start: Double) async throws -> Double {
+    static func rms(_ url: URL, start: Double) async throws -> Double {
         let samples = try await AudioEvidence.samples(url: url, start: start, duration: window)
         guard samples.count == 1, let sample = samples.first,
               abs(sample.time - window / 2) < 0.002, let value = sample.audioRMS,
@@ -428,7 +428,7 @@ enum DebugAudioMixSmoke {
         return value
     }
 
-    private static func writeDiagnosticWave(_ path: URL, frequency: Double,
+    static func writeDiagnosticWave(_ path: URL, frequency: Double,
                                             early: Double, later: Double, length: Int) throws {
         let count = rate * length
         var data = Data()
