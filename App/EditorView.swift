@@ -1099,14 +1099,14 @@ private final class CutDesk: ObservableObject {
         }
     }
 
-    func applyPictureEffect(_ request: ColorGradeRequest, effect: TimedPictureEffect?) async {
+    func applyPictureEffects(_ request: ColorGradeRequest, effects: [TimedPictureEffect]) async {
         await run("Applying video effect") { [self] in
             guard selection == request.clip, asset(request.clip) == request.asset,
                   request.asset.kind != .audio, !request.clip.reversed, request.clip.chromaKey == nil
             else { throw DeskError.selectionChanged }
             let position = seekPending ? nil : playheadTick()
             var value = project
-            try value.setPictureEffect(clipID: request.clip.id, effect: effect)
+            try value.setPictureEffects(clipID: request.clip.id, effects: effects)
             try await commit(value, selecting: request.clip.id, preservingPlayhead: position)
         }
     }
@@ -2464,8 +2464,8 @@ struct EditorView: View {
             }.preferredColorScheme(.dark)
         }
         .sheet(item: $timedEffectRequest) { request in
-            TimedPicturePanel(request: request) { effect in
-                Task { await desk.applyPictureEffect(request, effect: effect) }
+            TimedPicturePanel(request: request) { effects in
+                Task { await desk.applyPictureEffects(request, effects: effects) }
             }.preferredColorScheme(.dark)
         }
         .sheet(item: $desk.highlightReview) { request in
@@ -3806,8 +3806,8 @@ struct EditorView: View {
                         desk.player.pause()
                         greenScreenRequest = GreenScreenRequest(clip: clip, asset: asset)
                     }
-                }.disabled(clip.pictureEffect != nil)
-                    .accessibilityHint(clip.pictureEffect != nil ? "Remove video effect before applying green screen" : "Preview and remove a green backdrop with adjustable edge softness")
+                }.disabled(clip.hasPictureEffects)
+                    .accessibilityHint(clip.hasPictureEffects ? "Remove video effect before applying green screen" : "Preview and remove a green backdrop with adjustable edge softness")
                 tool("Overlay at playhead", icon: "square.on.square") {
                     Task { await desk.moveToOverlay() }
                 }.disabled(desk.seekPending).accessibilityHint("Move selected picture to a free overlay lane at the paused playhead without duplicating sound")
@@ -3820,7 +3820,7 @@ struct EditorView: View {
                 }.accessibilityHint("Review editable exposure, contrast, saturation, warmth and color looks")
                 if clip.chromaKey == nil {
                     tool("Video effects", icon: "sparkles",
-                         accent: clip.pictureEffect != nil ? palette.mint : palette.lavender) {
+                         accent: clip.hasPictureEffects ? palette.mint : palette.lavender) {
                         if let asset = desk.asset(clip), asset.kind != .audio {
                             desk.player.pause()
                             timedEffectRequest = ColorGradeRequest(clip: clip, asset: asset)

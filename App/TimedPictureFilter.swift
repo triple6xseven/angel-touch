@@ -22,6 +22,8 @@ enum TimedPictureFilter {
             guard let pose = TimedPictureEffect.shakePose(seconds: sample.sourceSeconds, amount: amount), pose.coversCrop
             else { throw Issue.invalidEffect }
             return try transformCamera(image, pose: pose)
+        case .filmGrain:
+            return try filmGrain(image, amount: amount, seconds: sample.sourceSeconds)
         case .cameraMotionBlur:
             guard let shutter else { throw Issue.invalidEffect }
             let center = try transformCamera(image, pose: shutter.center)
@@ -41,6 +43,44 @@ enum TimedPictureFilter {
             }
             return try half(center, half(left, right))
         }
+    }
+
+    /// Tiny immutable linear-SDR texture, no media buffers retained between
+    /// frames. Core Image lazily tiles/adjusts the noise inside the *already
+    /// redacted* cropped source. Soft light is neutral at linear gray 0.5,
+    /// leaves black/white endpoints fixed and avoids additive clipping.
+    private static let grainTile: CIImage? = {
+        guard let space = CGColorSpace(name: CGColorSpace.linearSRGB) else { return nil }
+        let side = TimedPictureEffect.grainTileSide
+        return CIImage(bitmapData: TimedPictureEffect.grainTileRGBA(), bytesPerRow: side * 4,
+                       size: CGSize(width: CGFloat(side), height: CGFloat(side)), format: .RGBA8, colorSpace: space)
+    }()
+
+    private static func filmGrain(_ image: CIImage, amount: Double, seconds: Double) throws -> CIImage {
+        let bounds = image.extent
+        guard let texture = grainTile,
+              let phase = TimedPictureEffect.grainPhase(seconds: seconds, shortEdge: Double(min(bounds.width, bounds.height))),
+              let tile = CIFilter(name: "CIAffineTile"),
+              let strength = CIFilter(name: "CIColorMatrix"),
+              let blend = CIFilter(name: "CISoftLightBlendMode") else { throw Issue.invalidEffect }
+        tile.setValue(texture, forKey: kCIInputImageKey)
+        guard let tiled = tile.outputImage else { throw Issue.invalidEffect }
+        let scale = CGFloat(phase.scale)
+        let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+            tx: bounds.minX + CGFloat(phase.x) * scale, ty: bounds.minY + CGFloat(phase.y) * scale)
+        strength.setValue(tiled.transformed(by: transform).cropped(to: bounds), forKey: kCIInputImageKey)
+        let gain = CGFloat(amount * 0.8), mid = (1 - gain) * 0.5
+        strength.setValue(CIVector(x: gain, y: 0, z: 0, w: 0), forKey: "inputRVector")
+        strength.setValue(CIVector(x: 0, y: gain, z: 0, w: 0), forKey: "inputGVector")
+        strength.setValue(CIVector(x: 0, y: 0, z: gain, w: 0), forKey: "inputBVector")
+        strength.setValue(alpha, forKey: "inputAVector")
+        strength.setValue(CIVector(x: mid, y: mid, z: mid, w: 0), forKey: "inputBiasVector")
+        guard let noise = strength.outputImage else { throw Issue.invalidEffect }
+        blend.setValue(noise, forKey: kCIInputImageKey)
+        blend.setValue(image, forKey: kCIInputBackgroundImageKey)
+        guard let output = blend.outputImage?.cropped(to: bounds), output.extent == bounds
+        else { throw Issue.invalidEffect }
+        return output
     }
 
     private static func transformCamera(_ image: CIImage, pose: TimedPictureEffect.ShakePose) throws -> CIImage {

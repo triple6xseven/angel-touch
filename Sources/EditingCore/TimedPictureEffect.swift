@@ -4,8 +4,33 @@ import Foundation
 /// Source-anchored, non-destructive picture effect. A timing envelope is
 /// independent of the renderer and survives a clip split or speed edit.
 public struct TimedPictureEffect: Codable, Equatable, Sendable {
-    public enum Style: String, Codable, CaseIterable, Hashable, Sendable { case cinematicGlow, rgbSplit, cameraShake, cameraMotionBlur }
-    public enum Envelope: String, Codable, CaseIterable, Hashable, Sendable { case steady, breathe }
+    public enum Style: String, Codable, CaseIterable, Hashable, Sendable { case cinematicGlow, rgbSplit, cameraShake, cameraMotionBlur, filmGrain }
+    public enum Envelope: String, Codable, CaseIterable, Hashable, Sendable { case steady, breathe, custom }
+    public static let maximumStackCount = 3
+
+    /// A bounded ordered, nonduplicated stack. Camera blur already
+    /// includes shake, so applying both would zoom and move twice.
+    public static func acceptsStack(_ effects: [Self]) -> Bool {
+        guard effects.count <= maximumStackCount else { return false }
+        let styles = Set(effects.map(\.style))
+        return styles.count == effects.count &&
+            !(styles.contains(.cameraShake) && styles.contains(.cameraMotionBlur))
+    }
+
+    public static func availableStyles(in effects: [Self]) -> [Style] {
+        let used = Set(effects.map(\.style))
+        return Style.allCases.filter { style in
+            !used.contains(style) &&
+            !(style == .cameraShake && used.contains(.cameraMotionBlur)) &&
+            !(style == .cameraMotionBlur && used.contains(.cameraShake))
+        }
+    }
+
+    public static let controlPointCount = 5
+    public static let defaultControlPoints = [0, 100, 0, 100, 0]
+    /// Fixed source-relative positions: 0%, 25%, 50%, 75%, 100%.
+    /// Values are relative to the selected overall strength.
+    public let controlPoints: [Int]?
     public let style: Style
     public let intensityPercent: Int
     public let envelope: Envelope
@@ -13,14 +38,19 @@ public struct TimedPictureEffect: Codable, Equatable, Sendable {
     public let sourceDuration: Int64
 
     public init?(style: Style = .cinematicGlow, intensityPercent: Int, envelope: Envelope,
-                 sourceStart: Int64, sourceDuration: Int64) {
+                 sourceStart: Int64, sourceDuration: Int64, controlPoints: [Int]? = nil) {
         guard (1...100).contains(intensityPercent), sourceStart >= 0, sourceDuration > 0,
               !sourceStart.addingReportingOverflow(sourceDuration).overflow else { return nil }
+        if envelope == .custom {
+            guard let controlPoints, controlPoints.count == Self.controlPointCount,
+                  controlPoints.allSatisfy({ (0...100).contains($0) }) else { return nil }
+        } else if controlPoints != nil { return nil }
         self.style = style
         self.intensityPercent = intensityPercent
         self.envelope = envelope
         self.sourceStart = sourceStart
         self.sourceDuration = sourceDuration
+        self.controlPoints = controlPoints
     }
     public var sourceEnd: Int64 { sourceStart + sourceDuration }
 
@@ -35,18 +65,29 @@ public struct TimedPictureEffect: Codable, Equatable, Sendable {
         guard !clock.reversed, let offset = clock.sourceOffset(elapsedTimelineTicks: elapsedTimelineTicks) else { return nil }
         let relative = Double(clock.sourceStart - sourceStart) + offset
         guard relative.isFinite, relative >= 0, relative < Double(sourceDuration) else { return nil }
-        let strength = Double(intensityPercent) / 100
-        let amount: Double
-        switch envelope {
-        case .steady: amount = strength
-        case .breathe:
-            let p = relative / Double(sourceDuration)
-            // Smooth attack/release, 20% each. At the plateau the exact
-            // selected strength is preserved; no discontinuous flash.
-            let x = min(1, max(0, min(p, 1 - p) / 0.2))
-            amount = strength * x * x * (3 - 2 * x)
-        }
+        let amount = Double(intensityPercent) / 100 *
+            Self.multiplier(envelope: envelope, progress: relative / Double(sourceDuration), controlPoints: controlPoints)
         return Sample(amount: amount, sourceSeconds: relative / Double(Project.timescale))
+    }
+
+    /// The inspector renders the exact same curve as the compositor.
+    /// Smoothstep per segment gives continuously differentiable, bounded
+    /// interpolation without spline overshoot; no allocation per sample.
+    public static func multiplier(envelope: Envelope, progress: Double, controlPoints: [Int]? = nil) -> Double {
+        guard progress.isFinite, (0...1).contains(progress) else { return 0 }
+        func smooth(_ x: Double) -> Double { x * x * (3 - 2 * x) }
+        switch envelope {
+        case .steady: return 1
+        case .breathe:
+            return smooth(min(1, max(0, min(progress, 1 - progress) / 0.2)))
+        case .custom:
+            guard let points = controlPoints, points.count == controlPointCount else { return 0 }
+            let scaled = progress * Double(controlPointCount - 1)
+            let i = min(controlPointCount - 2, Int(scaled))
+            let a = points[i], b = points[i + 1]
+            guard (0...100).contains(a), (0...100).contains(b) else { return 0 }
+            return (Double(a) + Double(b - a) * smooth(scaled - Double(i))) / 100
+        }
     }
 
     public func amount(clock: ClipTimeMap, elapsedTimelineTicks: Double) -> Double {
@@ -122,6 +163,41 @@ public struct TimedPictureEffect: Codable, Equatable, Sendable {
                              rightTimelineTicks: rightTime)
     }
 
+    /// One immutable 256² monochrome tile, generated once by the native
+    /// renderer. The generator is deterministic, independent of render
+    /// order, and uses no system randomness or user media.
+    public static let grainTileSide = 256
+    public static func grainTileRGBA() -> Data {
+        var bytes = Data(count: grainTileSide * grainTileSide * 4)
+        var state: UInt32 = 0x9E3779B9
+        bytes.withUnsafeMutableBytes { raw in
+            let values = raw.bindMemory(to: UInt8.self)
+            for i in stride(from: 0, to: values.count, by: 4) {
+                state ^= state << 13; state ^= state >> 17; state ^= state << 5
+                let v = UInt8(52 + (state % 152))
+                values[i] = v; values[i+1] = v; values[i+2] = v; values[i+3] = 255
+            }
+        }
+        return bytes
+    }
+
+    public struct GrainPhase: Equatable, Sendable {
+        public let x: Int
+        public let y: Int
+        public let scale: Double
+    }
+
+    /// Source-time grain at 24 discrete phases/sec. Floor a bounded time
+    /// value before converting to an integer, even on very long media.
+    /// No giant-coordinate transforms, no per-frame texture regeneration.
+    public static func grainPhase(seconds: Double, shortEdge: Double) -> GrainPhase? {
+        guard seconds.isFinite, seconds >= 0, shortEdge.isFinite, shortEdge > 0 else { return nil }
+        let cycle = Double(grainTileSide) / 24
+        let tick = Int((seconds.truncatingRemainder(dividingBy: cycle) * 24).rounded(.down)) % grainTileSide
+        return GrainPhase(x: (tick * 73) % grainTileSide, y: (tick * 151) % grainTileSide,
+                          scale: min(3, max(1, shortEdge / 720)))
+    }
+
     /// Bounded displacement in original cropped source pixels. Scale to
     /// small media without making 4K footage require wider work buffers.
     public static func rgbOffset(shortEdge: Double, amount: Double) -> Double? {
@@ -129,14 +205,15 @@ public struct TimedPictureEffect: Codable, Equatable, Sendable {
         return min(24, shortEdge * 0.04) * amount
     }
 
-    private enum CodingKeys: String, CodingKey { case style, intensityPercent, envelope, sourceStart, sourceDuration }
+    private enum CodingKeys: String, CodingKey { case style, intensityPercent, envelope, sourceStart, sourceDuration, controlPoints }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         guard let value = Self(style: try c.decode(Style.self, forKey: .style),
                                intensityPercent: try c.decode(Int.self, forKey: .intensityPercent),
                                envelope: try c.decode(Envelope.self, forKey: .envelope),
                                sourceStart: try c.decode(Int64.self, forKey: .sourceStart),
-                               sourceDuration: try c.decode(Int64.self, forKey: .sourceDuration))
+                               sourceDuration: try c.decode(Int64.self, forKey: .sourceDuration),
+                               controlPoints: try c.decodeIfPresent([Int].self, forKey: .controlPoints))
         else { throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "Invalid picture effect anchor or intensity")) }
         self = value
     }

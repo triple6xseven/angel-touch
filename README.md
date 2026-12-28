@@ -197,6 +197,14 @@ than relying on the temporary export. Native CI checks real source bytes,
 independent IDs, decoded MP4 and rejected corruption; physical XS Max remains
 untested.
 
+**Before testing newer effects on an important project:** create an editable
+backup *before* applying the new effect. New readers preserve older drafts,
+but older IPAs may reject newer effect styles or curves even when the
+project still declares v9; stacked effects declare v10. Restoring a compatible
+pre-edit backup creates a separate project. A backup made after applying
+new effects does not make the project compatible with an older reader.
+A rendered MP4 is not an editable rollback point.
+
 ### Privacy masks for recorded media
 Select a forward photo or video and open **Frame → Privacy mask**.
 Choose a raw source region (portrait footage may appear sideways in this
