@@ -44,6 +44,18 @@ struct RetouchSpot: Equatable, Sendable {
     }
 }
 
+/// Source-space defect locations already declared by the editor. Auto must
+/// not sample the pristine (still blemished) pixels behind an earlier spot.
+struct RetouchTarget: Sendable {
+    let point: CGPoint
+    let radius: Double
+
+    init(_ spot: RetouchSpot) {
+        point = spot.target
+        radius = spot.radius
+    }
+}
+
 enum RetouchFailure: LocalizedError {
     case limit, render, noSample
     var errorDescription: String? {

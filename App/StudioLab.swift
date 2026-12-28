@@ -85,7 +85,7 @@ actor StudioLab {
     }
 
     func sampleRetouch(target: CGPoint, radius: Double, softness: Double,
-                       originalPixels: CGSize, matchLighting: Bool) throws -> RetouchSpot? {
+                       originalPixels: CGSize, matchLighting: Bool, avoiding: [RetouchTarget]) throws -> RetouchSpot? {
         guard let preview, let sourceURL else { throw StudioIssue.input }
         let image: CGImage
         let previewSide = max(preview.width, preview.height)
@@ -104,7 +104,7 @@ actor StudioLab {
             image = preview
         }
         return try RetouchSampler.suggest(image: image, target: target, radius: radius,
-                                          softness: softness, originalPixels: originalPixels, matchLighting: matchLighting)
+                                          softness: softness, originalPixels: originalPixels, matchLighting: matchLighting, avoiding: avoiding)
     }
 
     func releaseRetouchDetail() { retouchDetail = nil }

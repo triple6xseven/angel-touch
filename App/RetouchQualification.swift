@@ -428,6 +428,34 @@ enum RetouchQualification {
         guard let result else { throw Failure(detail: "edge-aware sampler refused a clean same-side donor") }
         try require(result.x < 50 && hypot(result.x-point.x, result.y-point.y) >= 8,
                     "sampler crossed hard edge or reused blemish")
+        // A declared earlier spot is still a defect in the pristine donor
+        // source. A single isolated pixel can be intentionally tolerated by
+        // the disk quality gate, but a known target must never be resampled.
+        var nearby = [UInt8]()
+        for y in 0..<101 {
+            for x in 0..<128 {
+                if (abs(x-40) <= 1 && abs(y-50) <= 1) || (x == 49 && y == 48) {
+                    nearby.append(contentsOf: [248, 15, 225, 255])
+                } else {
+                    nearby.append(contentsOf: [162, 116, 99, 255])
+                }
+            }
+        }
+        let nearBounds = CGRect(x: 0, y: 0, width: 128, height: 101)
+        let nearGrid = RetouchSampler.Grid(rgba: nearby, width: 128, height: 101, region: nearBounds)
+        let current = CGPoint(x: 40.5, y: 50.5)
+        let earlier = RetouchSampler.Disk(center: CGPoint(x: 49.5, y: 48.5), radius: 6.06)
+        guard let unguarded = try RetouchSampler.chooseMatch(grid: nearGrid, bounds: nearBounds,
+                                                            target: current, radius: 6.06) else {
+            throw Failure(detail: "nearby defect counterexample lost")
+        }
+        try require(hypot(unguarded.point.x-earlier.center.x, unguarded.point.y-earlier.center.y) < 12.12,
+                    "nearby defect negative control did not overlap")
+        if let guarded = try RetouchSampler.chooseMatch(grid: nearGrid, bounds: nearBounds,
+                                                        target: current, radius: 6.06, avoiding: [earlier]) {
+            try require(hypot(guarded.point.x-earlier.center.x, guarded.point.y-earlier.center.y) >= 12.12,
+                        "Auto copied an already-declared nearby defect")
+        }
         let clear = RetouchSampler.Grid(rgba: [UInt8](repeating: 0, count: rgba.count),
                                          width: w, height: h, region: bounds)
         try require(try RetouchSampler.choose(grid: clear, bounds: bounds, target: point, radius: 4) == nil,

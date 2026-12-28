@@ -344,11 +344,13 @@ final class StudioSession: ObservableObject {
         }
         let intent = retouchIntent
         let pixels = uprightPixels
+        let previousTargets = recipe.retouches.map(RetouchTarget.init)
         samplingRetouch = true
         run("Sampling nearby texture") { [self] in
             defer { samplingRetouch = false }
             let spot = try await lab.sampleRetouch(target: target, radius: radius,
-                                                   softness: softness, originalPixels: pixels, matchLighting: matchLighting)
+                                                   softness: softness, originalPixels: pixels, matchLighting: matchLighting,
+                                                   avoiding: previousTargets)
             try Task.checkCancellation()
             guard retouchIntent == intent else { return }
             guard let spot else { throw RetouchFailure.noSample }

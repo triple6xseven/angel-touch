@@ -120,11 +120,13 @@ enum RetouchSampler {
     /// the export-resolution decode when available; at most three finalist
     /// disks are checked at actual pixels, with a bounded per-disk bitmap.
     static func suggest(image: CGImage, target: CGPoint, radius: Double, softness: Double,
-                        originalPixels: CGSize, matchLighting: Bool = true) throws -> RetouchSpot? {
+                        originalPixels: CGSize, matchLighting: Bool = true,
+                        avoiding: [RetouchTarget] = []) throws -> RetouchSpot? {
         try Task.checkCancellation()
         guard target.x.isFinite, target.y.isFinite, (0...1).contains(target.x),
               (0...1).contains(target.y), RetouchSpot.radiusRange.contains(radius),
-              RetouchSpot.softnessRange.contains(softness), image.width > 0, image.height > 0 else { return nil }
+              RetouchSpot.softnessRange.contains(softness), avoiding.count <= RetouchSpot.limit,
+              image.width > 0, image.height > 0 else { return nil }
         let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         guard let proxy = RetouchSpot.snap(target, to: bounds.size) else { return nil }
         let point = CGPoint(x: proxy.x * bounds.width, y: proxy.y * bounds.height)
@@ -134,6 +136,12 @@ enum RetouchSampler {
         guard let exact = image.cropping(to: pixelRect),
               let exactRGBA = rasterize(exact, width: 1, height: 1), exactRGBA[3] >= 32 else { return nil }
         let r = max(1, CGFloat(radius) * min(bounds.width, bounds.height))
+        let exclusions = avoiding.compactMap { target -> Disk? in
+            guard let snapped = RetouchSpot.snap(target.point, to: bounds.size) else { return nil }
+            return Disk(center: CGPoint(x: snapped.x * bounds.width, y: snapped.y * bounds.height),
+                        radius: max(1, CGFloat(target.radius) * min(bounds.width, bounds.height)))
+        }
+        guard exclusions.count == avoiding.count else { return nil }
         let margin = r * 4.8 + 2
         let region = CGRect(x: point.x - margin, y: point.y - margin,
                             width: margin * 2, height: margin * 2).integral.intersection(bounds)
@@ -145,7 +153,7 @@ enum RetouchSampler {
         try Task.checkCancellation()
         let grid = Grid(rgba: bytes, width: w, height: h, region: region)
         guard let donor = try search(grid: grid, bounds: bounds, target: point, radius: r,
-                                     matchLighting: matchLighting, verify: { center, reference in
+                                     matchLighting: matchLighting, avoiding: exclusions, verify: { center, reference in
             try verifyDisk(image: image, center: center, radius: r, reference: reference)
         }),
               let snapped = RetouchSpot.snap(CGPoint(x: donor.point.x / bounds.width, y: donor.point.y / bounds.height),
@@ -190,10 +198,16 @@ enum RetouchSampler {
         let lightGain: Double
     }
 
+    /// Exclusions are converted once into the source decode coordinates.
+    struct Disk {
+        let center: CGPoint
+        let radius: CGFloat
+    }
+
     static func chooseMatch(grid: Grid, bounds: CGRect, target: CGPoint, radius: CGFloat,
-                            matchLighting: Bool = true) throws -> Match? {
+                            matchLighting: Bool = true, avoiding: [Disk] = []) throws -> Match? {
         try search(grid: grid, bounds: bounds, target: target, radius: radius,
-                   matchLighting: matchLighting, verify: nil)
+                   matchLighting: matchLighting, avoiding: avoiding, verify: nil)
     }
 
     private struct Candidate {
@@ -205,8 +219,12 @@ enum RetouchSampler {
     }
 
     private static func search(grid: Grid, bounds: CGRect, target: CGPoint, radius: CGFloat,
-                               matchLighting: Bool, verify: ((CGPoint, Color) throws -> Double?)?) throws -> Match? {
+                               matchLighting: Bool, avoiding: [Disk],
+                               verify: ((CGPoint, Color) throws -> Double?)?) throws -> Match? {
         guard radius.isFinite, radius >= 1, bounds.contains(target),
+              avoiding.count <= RetouchSpot.limit,
+              avoiding.allSatisfy({ $0.center.x.isFinite && $0.center.y.isFinite &&
+                  $0.radius.isFinite && $0.radius >= 1 }),
               grid.color(at: target) != nil else { return nil }
         let unit: [CGPoint] = (0..<directions).map {
             let angle = Double($0) * 2 * .pi / Double(directions)
@@ -248,7 +266,9 @@ enum RetouchSampler {
                 // Keep a disjoint donor disk within real source pixels.
                 guard hypot(p.x - target.x, p.y - target.y) >= 2 * radius,
                       p.x - radius >= bounds.minX, p.x + radius < bounds.maxX,
-                      p.y - radius >= bounds.minY, p.y + radius < bounds.maxY else { continue }
+                      p.y - radius >= bounds.minY, p.y + radius < bounds.maxY,
+                      avoiding.allSatisfy({ hypot(p.x-$0.center.x, p.y-$0.center.y) >= radius+$0.radius })
+                else { continue }
                 var ringError = 0.0, worstRingError = 0.0, paired = 0
                 var ratios: [Double] = []
                 for sample in ring {
