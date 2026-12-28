@@ -108,7 +108,8 @@ enum MediaAnalysis {
         return url
     }
 
-    private nonisolated static func analyzeStill(_ url: URL) throws -> UnitRegion? {
+    /// Same geometric detector used by timeline Smart Crop and Photo Studio.
+    nonisolated static func analyzeStill(_ url: URL) throws -> UnitRegion? {
         try autoreleasepool {
             let (image, resized) = try uprightImage(url, maxDimension: maximumDimension)
             try Task.checkCancellation()
@@ -116,6 +117,15 @@ enum MediaAnalysis {
             try Task.checkCancellation()
             return normalized(detection, extraPixels: resized ? 2 : 0)
         }
+    }
+
+    /// One actual raster for batch detection AND lossless PNG cropping.
+    /// Automatic batch output never silently uses a downscaled proxy.
+    nonisolated static func exactStillBorderCrop(_ url: URL) throws -> (CGImage, SmartCropResult) {
+        let (image, resized) = try uprightImage(url, maxDimension: maximumDimension)
+        guard !resized else { throw MediaAnalysisIssue.cannotDecode }
+        try Task.checkCancellation()
+        return (image, try detect(image))
     }
 
     /// ImageIO decodes a bounded thumbnail directly and applies EXIF transforms

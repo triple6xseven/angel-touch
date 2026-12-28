@@ -44,6 +44,8 @@ public struct PhotoEdit: Equatable, Sendable {
     public var warmth = 0.0
     public var vignette = 0.0
     public var backdrop: PhotoBackdrop = .clear
+    /// 0 is the original background; 0.5 reproduces the previous fixed blur.
+    public var backdropBlur = 0.5
     public var outline = 0.0
     public var edge = 0.0
     public var crop: PhotoCrop = .original
@@ -70,6 +72,7 @@ public struct PhotoEdit: Equatable, Sendable {
         edit.saturation = limit(saturation, -1...1)
         edit.warmth = limit(warmth, -1...1)
         edit.vignette = limit(vignette, 0...1)
+        edit.backdropBlur = limit(backdropBlur, 0...1, fallback: 0.5)
         edit.outline = limit(outline, 0...1)
         edit.edge = limit(edge, -1...1)
         edit.zoom = limit(zoom, 1...4, fallback: 1)
@@ -159,6 +162,13 @@ public struct PhotoEdit: Equatable, Sendable {
         guard let next = UnitRegion(x: l, y: t, width: r - l, height: b - t),
               next != region else { return }
         setFreeCrop(displayRegion: next)
+    }
+
+    /// A detector measures the upright original, not the current crop or
+    /// display orientation. Preserve that exact source rectangle through
+    /// every rotation/mirror without applying the inverse transform twice.
+    public mutating func setUprightFreeCrop(_ region: UnitRegion) {
+        crop = .free; freeCrop = region; zoom = 1; offsetX = 0; offsetY = 0
     }
 
     public mutating func setFreeCrop(displayRegion: UnitRegion) {

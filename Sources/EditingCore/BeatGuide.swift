@@ -46,8 +46,13 @@ public struct BeatGuide: Equatable, Sendable {
         unique.reserveCapacity(projected.count)
         for tick in projected where unique.last != tick { unique.append(tick) }
 
-        let rate = Double(sourceClip.playbackSpeed?.rawValue ?? 100) / 100
-        let projectedBPM = analysis.estimatedBPM.map { $0 * rate }
+        // A variable-rate timeline has no single meaningful BPM; the real
+        // projected onset positions remain valid. Constant curves can report BPM.
+        let rate: Double?
+        if let plan = sourceClip.velocityPlan {
+            rate = plan.pieces.count == 1 ? Double(plan.sourceDuration) / Double(plan.timelineDuration) : nil
+        } else { rate = Double(sourceClip.playbackSpeed?.rawValue ?? 100) / 100 }
+        let projectedBPM = rate.flatMap { r in analysis.estimatedBPM.map { $0 * r } }
         if let projectedBPM, !projectedBPM.isFinite { return nil }
         self.sourceClip = sourceClip
         self.timelineTicks = unique

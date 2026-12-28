@@ -1,0 +1,95 @@
+import SwiftUI
+import EditingCore
+
+/// Compact editor for the first reusable timed effect. A single Apply is
+/// one undo step; the timeline/player only change after actual commit.
+struct TimedPicturePanel: View {
+    @Environment(\.editorPalette) private var palette
+    @Environment(\.dismiss) private var dismiss
+    let request: ColorGradeRequest
+    let apply: (TimedPictureEffect?) -> Void
+    @State private var style: TimedPictureEffect.Style
+    @State private var intensity: Double
+    @State private var envelope: TimedPictureEffect.Envelope
+
+    init(request: ColorGradeRequest, apply: @escaping (TimedPictureEffect?) -> Void) {
+        self.request = request; self.apply = apply
+        _style = State(initialValue: request.clip.pictureEffect?.style ?? .cinematicGlow)
+        _intensity = State(initialValue: Double(request.clip.pictureEffect?.intensityPercent ?? 55))
+        _envelope = State(initialValue: request.clip.pictureEffect?.envelope ?? .steady)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 15) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "sparkles").font(.title2.weight(.semibold))
+                            .foregroundStyle(palette.mint)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(style == .cinematicGlow ? "Cinematic glow" : "RGB split").font(.headline)
+                            Text(style == .cinematicGlow ? "Soft highlight bloom, rendered in the actual video." :
+                                 "Subtle chromatic separation or a strong digital glitch.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    Picker("Effect", selection: $style) {
+                        Text("Glow").tag(TimedPictureEffect.Style.cinematicGlow)
+                        Text("RGB split").tag(TimedPictureEffect.Style.rgbSplit)
+                    }.pickerStyle(.segmented)
+                    Picker("Envelope", selection: $envelope) {
+                        Text("Steady").tag(TimedPictureEffect.Envelope.steady)
+                        Text("Breathe").tag(TimedPictureEffect.Envelope.breathe)
+                    }.pickerStyle(.segmented)
+                    HStack {
+                        Text("Strength").font(.subheadline.weight(.semibold))
+                        Slider(value: $intensity, in: 1...100, step: 1)
+                            .accessibilityLabel("Effect strength")
+                        Text("\(Int(intensity))%").font(.caption.monospacedDigit()).frame(minWidth: 42, alignment: .trailing)
+                    }
+                    // Diagram of the real envelope, not a purported preview.
+                    GeometryReader { proxy in
+                        Path { path in
+                            let width = proxy.size.width, height = proxy.size.height
+                            for i in 0...100 {
+                                let t = Double(i) / 100
+                                let v: Double
+                                if envelope == .steady { v = 1 }
+                                else {
+                                    let x = min(1, max(0, min(t, 1 - t) / 0.2))
+                                    v = x * x * (3 - 2 * x)
+                                }
+                                let point = CGPoint(x: width * CGFloat(t),
+                                                    y: height * CGFloat(1 - v * intensity / 100))
+                                if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                            }
+                        }.stroke(palette.mint, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                    }.frame(height: 32).padding(10)
+                        .background(palette.raised, in: RoundedRectangle(cornerRadius: 10))
+                        .accessibilityHidden(true)
+                    Text("The effect follows source time through cuts and speed changes. Apply to the selected clip, then play the actual preview.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if request.clip.pictureEffect != nil {
+                        Button(role: .destructive) { apply(nil); dismiss() } label: {
+                            Label("Remove effect", systemImage: "xmark.circle")
+                        }
+                    }
+                }.padding(16).frame(maxWidth: 560).frame(maxWidth: .infinity)
+            }.background(palette.ground.ignoresSafeArea())
+                .navigationTitle("Video effects")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Apply") {
+                            guard let effect = TimedPictureEffect(style: style, intensityPercent: Int(intensity), envelope: envelope,
+                                sourceStart: request.clip.sourceStartTicks, sourceDuration: request.clip.sourceDurationTicks)
+                            else { return }
+                            apply(effect); dismiss()
+                        }.fontWeight(.semibold)
+                    }
+                }
+        }.presentationDetents([.medium, .large])
+    }
+}

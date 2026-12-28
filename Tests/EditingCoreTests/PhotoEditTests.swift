@@ -134,3 +134,39 @@ final class PhotoEditTests: XCTestCase {
         XCTAssertEqual(edit.cropRect(width: 4, height: 4), PixelRect(x: 1, y: 0, width: 2, height: 4))
     }
 }
+
+
+extension PhotoEditTests {
+    func testBackgroundBlurStrengthNormalizedAndRetained() {
+        var edit=PhotoEdit()
+        XCTAssertEqual(edit.normalized.backdropBlur,0.5)
+        edit.backdrop = .blur
+        for (requested,expected) in [(-1.0,0.0),(0.0,0.0),(0.27,0.27),(1.0,1.0),(2.0,1.0),(Double.nan,0.5)] {
+            edit.backdropBlur=requested
+            XCTAssertEqual(edit.normalized.backdropBlur,expected)
+            XCTAssertEqual(edit.normalized.backdrop,.blur)
+        }
+    }
+}
+
+
+extension PhotoEditTests {
+    func testDetectedUprightCropSurvivesAllDisplayOrientations() throws {
+        let region=try XCTUnwrap(UnitRegion(x:0.1,y:0.05,width:0.8,height:0.75))
+        for turns in 0...3 {
+            for mirror in [false,true] {
+                var edit=PhotoEdit(); edit.quarterTurns=turns; edit.mirrored=mirror
+                edit.zoom=2; edit.offsetX=0.4; edit.offsetY = -0.5
+                edit.setUprightFreeCrop(region)
+                XCTAssertEqual(edit.freeCrop,region); XCTAssertEqual(edit.crop,.free)
+                XCTAssertEqual(edit.zoom,1); XCTAssertEqual(edit.offsetX,0); XCTAssertEqual(edit.offsetY,0)
+                let rect=try XCTUnwrap(edit.cropRect(width:400,height:200))
+                XCTAssertEqual(rect.width,turns.isMultiple(of:2) ? 320 : 150)
+                XCTAssertEqual(rect.height,turns.isMultiple(of:2) ? 150 : 320)
+                let center=try XCTUnwrap(edit.sourcePoint(x:0.5,y:0.5,width:400,height:200))
+                XCTAssertEqual(center.x,0.5,accuracy:0.003)
+                XCTAssertEqual(center.y,0.425,accuracy:0.003)
+            }
+        }
+    }
+}

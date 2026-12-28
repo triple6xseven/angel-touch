@@ -41,7 +41,7 @@ public struct MotionPath: Sendable {
     }
 
     private let knots: [Knot]
-    private let sourceRate: Double
+    private let timeMap: ClipTimeMap
     public let timelineStartTicks: Int64
     public let interiorCuts: [Int64]
 
@@ -49,7 +49,7 @@ public struct MotionPath: Sendable {
         guard let map = clip.timeMap, let motion = clip.motion, motion.sourceStartTicks >= 0,
               motion.sourceStartTicks <= clip.sourceStartTicks,
               clip.sourceDurationTicks > 0, clip.timelineStartTicks >= 0,
-              clip.sourceDurationTicks <= Int64.max - clip.timelineStartTicks,
+              map.timelineDuration <= Int64.max - clip.timelineStartTicks,
               clip.sourceDurationTicks <= Int64.max - clip.sourceStartTicks,
               motion.sourceEndTicks >= clip.sourceStartTicks + clip.sourceDurationTicks
         else { return nil }
@@ -81,7 +81,7 @@ public struct MotionPath: Sendable {
         }
         knots = points
         timelineStartTicks = clip.timelineStartTicks
-        sourceRate = Double(clip.playbackSpeed?.rawValue ?? 100) / 100
+        timeMap = map
         interiorCuts = Array(Set(points.compactMap { point -> Int64? in
             guard point.tick > 0, point.tick < clip.sourceDurationTicks,
                   let cut = map.timelineBoundary(atSourceTick: clip.sourceStartTicks + point.tick),
@@ -93,7 +93,8 @@ public struct MotionPath: Sendable {
     /// A cut introduced by another track or a transition can land partway
     /// through a ramp, including between ticks for delayed native tracks.
     public func pose(elapsedTicks: Double) -> Pose {
-        let elapsedTicks = elapsedTicks * sourceRate
+        let bounded = elapsedTicks.isFinite ? min(Double(timeMap.timelineDuration), max(0, elapsedTicks)) : 0
+        let elapsedTicks = timeMap.sourceOffset(elapsedTimelineTicks: bounded) ?? 0
         var left = knots[0]
         for right in knots.dropFirst() {
             if elapsedTicks < Double(right.tick) {

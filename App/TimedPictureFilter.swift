@@ -1,0 +1,108 @@
+import Foundation
+import CoreImage
+import CoreGraphics
+import EditingCore
+
+/// Same CI graph in native playback and all existing MP4 export paths.
+/// Crop before effect, bound output to the chosen source: hidden margins and
+/// black letterbox cannot bleed into a glow. No separate texture or frame cache.
+enum TimedPictureFilter {
+    static func apply(_ image: CIImage, effect: TimedPictureEffect, amount: Double) throws -> CIImage {
+        guard amount.isFinite, (0...1).contains(amount), !image.extent.isEmpty,
+              !image.extent.isNull, !image.extent.isInfinite else { throw Issue.invalidEffect }
+        guard amount > 0 else { return image }
+        switch effect.style {
+        case .cinematicGlow:
+            return try highlightBloom(image, amount: amount)
+        case .rgbSplit:
+            return try splitRGB(image, amount: amount)
+        }
+    }
+
+    private static let zero = CIVector(x: 0, y: 0, z: 0, w: 0)
+    private static let red = CIVector(x: 1, y: 0, z: 0, w: 0)
+    private static let green = CIVector(x: 0, y: 1, z: 0, w: 0)
+    private static let blue = CIVector(x: 0, y: 0, z: 1, w: 0)
+    private static let alpha = CIVector(x: 0, y: 0, z: 0, w: 1)
+
+    /// Highlight-selective Gaussian bloom in the existing linear SDR graph.
+    /// Suppress dark and middle values before blurring. Screen blend is
+    /// identity for a black halo, preserving far colors rather than lifting
+    /// the entire footage. All intermediate images are lazy CI graphs.
+    private static func highlightBloom(_ image: CIImage, amount: Double) throws -> CIImage {
+        guard let threshold = CIFilter(name: "CIColorMatrix"),
+              let clamp = CIFilter(name: "CIColorClamp"),
+              let blur = CIFilter(name: "CIGaussianBlur"),
+              let gain = CIFilter(name: "CIColorMatrix"),
+              let screen = CIFilter(name: "CIScreenBlendMode") else { throw Issue.invalidEffect }
+        let bounds = image.extent
+        func matrix(_ filter: CIFilter, input: CIImage, scale: Double, bias: Double) {
+            filter.setValue(input, forKey: kCIInputImageKey)
+            filter.setValue(CIVector(x: CGFloat(scale), y: 0, z: 0, w: 0), forKey: "inputRVector")
+            filter.setValue(CIVector(x: 0, y: CGFloat(scale), z: 0, w: 0), forKey: "inputGVector")
+            filter.setValue(CIVector(x: 0, y: 0, z: CGFloat(scale), w: 0), forKey: "inputBVector")
+            filter.setValue(alpha, forKey: "inputAVector")
+            filter.setValue(CIVector(x: CGFloat(bias), y: CGFloat(bias), z: CGFloat(bias), w: 0),
+                            forKey: "inputBiasVector")
+        }
+        // Values <= 0.6 in linear SDR contribute zero halo. A saturated
+        // highlight can emit its own color, not an arbitrary white fringe.
+        matrix(threshold, input: image, scale: 2.5, bias: -1.5)
+        guard let selected = threshold.outputImage else { throw Issue.invalidEffect }
+        clamp.setValue(selected, forKey: kCIInputImageKey)
+        clamp.setValue(zero, forKey: "inputMinComponents")
+        clamp.setValue(CIVector(x: 1, y: 1, z: 1, w: 1), forKey: "inputMaxComponents")
+        guard let highlights = clamp.outputImage else { throw Issue.invalidEffect }
+        let radius = min(64.0, max(2.0, Double(min(bounds.width, bounds.height)) * 0.035))
+        blur.setValue(highlights.clampedToExtent(), forKey: kCIInputImageKey)
+        blur.setValue(radius, forKey: kCIInputRadiusKey)
+        guard let halo = blur.outputImage?.cropped(to: bounds) else { throw Issue.invalidEffect }
+        matrix(gain, input: halo, scale: amount * 0.8, bias: 0)
+        guard let light = gain.outputImage else { throw Issue.invalidEffect }
+        screen.setValue(light, forKey: kCIInputImageKey)
+        screen.setValue(image, forKey: kCIInputBackgroundImageKey)
+        guard let output = screen.outputImage?.cropped(to: bounds), output.extent == bounds
+        else { throw Issue.invalidEffect }
+        return output
+    }
+
+    /// Three samples of the same already cropped picture. Red and blue move
+    /// in opposite directions, green is stationary. Maximum-composite the
+    /// disjoint nonnegative channel planes; alpha stays opaque on admitted
+    /// sources. Clamping at the crop edges prevents black torn borders and
+    /// pixels from outside the user's crop leaking into the effect.
+    private static func splitRGB(_ image: CIImage, amount: Double) throws -> CIImage {
+        let bounds = image.extent
+        guard let offset = TimedPictureEffect.rgbOffset(shortEdge: Double(min(bounds.width, bounds.height)), amount: amount)
+        else { throw Issue.invalidEffect }
+        let clamped = image.clampedToExtent()
+        func channel(_ shift: Double, _ r: CIVector, _ g: CIVector, _ b: CIVector) throws -> CIImage {
+            guard let filter = CIFilter(name: "CIColorMatrix") else { throw Issue.invalidEffect }
+            filter.setValue(clamped.transformed(by: CGAffineTransform(translationX: CGFloat(shift), y: 0)).cropped(to: bounds),
+                            forKey: kCIInputImageKey)
+            filter.setValue(r, forKey: "inputRVector")
+            filter.setValue(g, forKey: "inputGVector")
+            filter.setValue(b, forKey: "inputBVector")
+            filter.setValue(alpha, forKey: "inputAVector")
+            filter.setValue(zero, forKey: "inputBiasVector")
+            guard let output = filter.outputImage else { throw Issue.invalidEffect }
+            return output
+        }
+        let r = try channel(offset, red, zero, zero)
+        let g = try channel(0, zero, green, zero)
+        let b = try channel(-offset, zero, zero, blue)
+        func maximum(_ lhs: CIImage, _ rhs: CIImage) throws -> CIImage {
+            guard let filter = CIFilter(name: "CIMaximumCompositing") else { throw Issue.invalidEffect }
+            filter.setValue(lhs, forKey: kCIInputImageKey)
+            filter.setValue(rhs, forKey: kCIInputBackgroundImageKey)
+            guard let output = filter.outputImage?.cropped(to: bounds) else { throw Issue.invalidEffect }
+            return output
+        }
+        return try maximum(maximum(r, g), b)
+    }
+
+    enum Issue: LocalizedError {
+        case invalidEffect
+        var errorDescription: String? { "The native picture effect could not render." }
+    }
+}

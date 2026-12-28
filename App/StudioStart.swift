@@ -8,17 +8,12 @@ struct StudioStart: View {
     let studio: () -> Void
     let projects: () -> Void
     let settings: () -> Void
+    let fastCrop: () -> Void
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    if typeSize.isAccessibilitySize {
-                        Label("On device", systemImage: "lock.shield")
-                            .labelStyle(.iconOnly).foregroundStyle(palette.mint)
-                    } else {
-                        Label("On device", systemImage: "lock.shield").foregroundStyle(palette.mint)
-                    }
                     Spacer()
                     Button(action: projects) {
                         if typeSize.isAccessibilitySize {
@@ -43,12 +38,33 @@ struct StudioStart: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.bottom, 14)
-                .background(RadialGradient(colors: [palette.lavender.opacity(0.14), .clear],
-                                           center: .center, startRadius: 0, endRadius: 180))
+                .background {
+                    // Normalize the glow to the hero bounds. A fixed 180pt radius
+                    // leaves colored pixels at the top/bottom of a shorter hero,
+                    // producing a visible rectangular seam. The ellipse reaches
+                    // zero before every edge, including compact landscape layouts.
+                    GeometryReader { geometry in
+                        let size = geometry.size
+                        let diameter = max(1, min(size.width, size.height))
+                        RadialGradient(stops: [
+                            .init(color: palette.lavender.opacity(0.14), location: 0),
+                            .init(color: palette.lavender.opacity(0.075), location: 0.45),
+                            .init(color: palette.lavender.opacity(0.025), location: 0.72),
+                            .init(color: .clear, location: 1)
+                        ], center: .center, startRadius: 0, endRadius: diameter * 0.47)
+                        .frame(width: diameter, height: diameter)
+                        .scaleEffect(x: size.width / diameter, y: size.height / diameter)
+                        .frame(width: size.width, height: size.height)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
                 action("Video editor", detail: "Import photos and videos from Photos",
                        symbol: "video.fill", accent: palette.mint, perform: photos)
                 action("Photo studio", detail: "AI cutout, filters and transparent PNG",
                        symbol: "person.crop.rectangle.stack.fill", accent: palette.lavender, perform: studio)
+                action("Fast Crop Screenshot Borders", detail: "Automatically check up to 50 photos • originals stay intact",
+                       symbol: "crop", accent: palette.mint, perform: fastCrop)
                 Button(action: files) {
                     Label("Import video, photo or audio from Files", systemImage: "folder")
                         .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 48)

@@ -23,7 +23,7 @@ public struct ClipTimeMap: Equatable, Sendable {
     public let timelineEnd: Int64
     public let reversed: Bool
     // Nil is the ordinary single linear interval: no array allocation on
-    // the existing unit-speed path. Explicit knots are not persisted yet.
+    // the existing unit-speed path. Knots are derived from persisted rates.
     private let knots: [Knot]?
 
     public var sourceDuration: Int64 { sourceEnd - sourceStart }
@@ -102,6 +102,13 @@ public struct ClipTimeMap: Equatable, Sendable {
     /// integer timeline boundaries. Accept relative time to avoid subtracting
     /// large floating-point origins. The inclusive end is a curve boundary.
     public func sourcePosition(elapsedTimelineTicks elapsed: Double) -> Double? {
+        guard let offset = sourceOffset(elapsedTimelineTicks: elapsed) else { return nil }
+        return reversed ? Double(sourceEnd) - offset : Double(sourceStart) + offset
+    }
+
+    /// Distance travelled from the playback-leading source boundary, without
+    /// converting a potentially huge absolute source origin to Double.
+    public func sourceOffset(elapsedTimelineTicks elapsed: Double) -> Double? {
         guard elapsed.isFinite, elapsed >= 0, elapsed <= Double(timelineDuration) else { return nil }
         let offset: Double
         if let knots {
@@ -116,7 +123,7 @@ public struct ClipTimeMap: Equatable, Sendable {
             offset = Double(a.sourceOffset) + min(1, max(0, fraction)) * Double(b.sourceOffset - a.sourceOffset)
         } else if sourceDuration == timelineDuration { offset = elapsed }
         else { offset = (elapsed / Double(timelineDuration)) * Double(sourceDuration) }
-        return reversed ? Double(sourceEnd) - offset : Double(sourceStart) + offset
+        return offset
     }
 
     private func project(_ offset: Int64, fromTimeline: Bool) -> Int64 {
@@ -147,11 +154,16 @@ public struct ClipTimeMap: Equatable, Sendable {
 public extension Clip {
     /// Invalid persisted rate/range combinations fail project validation.
     var timelineDurationTicks: Int64 {
+        if let velocityPlan { return velocityPlan.sourceDuration == sourceDurationTicks ? velocityPlan.timelineDuration : 0 }
         guard let playbackSpeed else { return sourceDurationTicks }
         return playbackSpeed.duration(forSourceTicks: sourceDurationTicks) ?? 0
     }
     var timeMap: ClipTimeMap? {
-        ClipTimeMap(sourceStart: sourceStartTicks, sourceDuration: sourceDurationTicks,
+        if let velocityPlan {
+            guard velocityPlan.sourceDuration == sourceDurationTicks, !reversed, playbackSpeed == nil else { return nil }
+            return velocityPlan.timeMap(sourceStart: sourceStartTicks, timelineStart: timelineStartTicks)
+        }
+        return ClipTimeMap(sourceStart: sourceStartTicks, sourceDuration: sourceDurationTicks,
                     timelineStart: timelineStartTicks, timelineDuration: timelineDurationTicks,
                     reversed: reversed)
     }

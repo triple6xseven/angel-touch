@@ -91,7 +91,7 @@ xcrun simctl status_bar "$DEVICE" override --time '9:41' --dataNetwork wifi \
   --batteryState discharging --batteryLevel 100 || true
 launch() {
   local result
-  if (( $# > 0 )) && [[ "$1" != "--angel-startup-private" && "$1" != "--angel-startup-resume" ]]; then
+  if (( $# > 0 )) && [[ "$1" != "--angel-startup-private" && "$1" != "--angel-startup-resume" && "$1" != "--angel-fast-crop-home-demo" ]]; then
     result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" --angel-use-demo-workspace "$@")
   else
     result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" "$@")
@@ -158,7 +158,12 @@ with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native render smoke test did not pass; see ZXC-smoke-receipt.json")
-print("Native render smoke receipt passed")
+if not any("FAST_CROP_BATCH_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Fast crop real pixel/journal fixture missing")
+for marker in ("BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1"):
+    if not any(marker in observation for observation in receipt.get("observations", [])):
+        sys.exit("Missing required photo integration proof: " + marker)
+print("Native render, retouch, background blur, Photo Studio crop and fast crop batch smoke receipts passed")
 PY
 highlight="$DATA/Documents/ZXC-highlight-receipt.json"
 # On the standard Intel runner the 112 native OCR samples can each take
@@ -216,9 +221,13 @@ with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native color grade smoke did not pass; see ZXC-color-grade-receipt.json")
-print("Native color grade smoke receipt passed")
+if not any("TIMED_GLOW_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Timed glow native receipt missing")
+if not any("RGB_SPLIT_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("RGB split native receipt missing")
+print("Native color grade, timed glow and RGB split receipts passed")
 PYGRADE
-for name in ZXC-grade-baseline.png ZXC-grade-result.png; do
+for name in ZXC-grade-baseline.png ZXC-grade-result.png ZXC-effect-start.png ZXC-effect-peak.png ZXC-rgb-preview.png ZXC-rgb-export.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   image_size=$(stat -f '%z' "$actual")
@@ -262,6 +271,29 @@ for lang in en ru; do
 done
 launch --angel-photo-demo -AppleLanguages "(ru)" -AppleLocale ru_RU
 wait_file "$DATA/tmp/angel-photo-ready" 75
+# Dot B's photo-ready marker follows the actor history checks. Preserve their
+# actual independently produced receipt and fail if any required witness is absent.
+history="$DATA/tmp/angel-retouch-history.json"
+wait_file "$history" 10
+cp "$history" "$OUT/Angel-retouch-history.json"
+python3 - "$OUT/Angel-retouch-history.json" "$OUT/ZXC-smoke-receipt.json" <<'PYRETOUCH'
+import json, sys
+history = json.load(open(sys.argv[1]))
+smoke = json.load(open(sys.argv[2]))
+expected = {"marker":"RETOUCH_HISTORY_V1", "undoRedo":"passed", "originalUnchanged":"true",
+            "pngAlphaDelta":"0", "groupUndoCount":"1", "groupRedoCount":"1",
+            "editDeleteStableID":"true", "staleNoOp":"true", "cancelNoOp":"true"}
+assert all(history.get(key) == value for key, value in expected.items()), history
+assert 0 <= int(history["pngMaxChannelDelta"]) <= 1, history
+assert 1 <= int(history["actualBatchAccepted"]) <= 2, history
+assert "MASK_INFERENCE_V1" in history["maskInference"], history
+assert smoke.get("ok") is True, smoke
+observations = " ".join(smoke.get("observations", []))
+for marker in ("RETOUCH_V1", "LIGHT_MATCH_V1", "RETOUCH_SCALE_V1", "RETOUCH_DETAIL_V1",
+               "MASK_REVEAL_V1", "STROKE_GEOMETRY_V1", "BATCH_CAPACITY_V1", "RETOUCH_PERF_V1"):
+    assert marker in observations, "Missing " + marker
+print("Retouch actor history and native pixel qualification passed")
+PYRETOUCH
 sleep 2
 screenshot "$OUT/06-photo-studio.png"
 folder=$(cat "$DATA/tmp/angel-photo-ready")
@@ -297,9 +329,11 @@ if receipt.get("ok") is not True:
     sys.exit("Nonmodal scan smoke failed: " + repr(receipt))
 if not any("SMART_CROP_BACKGROUND_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background crop qualification is missing")
+if not any("BACKGROUND_MOVIE_SNAPSHOT_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Background movie snapshot native fixture missing")
 if not any("BACKGROUND_IMPORT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background import qualification is missing")
-print("Nonmodal scan, crop and import smoke passed")
+print("Nonmodal scan, crop, import and snapshot export smoke passed")
 PYSCANUI
 assert_alive
 
@@ -357,13 +391,18 @@ launch --angel-speed-smoke
 speed="$DATA/tmp/angel-speed-receipt.json"
 wait_file "$speed" 180
 cp "$speed" "$OUT/Angel-speed-receipt.json"
+for fixture in Angel-velocity-half.mp4 Angel-velocity-unity.mp4; do
+  if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
+done
 python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
 import json, sys
 with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native speed smoke did not pass; see Angel-speed-receipt.json")
-print("Native playback speed smoke receipt passed")
+if not any("VELOCITY_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Variable-rate native smoke marker missing")
+print("Native playback speed and velocity smoke receipt passed")
 PYSPEED
 assert_alive
 
@@ -469,6 +508,17 @@ xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 rm -f "$DATA/tmp/angel-quick-photo-ready"
 launch --angel-quick-photo-demo
 capture_landscape "$DATA/tmp/angel-quick-photo-ready" "$OUT/19-inline-photo-duration.png"
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-velocity-editor-ready"
+launch --angel-velocity-editor-demo
+capture_landscape "$DATA/tmp/angel-velocity-editor-ready" "$OUT/21-velocity-editor.png"
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-fast-crop-home-ready"
+launch --angel-fast-crop-home-demo
+wait_file "$DATA/tmp/angel-fast-crop-home-ready" 60
+[[ "$(cat "$DATA/tmp/angel-fast-crop-home-ready")" == ready ]]
+sleep 2
+screenshot "$OUT/22-fast-crop-picker.png"
 
 
 python3 - "$OUT/14-landscape-tools.png" "$OUT/15-floating-tools.png" "$OUT/16-floating-restored.png" <<'PYFLOAT'
