@@ -290,7 +290,9 @@ import json, sys
 receipt = json.load(open(sys.argv[1]))
 if receipt.get("ok") is not True:
     sys.exit("Nonmodal scan smoke failed: " + repr(receipt))
-print("Nonmodal scan smoke passed")
+if not any("SMART_CROP_BACKGROUND_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Background crop qualification is missing")
+print("Nonmodal scan and crop smoke passed")
 PYSCANUI
 assert_alive
 
@@ -423,3 +425,26 @@ for path in sys.argv[1:]:
     hashes.append(hashlib.sha256(data).digest())
 assert hashes[0] != hashes[1], "Timeline and tools captures are identical"
 PYLAND
+
+# Floating tools use the actual editor and one shared AVPlayer. Relaunch the
+# app with no new placement values to prove preferences survive the process.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-floating-ready"
+launch --angel-floating-demo
+capture_landscape "$DATA/tmp/angel-floating-ready" "$OUT/15-floating-tools.png"
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-floating-restored-ready"
+launch --angel-floating-restored-demo
+capture_landscape "$DATA/tmp/angel-floating-restored-ready" "$OUT/16-floating-restored.png"
+python3 - "$OUT/14-landscape-tools.png" "$OUT/15-floating-tools.png" "$OUT/16-floating-restored.png" <<'PYFLOAT'
+import hashlib, struct, sys
+hashes = []
+for path in sys.argv[1:]:
+    with open(path, "rb") as f:
+        data = f.read()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    w, h = struct.unpack(">II", data[16:24])
+    assert w > h, (path, w, h)
+    hashes.append(hashlib.sha256(data).digest())
+assert hashes[0] != hashes[1] and hashes[0] != hashes[2], "Floating tools must differ from docked tools"
+PYFLOAT

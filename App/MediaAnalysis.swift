@@ -27,16 +27,22 @@ enum MediaAnalysis {
     /// Returns nil for audio, uncertain borders, or insufficient distinct sample
     /// frames. This is a geometric suggestion, not a proof about unsampled video.
     /// A caller should show the candidate before applying or exporting the crop.
-    static func smartCrop(asset: MediaAsset, clip: Clip) async throws -> UnitRegion? {
+    static func smartCrop(asset: MediaAsset, clip: Clip,
+                          progress: MediaScanProgressSink? = nil) async throws -> UnitRegion? {
         guard let url = try localSource(asset, clip: clip) else { return nil }
         try Task.checkCancellation()
         let worker = Task.detached(priority: .userInitiated) { () async throws -> UnitRegion? in
             try Task.checkCancellation()
             switch asset.kind {
             case .image:
-                return try analyzeStill(url)
+                var status = MediaBinProgress(title: "Checking photo borders", total: 1, sink: progress)
+                status.report(0)
+                let region = try analyzeStill(url)
+                status.report(1)
+                return region
             case .video:
-                return try await analyzeVideo(url, start: clip.sourceStartTicks, duration: clip.sourceDurationTicks)
+                return try await analyzeVideo(url, start: clip.sourceStartTicks, duration: clip.sourceDurationTicks,
+                                              progress: progress)
             case .audio:
                 return nil
             }
@@ -167,7 +173,8 @@ enum MediaAnalysis {
         return (generator, portion, display)
     }
 
-    private nonisolated static func analyzeVideo(_ url: URL, start: Int64, duration: Int64) async throws -> UnitRegion? {
+    private nonisolated static func analyzeVideo(_ url: URL, start: Int64, duration: Int64,
+                                                        progress: MediaScanProgressSink?) async throws -> UnitRegion? {
         guard let video = try await openVideo(url, start: start, duration: duration,
                                               maxDimension: maximumDimension) else { return nil }
         let generator = video.generator, portion = video.range, display = video.display
@@ -181,8 +188,13 @@ enum MediaAnalysis {
         var timestamps: [CMTime] = []
         var detections: [SmartCropResult] = []
         var resized = false
+        var status = MediaBinProgress(title: "Checking video border samples", total: sampleCount, sink: progress)
+        status.report(0)
         for i in 0..<sampleCount {
             try Task.checkCancellation()
+            // Count visited source-time bins, not a predicted runtime. On an
+            // uncertain sample we stop conservatively instead of faking 100%.
+            defer { status.report(i + 1) }
             let offset = CMTimeMultiplyByRatio(portion.duration,
                                                multiplier: Int32(2 * i + 1), divisor: Int32(2 * sampleCount))
             let time = portion.start + offset

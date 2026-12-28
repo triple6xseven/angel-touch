@@ -131,6 +131,11 @@ struct EditorSettings: View {
                     }
                     Label("Native effects · Local editing", systemImage: "lock.shield")
                         .font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                    Text(verbatim: installedBuildLabel)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("installedBuildIdentity")
                 }.padding(16).frame(maxWidth: 600).frame(maxWidth: .infinity)
             }
             .background(palette.ground.ignoresSafeArea())
@@ -141,6 +146,14 @@ struct EditorSettings: View {
         // Preview the selected palette within the presented settings sheet as well.
         .environment(\.editorPalette, (EditorTheme(rawValue: selected) ?? .classic).palette)
         .tint((EditorTheme(rawValue: selected) ?? .classic).palette.mint)
+    }
+
+    /// Read the running app bundle, not a workflow number or network manifest.
+    /// The installed device and a Debug Simulator may have different builds.
+    private var installedBuildLabel: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "Unknown"
+        return "Angel Touch · Version " + version + " · Build " + build
     }
 
     private func themeRow(_ theme: EditorTheme) -> some View {

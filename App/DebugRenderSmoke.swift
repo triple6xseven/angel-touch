@@ -341,7 +341,7 @@ enum DebugRenderSmoke {
 
     }
 
-    private static func fixture(to url: URL) throws {
+    static func fixture(to url: URL) throws {
         guard let ctx = CGContext(data: nil, width: 320, height: 180, bitsPerComponent: 8,
                                   bytesPerRow: 320*4, space: CGColorSpaceCreateDeviceRGB(),
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
