@@ -373,7 +373,45 @@ enum DebugColorGradeSmoke {
                      baselineURL: documents.appendingPathComponent("ZXC-effect-start.png"),
                      gradedURL: documents.appendingPathComponent("ZXC-effect-peak.png"))
         let rgbReceipt = try await qualifyRGBSplit(project: project, clip: clip, source: source, bytes: bytes, root: root, documents: documents)
-        return "TIMED_GLOW_V1: actual native preview and MP4 start/half/peak: \(a.description) to \(mid.description) to \(b.description), preview \(c.description); localized colored halo, far SDR colors, black letterbox and original PNG preserved. " + rgbReceipt
+        let curveReceipt = try await qualifyEffectCurve(project: project, clip: clip, source: source, bytes: bytes, root: root, documents: documents)
+        return "TIMED_GLOW_V1: actual native preview and MP4 start/half/peak: \(a.description) to \(mid.description) to \(b.description), preview \(c.description); localized colored halo, far SDR colors, black letterbox and original PNG preserved. " + rgbReceipt + " " + curveReceipt
+    }
+
+    private static func qualifyEffectCurve(project: Project, clip: Clip, source: URL, bytes: Data,
+                                           root: URL, documents: URL) async throws -> String {
+        var candidate = project
+        guard let effect = TimedPictureEffect(intensityPercent: 100, envelope: .custom,
+            sourceStart: 0, sourceDuration: 1800, controlPoints: [0, 100, 0, 50, 0])
+        else { throw Failure(detail: "Invalid custom effect curve.") }
+        try candidate.setPictureEffect(clipID: clip.id, effect: effect)
+        let roundtrip = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(candidate))
+        guard roundtrip == candidate else { throw Failure(detail: "Custom curve roundtrip changed data.") }
+        let prepared = try await MediaPipeline.prepare(roundtrip)
+        let item = prepared.makePlayerItem()
+        let preview = AVAssetImageGenerator(asset: item.asset)
+        preview.videoComposition = item.videoComposition
+        setExactTime(preview)
+        let previewPeak = try await frame(preview, tick: 440)
+        let movie = root.appendingPathComponent("effect-curve.mp4")
+        try await MediaPipeline.export(prepared, to: movie)
+        let decoded = generator(movie)
+        let first = try await frame(decoded, tick: 440)
+        let trough = try await frame(decoded, tick: 900)
+        let second = try await frame(decoded, tick: 1360)
+        let a = try pixel(first, x: 136, y: 160)
+        let b = try pixel(trough, x: 136, y: 160)
+        let c = try pixel(second, x: 136, y: 160)
+        let p = try pixel(previewPeak, x: 136, y: 160)
+        let bar = try pixel(first, x: 160, y: 20)
+        guard a.mean > c.mean + 10, c.mean > b.mean + 10, b.mean < 15,
+              a.distance(to: p) <= 16, bar.maximum <= 10,
+              try Data(contentsOf: source) == bytes else {
+            throw Failure(detail: "Custom curve MP4 first/trough/second/preview: \(a.description) / \(b.description) / \(c.description) / \(p.description).")
+        }
+        try savePair(baseline: trough, graded: first, temporaryDirectory: root,
+            baselineURL: documents.appendingPathComponent("ZXC-curve-trough.png"),
+            gradedURL: documents.appendingPathComponent("ZXC-curve-peak.png"))
+        return "EFFECT_CURVE_V1: actual MP4 first/trough/second \(a.description)/\(b.description)/\(c.description), preview \(p.description); original and bars preserved."
     }
 
     private static func qualifyRGBSplit(project: Project, clip: Clip, source: URL, bytes: Data,

@@ -654,3 +654,10 @@
 "Motion from the editor camera, sampled through a short shutter. Does not detect moving objects." = "Размытие движения нашей камеры с короткой выдержкой. Не распознаёт движение объектов.";
 "At full strength the camera zooms up to 1.066×, reducing the visible source span by about 6.2%." = "При максимальной силе автоматический зум достигает 1,066×, уменьшая видимую область исходника примерно на 6,2%.";
 "Source-timed glow, RGB split, camera shake and camera blur" = "Свечение, RGB, тряска и размытие камеры по времени исходника";
+
+"Curve" = "Кривая";
+"Source curve" = "Кривая по исходнику";
+"Reset curve" = "Сбросить кривую";
+"Reanchor to selected clip" = "Привязать к выбранному клипу";
+"Keep the original source curve after a cut, or explicitly restart it over this clip." = "Сохраните исходную кривую после разреза или явно начните её заново на этом клипе.";
+"Curve point %lld" = "Точка кривой %lld";

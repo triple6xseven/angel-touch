@@ -654,3 +654,10 @@
 "Motion from the editor camera, sampled through a short shutter. Does not detect moving objects." = "Motion from the editor camera, sampled through a short shutter. Does not detect moving objects.";
 "At full strength the camera zooms up to 1.066×, reducing the visible source span by about 6.2%." = "At full strength the camera zooms up to 1.066×, reducing the visible source span by about 6.2%.";
 "Source-timed glow, RGB split, camera shake and camera blur" = "Source-timed glow, RGB split, camera shake and camera blur";
+
+"Curve" = "Curve";
+"Source curve" = "Source curve";
+"Reset curve" = "Reset curve";
+"Reanchor to selected clip" = "Reanchor to selected clip";
+"Keep the original source curve after a cut, or explicitly restart it over this clip." = "Keep the original source curve after a cut, or explicitly restart it over this clip.";
+"Curve point %lld" = "Curve point %lld";

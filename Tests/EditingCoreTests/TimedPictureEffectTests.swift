@@ -147,6 +147,65 @@ final class TimedPictureEffectTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p)), p)
     }
 
+    func testCustomCurveExactPointsAndBoundedSmoothInterpolation() throws {
+        let points = [0, 100, 0, 50, 0]
+        let fx = try XCTUnwrap(TimedPictureEffect(intensityPercent: 80, envelope: .custom,
+            sourceStart: 600, sourceDuration: 1200, controlPoints: points))
+        let clock = try XCTUnwrap(ClipTimeMap(sourceStart: 600, sourceDuration: 1200,
+                                               timelineStart: 100, timelineDuration: 1200))
+        for (tick, expected) in [(0.0, 0.0), (150, 0.4), (300, 0.8), (450, 0.4),
+                                 (600, 0), (750, 0.2), (900, 0.4), (1050, 0.2), (1200, 0)] {
+            XCTAssertEqual(fx.amount(clock: clock, elapsedTimelineTicks: tick), expected, accuracy: 1e-12)
+        }
+        for step in 0...4000 {
+            let progress = Double(step) / 4000
+            let amount = TimedPictureEffect.multiplier(envelope: .custom, progress: progress, controlPoints: points)
+            XCTAssertTrue((0...1).contains(amount))
+            XCTAssertEqual(amount * 0.8, fx.amount(clock: clock, elapsedTimelineTicks: progress * 1200), accuracy: 1e-12)
+        }
+        XCTAssertEqual(TimedPictureEffect.multiplier(envelope: .custom, progress: .nan, controlPoints: points), 0)
+    }
+
+    func testCustomCurveSurvivesSplitAndVelocityWithoutRestart() throws {
+        let (p0, clip) = fixture()
+        var p = p0
+        let fx = try XCTUnwrap(TimedPictureEffect(style: .rgbSplit, intensityPercent: 90, envelope: .custom,
+            sourceStart: 600, sourceDuration: 1200, controlPoints: [0, 100, 20, 75, 0]))
+        try p.setPictureEffect(clipID: clip.id, effect: fx)
+        let slow = try XCTUnwrap(VelocityPiece(sourceTicks: 600, timelineTicks: 1200))
+        let fast = try XCTUnwrap(VelocityPiece(sourceTicks: 600, timelineTicks: 300))
+        p.clips[0].velocityPlan = try XCTUnwrap(VelocityPlan(pieces: [slow, fast]))
+        let before = try XCTUnwrap(p.clips[0].timeMap)
+        let id = try p.split(clipID: clip.id, atTimelineTick: 1400)
+        let right = try XCTUnwrap(p.clips.first { $0.id == id })
+        let after = try XCTUnwrap(right.timeMap)
+        XCTAssertEqual(right.pictureEffect, fx)
+        for t in 0..<300 {
+            XCTAssertEqual(fx.amount(clock: before, elapsedTimelineTicks: 1200 + Double(t)),
+                           fx.amount(clock: after, elapsedTimelineTicks: Double(t)), accuracy: 1e-12)
+        }
+        XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p)), p)
+    }
+
+    func testCustomCurveMalformedDataRejectedAndLegacyEncodingStable() throws {
+        for points in [nil, [], [0, 50], [0, 0, 0, 0, 101], [-1, 0, 0, 0, 0], Array(repeating: 1, count: 6)] as [[Int]?] {
+            XCTAssertNil(TimedPictureEffect(intensityPercent: 80, envelope: .custom,
+                sourceStart: 0, sourceDuration: 1200, controlPoints: points))
+        }
+        XCTAssertNil(TimedPictureEffect(intensityPercent: 80, envelope: .steady,
+            sourceStart: 0, sourceDuration: 1200, controlPoints: [0, 100, 0, 100, 0]))
+        let legacy = Data(#"{"style":"cinematicGlow","intensityPercent":80,"envelope":"breathe","sourceStart":0,"sourceDuration":1200}"#.utf8)
+        let old = try JSONDecoder().decode(TimedPictureEffect.self, from: legacy)
+        XCTAssertNil(old.controlPoints)
+        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as! [String: Any]
+        XCTAssertNil(encoded["controlPoints"])
+        var bad = encoded
+        bad["envelope"] = "custom"
+        XCTAssertThrowsError(try JSONDecoder().decode(TimedPictureEffect.self, from: JSONSerialization.data(withJSONObject: bad)))
+        bad["controlPoints"] = [0, 100, 999, 100, 0]
+        XCTAssertThrowsError(try JSONDecoder().decode(TimedPictureEffect.self, from: JSONSerialization.data(withJSONObject: bad)))
+    }
+
     func testVersionGateRemovalAndMalformedAnchor() throws {
         let (p0, clip) = fixture()
         var p = p0

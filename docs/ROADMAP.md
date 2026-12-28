@@ -589,3 +589,14 @@ renderer, intermediate frame cache, or optical-flow model. Other picture
 layers and caption overlays are not smeared. Camera motion introduces up
 to 1.066× zoom (about 6.2% less visible source span); edge coverage is
 qualified, not unchanged framing. True per-object motion remains separate.
+
+Custom source curves extend the same descriptor with five bounded strength
+controls at 0/25/50/75/100% of the original effect interval. Smoothstep
+interpolation is monotone within each segment and cannot overshoot. The
+inspector plots the exact evaluator used in preview/export. Reopening an
+effect after a split preserves its original source anchor unless the user
+explicitly reanchors to the selected clip. Older steady/breathe descriptors
+decode without curve data; malformed custom values fail closed. Native proof
+decodes two unequal glow peaks separated by a dark trough, compares the
+actual preview, and checks original media and letterbox. Arbitrary-position
+keyframes and beat-locked output-time curves remain later work.
