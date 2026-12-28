@@ -2,6 +2,8 @@
 
 Free, local-first video and photo editor for iOS 18+. Open a local file and edit without an account, AI credits, subscriptions or an export watermark.
 
+[Development roadmap and architecture decisions](docs/ROADMAP.md)
+
 ## 0.3.0 — Photo studio and camera motion
 
 - Choose **Photo studio** from the start screen or Projects. You can also use the filters icon above a video preview. In **Frame**, open the selected original photo or extract a source frame from inside the selected video. Extraction reads the uncomposited source at the playhead, before timeline crops, motion and captions.
@@ -220,3 +222,17 @@ generative object removal is claimed.
 Native API references:
 [Apple Vision object tracking](https://developer.apple.com/documentation/vision/vntrackobjectrequest)
 and [raw encoded image aperture](https://developer.apple.com/documentation/avfoundation/avassetimagegenerator/aperturemode-swift.struct/encodedpixels).
+
+### Background repair (static camera)
+In **Frame → Background repair**, choose a clean reference frame from the
+original video where the object is absent, mark the region in the target,
+review the target frames and Apply. Real pixels from the clean frame replace
+only the selected region before grade/key/mask/crop/motion. This is a true
+clean-plate composite, not a blur or a generative inpainting model. It works
+best with a fixed camera and stable lighting; moving camera, changing
+background or objects present in every frame require a future method.
+Only the copied reference patch is retained in the render graph. The bounds
+are 4K source geometry, no more than half of a frame per patch, up to 8 unique
+patches and a total 8 Mi pixels. Source bytes remain untouched. Editable
+format v6 preserves privacy masks, motion and every previous field; older
+apps refuse the document rather than silently dropping the repair.

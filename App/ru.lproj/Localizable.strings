@@ -464,3 +464,16 @@
 "Remove privacy mask" = "Удалить маску приватности";
 "Applying privacy mask" = "Применение маски приватности";
 "Privacy mask applied" = "Маска приватности применена";
+
+"Background repair" = "Восстановление фона";
+"Choose a frame where the object is absent. Replace the selected area with real background pixels from that clean frame. Best for a static camera; this is not generative inpainting." = "Выберите кадр без объекта. Выбранная область будет заменена настоящими пикселями этого фона. Лучше всего работает при неподвижной камере; это не генеративное заполнение.";
+"Target frame" = "Редактируемый кадр";
+"Show repaired preview" = "Показать восстановленный кадр";
+"Target clip time" = "Время в клипе";
+"Clean reference from original" = "Чистый исходный кадр";
+"Reference source time" = "Время исходного кадра";
+"Drag a rectangle on the target preview, or adjust its edges below." = "Выделите прямоугольник на кадре или настройте границы ниже.";
+"Choose a region no larger than half the frame." = "Выберите область не больше половины кадра.";
+"Remove background repair" = "Удалить восстановление фона";
+"Applying background repair" = "Восстановление фона";
+"Background repair applied" = "Фон восстановлен";

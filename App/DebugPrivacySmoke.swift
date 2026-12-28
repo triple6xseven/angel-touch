@@ -17,7 +17,7 @@ enum DebugPrivacySmoke {
 
     /// A textured, slowly moving synthetic object and a blue background.
     /// No actual person or identifying number is included in the test.
-    private static func writeFixture(_ url: URL) async throws {
+    static func writeFixture(_ url: URL, showUntil: Int? = nil) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: w, AVVideoHeightKey: h
@@ -54,6 +54,7 @@ enum DebugPrivacySmoke {
                     CGImageAlphaInfo.premultipliedFirst.rawValue) else { return false }
                 context.setFillColor(red: 0.12, green: 0.20, blue: 0.72, alpha: 1)
                 context.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                if let showUntil, i >= showUntil { return true }
                 let x = 40 + i
                 for row in 0..<6 {
                     for col in 0..<8 {
