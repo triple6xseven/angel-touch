@@ -504,3 +504,34 @@
 "Verifying beat markers" = "Проверка меток ритма";
 "Finish or cancel the source scan before rendering a full movie." = "Завершите или отмените анализ перед экспортом видео.";
 "Dismiss scan notice" = "Закрыть сообщение анализа";
+
+"Home" = "Главная";
+"Delete project?" = "Удалить проект?";
+"Delete project" = "Удалить проект";
+"Delete project: %@" = "Удалить проект: %@";
+"Delete “%@”? Your original media and other projects will stay intact." = "Удалить «%@»? Исходные файлы и другие проекты останутся нетронутыми.";
+"Saved projects: %lld" = "Сохранённых проектов: %lld";
+"Local drafts · Automatically saved" = "Локальные проекты · Автосохранение";
+"Deleting project" = "Удаление проекта";
+
+"Settings" = "Настройки";
+"Appearance" = "Оформление";
+"Cute Angel" = "Милый ангел";
+"A personal look for Angel Touch. Your exported media stays the same." = "Персональное оформление Angel Touch. Экспортируемые файлы не меняются.";
+"Native effects · Local editing" = "Нативные эффекты · Локальный монтаж";
+"Your projects stay on this device" = "Ваши проекты остаются на устройстве";
+
+"Workspace update" = "Обновление рабочего пространства";
+"Show less" = "Свернуть";
+"Show details" = "Подробнее";
+"Dismiss notification" = "Закрыть уведомление";
+
+"Workspace menu" = "Меню рабочего пространства";
+"Workspace" = "Рабочее пространство";
+"Workspace panel" = "Рабочая панель";
+"Tools" = "Инструменты";
+"Resize preview and editor panels" = "Изменить размеры превью и редактора";
+"Restore workspace" = "Вернуть рабочее пространство";
+"Swap panels" = "Поменять панели местами";
+"Reset layout" = "Сбросить расположение";
+"Pause playback" = "Приостановить воспроизведение";

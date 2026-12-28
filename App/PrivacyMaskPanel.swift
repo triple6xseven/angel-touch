@@ -160,6 +160,7 @@ private actor PrivacyPreview {
 }
 
 struct PrivacyMaskPanel: View {
+    @Environment(\.editorPalette) private var palette
     private struct PreviewKey: Equatable { let offset: Int64; let region: UnitRegion; let style: PrivacyMask.Style }
     let request: PrivacyMaskRequest
     let apply: (PrivacyMask?) -> Void
@@ -214,7 +215,7 @@ struct PrivacyMaskPanel: View {
                     Text("Cover a face, number plate or another region of the original picture. The source itself remains unchanged.")
                         .font(.subheadline).foregroundStyle(.secondary)
                     preview
-                    Toggle("Show masked preview", isOn: $showMask).tint(EditorPalette.mint)
+                    Toggle("Show masked preview", isOn: $showMask).tint(palette.mint)
                     Picker("Mask style", selection: $style) {
                         Text("Blur").tag(PrivacyMask.Style.blur)
                         Text("Pixelate").tag(PrivacyMask.Style.pixelate)
@@ -232,7 +233,7 @@ struct PrivacyMaskPanel: View {
                         control("Height", value: $height, bounds: 0.03...1)
                     } else {
                         Label("Tracked region — review every frame", systemImage: "checkmark.circle")
-                            .font(.subheadline).foregroundStyle(EditorPalette.mint)
+                            .font(.subheadline).foregroundStyle(palette.mint)
                         Button("Use a fixed region instead") { samples = []; offset = 0 }
                             .buttonStyle(.bordered)
                     }
@@ -308,7 +309,7 @@ struct PrivacyMaskPanel: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack { Text(LocalizedStringKey(title)); Spacer(); Text("\(Int(value.wrappedValue * 100))%").monospacedDigit() }
             Slider(value: value, in: bounds, step: 0.01)
-                .tint(EditorPalette.mint).accessibilityLabel(title)
+                .tint(palette.mint).accessibilityLabel(title)
                 .onChange(of: value.wrappedValue) { _, _ in
                     x = max(0, min(x, 1 - width)); y = max(0, min(y, 1 - height))
                 }

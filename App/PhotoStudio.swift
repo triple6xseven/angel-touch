@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 import EditingCore
 
 struct PhotoStudio: View {
+    @Environment(\.editorPalette) private var palette
     let request: StudioRequest
     let addToTimeline: ((URL) async throws -> Void)?
     @Environment(\.dismiss) private var dismiss
@@ -49,9 +50,9 @@ struct PhotoStudio: View {
                 }
             }
         }
-        .background(EditorPalette.ground.ignoresSafeArea())
+        .background(palette.ground.ignoresSafeArea())
         .preferredColorScheme(.dark)
-        .tint(EditorPalette.mint)
+        .tint(palette.mint)
         .onAppear {
 #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo") {
@@ -107,8 +108,8 @@ struct PhotoStudio: View {
                 } label: {
                     Text("Export").font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.75)
                         .padding(.horizontal, 11).frame(minHeight: 44)
-                        .foregroundStyle(EditorPalette.ground)
-                        .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 13))
+                        .foregroundStyle(palette.ground)
+                        .background(palette.mint, in: RoundedRectangle(cornerRadius: 13))
                 }.accessibilityLabel("Export photo")
                     .disabled(session.busy != nil || session.pickingMore || session.rendering || session.previewFailed)
             }
@@ -119,7 +120,7 @@ struct PhotoStudio: View {
         ScrollView {
             VStack(spacing: 16) {
                 Image(systemName: "person.crop.rectangle.stack.fill").font(.system(size: 62))
-                    .symbolRenderingMode(.hierarchical).foregroundStyle(EditorPalette.lavender)
+                    .symbolRenderingMode(.hierarchical).foregroundStyle(palette.lavender)
                     .padding(.top, 40)
                 Text("Pick a photo").font(.largeTitle.bold())
                 Text("Tap a subject to lift it out. Refine the edges with a brush, try a look or reframe the shot.")
@@ -127,8 +128,8 @@ struct PhotoStudio: View {
                 PhotosPicker(selection: $photoItem, matching: .images, preferredItemEncoding: .current) {
                     Label("Choose from Photos", systemImage: "photo.on.rectangle")
                         .font(.headline).frame(maxWidth: .infinity, minHeight: 54)
-                        .foregroundStyle(EditorPalette.ground)
-                        .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 15))
+                        .foregroundStyle(palette.ground)
+                        .background(palette.mint, in: RoundedRectangle(cornerRadius: 15))
                 }.buttonStyle(.plain).padding(.top, 16)
                 Button { filePicker = true } label: {
                     Label("Browse Files", systemImage: "folder").frame(maxWidth: .infinity, minHeight: 48)
@@ -149,7 +150,7 @@ struct PhotoStudio: View {
                 } label: {
                     Label(LocalizedStringKey(comparing ? "Show edit" : "Original"), systemImage: "rectangle.lefthalf.inset.filled")
                         .frame(minHeight: 44)
-                }.foregroundStyle(comparing ? EditorPalette.mint : Color.white)
+                }.foregroundStyle(comparing ? palette.mint : Color.white)
                 Spacer()
                 if session.rendering { ProgressView().controlSize(.small) }
                 Text(LocalizedStringKey(session.previewFailed ? "RENDER FAILED" : comparing ? "BEFORE" : tool == .crop ? "SOURCE CROP" : (session.pickingMore ? "TAP TO ADD" : "PREVIEW")))
@@ -194,8 +195,8 @@ struct PhotoStudio: View {
                             Text(LocalizedStringKey(item.rawValue)).font(.caption.weight(.semibold))
                                 .lineLimit(1).minimumScaleFactor(0.8)
                         }.frame(maxWidth: .infinity, minHeight: 56)
-                            .foregroundStyle(tool == item ? EditorPalette.mint : Color.secondary)
-                            .background(tool == item ? EditorPalette.mint.opacity(0.10) : .clear,
+                            .foregroundStyle(tool == item ? palette.mint : Color.secondary)
+                            .background(tool == item ? palette.mint.opacity(0.10) : .clear,
                                         in: RoundedRectangle(cornerRadius: 14))
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityAddTraits(tool == item ? .isSelected : [])

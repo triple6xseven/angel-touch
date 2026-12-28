@@ -27,6 +27,7 @@ struct CaptionReviewRequest: Identifiable {
 /// Proofread the proposed text without changing originals, timing or the
 /// workspace. Only Apply returns the resulting selection to the controller.
 struct CaptionReview: View {
+    @Environment(\.editorPalette) private var palette
     private static let maximumTextBytes = CaptionCue.maximumTextUTF8Bytes
     private static let maximumCues = CaptionCue.maximumCountPerAsset
 
@@ -157,7 +158,7 @@ struct CaptionReview: View {
                         .padding(.top, 4)
                 }.padding(16).frame(maxWidth: 760).frame(maxWidth: .infinity)
             }
-            .background(EditorPalette.ground)
+            .background(palette.ground)
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Review captions")
             .navigationBarTitleDisplayMode(.inline)
@@ -187,7 +188,7 @@ struct CaptionReview: View {
     private var summary: some View {
         VStack(alignment: .leading, spacing: 7) {
             Label("On-device speech", systemImage: "waveform")
-                .font(.caption.weight(.semibold)).foregroundStyle(EditorPalette.mint)
+                .font(.caption.weight(.semibold)).foregroundStyle(palette.mint)
             Text("Review the transcript").font(.title2.bold())
             Text("Speech recognition can mishear words, especially amid gameplay or music. Correct the text or remove an unwanted cue; timing stays tied to the original recording.")
                 .font(.subheadline).foregroundStyle(.secondary)
@@ -202,7 +203,7 @@ struct CaptionReview: View {
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 13))
+            .padding(12).background(palette.panel, in: RoundedRectangle(cornerRadius: 13))
     }
 
     private var emptyState: some View {
@@ -212,7 +213,7 @@ struct CaptionReview: View {
             Text("Cancel keeps the current workspace unchanged. Apply empty explicitly replaces this selection with no caption cues.")
                 .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }.frame(maxWidth: .infinity).padding(18)
-            .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 13))
+            .background(palette.panel, in: RoundedRectangle(cornerRadius: 13))
     }
 
     private func row(_ draft: Binding<Draft>) -> some View {
@@ -224,7 +225,7 @@ struct CaptionReview: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Source " + sourceRange(value.cue))
                         .font(.caption.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(EditorPalette.mint)
+                        .foregroundStyle(palette.mint)
                     if let relative = clipRange(value.cue) {
                         Text("Clip +" + relative)
                             .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
@@ -243,7 +244,7 @@ struct CaptionReview: View {
                 .scrollContentBackground(.hidden)
                 .padding(5)
                 .frame(minHeight: 78)
-                .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 9))
+                .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
                 .accessibilityLabel("Caption text at " + timestamp(value.cue.startTicks))
             HStack(alignment: .top) {
                 if let issue = issue ?? timeError {
@@ -253,10 +254,10 @@ struct CaptionReview: View {
                 Text("\(cleanText(value.text).utf8.count)/\(Self.maximumTextBytes) bytes")
                     .font(.caption2.monospacedDigit()).foregroundStyle(issue == nil ? Color.secondary : Color.orange)
             }
-        }.padding(11).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 13))
+        }.padding(11).background(palette.panel, in: RoundedRectangle(cornerRadius: 13))
             .overlay {
                 RoundedRectangle(cornerRadius: 13)
-                    .strokeBorder(issue == nil && timeError == nil ? EditorPalette.hairline : Color.orange.opacity(0.65))
+                    .strokeBorder(issue == nil && timeError == nil ? palette.hairline : Color.orange.opacity(0.65))
             }
     }
 

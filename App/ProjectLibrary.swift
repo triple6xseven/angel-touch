@@ -35,9 +35,13 @@ private struct DraftNaming: Identifiable {
 }
 
 struct ProjectLibrary: View {
+    @Environment(\.editorPalette) private var palette
     let drafts: [WorkspaceDraft]
     let busy: String?
     let newProject: () -> Void
+    let home: () -> Void
+    let settings: () -> Void
+    let delete: (String) -> Void
     let open: (String) -> Void
     let studio: () -> Void
     let refresh: () -> Void
@@ -51,6 +55,7 @@ struct ProjectLibrary: View {
     @State private var query = ""
     @State private var order = ProjectOrder.recent
     @State private var naming: DraftNaming?
+    @State private var pendingDeletion: WorkspaceDraft?
     @State private var pickingBackup = false
 
     private var results: [WorkspaceDraft] {
@@ -60,43 +65,46 @@ struct ProjectLibrary: View {
     }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                header
-                if let busy {
-                    HStack { ProgressView(); Text(LocalizedStringKey(busy)).font(.subheadline) }
-                }
-                if let backupReceipt, FileManager.default.fileExists(atPath: backupReceipt.path) {
-                    ShareLink(item: backupReceipt) {
-                        Label("Share project backup", systemImage: "square.and.arrow.up")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 46)
-                            .foregroundStyle(EditorPalette.ground)
-                            .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 12))
+        VStack(spacing: 0) {
+            navigationHeader
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    header
+                    if let busy {
+                        HStack { ProgressView(); Text(LocalizedStringKey(busy)).font(.subheadline) }
                     }
-                    Text("Save the backup in Files. It contains original media and the editable timeline; it is not encrypted.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                if drafts.isEmpty {
-                    ContentUnavailableView("No saved projects", systemImage: "film.stack",
-                                           description: Text("Create a new project to start editing your media."))
-                } else {
-                    search
-                    let visible = results
-                    if visible.isEmpty {
-                        ContentUnavailableView.search(text: query)
+                    if let backupReceipt, FileManager.default.fileExists(atPath: backupReceipt.path) {
+                        ShareLink(item: backupReceipt) {
+                            Label("Share project backup", systemImage: "square.and.arrow.up")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 46)
+                                .foregroundStyle(palette.ground)
+                                .background(palette.mint, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        Text("Save the backup in Files. It contains original media and the editable timeline; it is not encrypted.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    ForEach(visible) { draft in row(draft) }
+                    if drafts.isEmpty {
+                        ContentUnavailableView("No saved projects", systemImage: "film.stack",
+                                               description: Text("Create a new project to start editing your media."))
+                    } else {
+                        search
+                        let visible = results
+                        if visible.isEmpty {
+                            ContentUnavailableView.search(text: query)
+                        }
+                        ForEach(visible) { draft in row(draft) }
+                    }
+                    if let releases = URL(string: "https://github.com/triple6xseven/angel-touch/releases/latest") {
+                        Link(destination: releases) {
+                            Label("Check updates", systemImage: "arrow.down.app")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(minHeight: 44)
+                        }.accessibilityHint("Open verified release downloads. Installation requires your Apple signature.")
+                    }
                 }
-                if let releases = URL(string: "https://github.com/triple6xseven/angel-touch/releases/latest") {
-                    Link(destination: releases) {
-                        Label("Check updates", systemImage: "arrow.down.app")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(minHeight: 44)
-                    }.accessibilityHint("Open verified release downloads. Installation requires your Apple signature.")
-                }
+                .padding(16).frame(maxWidth: 700).frame(maxWidth: .infinity)
             }
-            .padding(16).frame(maxWidth: 700).frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
         .disabled(busy != nil)
@@ -104,7 +112,7 @@ struct ProjectLibrary: View {
             if busy != nil {
                 Button("Cancel operation", action: cancelOperation)
                     .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(EditorPalette.panel)
+                    .background(palette.panel)
             }
         }
         .fileImporter(isPresented: $pickingBackup, allowedContentTypes: [.data]) { result in
@@ -117,6 +125,18 @@ struct ProjectLibrary: View {
                 }
             }
         }
+        .alert("Delete project?", isPresented: Binding(
+            get: { pendingDeletion != nil },
+            set: { if !$0 { pendingDeletion = nil } }
+        ), presenting: pendingDeletion) { draft in
+            Button("Delete project", role: .destructive) {
+                pendingDeletion = nil
+                delete(draft.id)
+            }
+            Button("Cancel", role: .cancel) { pendingDeletion = nil }
+        } message: { draft in
+            Text("Delete “\(draft.title)”? Your original media and other projects will stay intact.")
+        }
         .sheet(item: $naming) { action in
             DraftNameEditor(action: action) {
                 query = ""
@@ -126,34 +146,70 @@ struct ProjectLibrary: View {
         }
     }
 
+    private var navigationHeader: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Button(action: home) {
+                    if typeSize.isAccessibilitySize {
+                        Label("Home", systemImage: "chevron.left").labelStyle(.iconOnly)
+                            .frame(width: 44, height: 44)
+                    } else {
+                        Label("Home", systemImage: "chevron.left")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minHeight: 44)
+                    }
+                }.buttonStyle(.plain)
+                Spacer(minLength: 4)
+                if !typeSize.isAccessibilitySize {
+                    Text("Projects").font(.title2.weight(.bold)).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 4)
+                    Text("\(drafts.count)").font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Saved projects: \(drafts.count)")
+                }
+                Button(action: settings) {
+                    Image(systemName: "gearshape").frame(width: 44, height: 44)
+                }.buttonStyle(.plain).accessibilityLabel("Settings")
+            }
+            if typeSize.isAccessibilitySize {
+                Text("Projects").font(.title2.weight(.bold)).accessibilityAddTraits(.isHeader)
+                Text("Saved projects: \(drafts.count)").font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            let details = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 5))
+            details {
+                Text("Local drafts · Automatically saved")
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 3) }
+                let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+                Text("v" + version).monospacedDigit().foregroundStyle(palette.mint)
+            }.font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 16).padding(.bottom, 8)
+        .modifier(EditorGlass(radius: 14))
+        .padding(.horizontal, 12).padding(.top, 4)
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Projects").font(.system(.largeTitle, design: .rounded, weight: .heavy))
-                Spacer()
-                let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
-                Text("Angel Touch " + version).font(.caption.monospaced().weight(.medium))
-                    .foregroundStyle(EditorPalette.mint).lineLimit(1).minimumScaleFactor(0.7)
-            }
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
             layout {
                 Button(action: newProject) {
                     Label("New project", systemImage: "plus")
                         .frame(maxWidth: .infinity, minHeight: 52)
-                        .foregroundStyle(EditorPalette.ground)
-                        .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 14))
+                        .foregroundStyle(palette.ground)
+                        .background(palette.mint, in: RoundedRectangle(cornerRadius: 14))
                 }
                 Button(action: studio) {
                     Label("Photo studio", systemImage: "camera.filters")
                         .frame(maxWidth: .infinity, minHeight: 52)
-                        .foregroundStyle(EditorPalette.lavender)
-                        .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 14))
+                        .foregroundStyle(palette.lavender)
+                        .background(palette.panel, in: RoundedRectangle(cornerRadius: 14))
                 }
             }.buttonStyle(.plain).font(.subheadline.weight(.bold))
             Button { pickingBackup = true } label: {
                 Label("Restore project backup", systemImage: "tray.and.arrow.down")
                     .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
-                    .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 12))
+                    .background(palette.panel, in: RoundedRectangle(cornerRadius: 12))
             }.buttonStyle(.plain)
         }
     }
@@ -170,7 +226,7 @@ struct ProjectLibrary: View {
                 }
             }
             .padding(.leading, 12).frame(minHeight: 46)
-            .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 13))
+            .background(palette.panel, in: RoundedRectangle(cornerRadius: 13))
             Menu {
                 Picker("Sort projects", selection: $order) {
                     ForEach(ProjectOrder.allCases, id: \.self) { item in Text(item.title).tag(item) }
@@ -178,7 +234,7 @@ struct ProjectLibrary: View {
             } label: {
                 Image(systemName: "arrow.up.arrow.down").font(.headline)
                     .frame(width: 46, height: 46)
-                    .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 13))
+                    .background(palette.raised, in: RoundedRectangle(cornerRadius: 13))
             }.accessibilityLabel("Sort projects").accessibilityValue(Text(order.title))
         }.buttonStyle(.plain)
     }
@@ -194,20 +250,21 @@ struct ProjectLibrary: View {
                             } else {
                                 Image(systemName: draft.clipCount == nil ? "exclamationmark.triangle"
                                       : (draft.clipCount == 0 ? "film.stack" : "waveform"))
-                                    .font(.title2).foregroundStyle(EditorPalette.lavender)
+                                    .font(.title2).foregroundStyle(palette.lavender)
                             }
                         }
                         .frame(width: 76, height: 68)
-                        .background(EditorPalette.raised).clipShape(RoundedRectangle(cornerRadius: 10))
+                        .background(palette.raised).clipShape(RoundedRectangle(cornerRadius: 10))
                         .accessibilityHidden(true)
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         Text(draft.title).font(.headline).lineLimit(2)
                         if let count = draft.clipCount {
-                            HStack(spacing: 8) {
+                            let metadata = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3)) : AnyLayout(HStackLayout(spacing: 8))
+                            metadata {
                                 Text("Clips · \(count)")
                                 if count > 0 { Text(duration(draft.durationTicks)).monospacedDigit() }
-                            }.font(.caption.weight(.medium)).foregroundStyle(EditorPalette.mint)
+                            }.font(.caption.weight(.medium)).foregroundStyle(palette.mint)
                         } else { Text("Recovery required").foregroundStyle(.orange).font(.caption) }
                         Text(draft.modified.formatted(date: .abbreviated, time: .shortened))
                             .font(.caption2).foregroundStyle(.secondary)
@@ -231,9 +288,14 @@ struct ProjectLibrary: View {
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }.accessibilityLabel("Options for \(draft.title)")
             }
+            Button(role: .destructive) { pendingDeletion = draft } label: {
+                Image(systemName: "trash").font(.subheadline.weight(.medium))
+                    .foregroundStyle(.red)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }.accessibilityLabel("Delete project: \(draft.title)")
         }
         .buttonStyle(.plain).padding(.leading, 10).padding(.trailing, 4).padding(.vertical, 10)
-        .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 16))
+        .background(palette.panel, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func duration(_ ticks: Int64) -> String {

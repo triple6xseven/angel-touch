@@ -94,6 +94,7 @@ enum DebugGameEventSmoke {
         try await writeMovie(movie, clear: clear, first: doubleKill, second: victory)
 
         let started = ProcessInfo.processInfo.systemUptime
+        DebugHighlightSmoke.stage("game event OCR: full 14s")
         let full = try await GameEventOCR.samples(url: movie, start: 0, duration: Double(length))
         let elapsedMS = (ProcessInfo.processInfo.systemUptime - started) * 1_000
         try checkSamples(full, duration: Double(length))
@@ -108,6 +109,7 @@ enum DebugGameEventSmoke {
         // events remain present, but their returned clocks must be relative
         // to the chosen selection rather than to the original recording.
         let trimStart = 1.0, trimDuration = 12.0
+        DebugHighlightSmoke.stage("game event OCR: shifted 12s")
         let shifted = try await GameEventOCR.samples(url: movie, start: trimStart, duration: trimDuration)
         try checkSamples(shifted, duration: trimDuration)
         let shiftedEvents = positive(shifted)
@@ -122,6 +124,7 @@ enum DebugGameEventSmoke {
 
         // Starting inside a pinned positive label provides no observed clear
         // history. It must not mint a new event simply because analysis starts.
+        DebugHighlightSmoke.stage("game event OCR: pinned 2s")
         let pinned = try await GameEventOCR.samples(url: movie, start: 3.5, duration: 2)
         try checkSamples(pinned, duration: 2)
         guard positive(pinned).isEmpty else {

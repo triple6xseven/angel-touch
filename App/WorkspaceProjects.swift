@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import EditingCore
 
 /// A draft is a project document, not a second media copy. Existing installations
@@ -94,6 +95,47 @@ enum WorkspaceProjects {
         try Data(value.utf8).write(to: titleURL(source), options: .atomic)
     }
 
+    /// Delete only the selected document and its title. Imported media may be
+    /// shared by copies, other drafts, or an unfinished export; never delete it.
+    static func remove(_ id: String, root: URL? = nil) throws {
+        let document = try existingDocument(id, root: root)
+        let fm = FileManager.default
+        let name = titleURL(document)
+        // Stage the optional title so a failed deletion leaves the draft intact.
+        // Moving within the workspace never follows a title symlink.
+        let staged = name.appendingPathExtension("deleting-" + UUID().uuidString)
+        // fileExists follows links, including dangling ones. Refuse them
+        // explicitly before assessing an optional title.
+        guard (try? fm.destinationOfSymbolicLink(atPath: name.path)) == nil else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let hasTitle = fm.fileExists(atPath: name.path)
+        if hasTitle {
+            let info = try name.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard info.isRegularFile == true, info.isSymbolicLink == false else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            try fm.moveItem(at: name, to: staged)
+        }
+        do {
+            let result = document.withUnsafeFileSystemRepresentation { path -> Int32 in
+                guard let path else { return -1 }
+                return Darwin.unlink(path)
+            }
+            guard result == 0 else { throw CocoaError(.fileWriteUnknown) }
+        } catch {
+            if hasTitle { try fm.moveItem(at: staged, to: name) }
+            throw error
+        }
+        // A failed cleanup cannot resurrect the deleted project or touch media.
+        if hasTitle {
+            _ = staged.withUnsafeFileSystemRepresentation { path -> Int32 in
+                guard let path else { return -1 }
+                return Darwin.unlink(path)
+            }
+        }
+    }
+
     /// Save a byte-for-byte copy after validation. The documents can diverge
     /// independently while referencing the same immutable originals.
     @discardableResult
@@ -164,11 +206,16 @@ enum WorkspaceProjects {
 #if DEBUG
 extension WorkspaceProjects {
     /// Only called with the disposable simulator fixture containing a legacy photo.
+    @MainActor
     static func qualifyLibrary(in root: URL) throws -> String {
         let original = try url(for: legacyID, root: root)
         let before = try Data(contentsOf: original)
         let first = try read(legacyID, root: root)
-        let count = try list(root: root).count
+        let existing = try list(root: root)
+        let count = existing.count
+        let savedDocuments = try Dictionary(uniqueKeysWithValues: existing.map { draft in
+            (draft.id, try Data(contentsOf: url(for: draft.id, root: root)))
+        })
         try rename(legacyID, title: "  Studio / original  ", root: root)
         let copy = try duplicate(legacyID, title: "Second edit", root: root)
         let rows = try list(root: root)
@@ -183,7 +230,65 @@ extension WorkspaceProjects {
         guard try Data(contentsOf: original) == before,
               try list(root: root).first(where: { $0.id == copy })?.title == "Version B",
               try read(copy, root: root).clips.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
-        return "Project library: renamed legacy draft, copied its source references and edited the copy independently."
+        // A second copy still references the original source. Remove it and
+        // the independently edited copy, but leave the legacy and media intact.
+        let shared = try duplicate(legacyID, title: "Shared deletion witness", root: root)
+        guard let source = first.assets.first else { throw CocoaError(.fileReadCorruptFile) }
+        let media = try MediaPipeline.mediaURL(for: source)
+        let sourceBefore = try Data(contentsOf: media)
+        try remove(shared, root: root)
+        try remove(copy, root: root)
+        guard try list(root: root).count == count,
+              try Data(contentsOf: original) == before,
+              (try? read(shared, root: root)) == nil,
+              (try? read(copy, root: root)) == nil,
+              (try? remove("../legacy", root: root)) == nil,
+              !FileManager.default.fileExists(atPath: titleURL(try url(for: shared, root: root)).path),
+              !FileManager.default.fileExists(atPath: titleURL(try url(for: copy, root: root)).path),
+              try Set(list(root: root).map(\.id)) == Set(savedDocuments.keys),
+              try savedDocuments.allSatisfy({ entry in try Data(contentsOf: url(for: entry.key, root: root)) == entry.value }),
+              try Data(contentsOf: media) == sourceBefore else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        // An unreadable draft can still be removed, but a directory or link
+        // masquerading as a project must never be followed or deleted.
+        let brokenID = UUID().uuidString
+        let broken = try url(for: brokenID, root: root)
+        try Data("invalid JSON".utf8).write(to: broken)
+        try remove(brokenID, root: root)
+        guard !FileManager.default.fileExists(atPath: broken.path) else { throw CocoaError(.fileReadCorruptFile) }
+        let directoryID = UUID().uuidString
+        let directory = try url(for: directoryID, root: root)
+        let witness = directory.appendingPathComponent("keep")
+        let witnessBytes = Data("must survive".utf8)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        try witnessBytes.write(to: witness)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        guard (try? remove(directoryID, root: root)) == nil,
+              try Data(contentsOf: witness) == witnessBytes else { throw CocoaError(.fileReadCorruptFile) }
+        let linkID = UUID().uuidString
+        let link = try url(for: linkID, root: root)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: original)
+        defer { try? FileManager.default.removeItem(at: link) }
+        guard (try? remove(linkID, root: root)) == nil,
+              try link.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true,
+              try Data(contentsOf: original) == before else { throw CocoaError(.fileReadCorruptFile) }
+        let titleLinkID = try duplicate(legacyID, title: "Title link witness", root: root)
+        let titleLinkDocument = try url(for: titleLinkID, root: root)
+        let sidecar = titleURL(titleLinkDocument)
+        try FileManager.default.removeItem(at: sidecar)
+        let absent = root.appendingPathComponent("missing-title-" + UUID().uuidString)
+        try FileManager.default.createSymbolicLink(at: sidecar, withDestinationURL: absent)
+        defer {
+            try? FileManager.default.removeItem(at: sidecar)
+            try? FileManager.default.removeItem(at: titleLinkDocument)
+        }
+        guard (try? remove(titleLinkID, root: root)) == nil,
+              try FileManager.default.destinationOfSymbolicLink(atPath: sidecar.path) == absent.path,
+              try Data(contentsOf: titleLinkDocument) == before,
+              !(try FileManager.default.contentsOfDirectory(atPath: root.path)).contains(where: { $0.contains(".deleting-") })
+        else { throw CocoaError(.fileReadCorruptFile) }
+        return "Project library: rename, independent copy, deletion preserves original document and shared source bytes; refuses links."
     }
 }
 #endif

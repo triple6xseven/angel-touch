@@ -88,7 +88,7 @@ xcrun simctl bootstatus "$DEVICE" -b
 xcrun simctl install "$DEVICE" "$APP"
 xcrun simctl status_bar "$DEVICE" override --time '9:41' --dataNetwork wifi \
   --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 \
-  --batteryState unplugged --batteryLevel 100 || true
+  --batteryState discharging --batteryLevel 100 || true
 launch() {
   local result
   result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" "$@"); echo "$result"
@@ -103,6 +103,10 @@ wait_file() {
   for ((i=0; i<seconds; i++)); do
     assert_alive
     [[ -s "$f" ]] && return 0
+    if (( i > 0 && i % 60 == 0 )) && [[ "${f##*/}" == "ZXC-highlight-receipt.json" && -s "$DATA/tmp/zxc-smoke-stage" ]]; then
+      printf 'Native highlight suite still running (%ss): ' "$i"
+      cat "$DATA/tmp/zxc-smoke-stage"; printf '\n'
+    fi
     sleep 1
   done
   echo "No readiness/receipt file after ${seconds}s: ${f##*/}" >&2
@@ -152,7 +156,11 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
 print("Native render smoke receipt passed")
 PY
 highlight="$DATA/Documents/ZXC-highlight-receipt.json"
-wait_file "$highlight" 420
+# On the standard Intel runner the 112 native OCR samples can each take
+# several seconds. The former 420s budget expired while Vision was still
+# decoding frames (Builds 101/103). Keep all assertions; allow a bounded
+# 20-minute receipt window and report the current synthetic test stage.
+wait_file "$highlight" 1200
 cp "$highlight" "$OUT/ZXC-highlight-receipt.json"
 python3 - "$OUT/ZXC-highlight-receipt.json" <<'PYTEST'
 import json, sys
@@ -349,3 +357,69 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
 print("Native playback speed smoke receipt passed")
 PYSPEED
 assert_alive
+
+# Actual native settings and project navigation screens, with the same custom
+# glass path on iOS 18+; verify the appearance survives a fresh process.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-theme-demo --angel-projects-demo
+wait_file "$DATA/tmp/angel-projects-ready" 120
+nav="$DATA/tmp/angel-project-navigation-receipt.json"
+wait_file "$nav" 120
+cp "$nav" "$OUT/Angel-project-navigation-receipt.json"
+python3 - "$OUT/Angel-project-navigation-receipt.json" <<'PYNAV'
+import json, sys
+receipt = json.load(open(sys.argv[1]))
+if receipt.get("ok") is not True:
+    sys.exit("Workspace navigation smoke failed: " + repr(receipt))
+PYNAV
+[[ "$(cat "$DATA/tmp/angel-projects-ready")" == ready ]]
+sleep 2
+screenshot "$OUT/10-cute-projects.png"
+assert_alive
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-home-demo
+wait_file "$DATA/tmp/angel-home-ready" 60
+[[ "$(cat "$DATA/tmp/angel-home-ready")" == ready ]]
+sleep 2
+screenshot "$OUT/11-cute-home.png"
+assert_alive
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-settings-demo
+wait_file "$DATA/tmp/angel-settings-ready" 60
+[[ "$(cat "$DATA/tmp/angel-settings-ready")" == ready ]]
+sleep 2
+screenshot "$OUT/12-appearance-settings.png"
+assert_alive
+
+# Actual compact phone landscape, with both inspector modes and no duplicate player.
+# Preserve raw pixels: some Simulator runtimes return landscapeRight content
+# as a portrait display raster (observed Build104). Only normalize after
+# the current app instance records the actual UIKit scene orientation.
+capture_landscape() {
+  local marker="$1" path="$2" raw="${2%.png}-raw.png"
+  wait_file "$marker" 90
+  screenshot "$raw"
+  python3 "$(dirname "$0")/normalize_landscape_capture.py" "$marker" "$raw" "$path"
+  cp "$marker" "${path%.png}-scene.txt"
+  assert_alive
+}
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-landscape-ready"
+launch --angel-landscape-demo
+capture_landscape "$DATA/tmp/angel-landscape-ready" "$OUT/13-landscape-timeline.png"
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-landscape-tools-ready"
+launch --angel-landscape-tools-demo
+capture_landscape "$DATA/tmp/angel-landscape-tools-ready" "$OUT/14-landscape-tools.png"
+python3 - "$OUT/13-landscape-timeline.png" "$OUT/14-landscape-tools.png" <<'PYLAND'
+import hashlib, struct, sys
+hashes = []
+for path in sys.argv[1:]:
+    with open(path, "rb") as f:
+        data = f.read()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    w, h = struct.unpack(">II", data[16:24])
+    assert w > h, (path, w, h)
+    hashes.append(hashlib.sha256(data).digest())
+assert hashes[0] != hashes[1], "Timeline and tools captures are identical"
+PYLAND

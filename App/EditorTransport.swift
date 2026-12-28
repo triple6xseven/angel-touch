@@ -170,6 +170,7 @@ private final class TransportClock: ObservableObject {
 /// user after a seek or mutates project/history data.
 @MainActor
 struct EditorTransport: View {
+    @Environment(\.editorPalette) private var palette
     let player: AVPlayer
     let durationTicks: Int64
     let seekPending: Bool
@@ -208,13 +209,23 @@ struct EditorTransport: View {
     var body: some View {
         Group {
             if compact && !typeSize.isAccessibilitySize {
-                HStack(spacing: 8) {
-                    playControl.frame(width: 48)
-                    VStack(spacing: 0) {
-                        timeReadout(compact: true)
-                        scrubSlider
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        playControl.frame(width: 48)
+                        VStack(spacing: 0) {
+                            timeReadout(compact: true)
+                            scrubSlider
+                        }.frame(minWidth: 110)
+                        jumpMenu
                     }
-                    jumpMenu
+                    VStack(spacing: 2) {
+                        timeReadout(compact: true)
+                        HStack(spacing: 5) {
+                            playControl.frame(width: 48)
+                            scrubSlider
+                            jumpMenu
+                        }
+                    }
                 }
             } else {
                 VStack(spacing: 5) {
@@ -227,7 +238,7 @@ struct EditorTransport: View {
                 }
             }
         }.padding(.horizontal, 12).padding(.vertical, 7)
-            .background(EditorPalette.panel)
+            .background(palette.panel)
             .transaction { if reduceMotion { $0.animation = nil } }
             .onAppear { if scenePhase == .active { clock.attach(player) } }
             .onDisappear { abandonDraft(); clock.detach() }
@@ -250,7 +261,7 @@ struct EditorTransport: View {
     private func timeReadout(compact: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             Text(shown.map(TransportTicks.label) ?? "–:––")
-                .foregroundStyle(draftTick == nil ? Color.primary : EditorPalette.mint)
+                .foregroundStyle(draftTick == nil ? Color.primary : palette.mint)
                 .accessibilityLabel((draftTick == nil ? "Current time " : "Scrub target ") + (shown.map(TransportTicks.label) ?? "unavailable"))
             Spacer(minLength: 2)
             if seekPending {
@@ -263,9 +274,9 @@ struct EditorTransport: View {
             } else if draftTick != nil {
                 if compact {
                     Image(systemName: "scope").accessibilityLabel("Scrub target")
-                        .font(.caption2).foregroundStyle(EditorPalette.mint)
+                        .font(.caption2).foregroundStyle(palette.mint)
                 } else {
-                    Text("Scrub target").font(.caption2).foregroundStyle(EditorPalette.mint)
+                    Text("Scrub target").font(.caption2).foregroundStyle(palette.mint)
                 }
             }
             Spacer(minLength: 2)
@@ -278,7 +289,7 @@ struct EditorTransport: View {
 
     private var scrubSlider: some View {
         Slider(value: scrubValue, in: 0...1, onEditingChanged: editingChanged)
-            .tint(EditorPalette.mint)
+            .tint(palette.mint)
             .frame(minHeight: 44)
             .disabled(!canSeek || actual == nil)
             .accessibilityLabel("Timeline playhead")
@@ -304,7 +315,7 @@ struct EditorTransport: View {
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold))
                 .frame(width: 44, height: 44)
-                .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 9))
+                .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
         }.disabled(controlsDisabled).accessibilityLabel("Transport jump commands")
     }
 
@@ -422,7 +433,7 @@ struct EditorTransport: View {
                 .font(.system(size: 19, weight: .semibold))
                 .foregroundStyle(.black)
                 .frame(minWidth: 48, maxWidth: .infinity, minHeight: 44)
-                .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 9))
+                .background(palette.mint, in: RoundedRectangle(cornerRadius: 9))
         }.buttonStyle(.plain).disabled(controlsDisabled)
             .opacity(controlsDisabled ? 0.45 : 1)
             .accessibilityLabel(clock.snapshot.playing ? "Pause" : atEnd ? "Return to timeline start" : "Play")
@@ -432,7 +443,7 @@ struct EditorTransport: View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 17, weight: .semibold))
                 .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
-                .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 9))
+                .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
         }.buttonStyle(.plain).accessibilityLabel(title)
     }
 }
