@@ -53,8 +53,7 @@ actor StudioLab {
     private var vision: MagneticCutout?
     private var lastSelection: [CGPoint]?
     private var lastMask: CIImage?
-    private var lastStrokes: [MaskStroke] = []
-    private var correctedMask: CIImage?
+    private var correctedMask: (subjects: [CGPoint]?, strokes: [MaskStroke], mask: CIImage)?
     private var backgroundPreview: (url: URL, image: CGImage)?
 
     func background(_ source: StudioBackground, export: Bool) throws -> CGImage {
@@ -69,6 +68,9 @@ actor StudioLab {
         try Task.checkCancellation()
         let input = try renderer.load(url, maxPixelSize: 1600)
         try Task.checkCancellation()
+        // Cache identity belongs to this source, never to the session alone.
+        vision = nil; lastSelection = nil; lastMask = nil
+        correctedMask = nil; backgroundPreview = nil
         ownedFile = owner
         sourceURL = url
         preview = input
@@ -108,14 +110,14 @@ actor StudioLab {
         try Task.checkCancellation()
         let image = export ? try renderer.load(sourceURL, maxPixelSize: 4096) : preview
         if !recipe.strokes.isEmpty {
-            if !export, recipe.strokes == lastStrokes, let correctedMask {
-                mask = correctedMask
+            if !export, let correctedMask, recipe.subjects == correctedMask.subjects,
+               recipe.strokes == correctedMask.strokes {
+                mask = correctedMask.mask
             } else {
                 if export, let base = mask { mask = try renderer.alignedMask(base, to: image) }
                 mask = try Self.paint(recipe.strokes, over: mask, width: image.width, height: image.height)
-                if !export {
-                    lastStrokes = recipe.strokes
-                    correctedMask = mask
+                if !export, let mask {
+                    correctedMask = (recipe.subjects, recipe.strokes, mask)
                 }
             }
         }

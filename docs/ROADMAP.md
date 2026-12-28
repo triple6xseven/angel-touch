@@ -242,3 +242,72 @@ performance. Native qualification observes actual four-rate MP4 frames and
 audio, split/reopen and exact captions. Source media remains unmodified.
 Apple references: [native track scaling](https://developer.apple.com/documentation/avfoundation/avmutablecompositiontrack/scaletimerange(_:toduration:)),
 [exact time multiplication](https://developer.apple.com/documentation/coremedia/cmtimemultiplybyratio(_:multiplier:divisor:)).
+
+### Everyday interaction and appearance (0.3.6 candidate, owner feedback)
+
+The December 28 owner test found a real crop interaction gap: the existing
+thirds grid was drawn over an already-cropped preview and every drag was pan.
+Free crop now has a full oriented-source viewport, independent corner handles,
+move-inside-frame gesture, normalized source bounds (not preview pixels), one
+undo per completed drag, and rotate/flip mapping. Inspect actual decoded PNG
+dimensions and independent source-colored pixels at both preview/export scales.
+The crop tool deliberately shows the original source for precise selection;
+Looks/Adjust/Original comparison remain available to review the resulting edit.
+
+Compact contextual inspectors reclaim usable space in portrait and landscape,
+with an explicit expanded preview mode, 44-point target requirements, responsive
+large-text behavior and no cropping the visible image merely to fill a panel.
+Prioritize meaningful information density (selected source/range, active tool,
+progress, available output), not decorative filler or tiny tap targets.
+Glass is limited to control groups: native Liquid Glass when iOS 26 supports
+it, regular material on iOS 18–25, opaque contrast on Reduce Transparency.
+Short local tool transitions respect Reduce Motion; never animate every frame
+of preview, gesture or progress updates. No app-wide animated blur shaders.
+
+Photo subject detection, background loading and PNG export show a nonmodal
+operation bar, with safe controls scoped by operation and mask-intent checks.
+A completed PNG is opened deliberately by the user. Source-only video
+analysis (motion/highlights/quiet gaps/game text/beat markers/local speech)
+uses an independent cancellable scan lane; selection and ordinary edits can
+continue while the analyzer reads its snapshot. Review results explicitly
+before applying; revalidate exact clip/asset, source fingerprint and canvas
+where required. Progress counts actually visited bins or audio timeline
+seconds, with unknown-total stages indeterminate; never invent wall-time ETA.
+Full-video export still owns the render lock and may release the preview on
+memory-constrained devices. In-app background tasks are not a guarantee of
+execution after iOS suspends the app.
+
+### Next appearance and usability milestones
+
+- Settings screen: retain the existing default theme; add a user-selectable
+  **Cute / Angel** theme, with original small 8-bit wings inspired by the
+  existing brand (draw a distinct vector/pixel mark, not a copied asset).
+  Store preferences locally, use semantic color tokens across start, projects,
+  editor and Photo Studio, preview before applying, preserve contrast, avoid
+  recoloring media/export pixels. Keep controls consistent across themes.
+- Prioritize compact phone layouts and landscape, intentional full-preview
+  expansion, responsive navigation and accessibility at large text sizes.
+  Add native UI geometry/touch, long-session memory and task-cancellation
+  checks on real XS Max; simulator screenshots alone are not touch proof.
+- Compare the daily workflow with
+  [YouTube Create's current App Store listing](https://apps.apple.com/us/app/youtube-create-video-editor/id6476327393)
+  and [official audio/beat guide](https://support.google.com/youtube/answer/13521394?co=GENIE.Platform%3DiOS):
+  editable AI draft, clip timing, transitions, captions, background cutout,
+  voiceover, noise reduction, templates, 4K/60 where hardware qualifies,
+  text/sticker overlays and beat matching. Improve the useful local workflows
+  rather than clone its interface, assets, music library or online AI.
+- Direct [US](https://apps.apple.com/us/app/youtube-create-video-editor/id6476327393?platform=iphone&see-all=reviews),
+  [UK](https://apps.apple.com/gb/app/youtube-create-video-editor/id6476327393?platform=iphone&see-all=reviews)
+  and [Canada](https://apps.apple.com/ca/app/youtube-create/id6476327393?platform=iphone&see-all=reviews)
+  App Store review samples report crashes or stuck export, lost audio,
+  import black screens/game capture issues, unwanted speed changes and
+  requests for keyframes. These are individual reports, not a prevalence
+  estimate. Turn them into acceptance fixtures: cancel/retry and no partial
+  publication; duration/frame/audio evidence; screen recording import;
+  check silent tracks, exact speed and saved timelines; keyframe controls.
+- Preserve the prior SwiftUI/AVFoundation/Core Image stack, optional native
+  Metal/Accelerate/Vision/Core ML/whisper.cpp roadmap, versioned JSON, CI and
+  XcodeGen. No mandatory server, Python, Electron or web wrapper. StoreKit 2
+  and AdMob remain separate future business options, not added SDKs.
+  Next major editing engine stages stay variable Velocity, Beat Sync, timed
+  effects, word-level captions, 3D/parallax and the editable AI director.

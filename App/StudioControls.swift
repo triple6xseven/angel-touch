@@ -180,33 +180,47 @@ struct StudioControls: View {
     }
 
     private var crop: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Picker("Aspect ratio", selection: Binding(get: { session.edit.crop }, set: { value in
-                session.change { $0.edit.crop = value; $0.edit.offsetX = 0; $0.edit.offsetY = 0 }
-            })) {
-                ForEach(PhotoCrop.allCases) { ratio in
-                    Text(LocalizedStringKey(ratio == .original ? "crop.original" : ratio.title)).tag(ratio)
-                }
-            }.pickerStyle(.segmented)
-            HStack {
-                Button("Rotate", systemImage: "rotate.right") {
-                    let delta = session.edit.mirrored ? -1 : 1
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Picker("Aspect ratio", selection: Binding(get: { session.edit.crop }, set: { value in
+                    let current = session.original.flatMap { session.edit.cropRegion(width: $0.width, height: $0.height) }
                     session.change {
-                        $0.edit.quarterTurns += delta
-                        let oldX = $0.edit.offsetX
-                        $0.edit.offsetX = -$0.edit.offsetY
-                        $0.edit.offsetY = oldX
+                        if value == .free, let current {
+                            $0.edit.setFreeCrop(displayRegion: current)
+                        } else {
+                            $0.edit.crop = value; $0.edit.freeCrop = nil
+                            $0.edit.offsetX = 0; $0.edit.offsetY = 0; $0.edit.zoom = 1
+                        }
+                    }
+                })) {
+                    ForEach(PhotoCrop.allCases) { ratio in
+                        Text(LocalizedStringKey(ratio == .original ? "crop.original" : ratio.title)).tag(ratio)
+                    }
+                }.pickerStyle(.menu).frame(minHeight: 44)
+                Spacer(minLength: 0)
+                if let original = session.original,
+                   let frame = session.edit.cropRect(width: original.width, height: original.height) {
+                    Text("Preview: \(frame.width) × \(frame.height)")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            HStack(spacing: 6) {
+                Button("Rotate", systemImage: "rotate.right") { session.change { $0.edit.rotateCropClockwise() } }
+                Button("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
+                    session.change { $0.edit.flipCropHorizontally() }
+                }
+                Button("Reset", systemImage: "scope") {
+                    session.change {
+                        $0.edit.crop = .original; $0.edit.freeCrop = nil
+                        $0.edit.offsetX = 0; $0.edit.offsetY = 0; $0.edit.zoom = 1
                     }
                 }
-                Button("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
-                    session.change { $0.edit.mirrored.toggle(); $0.edit.offsetX.negate() }
-                }
-                Button("Center", systemImage: "scope") {
-                    session.change { $0.edit.offsetX = 0; $0.edit.offsetY = 0 }
-                }
-            }.font(.caption.weight(.medium)).buttonStyle(.bordered)
-            slider("Zoom", \.zoom, 1...4, reset: 1)
-            Text("Drag the photo to move it inside the frame.").font(.caption).foregroundStyle(.secondary)
+            }.font(.caption.weight(.medium)).buttonStyle(.bordered).controlSize(.large)
+            if session.edit.crop != .free {
+                slider("Zoom", \.zoom, 1...4, reset: 1)
+            }
+            Text("Drag any corner to resize freely; drag inside to move the crop.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 

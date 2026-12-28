@@ -18,13 +18,13 @@ public enum PhotoBackdrop: String, CaseIterable, Identifiable, Sendable {
 }
 
 public enum PhotoCrop: String, CaseIterable, Identifiable, Sendable {
-    case original = "Original", square = "1:1", portrait = "4:5", story = "9:16", wide = "16:9"
+    case original = "Original", free = "Free", square = "1:1", portrait = "4:5", story = "9:16", wide = "16:9"
 
     public var id: Self { self }
     public var title: String { rawValue }
     public var aspect: Double? {
         switch self {
-        case .original: nil
+        case .original, .free: nil
         case .square: 1
         case .portrait: 4.0 / 5
         case .story: 9.0 / 16
@@ -47,6 +47,9 @@ public struct PhotoEdit: Equatable, Sendable {
     public var outline = 0.0
     public var edge = 0.0
     public var crop: PhotoCrop = .original
+    /// Free rectangle on the canonical upright original. Quantize once in
+    /// that raster, then rotate/mirror integer edges for exact orientation.
+    public var freeCrop: UnitRegion?
     public var zoom = 1.0
     /// -1 aligns the crop to the leading/top edge, +1 to the trailing/bottom.
     public var offsetX = 0.0
@@ -73,6 +76,7 @@ public struct PhotoEdit: Equatable, Sendable {
         edit.offsetX = limit(offsetX, -1...1)
         edit.offsetY = limit(offsetY, -1...1)
         edit.quarterTurns = (quarterTurns % 4 + 4) % 4
+        if edit.crop != .free { edit.freeCrop = nil }
         return edit
     }
 
@@ -111,10 +115,106 @@ public struct PhotoEdit: Equatable, Sendable {
         }
     }
 
+    public enum CropHandle: CaseIterable, Equatable, Sendable {
+        case topLeft, topRight, bottomLeft, bottomRight, move
+    }
+
+    /// The frame is stored relative to the fully oriented source, not a
+    /// downsampled or previously cropped preview. A resize pins the opposite
+    /// corner, while translating preserves both dimensions.
+    public func cropRegion(width: Int, height: Int) -> UnitRegion? {
+        guard let (w, h, r) = geometry(width, height) else { return nil }
+        if crop == .free, let freeCrop { return oriented(freeCrop) }
+        let x = Double(r.x) / Double(w), y = Double(r.y) / Double(h)
+        let right = Double(r.x + r.width) / Double(w), bottom = Double(r.y + r.height) / Double(h)
+        return UnitRegion(x: x, y: y, width: right - x, height: bottom - y)
+    }
+
+    public mutating func adjustCrop(_ handle: CropHandle, dx: Double, dy: Double,
+                                    width: Int, height: Int) {
+        guard dx.isFinite, dy.isFinite, let (w, h, _) = geometry(width, height),
+              let region = cropRegion(width: width, height: height) else { return }
+        guard dx != 0 || dy != 0 else { return }
+        var l = region.x, t = region.y
+        var r = region.x + region.width, b = region.y + region.height
+        // At least one real preview pixel; keep opposite boundaries fixed.
+        let minW = min(region.width, 1 / Double(w))
+        let minH = min(region.height, 1 / Double(h))
+        switch handle {
+        case .move:
+            let x = min(1 - r, max(-l, dx)), y = min(1 - b, max(-t, dy))
+            l += x; r += x; t += y; b += y
+        case .topLeft:
+            l = min(r - minW, max(0, l + dx)); t = min(b - minH, max(0, t + dy))
+        case .topRight:
+            r = max(l + minW, min(1, r + dx)); t = min(b - minH, max(0, t + dy))
+        case .bottomLeft:
+            l = min(r - minW, max(0, l + dx)); b = max(t + minH, min(1, b + dy))
+        case .bottomRight:
+            r = max(l + minW, min(1, r + dx)); b = max(t + minH, min(1, b + dy))
+        }
+        // Avoid losing a previously legal edge to floating point addition.
+        l = max(0, min(1, l)); t = max(0, min(1, t))
+        r = max(l, min(1, r)); b = max(t, min(1, b))
+        guard let next = UnitRegion(x: l, y: t, width: r - l, height: b - t),
+              next != region else { return }
+        setFreeCrop(displayRegion: next)
+    }
+
+    public mutating func setFreeCrop(displayRegion: UnitRegion) {
+        var region = displayRegion
+        if mirrored { region = Self.mirror(region) }
+        for _ in 0..<((4 - normalized.quarterTurns) % 4) { region = Self.turn(region) }
+        crop = .free; freeCrop = region; zoom = 1; offsetX = 0; offsetY = 0
+    }
+
+    private static func safeRegion(x: Double, y: Double, width: Double, height: Double, fallback: UnitRegion) -> UnitRegion {
+        UnitRegion(x: min(1 - width, max(0, x)), y: min(1 - height, max(0, y)),
+                   width: width, height: height) ?? fallback
+    }
+    private static func turn(_ r: UnitRegion) -> UnitRegion {
+        safeRegion(x: 1 - r.y - r.height, y: r.x, width: r.height, height: r.width, fallback: r)
+    }
+    private static func mirror(_ r: UnitRegion) -> UnitRegion {
+        safeRegion(x: 1 - r.x - r.width, y: r.y, width: r.width, height: r.height, fallback: r)
+    }
+    private func oriented(_ source: UnitRegion) -> UnitRegion {
+        var r = source
+        for _ in 0..<normalized.quarterTurns { r = Self.turn(r) }
+        if mirrored { r = Self.mirror(r) }
+        return r
+    }
+
+    /// Preserve the same selected source content across an oriented 90°
+    /// display rotation and mirror, including asymmetric free rectangles.
+    public mutating func rotateCropClockwise() {
+        let delta = mirrored ? -1 : 1
+        quarterTurns = (normalized.quarterTurns + delta + 4) % 4
+        let oldX = offsetX; offsetX = -offsetY; offsetY = oldX
+    }
+
+    public mutating func flipCropHorizontally() {
+        mirrored.toggle(); offsetX.negate()
+    }
+
     private func geometry(_ width: Int, _ height: Int) -> (w: Int, h: Int, rect: PixelRect)? {
         guard min(width, height) > 0, max(width, height) <= Int32.max else { return nil }
         let edit = normalized
         let (w, h) = edit.quarterTurns.isMultiple(of: 2) ? (width, height) : (height, width)
+        if edit.crop == .free, let region = edit.freeCrop {
+            let left = min(width - 1, max(0, Int((region.x * Double(width)).rounded())))
+            let top = min(height - 1, max(0, Int((region.y * Double(height)).rounded())))
+            let right = max(left + 1, min(width, Int(((region.x + region.width) * Double(width)).rounded())))
+            let bottom = max(top + 1, min(height, Int(((region.y + region.height) * Double(height)).rounded())))
+            var r = PixelRect(x: left, y: top, width: right - left, height: bottom - top)
+            var sw = width, sh = height
+            for _ in 0..<edit.quarterTurns {
+                r = PixelRect(x: sh - r.y - r.height, y: r.x, width: r.height, height: r.width)
+                (sw, sh) = (sh, sw)
+            }
+            if edit.mirrored { r = PixelRect(x: sw - r.x - r.width, y: r.y, width: r.width, height: r.height) }
+            return (w, h, r)
+        }
         let aspect = edit.crop.aspect ?? (Double(w) / Double(h))
         let cw = max(1, Int((min(Double(w), Double(h) * aspect) / edit.zoom).rounded()))
         let ch = max(1, Int((min(Double(h), Double(w) / aspect) / edit.zoom).rounded()))

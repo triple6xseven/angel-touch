@@ -43,7 +43,9 @@ struct PhotoStage: View {
 
     var body: some View {
         GeometryReader { space in
-            if let original = session.original, let image = comparing ? session.original : session.preview {
+            if tool == .crop, !comparing, let original = session.original {
+                PhotoCropCanvas(session: session, original: original)
+            } else if let original = session.original, let image = comparing ? session.original : session.preview {
                 let w = CGFloat(image.width), h = CGFloat(image.height)
                 let scale = min(space.size.width / w, space.size.height / h)
                 let size = CGSize(width: w * scale, height: h * scale)
@@ -51,7 +53,6 @@ struct PhotoStage: View {
                     TransparencyGrid()
                     Image(decorative: image, scale: 1).resizable().interpolation(.high)
                     if !comparing {
-                        if tool == .crop { guides(size) }
                         if tool == .cutout, brush != .select { paintedTrail(size) }
                     }
                 }
@@ -66,7 +67,7 @@ struct PhotoStage: View {
                 }
                 .contentShape(Rectangle())
                 .gesture(interaction(size, original: original), isEnabled: !comparing &&
-                         (tool == .crop || (tool == .cutout && !session.rendering && !session.previewFailed)))
+                         (tool == .cutout && session.busy == nil && !session.rendering && !session.previewFailed))
                 .position(x: space.size.width / 2, y: space.size.height / 2)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(LocalizedStringKey(comparing ? "Original photo" : "Photo preview")))
@@ -97,17 +98,6 @@ struct PhotoStage: View {
         .position(x: tip.x > size.width / 2 ? side / 2 : size.width - side / 2, y: side / 2)
     }
 
-    private func guides(_ size: CGSize) -> some View {
-        Path { path in
-            for ratio: CGFloat in [1.0 / 3, 2.0 / 3] {
-                path.move(to: CGPoint(x: ratio * size.width, y: 0))
-                path.addLine(to: CGPoint(x: ratio * size.width, y: size.height))
-                path.move(to: CGPoint(x: 0, y: ratio * size.height))
-                path.addLine(to: CGPoint(x: size.width, y: ratio * size.height))
-            }
-        }.stroke(.white.opacity(0.55), lineWidth: 0.75).border(.white.opacity(0.7))
-    }
-
     private func paintedTrail(_ size: CGSize) -> some View {
         let diameter = brushSize * min(size.width, size.height)
         return Canvas { context, _ in
@@ -127,10 +117,7 @@ struct PhotoStage: View {
         DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .onChanged { value in
                 guard size.width > 0, size.height > 0 else { return }
-                if tool == .crop {
-                    session.pan(CGSize(width: value.translation.width / size.width,
-                                       height: value.translation.height / size.height))
-                } else if brush != .select {
+                if brush != .select {
                     if let p = trail.last, hypot(value.location.x - p.x, value.location.y - p.y) < 1 { return }
                     if trail.count < 4096 { trail.append(value.location) }
                 }

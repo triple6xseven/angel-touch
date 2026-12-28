@@ -83,4 +83,54 @@ final class PhotoEditTests: XCTestCase {
         XCTAssertNil(edit.cropRect(width: .max, height: .max))
         XCTAssertNil(edit.cropRect(width: 0, height: 1))
     }
+    func testFreeCornerMovesIndependentlyAtPreviewAndExportResolution() throws {
+        var edit = PhotoEdit()
+        edit.adjustCrop(.topLeft, dx: 0.25, dy: 1.0 / 6, width: 400, height: 300)
+        XCTAssertEqual(edit.crop, .free)
+        XCTAssertEqual(edit.cropRect(width: 400, height: 300), PixelRect(x: 100, y: 50, width: 300, height: 250))
+        XCTAssertEqual(edit.cropRect(width: 1600, height: 1200), PixelRect(x: 400, y: 200, width: 1200, height: 1000))
+        edit.rotateCropClockwise()
+        XCTAssertEqual(edit.cropRect(width: 400, height: 300), PixelRect(x: 0, y: 100, width: 250, height: 300))
+        edit.flipCropHorizontally()
+        XCTAssertEqual(edit.cropRect(width: 400, height: 300), PixelRect(x: 50, y: 100, width: 250, height: 300))
+        let p = try XCTUnwrap(edit.sourcePoint(x: 0, y: 0, width: 400, height: 300))
+        XCTAssertEqual(p.x, 0.25, accuracy: 1e-12)
+        XCTAssertEqual(p.y, 1.0 / 6, accuracy: 1e-12)
+    }
+
+    func testFreeCropClampsPreservesOppositeEdgesAndTranslates() throws {
+        for handle in PhotoEdit.CropHandle.allCases where handle != .move {
+            var edit = PhotoEdit()
+            edit.adjustCrop(handle, dx: 10, dy: -10, width: 400, height: 300)
+            let r = try XCTUnwrap(edit.cropRect(width: 400, height: 300))
+            XCTAssertGreaterThanOrEqual(r.width, 1)
+            XCTAssertGreaterThanOrEqual(r.height, 1)
+            XCTAssertGreaterThanOrEqual(r.x, 0); XCTAssertGreaterThanOrEqual(r.y, 0)
+            XCTAssertLessThanOrEqual(r.x + r.width, 400); XCTAssertLessThanOrEqual(r.y + r.height, 300)
+            switch handle {
+            case .topLeft: XCTAssertEqual(r.x + r.width, 400); XCTAssertEqual(r.y + r.height, 300)
+            case .topRight: XCTAssertEqual(r.x, 0); XCTAssertEqual(r.y + r.height, 300)
+            case .bottomLeft: XCTAssertEqual(r.x + r.width, 400); XCTAssertEqual(r.y, 0)
+            case .bottomRight: XCTAssertEqual(r.x, 0); XCTAssertEqual(r.y, 0)
+            case .move: XCTFail("Unexpected move")
+            }
+        }
+        var edit = PhotoEdit()
+        edit.adjustCrop(.bottomRight, dx: -0.5, dy: -0.5, width: 400, height: 300)
+        edit.adjustCrop(.move, dx: 2, dy: 2, width: 400, height: 300)
+        XCTAssertEqual(edit.cropRect(width: 400, height: 300), PixelRect(x: 200, y: 150, width: 200, height: 150))
+        let prior = edit
+        edit.adjustCrop(.topLeft, dx: .nan, dy: 0.1, width: 400, height: 300)
+        XCTAssertEqual(edit, prior)
+        edit.crop = .square
+        XCTAssertNil(edit.normalized.freeCrop)
+        XCTAssertEqual(edit.cropRect(width: 400, height: 300), PixelRect(x: 50, y: 0, width: 300, height: 300))
+    }
+    func testFreeCropHalfPixelTieReflectsCanonicalIntegerEdges() throws {
+        var edit = PhotoEdit()
+        edit.setFreeCrop(displayRegion: try XCTUnwrap(UnitRegion(x: 0.125, y: 0, width: 0.5, height: 1)))
+        XCTAssertEqual(edit.cropRect(width: 4, height: 4), PixelRect(x: 1, y: 0, width: 2, height: 4))
+        edit.flipCropHorizontally()
+        XCTAssertEqual(edit.cropRect(width: 4, height: 4), PixelRect(x: 1, y: 0, width: 2, height: 4))
+    }
 }

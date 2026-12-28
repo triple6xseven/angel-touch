@@ -22,6 +22,8 @@ final class StudioSession: ObservableObject {
     @Published private(set) var previewFailed = false
     @Published var issue: String?
     @Published var result: StudioResult?
+    @Published private(set) var readyExport: StudioResult?
+    private var maskIntent = UUID()
     private var operation: Task<Void, Never>?
     private var renderTask: Task<Void, Never>?
     private var back: [StudioRecipe] = []
@@ -84,6 +86,7 @@ final class StudioSession: ObservableObject {
 
     func replaceBackground(photo: PhotosPickerItem? = nil, fileURL: URL? = nil) {
         guard recipe.hasMask else { return }
+        let intent = maskIntent
         run("Loading background") { [self] in
             let file: PickerOwnedFile
             if let fileURL {
@@ -96,6 +99,7 @@ final class StudioSession: ObservableObject {
             let next = StudioBackground(file: file)
             _ = try await lab.background(next, export: false)
             try Task.checkCancellation()
+            guard maskIntent == intent, recipe.hasMask else { return }
             change { $0.background = next }
         }
     }
@@ -122,9 +126,23 @@ final class StudioSession: ObservableObject {
             guard edit.zoom == 1.08, let preview, preview.width == preview.height, issue == nil else {
                 throw StudioIssue.input
             }
+            if ProcessInfo.processInfo.arguments.contains("--angel-crop-demo") {
+                change { $0.edit = PhotoEdit() }
+                change { $0.edit.adjustCrop(.topLeft, dx: 0.20, dy: 0.18, width: image.width, height: image.height) }
+                let expected = edit.cropRect(width: image.width, height: image.height)
+                undo(redo: false)
+                guard edit.crop == .original else { throw StudioIssue.input }
+                undo(redo: true)
+                await renderTask?.value
+                guard let expected, let cropped = self.preview,
+                      cropped.width == expected.width, cropped.height == expected.height,
+                      expected.x > 0, expected.y > 0 else { throw StudioIssue.input }
+            }
+            guard let actualPreview = self.preview else { throw StudioIssue.input }
             let file = try await lab.export(recipe)
-            guard file.width == preview.width, file.height == preview.height else { throw StudioIssue.input }
-            let marker = FileManager.default.temporaryDirectory.appendingPathComponent("angel-photo-ready")
+            guard file.width == actualPreview.width, file.height == actualPreview.height else { throw StudioIssue.input }
+            let name = ProcessInfo.processInfo.arguments.contains("--angel-crop-demo") ? "angel-crop-ready" : "angel-photo-ready"
+            let marker = FileManager.default.temporaryDirectory.appendingPathComponent(name)
             let folder = file.url.deletingLastPathComponent().lastPathComponent
             try Data(folder.utf8).write(to: marker, options: .atomic)
         }
@@ -136,9 +154,11 @@ final class StudioSession: ObservableObject {
     func select(_ point: CGPoint?) {
         let existing = pickingMore ? recipe.subjects ?? [] : []
         let next = point.map { existing + [$0] } ?? []
+        let intent = maskIntent
         run("Finding subjects on device") { [self] in
             _ = try await lab.select(next)
             try Task.checkCancellation()
+            guard maskIntent == intent else { return }
             pickingMore = false
             if recipe.subjects == next { refresh() }
             else { change { $0.subjects = next } }
@@ -146,6 +166,7 @@ final class StudioSession: ObservableObject {
     }
 
     func showAllForPicking(_ show: Bool) {
+        if pickingMore != show { maskIntent = UUID() }
         pickingMore = show
         refresh()
     }
@@ -155,6 +176,11 @@ final class StudioSession: ObservableObject {
         update(&next)
         next.edit = next.edit.normalized
         guard next != recipe else { return }
+        if next.subjects != recipe.subjects || next.strokes != recipe.strokes ||
+            next.background != recipe.background || next.edit.backdrop != recipe.edit.backdrop ||
+            next.edit.edge != recipe.edit.edge || next.edit.outline != recipe.edit.outline {
+            maskIntent = UUID()
+        }
         if gestureStart == nil {
             back.append(recipe)
             if back.count > 40 { back.removeFirst() }
@@ -190,6 +216,7 @@ final class StudioSession: ObservableObject {
 
     func undo(redo: Bool) {
         endGesture()
+        maskIntent = UUID()
         pickingMore = false
         if redo {
             guard let next = forward.popLast() else { return }
@@ -209,6 +236,7 @@ final class StudioSession: ObservableObject {
     }
 
     func clearMask() {
+        maskIntent = UUID()
         pickingMore = false
         change {
             $0.strokes = []
@@ -245,17 +273,26 @@ final class StudioSession: ObservableObject {
         }
     }
 
+    func presentExport() {
+        if let file = readyExport, FileManager.default.fileExists(atPath: file.url.path) { result = file }
+    }
+
     func export() {
         if let (prior, file) = cached, prior == recipe, FileManager.default.fileExists(atPath: file.url.path) {
-            result = file
+            readyExport = file
+            presentExport()
             return
         }
         let snapshot = recipe
         run("Preparing PNG") { [self] in
             let file = try await lab.export(snapshot)
-            try Task.checkCancellation()
+            do { try Task.checkCancellation() }
+            catch {
+                try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent())
+                throw error
+            }
             cached = (snapshot, file)
-            result = file
+            readyExport = file
         }
     }
 }

@@ -8,6 +8,7 @@ struct PhotoStudio: View {
     let addToTimeline: ((URL) async throws -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var session = StudioSession()
     @State private var tool = StudioTool.cutout
     @State private var brush = StudioBrush.select
@@ -17,47 +18,45 @@ struct PhotoStudio: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var confirmClose = false
     @State private var addedToTimeline = false
+    @State private var focusedPreview = false
 
     var body: some View {
         VStack(spacing: 0) {
             header
+            if let busy = session.busy {
+                EditorTaskBar(title: busy, cancel: session.cancelOperation)
+                    .padding(.horizontal, 12).padding(.bottom, 4)
+            }
             if session.original == nil {
-                welcome
+                welcome.disabled(session.busy != nil)
             } else {
                 GeometryReader { proxy in
-                    if proxy.size.width >= 680 && proxy.size.width > proxy.size.height && !typeSize.isAccessibilitySize {
-                        HStack(spacing: 10) {
+                    if focusedPreview {
+                        stage
+                    } else if proxy.size.width >= 680 && proxy.size.width > proxy.size.height && !typeSize.isAccessibilitySize {
+                        HStack(spacing: 8) {
                             stage
-                            shelf.frame(width: min(390, proxy.size.width * 0.47))
+                            shelf.frame(width: min(282, max(224, proxy.size.width * 0.34)))
                         }
                     } else {
-                        VStack(spacing: 6) {
+                        VStack(spacing: 4) {
                             stage
-                            shelf.frame(height: min(360, max(155, proxy.size.height * 0.45)))
+                            shelf.frame(height: typeSize.isAccessibilitySize
+                                ? min(300, max(110, proxy.size.height * 0.47))
+                                : min(tool == .crop ? 206 : 245, max(125, proxy.size.height * 0.33)))
                         }
                     }
                 }
             }
         }
         .background(EditorPalette.ground.ignoresSafeArea())
-        .disabled(session.busy != nil)
-        .overlay {
-            if let busy = session.busy {
-                ZStack {
-                    Color.black.opacity(0.5).ignoresSafeArea()
-                    VStack(spacing: 14) {
-                        ProgressView().tint(EditorPalette.mint)
-                        Text(LocalizedStringKey(busy)).font(.headline)
-                        Button("Cancel") { session.cancelOperation() }.frame(minHeight: 44)
-                    }.padding(24).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 20))
-                }
-            }
-        }
         .preferredColorScheme(.dark)
         .tint(EditorPalette.mint)
         .onAppear {
 #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo") { tool = .looks }
+            if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo") {
+                tool = ProcessInfo.processInfo.arguments.contains("--angel-crop-demo") ? .crop : .looks
+            }
 #endif
             session.open(request)
         }
@@ -111,7 +110,7 @@ struct PhotoStudio: View {
                         .foregroundStyle(EditorPalette.ground)
                         .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 13))
                 }.accessibilityLabel("Export photo")
-                    .disabled(session.pickingMore || session.rendering || session.previewFailed)
+                    .disabled(session.busy != nil || session.pickingMore || session.rendering || session.previewFailed)
             }
         }.buttonStyle(.plain).padding(.trailing, 12).padding(.vertical, 6)
     }
@@ -153,16 +152,25 @@ struct PhotoStudio: View {
                 }.foregroundStyle(comparing ? EditorPalette.mint : Color.white)
                 Spacer()
                 if session.rendering { ProgressView().controlSize(.small) }
-                Text(LocalizedStringKey(session.previewFailed ? "RENDER FAILED" : comparing ? "BEFORE" : (session.pickingMore ? "TAP TO ADD" : "PREVIEW")))
+                Text(LocalizedStringKey(session.previewFailed ? "RENDER FAILED" : comparing ? "BEFORE" : tool == .crop ? "SOURCE CROP" : (session.pickingMore ? "TAP TO ADD" : "PREVIEW")))
                     .font(.caption2.monospaced().bold()).tracking(1).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                 Spacer()
-                Button("Reset", systemImage: "arrow.counterclockwise") {
-                    session.showAllForPicking(false)
-                    session.change { $0 = StudioRecipe() }
-                    comparing = false
-                    brush = .select
-                }.frame(minHeight: 44).disabled(!session.changed)
+                Button {
+                    session.showAllForPicking(false); session.change { $0 = StudioRecipe() }
+                    comparing = false; brush = .select
+                } label: { Image(systemName: "arrow.counterclockwise").frame(minWidth: 44, minHeight: 44) }
+                    .disabled(!session.changed).accessibilityLabel("Reset photo edits")
+                if session.readyExport != nil {
+                    Button { session.presentExport() } label: { Image(systemName: "square.and.arrow.up").frame(minWidth: 44, minHeight: 44) }
+                        .accessibilityLabel("View exported photo")
+                }
+                Button {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0)) { focusedPreview.toggle() }
+                } label: {
+                    Image(systemName: focusedPreview ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .frame(minWidth: 44, minHeight: 44)
+                }.accessibilityLabel(focusedPreview ? "Show editing tools" : "Expand photo preview")
             }.font(.caption.weight(.semibold)).padding(.horizontal, 18)
         }
     }
@@ -172,14 +180,14 @@ struct PhotoStudio: View {
             ScrollView {
                 StudioControls(session: session, tool: tool, brush: $brush, brushSize: $brushSize)
                     .padding(.horizontal, 16).padding(.vertical, 10)
-            }.id(tool).disabled(comparing)
+            }.id(tool).disabled(comparing || (tool == .cutout && session.busy != nil))
             Divider()
             HStack(spacing: 4) {
                 ForEach(StudioTool.allCases, id: \.self) { item in
                     Button {
                         if session.pickingMore { session.showAllForPicking(false) }
                         comparing = false
-                        tool = item
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0)) { tool = item }
                     } label: {
                         VStack(spacing: 4) {
                             Image(systemName: item.icon).font(.title3)
@@ -193,7 +201,7 @@ struct PhotoStudio: View {
                     }.buttonStyle(.plain).accessibilityAddTraits(tool == item ? .isSelected : [])
                 }
             }.padding(6)
-        }.background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 20))
+        }.modifier(EditorGlass(radius: 20)).padding(.horizontal, 6)
     }
 }
 

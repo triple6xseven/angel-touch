@@ -40,8 +40,9 @@ enum AudioEvidence {
     /// position. Each observation is at the center of its actual quarter-second
     /// bin (the last bin may be shorter). Empty bins and absent audio tracks do
     /// not invent silence. Uses the first audio track, not a mix of all tracks.
-    static func samples(url: URL, start: Double, duration: Double) async throws -> [HighlightSample] {
-        try await analyze(url: url, start: start, duration: duration, mode: .quarter)
+    static func samples(url: URL, start: Double, duration: Double,
+                        progress: MediaScanProgressSink? = nil) async throws -> [HighlightSample] {
+        try await analyze(url: url, start: start, duration: duration, mode: .quarter, progress: progress)
     }
 
     /// The same first-track PCM measurements at a 20ms cadence. At most
@@ -49,12 +50,13 @@ enum AudioEvidence {
     /// when actual PCM covers essentially its entire selected time interval.
     /// Missing/gapped or incompatible-format bins remain unknown (omitted).
     /// The final bin may be shorter and uses that actual interval's center.
-    static func beatSamples(url: URL, start: Double, duration: Double) async throws -> [HighlightSample] {
-        try await analyze(url: url, start: start, duration: duration, mode: .beat)
+    static func beatSamples(url: URL, start: Double, duration: Double,
+                        progress: MediaScanProgressSink? = nil) async throws -> [HighlightSample] {
+        try await analyze(url: url, start: start, duration: duration, mode: .beat, progress: progress)
     }
 
     private static func analyze(url: URL, start: Double, duration: Double,
-                                mode: Mode) async throws -> [HighlightSample] {
+                                mode: Mode, progress: MediaScanProgressSink?) async throws -> [HighlightSample] {
         guard start.isFinite, start >= 0, duration.isFinite, duration > 0,
               duration <= mode.maximumDuration, (start + duration).isFinite,
               start + duration > start else { throw mode.invalidRange }
@@ -63,7 +65,7 @@ enum AudioEvidence {
         }
         try Task.checkCancellation()
         let worker = Task.detached(priority: .userInitiated) {
-            try await read(url: url, start: start, duration: duration, mode: mode)
+            try await read(url: url, start: start, duration: duration, mode: mode, progress: progress)
         }
         let result = try await withTaskCancellationHandler(operation: {
             try await worker.value
@@ -115,7 +117,7 @@ enum AudioEvidence {
         }
     }
 
-    private static func read(url: URL, start: Double, duration: Double, mode: Mode) async throws -> [HighlightSample] {
+    private static func read(url: URL, start: Double, duration: Double, mode: Mode, progress: MediaScanProgressSink?) async throws -> [HighlightSample] {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let requestedStart = CMTime(seconds: start, preferredTimescale: 600_000)
         let requestedEnd = CMTime(seconds: start + duration, preferredTimescale: 600_000)
@@ -210,6 +212,9 @@ enum AudioEvidence {
             }
             markMissing(from: mappedEnd, to: rangeEnd, binSeconds: binSeconds, coverage: &coverage)
         }
+        let totalSeconds = Int(ceil(duration))
+        var meter = MediaBinProgress(title: "Reading audio timeline (seconds)", total: totalSeconds, sink: progress)
+        meter.report(0)
         while true {
             try Task.checkCancellation()
             let more = try autoreleasepool {
@@ -220,11 +225,13 @@ enum AudioEvidence {
                 return true
             }
             guard more else { break }
+            meter.report(min(totalSeconds, max(0, Int(cursor.rounded(.down)))))
         }
         try Task.checkCancellation()
         guard reader.status == .completed else { throw reader.error ?? AudioEvidenceIssue.cannotRead }
         // A decoded source may finish before its advertised track range.
         markMissing(from: cursor, to: rangeEnd, binSeconds: binSeconds, coverage: &coverage)
+        meter.report(totalSeconds)
         return energy.enumerated().compactMap { index, value in
             guard value.count > 0 else { return nil }
             let left = Double(index) * binSeconds

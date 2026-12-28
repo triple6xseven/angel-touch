@@ -334,10 +334,30 @@ extension PhotoRenderer {
               mono.indices.allSatisfy({ abs(Int(retained[$0]) - Int(mono[$0])) < 5 }),
               green[1] > 230, green[0] < 20, green[2] < 20, green[3] > 250,
               blue[2] > 230, blue[0] < 20, blue[1] < 20, blue[3] > 250 else { throw Failure.render }
+        // Independent source colors + actual PNG: crop starts in red and
+        // ends in blue. Neither resizing nor rotating may resample the old edit.
+        var free = PhotoEdit()
+        free.adjustCrop(.topLeft, dx: 0.25, dy: 0.25, width: 300, height: 200)
+        let freeImage = try renderer.render(source, edit: free)
+        let freeFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: freeFile) }
+        try renderer.writePNG(freeImage, to: freeFile)
+        let decodedFree = try renderer.load(freeFile)
+        guard decodedFree.width == 225, decodedFree.height == 150,
+              rgba(decodedFree, 10, 10)[0] > 230, rgba(decodedFree, 210, 135)[2] > 230,
+              freeImage.width == 225, freeImage.height == 150,
+              rgba(freeImage, 10, 10)[0] > 230,
+              rgba(freeImage, 210, 135)[2] > 230 else { throw Failure.render }
+        free.rotateCropClockwise()
+        free.flipCropHorizontally()
+        let turned = try renderer.render(source, edit: free)
+        guard turned.width == 150, turned.height == 225,
+              rgba(turned, 10, 10)[0] > 230,
+              rgba(turned, 135, 210)[2] > 230 else { throw Failure.render }
         let previews = try renderer.thumbnails(source, size: 64)
         guard previews.count == PhotoLook.allCases.count,
               previews.values.allSatisfy({ $0.width == 64 && $0.height == 64 }) else { throw Failure.render }
-        return "Photo studio: rotated and mirrored mask, 200×200 PNG alpha, overwrite protection, Noir, white and center-cropped photo backgrounds and \(previews.count) thumbnails verified."
+        return "Photo studio: rotated and mirrored mask, 200×200 PNG alpha, overwrite protection, Noir, white and center-cropped photo backgrounds free-corner PNG geometry/orientation and \(previews.count) thumbnails verified."
     }
 }
 #endif
