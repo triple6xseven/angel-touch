@@ -19,6 +19,8 @@ final class StudioSession: ObservableObject {
     private var revealGate = MaskRevealGate()
     var revealEnabled: Bool { revealGate.enabled }
     private var selectingSubjects = false
+    private var samplingRetouch = false
+    private var retouchIntent = UUID()
     @Published private(set) var preview: CGImage?
     @Published private(set) var thumbnails: [PhotoLook:CGImage] = [:]
     @Published private(set) var recipe = StudioRecipe()
@@ -68,6 +70,7 @@ final class StudioSession: ObservableObject {
 
     func close() {
         maskIntent = UUID()
+        retouchIntent = UUID()
         cancelOperation()
         renderTask?.cancel()
         setRetouchComparison(false)
@@ -138,6 +141,7 @@ final class StudioSession: ObservableObject {
         let swatches = try? await lab.thumbnails()
         try Task.checkCancellation()
         maskIntent = UUID()
+        retouchIntent = UUID()
         invalidateReveal()
         setRetouchComparison(false)
         uprightPixels = dimensions
@@ -261,6 +265,7 @@ final class StudioSession: ObservableObject {
         update(&next)
         next.edit = next.edit.normalized
         guard next != recipe else { return }
+        retouchIntent = UUID()
         if next.subjects != recipe.subjects || next.strokes != recipe.strokes ||
             next.background != recipe.background || next.edit != recipe.edit ||
             next.retouches != recipe.retouches {
@@ -302,6 +307,7 @@ final class StudioSession: ObservableObject {
     func undo(redo: Bool) {
         endGesture()
         maskIntent = UUID()
+        retouchIntent = UUID()
         pickingMore = false
         if redo {
             guard let next = forward.popLast() else { return }
@@ -318,6 +324,34 @@ final class StudioSession: ObservableObject {
     func draw(_ stroke: MaskStroke) {
         guard recipe.strokes.count < 200 else { issue = StudioIssue.strokeLimit.localizedDescription; return }
         change { $0.strokes.append(stroke) }
+    }
+
+    func leaveRetouch() {
+        retouchIntent = UUID()
+        if samplingRetouch { operation?.cancel() }
+    }
+
+    /// A single tap launches a bounded local color/texture search, never a
+    /// whole-photo edit during a drag. A proposed donor is committed once as
+    /// the same explicit immutable spot used by manual mode and PNG.
+    func autoRetouch(target: CGPoint, radius: Double, softness: Double) {
+        guard operation == nil, !rendering, !previewFailed else { return }
+        guard recipe.retouches.count < RetouchSpot.limit else {
+            issue = RetouchFailure.limit.localizedDescription
+            return
+        }
+        let intent = retouchIntent
+        let pixels = uprightPixels
+        samplingRetouch = true
+        run("Sampling nearby texture") { [self] in
+            defer { samplingRetouch = false }
+            let spot = try await lab.sampleRetouch(target: target, radius: radius,
+                                                   softness: softness, originalPixels: pixels)
+            try Task.checkCancellation()
+            guard retouchIntent == intent else { return }
+            guard let spot else { throw RetouchFailure.noSample }
+            retouch(spot)
+        }
     }
 
     func retouch(_ spot: RetouchSpot) {

@@ -3,7 +3,7 @@ import SwiftUI
 import EditingCore
 
 enum RetouchMode: String, CaseIterable {
-    case sample = "Sample", spot = "Spot", pan = "Pan"
+    case automatic = "Auto", sample = "Sample", spot = "Spot", pan = "Pan"
 }
 
 /// Independent presentation mapping. Enlarging or dragging the viewport
@@ -91,7 +91,7 @@ struct RetouchStage: View {
                     .frame(width: viewport.area.width, height: viewport.area.height)
                     .position(x: viewport.area.midX, y: viewport.area.midY)
                     if !comparing {
-                        if let donor, let point = viewport.displayPoint(donor, edit: session.edit, source: dimensions) {
+                        if mode != .automatic, let donor, let point = viewport.displayPoint(donor, edit: session.edit, source: dimensions) {
                             Circle().strokeBorder(.cyan, style: StrokeStyle(lineWidth: 2, dash: [4, 3]))
                                 .frame(width: max(8, radiusInView * 2), height: max(8, radiusInView * 2))
                                 .overlay { Image(systemName: "plus").font(.caption.bold()).foregroundStyle(.cyan) }
@@ -127,7 +127,9 @@ struct RetouchStage: View {
                               let point = viewport.sourcePoint(value.location, edit: session.edit,
                                                                source: dimensions, pixels: session.uprightPixels)
                         else { return }
-                        if mode == .sample || donor == nil {
+                        if mode == .automatic {
+                            session.autoRetouch(target: point, radius: radius, softness: softness)
+                        } else if mode == .sample || donor == nil {
                             donor = point
                             mode = .spot
                         } else if let donor,
@@ -145,7 +147,7 @@ struct RetouchStage: View {
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(comparing ? "Before retouch" : "Retouch photo")
-                .accessibilityHint("Choose Sample, tap clean texture, then tap a spot to retouch. Pan moves the enlarged view.")
+                .accessibilityHint("Tap a blemish in Auto mode, or choose Sample to select clean texture. Pan moves the enlarged view.")
             }
         }
     }
@@ -168,6 +170,7 @@ struct RetouchControls: View {
                 }
             }.pickerStyle(.segmented)
             Text(LocalizedStringKey(mode == .pan ? "Drag the enlarged view without changing the crop."
+                 : mode == .automatic ? "Tap a blemish. Nearby matching texture is selected locally; use Sample for tricky edges."
                  : donor == nil || mode == .sample ? "Tap nearby clean texture to sample it."
                  : "Tap each blemish to replace it with sampled texture. Choose Sample again to change texture."))
                 .font(.caption).foregroundStyle(.secondary)
@@ -200,7 +203,7 @@ struct RetouchControls: View {
                 Button("Clear spots", systemImage: "xmark.circle") {
                     session.change { $0.retouches = [] }
                     donor = nil
-                    mode = .sample
+                    mode = .automatic
                 }.disabled(session.recipe.retouches.isEmpty || comparing)
             }
         }

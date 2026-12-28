@@ -14,7 +14,7 @@ struct PhotoStudio: View {
     @StateObject private var session = StudioSession()
     @State private var tool = StudioTool.cutout
     @State private var retouching = false
-    @State private var retouchMode = RetouchMode.sample
+    @State private var retouchMode = RetouchMode.automatic
     @State private var retouchDonor: CGPoint?
     @State private var retouchZoom = 1.0
     @State private var retouchPan: CGSize = .zero
@@ -189,7 +189,7 @@ struct PhotoStudio: View {
                 Button {
                     endComparison()
                     session.showAllForPicking(false); session.change { $0 = StudioRecipe() }
-                    brush = .select; retouchDonor = nil; retouchMode = .sample; retouchZoom = 1; retouchPan = .zero
+                    brush = .select; retouchDonor = nil; retouchMode = .automatic; retouchZoom = 1; retouchPan = .zero
                 } label: { Image(systemName: "arrow.counterclockwise").frame(minWidth: 44, minHeight: 44) }
                     .disabled(!session.changed).accessibilityLabel("Reset photo edits")
                 if session.readyExport != nil {
@@ -249,6 +249,7 @@ struct PhotoStudio: View {
             if session.pickingMore { session.showAllForPicking(false) }
             endComparison()
             session.endGesture()
+            if retouching { session.leaveRetouch() }
             if item != .cutout { session.leaveCutout() }
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0)) {
                 retouching = false; tool = item

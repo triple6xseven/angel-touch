@@ -71,6 +71,10 @@ enum RetouchQualification {
                 rgba.append(UInt8(alpha))
             }
         }
+        return try makeImage(rgba, width: w, height: h)
+    }
+
+    private static func makeImage(_ rgba: [UInt8], width w: Int, height h: Int) throws -> CGImage {
         guard let provider = CGDataProvider(data: Data(rgba) as CFData),
               let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32,
                                   bytesPerRow: w * 4, space: colorSpace,
@@ -116,6 +120,27 @@ enum RetouchQualification {
         }
         let originalError = error(before), repairedError = error(after)
         try require(originalError > 500 && repairedError * 5 < originalError, "blemish not removed")
+        // The real local proxy crop and search must also repair the artificial
+        // blemish without accepting a fully transparent target.
+        let dimensions = CGSize(width: source.width, height: source.height)
+        guard let automatic = try RetouchSampler.suggest(image: source, target: center(40, 50),
+                                                          radius: 0.06, softness: 0.35,
+                                                          originalPixels: dimensions) else {
+            throw Failure(detail: "auto sampler found no usable nearby texture")
+        }
+        let autoImage = try renderer.render(source, edit: PhotoEdit(), retouches: [automatic])
+        let autoError = error(autoImage)
+        try require(autoError * 3 < originalError, "automatic patch did not improve blemish")
+        let transparent = try RetouchSampler.suggest(image: source, target: center(5, 86), radius: 0.06,
+                                                      softness: 0.35, originalPixels: dimensions)
+        try require(transparent == nil, "automatic sampler treated transparent target as visible")
+        let nearHair = try RetouchSampler.suggest(image: source, target: center(74, 50), radius: 0.06,
+                                                   softness: 0.35, originalPixels: dimensions)
+        if let nearHair {
+            try require(nearHair.donor.x * dimensions.width < 80, "automatic sampler crossed hard color boundary")
+        }
+        try qualifySamplerGrid()
+
         let contrast = abs(Int(pixel(after, 39, 50)[0]) - Int(pixel(after, 40, 50)[0]))
         let trueContrast = abs(Int(pixel(pristine, 39, 50)[0]) - Int(pixel(pristine, 40, 50)[0]))
         try require(trueContrast > 15 && contrast >= trueContrast / 2, "sampled texture flattened")
@@ -165,7 +190,81 @@ enum RetouchQualification {
         try require(pngDelta <= 1 && pngAlpha == 0, "decoded PNG disagrees with same-resolution preview")
         try require(try Data(contentsOf: sourceURL) == originalBytes, "original bytes changed")
         try qualifyMapping()
-        return "RETOUCH_V1: blemish error \(originalError)→\(repairedError), texture contrast \(contrast), outside max delta \(outsideDelta), alpha delta \(alphaDelta)/\(stressAlpha), rotation, edge, PNG max delta \(pngDelta), PNG alpha delta \(pngAlpha), original bytes unchanged."
+        return "RETOUCH_V1: blemish error \(originalError)→\(repairedError), automatic \(autoError), texture contrast \(contrast), outside max delta \(outsideDelta), alpha delta \(alphaDelta)/\(stressAlpha), rotation, edge, PNG max delta \(pngDelta), PNG alpha delta \(pngAlpha), original bytes unchanged."
+    }
+
+    private static func qualifySamplerGrid() throws {
+        let w = 100, h = 80
+        let bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        var rgba = [UInt8]()
+        for _ in 0..<h {
+            for x in 0..<w {
+                rgba.append(contentsOf: x < 50 ? [162, 116, 99, 255] : [20, 25, 30, 255])
+            }
+        }
+        let grid = RetouchSampler.Grid(rgba: rgba, width: w, height: h, region: bounds)
+        let point = CGPoint(x: 44.5, y: 40.5)
+        let result = try RetouchSampler.choose(grid: grid, bounds: bounds, target: point, radius: 4)
+        guard let result else { throw Failure(detail: "edge-aware sampler refused a clean same-side donor") }
+        try require(result.x < 50 && hypot(result.x-point.x, result.y-point.y) >= 8,
+                    "sampler crossed hard edge or reused blemish")
+        let clear = RetouchSampler.Grid(rgba: [UInt8](repeating: 0, count: rgba.count),
+                                         width: w, height: h, region: bounds)
+        try require(try RetouchSampler.choose(grid: clear, bounds: bounds, target: point, radius: 4) == nil,
+                    "sampler accepted a transparent grid")
+
+        // Narrow minority strip: the old average-only scorer picked dark
+        // hair at x=14.7 even though target x=1.5 was skin. Refuse instead.
+        var thin = [UInt8]()
+        for _ in 0..<101 {
+            for x in 0..<128 {
+                thin.append(contentsOf: x < 3 ? [162, 116, 99, 255] : [20, 25, 30, 255])
+            }
+        }
+        let thinBounds = CGRect(x: 0, y: 0, width: 128, height: 101)
+        let thinGrid = RetouchSampler.Grid(rgba: thin, width: 128, height: 101, region: thinBounds)
+        try require(try RetouchSampler.choose(grid: thinGrid, bounds: thinBounds,
+                    target: CGPoint(x: 1.5, y: 50.5), radius: 6) == nil, "sampler erased narrow edge")
+
+        // Sparse ring/center scoring missed an actual dark stripe inside
+        // the donor disk; make sure the dense interior counterexample fails.
+        var stripe = [UInt8]()
+        for y in 0..<100 {
+            for x in 0..<100 {
+                if abs(x-40) <= 1 && abs(y-40) <= 1 { stripe.append(contentsOf: [248, 15, 225, 255]) }
+                else if (63...65).contains(x) && (40...41).contains(y) { stripe.append(contentsOf: [20, 25, 30, 255]) }
+                else { stripe.append(contentsOf: [162, 116, 99, 255]) }
+            }
+        }
+        let stripeBounds = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let stripeGrid = RetouchSampler.Grid(rgba: stripe, width: 100, height: 100, region: stripeBounds)
+        guard let clean = try RetouchSampler.choose(grid: stripeGrid, bounds: stripeBounds,
+                                                   target: CGPoint(x: 40.5, y: 40.5), radius: 8) else {
+            throw Failure(detail: "clean alternate donor not found")
+        }
+        for y in 40...41 {
+            for x in 63...65 {
+                try require(hypot(clean.x - (CGFloat(x) + 0.5), clean.y - (CGFloat(y) + 0.5)) >= 8,
+                            "sampler cloned a dark stripe")
+            }
+        }
+
+        // Real CGImage crop/bitmap readback, not a preconstructed grid. An
+        // asymmetric horizontal band near the top distinguishes upside-down
+        // crop scanlines; the software reference fails when flipped.
+        var band = [UInt8]()
+        for y in 0..<101 {
+            for _ in 0..<128 {
+                band.append(contentsOf: y < 18 ? [162, 116, 99, 255] : [20, 25, 30, 255])
+            }
+        }
+        let image = try makeImage(band, width: 128, height: 101)
+        guard let top = try RetouchSampler.suggest(image: image, target: center(40, 5),
+                                                   radius: 0.04, softness: 0.5,
+                                                   originalPixels: CGSize(width: 128, height: 101)) else {
+            throw Failure(detail: "asymmetric crop/scanline orientation")
+        }
+        try require(top.donor.y * 101 + 4.04 < 18, "sampler read wrong horizontal band")
     }
 
     private static func qualifyMapping() throws {

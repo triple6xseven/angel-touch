@@ -81,6 +81,13 @@ actor StudioLab {
         return (input, dimensions)
     }
 
+    func sampleRetouch(target: CGPoint, radius: Double, softness: Double,
+                       originalPixels: CGSize) throws -> RetouchSpot? {
+        guard let preview else { throw StudioIssue.input }
+        return try RetouchSampler.suggest(image: preview, target: target, radius: radius,
+                                          softness: softness, originalPixels: originalPixels)
+    }
+
     func thumbnails() throws -> [PhotoLook:CGImage] {
         guard let preview else { throw StudioIssue.input }
         return try renderer.thumbnails(preview)

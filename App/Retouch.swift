@@ -42,11 +42,12 @@ struct RetouchSpot: Equatable, Sendable {
 }
 
 enum RetouchFailure: LocalizedError {
-    case limit, render
+    case limit, render, noSample
     var errorDescription: String? {
         switch self {
         case .limit: return "This photo has 48 retouch spots. Undo or clear spots to continue."
         case .render: return "Couldn’t render the sampled retouch."
+        case .noSample: return "No matching nearby texture. Choose Sample to select a clean patch manually."
         }
     }
 }
