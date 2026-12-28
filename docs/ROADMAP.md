@@ -433,3 +433,34 @@ and canvas; it cannot redirect to a subsequently selected clip. Only the
 confirmed edit takes the short mutation lock, and Undo restores the previous
 framing. Synthetic native qualification checks source A while B is selected,
 pending review, apply, exact Undo, preserved original and stale canvas reject.
+
+### Landscape-first workspace — Quick Pocket and native inline controls (candidate)
+
+Physical iPhone feedback: preserve the resizable split and compact preview/transport.
+Replace the oversized secondary Tools button with a persistent, contextual
+Quick Pocket. Pin, remove, reorder and reset stable tool IDs; show direct
+actions only when valid for the current media, but keep the full tool catalog.
+Photo duration and gain-only audio adjustment stay in the workspace; advanced
+editing still uses the dedicated inspector. Gain changes preserve existing
+source-anchored fades. The same resizable native layout is available on wide
+iPad landscape; actual iPad hardware validation remains future work. iPhone and
+iPad are the target platforms, not desktop builds. Future experiments: more
+user-arranged widgets and controls, direct drag ordering, configurable per-task
+presets. Do not equate this first bounded pocket with a general window manager.
+
+Keep actual native image previews, timeline, transport and tool targets usable
+at the smallest supported landscape sizes. Validate stored ordering, cancellation,
+undo, and selection changes. Capture genuine simulator evidence including
+preview, timeline, a quick control, persisted relaunch, and inline photo duration.
+Physical iPhone testing is distinct from Simulator qualification.
+
+File and Photos preparation follows the same cancellable decoder lane as
+source scans: bounded batch, measured item count, explicit addition to the current
+timeline as one undoable edit, and discard uncommitted copies on cancellation.
+
+**Physical-device feedback (2026-12-28).** The project owner tested the
+editor on a real iPhone and reported smooth, responsive operation without
+noticeable lag. The resizable landscape workspace and compact preview/transport
+were particularly well received. This is qualitative hands-on feedback about
+the version tested, not a measured FPS, thermal, memory or all-device guarantee.
+The next workspace candidate still requires its own qualification.

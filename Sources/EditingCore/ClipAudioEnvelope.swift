@@ -108,3 +108,26 @@ public struct ClipAudioEnvelope: Codable, Equatable, Sendable {
         try c.encode(fadeOutTicks, forKey: .fadeOutTicks)
     }
 }
+
+public extension Project {
+    /// Change only the gain of a selected source-anchored envelope. Unlike
+    /// editing fade lengths, this must not restart fades after splits/trims.
+    mutating func setAudioGain(clipID: UUID, gainPercent: Int) throws {
+        guard let index = clips.firstIndex(where: { $0.id == clipID }),
+              let asset = assets.first(where: { $0.id == clips[index].assetID })
+        else { throw TimelineError.missingClip }
+        let clip = clips[index]
+        guard asset.kind != .image else { throw TimelineError.audioEnvelopeOnImage }
+        guard !clip.reversed else { throw TimelineError.audioEnvelopeOnReversedClip }
+        let old = clip.audioEnvelope
+        guard let envelope = ClipAudioEnvelope(sourceStartTicks: old?.sourceStartTicks ?? clip.sourceStartTicks,
+                sourceDurationTicks: old?.sourceDurationTicks ?? clip.sourceDurationTicks,
+                gainPercent: gainPercent, fadeInTicks: old?.fadeInTicks ?? 0, fadeOutTicks: old?.fadeOutTicks ?? 0)
+        else { throw TimelineError.invalidAudioEnvelope }
+        var candidate = self
+        candidate.clips[index].audioEnvelope = gainPercent == 100 && envelope.fadeInTicks == 0 &&
+            envelope.fadeOutTicks == 0 ? nil : envelope
+        try candidate.validate()
+        self = candidate
+    }
+}
