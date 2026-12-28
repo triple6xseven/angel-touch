@@ -93,9 +93,33 @@ enum DirectorExportQualification {
         try require(proposal.durationTicks == 9000 && proposal.metrics.internalCuts == 2 &&
                     proposal.baselineMetrics.matchedCuts == 0 && proposal.metrics.matchedCuts == 2,
                     "the reviewed baseline was not improved on two actual soundtrack cuts")
-        let review = try proposal.reviewedMontage(videoAsset: videoAsset, originalVideo: input,
-            soundtrackAsset: soundAsset, originalSoundtrack: bed, canvasWidth: width, canvasHeight: height)
-        let combined = try review.appending(to: original)
+        // The exact immutable review displayed by the compact panel is now
+        // also the source of the real native export. It must not mint a
+        // different set of clips between preview and Apply.
+        let reviewRevision = UUID()
+        let presentation = try DirectorRhythmReview(revision: reviewRevision, base: original,
+            proposal: proposal, choice: .prioritizeDuration, video: input, videoAsset: videoAsset,
+            soundtrack: bed, soundtrackAsset: soundAsset)
+        guard let review = presentation.montage else { throw Failure(detail: "immutable review unavailable") }
+        let combined = try presentation.applying(to: original, revision: reviewRevision)
+        let repeated = try presentation.applying(to: original, revision: reviewRevision)
+        let raster = presentation.columns(maximum: 320)
+        try require(combined == repeated &&
+                    Array(combined.clips.dropFirst(original.clips.count)).map(\.id) == review.project.clips.map(\.id) &&
+                    raster.reduce(0, { $0 + $1.observedBeats }) == detected.count &&
+                    raster.reduce(0, { $0 + $1.matchedCuts }) == 2 &&
+                    raster.reduce(0, { $0 + $1.unmatchedCuts }) == 0,
+                    "review changed clip identity or drew invented markers")
+        do {
+            _ = try presentation.applying(to: original, revision: UUID())
+            throw Failure(detail: "stale review revision accepted")
+        } catch DirectorRhythmMontageIssue.staleSource {}
+        var changedProject = original
+        changedProject.clips[1].timelineStartTicks += 1
+        do {
+            _ = try presentation.applying(to: changedProject, revision: reviewRevision)
+            throw Failure(detail: "changed project accepted")
+        } catch DirectorRhythmMontageIssue.staleSource {}
         try require(combined.assets == original.assets && Array(combined.clips.prefix(original.clips.count)) == original.clips &&
                     combined.clips.count == original.clips.count + 4,
                     "appending altered original project or lost soundtrack")
@@ -163,9 +187,91 @@ enum DirectorExportQualification {
         try require(!FileManager.default.fileExists(atPath: cancelled.path) &&
                     !remainingFiles.contains(where: { $0.hasPrefix("zxc-export-") }),
                     "cancellation published output or left scratch data")
+        // Independent session admission/cache test, separate from the
+        // export measurements above. The real scan is reused after moving
+        // the soundtrack and changing pacing, without a second PCM pass.
+        let session = DirectorDraftSession()
+        // Short independent soundtrack trim ensures both pacing outcomes
+        // can expose a real applicable candidate. The earlier export proof
+        // retains the full 28-pulse fixture.
+        var sessionBed = bed
+        sessionBed.sourceDurationTicks = 1200
+        var sessionOriginal = original
+        sessionOriginal.clips[1] = sessionBed
+        try sessionOriginal.validate()
+        session.choose(mode: .cinematicMusic, budget: .seconds15)
+        session.start(asset: videoAsset, clip: input, options: .init(beats: false, gameEvents: false))
+        await session.awaitCurrentWork()
+        guard let sessionTape = session.snapshot?.evidence.tape else {
+            throw Failure(detail: "review session lacks measured source tape")
+        }
+        try require(session.canApply && session.scanCount == 1 && session.snapshot?.videoPasses == 1,
+                    "review session lacks baseline or one real visual pass")
+        session.reviewRhythm(project: sessionOriginal, soundtrack: sessionBed, asset: soundAsset,
+            placement: 0, pacing: .balanced, allowScan: true, mayStartWork: { false })
+        try require(!session.isBusy && session.soundtrackScanCount == 0, "busy host admitted soundtrack decode")
+        session.reviewRhythm(project: sessionOriginal, soundtrack: sessionBed, asset: soundAsset,
+            placement: 0, pacing: .balanced, allowScan: true, mayStartWork: { true })
+        await session.awaitCurrentWork()
+        guard let firstRhythm = session.rhythmReview,
+              let sourceEvidence = session.soundtrackSnapshot?.evidence else {
+            throw Failure(detail: "review session soundtrack result missing")
+        }
+        try require(session.soundtrackScanCount == 1 && session.soundtrackSnapshot?.audioPasses == 1 &&
+                    sourceEvidence.observedBins > 0,
+                    "session soundtrack observations changed")
+        session.choosePacing(.energetic)
+        session.cancel() // before the new pacing revision can publish
+        await session.awaitCurrentWork()
+        try require(!session.canApply, "cancel exposed a stale pacing baseline")
+        session.rebuild()
+        await session.awaitCurrentWork()
+        try require(session.canApply && session.scanCount == 1, "pacing rebuild repeated scan or remained stale")
+        session.reviewRhythm(project: sessionOriginal, soundtrack: sessionBed, asset: soundAsset,
+            placement: 60, pacing: .energetic, allowScan: false, mayStartWork: { true })
+        await session.awaitCurrentWork()
+        guard let secondRhythm = session.rhythmReview else { throw Failure(detail: "session re-review missing") }
+        try require(session.scanCount == 1 && session.snapshot?.videoPasses == 1 &&
+                    session.snapshot?.evidence.tape == sessionTape &&
+                    session.soundtrackScanCount == 1 && session.soundtrackSnapshot?.audioPasses == 1 &&
+                    session.soundtrackSnapshot?.evidence == sourceEvidence &&
+                    secondRhythm.proposal.pacing == .energetic &&
+                    secondRhythm.proposal.soundtrack.draftStartTicks == 60 &&
+                    firstRhythm.revision != secondRhythm.revision,
+                    "placement/pacing caused repeated scan or stale result")
+        if session.hasShorterRhythmOption {
+            session.chooseRhythm(.prioritizeDuration, project: sessionOriginal, reviewRevision: secondRhythm.revision)
+        }
+        let request = try session.rhythmHostRequest(project: sessionOriginal, reviewRevision: secondRhythm.revision)
+        let repeatedRequest = try session.rhythmHostRequest(project: sessionOriginal, reviewRevision: secondRhythm.revision)
+        try session.validateRhythmRequest(request, liveProject: sessionOriginal)
+        try require(request.candidate == repeatedRequest.candidate &&
+                    session.rhythmControlRevision(project: sessionOriginal, reviewRevision: secondRhythm.revision) != nil,
+                    "session generated different candidate or rejected current command")
+        var changedSession = sessionOriginal
+        changedSession.clips[1].timelineStartTicks += 1
+        do {
+            try session.validateRhythmRequest(request, liveProject: changedSession)
+            throw Failure(detail: "changed host project accepted")
+        } catch DirectorRhythmMontageIssue.staleSource {}
+        do {
+            _ = try session.rhythmCandidate(project: sessionOriginal, reviewRevision: firstRhythm.revision)
+            throw Failure(detail: "old session review accepted")
+        } catch DirectorRhythmMontageIssue.staleSource {}
+        try require(session.rhythmControlRevision(project: sessionOriginal, reviewRevision: firstRhythm.revision) == nil,
+                    "old session command accepted")
+        session.reviewRhythm(project: sessionOriginal, soundtrack: sessionBed, asset: soundAsset,
+            placement: 120, pacing: .energetic, allowScan: false, mayStartWork: { true })
+        try require(session.isBusy, "cached re-review did not enter the worker slot")
+        session.cancel()
+        await session.awaitCurrentWork()
+        try require(!session.isBusy && session.rhythmReview == nil && session.soundtrackScanCount == 1,
+                    "in-flight cancel retained applicable rhythm review or rescanned")
+        try require((try Data(contentsOf: videoURL)) == videoBytes &&
+                    (try Data(contentsOf: audioURL)) == audioBytes, "review session modified original bytes")
         let meanAV = avErrors.reduce(0,+) / Double(avErrors.count)
         let fmt: (Double) -> String = { String(format: "%.2f", $0) }
-        return "DIRECTOR_BEAT_SYNC_V1: actual independent PCM+color video, one soundtrack scan, no duplicated placement decode; 2/2 distinct internal cuts vs baseline 0/2; exact 15s draft appended at \(origin) ticks; decoded \(runs.reduce(0) { $0 + $1.frames }) picture frames, \(audioOnsets.count) authored pulses incl missing-pulse negative; max detector/PCM/plan/frame errors ms \(fmt(detectorErrors.max() ?? 0))/\(fmt(maxPCMError))/\(fmt(planErrors.max() ?? 0))/\(fmt(videoErrors.max() ?? 0)), decoded A/V mean/worst \(fmt(meanAV))/\(fmt(avErrors.max() ?? 0))ms. Source bytes unchanged, editable one Undo/Redo, pre-start cancellation. scan/plan/export/decode ms \(fmt(scanMS))/\(fmt(planMS))/\(fmt(exportMS))/\(fmt(decodeMS)); synthetic Simulator, not physical-device performance."
+        return "DIRECTOR_BEAT_SYNC_V1: actual independent PCM+color video, one soundtrack scan, no duplicated placement decode; 2/2 distinct internal cuts vs baseline 0/2; exact 15s draft appended at \(origin) ticks; decoded \(runs.reduce(0) { $0 + $1.frames }) picture frames, \(audioOnsets.count) authored pulses incl missing-pulse negative; max detector/PCM/plan/frame errors ms \(fmt(detectorErrors.max() ?? 0))/\(fmt(maxPCMError))/\(fmt(planErrors.max() ?? 0))/\(fmt(videoErrors.max() ?? 0)), decoded A/V mean/worst \(fmt(meanAV))/\(fmt(avErrors.max() ?? 0))ms. Source bytes unchanged, editable one Undo/Redo, pre-start cancellation. scan/plan/export/decode ms \(fmt(scanMS))/\(fmt(planMS))/\(fmt(exportMS))/\(fmt(decodeMS)); synthetic Simulator, not physical-device performance. DIRECTOR_RHYTHM_REVIEW_V1: exact immutable preview/Apply clip IDs, stale revision and changed project refused, 320-column observed marker/cut counts match measured evidence, decoded export from reviewed candidate. Independent native session: denied host starts zero scans, one video + one soundtrack scan reused across changed pacing/placement, prior review refused, cancellation clears review, original bytes unchanged."
     }
 
     private static func requiredMap(_ clip: Clip) throws -> ClipTimeMap {

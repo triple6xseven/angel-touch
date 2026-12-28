@@ -2,6 +2,17 @@
 import SwiftUI
 import EditingCore
 
+/// Host integration contract. Capture the host workspace epoch when this
+/// request is received. Before committing after any suspension, check the
+/// same epoch and call session.validateRhythmRequest with the live project.
+/// The candidate is the exact reviewed montage, not a regenerated plan.
+struct DirectorRhythmHostRequest: Sendable {
+    let review: DirectorRhythmReview
+    let candidate: Project
+    let videoKey: EvidenceCache.Key
+    let soundtrackKey: EvidenceCache.Key
+}
+
 /// Independent proposal state. The host editor owns the actual project and
 /// its one undo transaction; no timeline writes occur here.
 @MainActor
@@ -11,31 +22,45 @@ final class DirectorDraftSession: ObservableObject {
     @Published private(set) var speechCaptionDraft: DirectorSpeechCaptionDraft?
     @Published private(set) var mode: DirectorMode = .gamingHighlights
     @Published private(set) var budget: DirectorBudget = .seconds30
+    @Published private(set) var pacing: DirectorPacing = .balanced
     @Published private(set) var revision = UUID()
     @Published private(set) var progress: MediaScanProgress?
     @Published private(set) var issue: String?
     @Published private(set) var speechNotice: String?
+    @Published private(set) var rhythmReview: DirectorRhythmReview?
+    @Published private(set) var soundtrackSnapshot: DirectorSoundtrackSnapshot?
+    @Published private(set) var soundtrackScanCount = 0
+    @Published private(set) var rhythmNotice: String?
+    @Published private(set) var rhythmPriorityConfirmed = false
+    private var rhythmProposal: DirectorRhythmProposal?
+    private var rhythmBaselineRevision: UUID?
+    private var rhythmWorkActive = false
     @Published private(set) var scanCount = 0
     @Published private(set) var planCount = 0
     private var selection = DirectorSelection()
+    private var draftPacing: DirectorPacing?
     private var work: Task<Void, Never>?
     private var generation = UUID()
     private var rebuildAfterDrain = false
     private var pendingCaptionBinding: DirectorSpeechCaptionBinding?
 
     var isBusy: Bool { work != nil }
+    private var draftMatchesCurrentChoice: Bool {
+        draftPacing == pacing && draft?.mode == mode && draft?.budget == budget &&
+            draft?.selection == selection
+    }
     var canApply: Bool {
-        !isBusy && issue == nil && draft?.mode == mode && draft?.budget == budget &&
-            draft?.selection == selection && draft?.shots.isEmpty == false
+        !isBusy && issue == nil && draftMatchesCurrentChoice && draft?.shots.isEmpty == false
     }
 
     /// The caller explicitly requests analysis; switching policy, budget or
     /// user constraints only reads this same completed snapshot.
     func start(asset: MediaAsset, clip: Clip, options: DirectorScanOptions) {
         guard work == nil else { return }
+        discardRhythmReview()
         if let prior = snapshot, prior.options == options,
            let refreshed = DirectorEvidenceScan.replacingCaptions(in: prior, asset: asset, clip: clip, confirmedBinding: pendingCaptionBinding) {
-            if prior.asset != asset { draft = nil; speechCaptionDraft = nil; pendingCaptionBinding = nil }
+            if prior.asset != asset { draft = nil; draftPacing = nil; speechCaptionDraft = nil; pendingCaptionBinding = nil }
             snapshot = refreshed
             rebuild()
             return
@@ -46,6 +71,7 @@ final class DirectorDraftSession: ObservableObject {
         issue = nil
         speechNotice = nil
         draft = nil
+        draftPacing = nil
         speechCaptionDraft = nil
         pendingCaptionBinding = nil
         snapshot = nil
@@ -85,6 +111,7 @@ final class DirectorDraftSession: ObservableObject {
     func recognizeSpeech(asset: MediaAsset, clip: Clip, localeIdentifier: String) {
         guard canRecognizeSpeech, let prior = snapshot,
               prior.asset == asset, prior.sourceClip == clip else { return }
+        discardRhythmReview()
         let token = UUID()
         generation = token
         revision = UUID()
@@ -126,12 +153,181 @@ final class DirectorDraftSession: ObservableObject {
         }
     }
 
+    /// The host admits this explicit operation in its global media worker
+    /// lane. Source evidence and its proposed placement are separate.
+    func reviewRhythm(project: Project, soundtrack: Clip, asset: MediaAsset,
+                      placement: Int64, pacing: DirectorPacing, allowScan: Bool,
+                      mayStartWork: () -> Bool) {
+        guard work == nil, mayStartWork() else {
+            rhythmNotice = "Another media operation is active. Try again when it finishes."
+            return
+        }
+        guard canApply, pacing == self.pacing, let baseline = draft, let scan = snapshot,
+              DirectorEvidenceScan.isCurrent(scan, project: project),
+              project.clips.contains(soundtrack), project.assets.contains(asset),
+              DirectorSoundtrackScope(asset: asset, clip: soundtrack) != nil,
+              placement >= 0, placement < baseline.budget.ticks,
+              let origin = project.clips.compactMap({ $0.timeMap?.timelineEnd }).max() else {
+            rhythmNotice = "The video, soundtrack, or placement is no longer current."
+            return
+        }
+        let cached = soundtrackSnapshot.flatMap {
+            DirectorSoundtrackScan.current($0, asset: asset, clip: soundtrack) ? $0 : nil
+        }
+        guard cached != nil || allowScan else {
+            rhythmNotice = "Analyze the selected soundtrack first."
+            return
+        }
+        let token = UUID(), baselineRevision = revision
+        generation = token
+        rhythmReview = nil
+        rhythmProposal = nil
+        rhythmBaselineRevision = nil
+        rhythmNotice = nil
+        rhythmPriorityConfirmed = false
+        rhythmWorkActive = true
+        progress = MediaScanProgress(title: cached == nil ? "Reading local soundtrack" : "Aligning with observed beats")
+        work = Task {
+            defer { rhythmWorkActive = false; finish(token) }
+            do {
+                let sound: DirectorSoundtrackSnapshot
+                if let cached { sound = cached }
+                else {
+                    soundtrackScanCount += 1
+                    sound = try await DirectorSoundtrackScan.scan(asset: asset, clip: soundtrack) { [weak self] value in
+                        Task { @MainActor in
+                            guard let self, self.generation == token, self.rhythmWorkActive,
+                                  value.timestamp >= (self.progress?.timestamp ?? 0) else { return }
+                            self.progress = value
+                        }
+                    }
+                }
+                try Task.checkCancellation()
+                guard generation == token, revision == baselineRevision else { return }
+                soundtrackSnapshot = sound
+                guard let projection = DirectorSoundtrackScan.project(sound, asset: asset, clip: soundtrack,
+                        draftPlacementTicks: placement, appendOriginTicks: origin) else {
+                    throw DirectorSoundtrackScanIssue.changed
+                }
+                progress = MediaScanProgress(title: "Aligning with observed beats")
+                let worker = Task.detached(priority: .userInitiated) {
+                    let proposal = try DirectorRhythmPlanner.refine(baseline: baseline,
+                        evidence: scan.evidence, soundtrack: projection, pacing: pacing)
+                    let review = try DirectorRhythmReview(revision: UUID(), base: project, proposal: proposal,
+                        choice: .prioritizeDuration, video: scan.sourceClip, videoAsset: scan.asset,
+                        soundtrack: soundtrack, soundtrackAsset: asset)
+                    return (proposal, review)
+                }
+                let (proposal, review) = try await withTaskCancellationHandler(operation: {
+                    try await worker.value
+                }, onCancel: { worker.cancel() })
+                try Task.checkCancellation()
+                guard generation == token, revision == baselineRevision,
+                      DirectorEvidenceScan.isCurrent(scan, project: project),
+                      DirectorSoundtrackScan.current(sound, asset: asset, clip: soundtrack) else { return }
+                rhythmProposal = proposal
+                rhythmBaselineRevision = baselineRevision
+                rhythmPriorityConfirmed = proposal.status != .durationTradeoff
+                rhythmReview = review
+            } catch is CancellationError {} catch {
+                if generation == token && revision == baselineRevision && !Task.isCancelled {
+                    rhythmNotice = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    var hasShorterRhythmOption: Bool { rhythmProposal?.status == .durationTradeoff }
+
+    func chooseRhythm(_ choice: DirectorRhythmReviewChoice, project: Project, reviewRevision: UUID) {
+        guard !isBusy, let prior = rhythmReview, prior.revision == reviewRevision,
+              prior.base == project, rhythmBaselineRevision == revision, let proposal = rhythmProposal,
+              let scan = snapshot, let sound = soundtrackSnapshot,
+              DirectorEvidenceScan.isCurrent(scan, project: project),
+              let clip = project.clips.first(where: { $0.id == sound.sourceClip.id }),
+              DirectorSoundtrackScan.current(sound, asset: sound.asset, clip: clip) else { return }
+        if choice == prior.choice {
+            rhythmPriorityConfirmed = true
+            return
+        }
+        do {
+            rhythmReview = try DirectorRhythmReview(revision: UUID(), base: project, proposal: proposal,
+                choice: choice, video: scan.sourceClip, videoAsset: scan.asset,
+                soundtrack: clip, soundtrackAsset: sound.asset)
+            rhythmPriorityConfirmed = true
+            rhythmNotice = nil
+        } catch { rhythmNotice = error.localizedDescription }
+    }
+
+    /// Resolve a command against the exact displayed review before passing
+    /// the baseline revision to Pin/Replace/Exclude. This also admits
+    /// display-only overhang plans, but never a stale menu or source seek.
+    func rhythmControlRevision(project: Project, reviewRevision: UUID) -> UUID? {
+        guard !isBusy, let review = rhythmReview, review.revision == reviewRevision,
+              review.base == project, rhythmBaselineRevision == revision,
+              let scan = snapshot, let sound = soundtrackSnapshot,
+              let clip = project.clips.first(where: { $0.id == sound.sourceClip.id }),
+              DirectorEvidenceScan.isCurrent(scan, project: project),
+              DirectorSoundtrackScan.current(sound, asset: sound.asset, clip: clip) else { return nil }
+        return revision
+    }
+
+    /// The host checks its workspace epoch and exact live project before its
+    /// single Undo transaction. The exact previously reviewed IDs are reused.
+    func rhythmCandidate(project: Project, reviewRevision: UUID) throws -> Project {
+        guard !isBusy, rhythmPriorityConfirmed, let review = rhythmReview, rhythmBaselineRevision == revision,
+              let scan = snapshot, let sound = soundtrackSnapshot,
+              let clip = project.clips.first(where: { $0.id == sound.sourceClip.id }),
+              DirectorEvidenceScan.isCurrent(scan, project: project),
+              DirectorSoundtrackScan.current(sound, asset: sound.asset, clip: clip) else {
+            throw DirectorRhythmMontageIssue.staleSource
+        }
+        return try review.applying(to: project, revision: reviewRevision)
+    }
+
+    func rhythmHostRequest(project: Project, reviewRevision: UUID) throws -> DirectorRhythmHostRequest {
+        let candidate = try rhythmCandidate(project: project, reviewRevision: reviewRevision)
+        guard let review = rhythmReview, let scan = snapshot, let sound = soundtrackSnapshot else {
+            throw DirectorRhythmMontageIssue.staleSource
+        }
+        return DirectorRhythmHostRequest(review: review, candidate: candidate,
+            videoKey: scan.sourceKey, soundtrackKey: sound.sourceKey)
+    }
+
+    func validateRhythmRequest(_ request: DirectorRhythmHostRequest, liveProject: Project) throws {
+        let current = try rhythmHostRequest(project: liveProject, reviewRevision: request.review.revision)
+        guard current.review == request.review, current.candidate == request.candidate,
+              current.videoKey == request.videoKey, current.soundtrackKey == request.soundtrackKey else {
+            throw DirectorRhythmMontageIssue.staleSource
+        }
+    }
+
+    func discardRhythmReview() {
+        rhythmReview = nil
+        rhythmProposal = nil
+        rhythmBaselineRevision = nil
+        rhythmNotice = nil
+        rhythmPriorityConfirmed = false
+        if rhythmWorkActive { cancel() }
+    }
+
+    func choosePacing(_ value: DirectorPacing) {
+        guard !isBusy, pacing != value else { return }
+        pacing = value
+        discardRhythmReview()
+        revision = UUID()
+        rebuild()
+    }
+
     func choose(mode: DirectorMode, budget: DirectorBudget) {
         guard self.mode != mode || self.budget != budget else { return }
+        let wasRhythmWorking = rhythmWorkActive
+        discardRhythmReview()
         self.mode = mode
         self.budget = budget
         revision = UUID()
         if work != nil {
+            if wasRhythmWorking { rebuildAfterDrain = true }
             // Scan completion reads the latest requested mode. If ranking is
             // already in flight, its revision is checked before publication.
             return
@@ -141,6 +337,10 @@ final class DirectorDraftSession: ObservableObject {
 
     func cancel() {
         rebuildAfterDrain = false
+        rhythmReview = nil
+        rhythmProposal = nil
+        rhythmBaselineRevision = nil
+        rhythmPriorityConfirmed = false
         generation = UUID()
         revision = UUID()
         // Keep the worker slot until cancellation drains; do not allow a
@@ -157,11 +357,13 @@ final class DirectorDraftSession: ObservableObject {
               let refreshed = DirectorEvidenceScan.replacingCaptions(in: prior, asset: asset, clip: clip, confirmedBinding: pendingCaptionBinding)
         else { invalidateSource(); return }
         guard prior.asset != asset else { return }
+        discardRhythmReview()
         snapshot = refreshed
         speechCaptionDraft = nil
         pendingCaptionBinding = nil
         speechNotice = nil
         draft = nil // old plan may cut into a newly supplied spoken interval
+        draftPacing = nil
         revision = UUID()
         issue = nil
         if work != nil {
@@ -173,9 +375,11 @@ final class DirectorDraftSession: ObservableObject {
     }
 
     func invalidateSource() {
+        discardRhythmReview()
         cancel()
         snapshot = nil
         draft = nil
+        draftPacing = nil
         speechCaptionDraft = nil
         pendingCaptionBinding = nil
         speechNotice = nil
@@ -185,6 +389,7 @@ final class DirectorDraftSession: ObservableObject {
 
     func rebuild() {
         guard work == nil, let snapshot else { return }
+        discardRhythmReview()
         let token = UUID()
         generation = token
         revision = UUID()
@@ -200,7 +405,7 @@ final class DirectorDraftSession: ObservableObject {
     }
 
     func pin(_ range: DirectorRange, revision: UUID) {
-        guard revision == self.revision, !isBusy,
+        guard revision == self.revision, !isBusy, draftMatchesCurrentChoice,
               draft?.alternatives.contains(where: { $0.range == range }) == true else { return }
         if selection.pinned.contains(range) { selection.pinned.remove(range) }
         else { selection.pinned.insert(range) }
@@ -208,7 +413,7 @@ final class DirectorDraftSession: ObservableObject {
     }
 
     func exclude(_ range: DirectorRange, revision: UUID) {
-        guard revision == self.revision, !isBusy, !selection.pinned.contains(range),
+        guard revision == self.revision, !isBusy, draftMatchesCurrentChoice, !selection.pinned.contains(range),
               draft?.alternatives.contains(where: { $0.range == range }) == true else { return }
         selection.excluded.insert(range)
         rebuild()
@@ -221,9 +426,10 @@ final class DirectorDraftSession: ObservableObject {
     }
 
     func replace(_ old: DirectorRange, with replacement: DirectorRange, revision: UUID) {
-        guard revision == self.revision, !isBusy, let draft else { return }
+        guard revision == self.revision, !isBusy, draftMatchesCurrentChoice, let draft else { return }
         do {
             let replaced = try EditingDirector.replacing(old, with: replacement, in: draft)
+            discardRhythmReview()
             self.draft = replaced
             selection = replaced.selection
             self.revision = UUID()
@@ -260,35 +466,39 @@ final class DirectorDraftSession: ObservableObject {
         // second scan. Keep the active worker bounded to one.
         while generation == token {
             try Task.checkCancellation()
-            let chosenMode = mode, chosenBudget = budget, chosenSelection = selection
+            let chosenMode = mode, chosenBudget = budget, chosenSelection = selection, chosenPacing = pacing
             progress = MediaScanProgress(title: "Planning from existing evidence")
             planCount += 1
             let worker = Task.detached(priority: .userInitiated) {
-                try EditingDirector.plan(evidence: scan.evidence, mode: chosenMode,
-                                         budget: chosenBudget, selection: chosenSelection)
+                let plan = try EditingDirector.plan(evidence: scan.evidence, mode: chosenMode,
+                                         budget: chosenBudget, selection: chosenSelection, pacing: chosenPacing)
+                let captions = scan.evidence.rawSpeech.flatMap {
+                    DirectorSpeechCaptionDraft(evidence: $0, asset: scan.asset, clip: scan.sourceClip)
+                }
+                return (plan, captions)
             }
             let value: DirectorDraft
+            let captions: DirectorSpeechCaptionDraft?
             do {
-                value = try await withTaskCancellationHandler(operation: {
+                (value, captions) = try await withTaskCancellationHandler(operation: {
                     try await worker.value
                 }, onCancel: { worker.cancel() })
             } catch {
                 try Task.checkCancellation()
                 guard generation == token else { return }
-                if chosenMode != mode || chosenBudget != budget || chosenSelection != selection { continue }
+                if chosenMode != mode || chosenBudget != budget || chosenSelection != selection || chosenPacing != pacing { continue }
                 throw error
             }
             try Task.checkCancellation()
             guard generation == token else { return }
-            if chosenMode != mode || chosenBudget != budget || chosenSelection != selection { continue }
+            if chosenMode != mode || chosenBudget != budget || chosenSelection != selection || chosenPacing != pacing { continue }
             // Publish the exact evidence and its draft together, including
             // when a Speech job was canceled before it could publish.
             if snapshot?.evidence.rawSpeech != scan.evidence.rawSpeech || snapshot?.asset != scan.asset {
-                speechCaptionDraft = scan.evidence.rawSpeech.flatMap {
-                    DirectorSpeechCaptionDraft(evidence: $0, asset: scan.asset, clip: scan.sourceClip)
-                }
+                speechCaptionDraft = captions
             }
             snapshot = scan
+            draftPacing = chosenPacing
             draft = value
             revision = UUID()
             return
