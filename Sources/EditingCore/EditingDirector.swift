@@ -91,13 +91,17 @@ public enum EditingDirector {
     /// A shared partition avoids reusing footage. Protect actual caption
     /// intervals and uncertain visual discontinuity brackets. Choose only
     /// measured nearest beats (earlier on ties), never extrapolate a grid.
-    private static func segments(_ e: DirectorEvidence) -> [DirectorRange] {
+    private static func segments(_ e: DirectorEvidence, eventContext: [DirectorRange]) -> [DirectorRange] {
         let scope = e.scope.range
-        let protection = DirectorEvidence.union(e.speech + e.discontinuities, mergeTouching: false)
+        // A corroborated highlight already has deliberate lead-in and
+        // follow-through. A fixed rhythmic boundary must not amputate its
+        // context merely to fit a nominal three-second window.
+        let protection = DirectorEvidence.union(e.speech + e.discontinuities + eventContext, mergeTouching: false)
         func safe(_ tick: Int64) -> Bool {
             !protection.contains { $0.start < tick && tick < $0.end }
         }
-        let mandatory = e.discontinuities.map(\.end).filter { $0 < scope.end && safe($0) }
+        let mandatory = (e.discontinuities.map(\.end) + eventContext.flatMap { [$0.start, $0.end] })
+            .filter { $0 > scope.start && $0 < scope.end && safe($0) }
         var anchors = Array(Set(mandatory + [scope.end])).sorted()
         if anchors.isEmpty { anchors = [scope.end] }
         var out: [DirectorRange] = []
@@ -155,13 +159,19 @@ public enum EditingDirector {
             HighlightRanker.suggestions(from: samples, duration: e.tape.duration, limit: 64,
                                         requiredEvidence: .eventText) : []
         let motions = MotionRanker.suggestions(from: samples, duration: e.tape.duration)
+        let eventContext = DirectorEvidence.union((highlights + events).compactMap { suggestion -> DirectorRange? in
+            guard let start = e.scope.tick(suggestion.start, endpoint: true),
+                  let end = e.scope.tick(suggestion.end, endpoint: true) else { return nil }
+            return DirectorRange(start: start, end: end)
+        })
+        try Task.checkCancellation()
         func peak(_ suggestions: [HighlightSuggestion], in r: DirectorRange) -> HighlightSuggestion? {
             suggestions.filter { item in
                 e.scope.tick(item.peakTime).map(r.contains) == true
             }.max { $0.score < $1.score }
         }
         var eligible: [DirectorShot] = []
-        for r in segments(e) {
+        for r in segments(e, eventContext: eventContext) {
             try Task.checkCancellation()
             guard r.duration >= minimum, r.duration <= budget.ticks,
                   !pins.contains(where: r.overlaps), !selection.excluded.contains(where: r.overlaps)

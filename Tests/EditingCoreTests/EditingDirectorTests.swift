@@ -80,6 +80,28 @@ final class EditingDirectorTests: XCTestCase {
                                                budget: .seconds15).shots.isEmpty)
     }
 
+    func testGamingKeepsEntireExistingCorroboratedEventContext() throws {
+        let f = try fixture(seconds: 40, known: false, quality: false)
+        let samples = (0..<160).map { i in
+            HighlightSample(time: Double(i)*0.25 + 0.125,
+                            audioRMS: i == 40 ? 0.9 : 0.08,
+                            sceneActivity: i == 40 ? 0.9 : 0.10)
+        }
+        let tape = try XCTUnwrap(EvidenceTape(duration: 40, samples: samples))
+        let hit = try XCTUnwrap(HighlightRanker.suggestions(from: samples, duration: 40).first)
+        let context = try XCTUnwrap(DirectorRange(
+            start: try XCTUnwrap(f.scope.tick(hit.start, endpoint: true)),
+            end: try XCTUnwrap(f.scope.tick(hit.end, endpoint: true))))
+        let e = try XCTUnwrap(DirectorEvidence(scope: f.scope, tape: tape, captions: []))
+        let draft = try EditingDirector.plan(evidence: e, mode: .gamingHighlights, budget: .seconds15)
+        XCTAssertTrue(draft.shots.contains { $0.reasons.contains(.corroboratedActivity) && $0.range.contains(context) },
+                      "rhythmic cut removed the existing event lead-in or follow-through")
+        XCTAssertTrue(draft.shots.allSatisfy {
+            !(context.start < $0.range.start && $0.range.start < context.end) &&
+            !(context.start < $0.range.end && $0.range.end < context.end)
+        })
+    }
+
     func testUncorroboratedTextIsNotGameEvent() throws {
         let f = try fixture(seconds: 20, known: false, quality: false)
         let tape = try XCTUnwrap(EvidenceTape(duration: 20, samples: [.init(time: 5.125, textEvidence: 1)]))
