@@ -259,6 +259,33 @@ file -b "$photo" | grep -q '^PNG image data,'
 cp "$photo" "$OUT/07-studio-export.png"
 assert_alive
 printf '%s\n' "Captured the editor, audio mix and photo studio plus decoded MP4 and exported PNG."
+# Real crop viewport, from the same source but an independently edited rectangle.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-photo-demo --angel-crop-demo -AppleLanguages "(ru)" -AppleLocale ru_RU
+wait_file "$DATA/tmp/angel-crop-ready" 75
+sleep 2
+screenshot "$OUT/08-photo-crop.png"
+folder=$(cat "$DATA/tmp/angel-crop-ready")
+[[ "$folder" =~ ^Angel-Photo-[a-fA-F0-9-]{36}$ ]]
+photo="$DATA/tmp/$folder/Angel-Photo.png"
+[[ -s "$photo" ]]
+file -b "$photo" | grep -q '^PNG image data,'
+cp "$photo" "$OUT/09-free-crop-export.png"
+assert_alive
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-scan-ui-smoke
+scan_ui="$DATA/tmp/angel-scan-ui-receipt.json"
+wait_file "$scan_ui" 120
+cp "$scan_ui" "$OUT/Angel-scan-ui-receipt.json"
+python3 - "$OUT/Angel-scan-ui-receipt.json" <<'PYSCANUI'
+import json, sys
+receipt = json.load(open(sys.argv[1]))
+if receipt.get("ok") is not True:
+    sys.exit("Nonmodal scan smoke failed: " + repr(receipt))
+print("Nonmodal scan smoke passed")
+PYSCANUI
+assert_alive
+
 
 
 # Privacy masks: actual moving fixture, three export styles, local Vision

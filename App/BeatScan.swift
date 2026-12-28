@@ -41,7 +41,7 @@ enum BeatScan {
         var assetID: UUID { sourceClip.assetID }
     }
 
-    static func analyze(asset: MediaAsset, clip: Clip) async throws -> Result {
+    static func analyze(asset: MediaAsset, clip: Clip, progress: MediaScanProgressSink? = nil) async throws -> Result {
         guard asset.id == clip.assetID, asset.kind == .audio || asset.kind == .video else {
             throw BeatScanIssue.wrongAsset
         }
@@ -54,7 +54,7 @@ enum BeatScan {
               info.isRegularFile == true, info.isSymbolicLink != true else { throw BeatScanIssue.missingFile }
         try Task.checkCancellation()
         let worker = Task.detached(priority: .userInitiated) {
-            try await collect(url: url, clip: clip, assetKind: asset.kind, end: end)
+            try await collect(url: url, clip: clip, assetKind: asset.kind, end: end, progress: progress)
         }
         let result = try await withTaskCancellationHandler(operation: {
             try await worker.value
@@ -92,7 +92,7 @@ enum BeatScan {
     }
 
     private nonisolated static func collect(url: URL, clip: Clip, assetKind: MediaAsset.Kind,
-                                            end: Int64) async throws -> Result {
+                                            end: Int64, progress: MediaScanProgressSink?) async throws -> Result {
         try Task.checkCancellation()
         let start = CMTime(value: clip.sourceStartTicks, timescale: Project.timescale)
         let until = CMTime(value: end, timescale: Project.timescale)
@@ -119,7 +119,7 @@ enum BeatScan {
 
         try await validateSource(url: url, start: start, end: until)
         try verifyUnchanged()
-        let samples = try await AudioEvidence.beatSamples(url: url, start: offset, duration: seconds)
+        let samples = try await AudioEvidence.beatSamples(url: url, start: offset, duration: seconds, progress: progress)
         try verifyUnchanged()
         guard !samples.isEmpty else { throw BeatScanIssue.noAudioSamples }
         // Compute the exact bin limit in source ticks, not floating-point
@@ -143,6 +143,7 @@ enum BeatScan {
             previous = sample.time
         }
         try verifyUnchanged()
+        progress?(MediaScanProgress(title: "Verifying beat markers"))
         let analysis = BeatAnalyzer.analyze(samples: samples, duration: seconds)
         let guide: BeatGuide?
         if !analysis.markers.isEmpty {

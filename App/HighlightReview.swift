@@ -102,10 +102,12 @@ struct HighlightReviewRequest: Identifiable {
     let observationCount: Int?
     let evidenceDetail: String?
     let preferredPinOffset: Int64
+    let sourceKey: EvidenceCache.Key?
 
     init?(original: Clip, asset: MediaAsset, project: Project, suggestions: [HighlightSuggestion],
           profile: EditingProfile = .highlights, cacheHit: Bool = false, observationCount: Int? = nil,
-          evidenceDetail: String? = nil, preferredPinOffset: Int64 = 0) {
+          evidenceDetail: String? = nil, preferredPinOffset: Int64 = 0,
+          sourceKey: EvidenceCache.Key? = nil) {
         guard asset.kind == .video, asset.id == original.assetID, project.clips.contains(original),
               project.assets.contains(asset), !original.reversed, original.playbackSpeed == nil,
               original.sourceStartTicks >= 0, original.sourceDurationTicks > 0 else { return nil }
@@ -145,10 +147,12 @@ struct HighlightReviewRequest: Identifiable {
         self.cacheHit = cacheHit
         self.observationCount = observationCount
         self.evidenceDetail = evidenceDetail
+        self.sourceKey = sourceKey
         self.preferredPinOffset = min(original.sourceDurationTicks, max(0, preferredPinOffset))
     }
 
     private init(copying originalRequest: HighlightReviewRequest, candidates: [ReviewCandidate]) {
+        self.sourceKey = originalRequest.sourceKey
         self.original = originalRequest.original
         self.asset = originalRequest.asset
         self.canvasWidth = originalRequest.canvasWidth

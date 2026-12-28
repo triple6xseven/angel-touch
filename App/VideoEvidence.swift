@@ -45,7 +45,7 @@ enum VideoEvidence {
     /// start (including any leading gap before the asset's video track begins).
     /// At most 3600 seeks, with 4Hz short clips and 2Hz long clips. Keep only the
     /// previous grayscale frame and a pending *scalar* difference observation.
-    static func samples(url: URL, start: Double, duration: Double) async throws -> [HighlightSample] {
+    static func samples(url: URL, start: Double, duration: Double, progress: MediaScanProgressSink? = nil) async throws -> [HighlightSample] {
         try Task.checkCancellation()
         guard url.isFileURL,
               let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
@@ -107,8 +107,10 @@ enum VideoEvidence {
             previous = nil; pending = nil; earlierActivity = nil
         }
 
+        var meter = MediaBinProgress(title: "Analyzing motion", total: count, sink: progress)
         for i in 0..<count {
             try Task.checkCancellation()
+            meter.report(i)
             // Anchor bins to the edit's requested interval, not to the start
             // of the video track. A delayed or trimmed track stays aligned to
             // the audio evidence timeline.
@@ -166,6 +168,7 @@ enum VideoEvidence {
             previous = (frame, actual)
         }
         try Task.checkCancellation()
+        meter.report(count)
         if let pending { emit(pending, following: nil) }
         guard usable > 0 else { throw Issue.noUsableFrames }
         return result

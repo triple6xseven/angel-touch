@@ -12,12 +12,15 @@ struct CaptionReviewRequest: Identifiable {
     let asset: MediaAsset
     let cues: [CaptionCue]
     let localeIdentifier: String
+    let sourceKey: EvidenceCache.Key?
 
-    init(original: Clip, asset: MediaAsset, cues: [CaptionCue], localeIdentifier: String) {
+    init(original: Clip, asset: MediaAsset, cues: [CaptionCue], localeIdentifier: String,
+         sourceKey: EvidenceCache.Key? = nil) {
         self.original = original
         self.asset = asset
         self.cues = cues
         self.localeIdentifier = localeIdentifier
+        self.sourceKey = sourceKey
     }
 }
 

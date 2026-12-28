@@ -72,7 +72,8 @@ enum HighlightScan {
     /// underlying file start and not the clip's timeline position. All
     /// profiles produce proposed KEEP windows. For removeSilence, an empty
     /// result means no qualifying edit; the original clip stays intact.
-    static func suggest(asset: MediaAsset, clip: Clip, profile: EditingProfile) async throws -> ScanResult {
+    static func suggest(asset: MediaAsset, clip: Clip, profile: EditingProfile,
+                        progress: MediaScanProgressSink? = nil) async throws -> ScanResult {
         guard asset.id == clip.assetID, asset.kind == .video else { throw HighlightScanIssue.wrongAsset }
         guard !clip.reversed else { throw HighlightScanIssue.reverse }
         let start = clip.sourceStartTicks
@@ -93,7 +94,7 @@ enum HighlightScan {
 
         try Task.checkCancellation()
         return try await collect(url: url, assetID: asset.id, start: start, duration: duration,
-                                 end: end, profile: profile)
+                                 end: end, profile: profile, progress: progress)
     }
 
     // Full media inspection and ranking stay off the UI actor. Sequential
@@ -101,7 +102,7 @@ enum HighlightScan {
     // channels are collected even if one is unavailable: nil is not silence,
     // inactivity, or fabricated evidence.
     private nonisolated static func collect(url: URL, assetID: UUID, start: Int64, duration: Int64,
-                                            end: Int64, profile: EditingProfile) async throws -> ScanResult {
+                                            end: Int64, profile: EditingProfile, progress: MediaScanProgressSink?) async throws -> ScanResult {
         try Task.checkCancellation()
         let requestedStart = CMTime(value: start, timescale: Project.timescale)
         let requestedEnd = CMTime(value: end, timescale: Project.timescale)
@@ -125,6 +126,7 @@ enum HighlightScan {
             guard currentKey() == key else { throw HighlightScanIssue.sourceChanged }
         }
 
+        progress?(MediaScanProgress(title: "Checking source and local evidence"))
         try await validateSource(url: url, requestedEnd: requestedEnd)
         try verifyUnchanged()
         let cached = await EvidenceCache.shared.load(key)
@@ -142,7 +144,7 @@ enum HighlightScan {
                 try verifyUnchanged()
                 return makeResult(from: tape, observations: tape.samples, profile: profile, cacheHit: true)
             }
-            let rows = try await VideoEvidence.samples(url: url, start: offset, duration: seconds)
+            let rows = try await VideoEvidence.samples(url: url, start: offset, duration: seconds, progress: progress)
             try verifyUnchanged()
             let motion = rows.map { HighlightSample(time: $0.time, sceneActivity: $0.sceneActivity) }
             guard let tape = EvidenceTape(duration: seconds, samples: motion) else {
@@ -165,9 +167,10 @@ enum HighlightScan {
             baseObservations = observations
             cacheHit = true
         } else {
-            let audio = try await AudioEvidence.samples(url: url, start: offset, duration: seconds)
+            progress?(MediaScanProgress(title: "Analyzing source audio"))
+            let audio = try await AudioEvidence.samples(url: url, start: offset, duration: seconds, progress: progress)
             try verifyUnchanged()
-            let video = try await VideoEvidence.samples(url: url, start: offset, duration: seconds)
+            let video = try await VideoEvidence.samples(url: url, start: offset, duration: seconds, progress: progress)
             try verifyUnchanged()
             // Accept only the declared evidence channel from each native
             // adapter. Retain zero and unknown observations separately.
@@ -187,7 +190,7 @@ enum HighlightScan {
             // optional OCR pass has no side effects on the other profiles and
             // always runs on exactly the same selected source interval.
             try verifyUnchanged()
-            let text = try await GameEventOCR.samples(url: url, start: offset, duration: seconds)
+            let text = try await GameEventOCR.samples(url: url, start: offset, duration: seconds, progress: progress)
             try verifyUnchanged()
             // The native adapter evaluates at most 300 bins in this profile.
             // Its temporal reducer must not produce more than one observation
@@ -200,6 +203,7 @@ enum HighlightScan {
             observations += text
         }
         try verifyUnchanged()
+        progress?(MediaScanProgress(title: "Ranking and verifying results"))
         let result = makeResult(from: baseTape, observations: observations, profile: profile, cacheHit: cacheHit)
         // Never publish OCR rows, a partial sound/motion tape, or a result
         // from changed source identity. The cache's own cancellation guard

@@ -46,7 +46,7 @@ enum GameEventOCR {
     /// actual decoded frame times within the selected interval. Failed seeks
     /// occupy their scheduled bins as unknown (never fabricated event cues).
     /// At most 180 seeks for <=90s, otherwise <=300 seeks at 1Hz.
-    static func samples(url: URL, start: Double, duration: Double) async throws -> [HighlightSample] {
+    static func samples(url: URL, start: Double, duration: Double, progress: MediaScanProgressSink? = nil) async throws -> [HighlightSample] {
         try Task.checkCancellation()
         guard url.isFileURL,
               let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
@@ -93,8 +93,10 @@ enum GameEventOCR {
         var previousActual: Double?
         var usable = 0
 
+        var meter = MediaBinProgress(title: "Reading game events", total: count, sink: progress)
         for i in 0..<count {
             try Task.checkCancellation()
+            meter.report(i)
             let binStart = Double(i) * step
             let binEnd = min(duration, Double(i + 1) * step)
             guard binStart < binEnd else { continue }
@@ -160,6 +162,7 @@ enum GameEventOCR {
         }
 
         try Task.checkCancellation()
+        meter.report(count)
         guard usable > 0 else { throw Issue.noUsableFrames }
         // Only the portable matcher decides what constitutes a new, temporally
         // corroborated event. Neither an isolated OCR hit nor static HUD text

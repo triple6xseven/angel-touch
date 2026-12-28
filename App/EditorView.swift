@@ -196,6 +196,12 @@ private final class CutDesk: ObservableObject {
     @Published private(set) var backupReceipt: URL?
     private var projectID = WorkspaceProjects.legacyID
     private var operation: Task<Void, Never>?
+    private var scanOperation: Task<Void, Never>?
+    private var scanToken: UUID?
+    @Published private(set) var scanStatus: MediaScanProgress?
+    @Published private(set) var scanNotice: String?
+    @Published private(set) var pendingHighlights: HighlightReviewRequest?
+    @Published private(set) var pendingCaptions: CaptionReviewRequest?
     @Published private(set) var selectedID: UUID?
     @Published private(set) var busy: String?
     // Keep at most one clean and one captioned receipt. Sharing a newly
@@ -248,6 +254,7 @@ private final class CutDesk: ObservableObject {
         history = nil
         canUndo = false; canRedo = false
         highlightReview = nil; captionReview = nil
+        pendingHighlights = nil; pendingCaptions = nil; scanNotice = nil; scanStatus = nil
         captionTimeline = CaptionPreviewIndex(cues: [])
         beatResult = nil; beatNotice = nil
         seekToken = UUID(); seekPending = false
@@ -261,6 +268,7 @@ private final class CutDesk: ObservableObject {
         isProjectOpen = false
         player.pause()
         operation?.cancel()
+        scanOperation?.cancel()
         if operation == nil { releaseClosedProject() }
     }
 
@@ -328,6 +336,73 @@ private final class CutDesk: ObservableObject {
         }
         operation = task
         await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
+    }
+
+    /// Source analysis is read-only and independently cancellable. Never
+    /// stop playback or take the project mutation lock just to read a source.
+    private func runScan(_ title: String,
+                         _ work: @escaping @MainActor (UUID, UUID) async throws -> Void) async {
+        guard scanOperation == nil, operation == nil, isProjectOpen else { return }
+        let token = UUID(), epoch = workspaceEpoch
+        scanToken = token; scanStatus = MediaScanProgress(title: title); scanNotice = nil
+        let task = Task { @MainActor in
+            defer {
+                if scanToken == token {
+                    scanToken = nil; scanStatus = nil; scanOperation = nil
+                }
+            }
+            do { try Task.checkCancellation(); try await work(token, epoch) }
+            catch is CancellationError {}
+            catch {
+                if !Task.isCancelled, scanToken == token, workspaceEpoch == epoch {
+                    scanNotice = error.localizedDescription
+                }
+            }
+        }
+        scanOperation = task
+        await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
+    }
+
+    func cancelScan() { scanOperation?.cancel() }
+    func clearScanNotice() { scanNotice = nil }
+
+    private func scanProgress(token: UUID, epoch: UUID) -> MediaScanProgressSink {
+        { [weak self] value in
+            Task { @MainActor in
+                guard let self, self.scanToken == token, self.workspaceEpoch == epoch,
+                      self.scanOperation?.isCancelled == false,
+                      value.timestamp >= (self.scanStatus?.timestamp ?? 0) else { return }
+                self.scanStatus = value
+            }
+        }
+    }
+
+    private func sourceKey(_ clip: Clip, _ asset: MediaAsset) -> EvidenceCache.Key? {
+        guard let url = try? MediaPipeline.mediaURL(for: asset) else { return nil }
+        return EvidenceCache.key(for: url, assetID: asset.id, startTicks: clip.sourceStartTicks,
+                                 durationTicks: clip.sourceDurationTicks)
+    }
+
+    private func reviewIsCurrent(_ clip: Clip, _ asset: MediaAsset, _ key: EvidenceCache.Key?) -> Bool {
+        guard project.clips.contains(clip), project.assets.contains(asset), let key else { return false }
+        return sourceKey(clip, asset) == key
+    }
+
+    func reviewHighlights() {
+        guard busy == nil, let pending = pendingHighlights else { return }
+        pendingHighlights = nil
+        guard reviewIsCurrent(pending.original, pending.asset, pending.sourceKey),
+              pending.canvasWidth == project.canvasWidth, pending.canvasHeight == project.canvasHeight
+        else { scanNotice = DeskError.staleHighlights.localizedDescription; return }
+        highlightReview = pending
+    }
+
+    func reviewCaptions() {
+        guard busy == nil, let pending = pendingCaptions else { return }
+        pendingCaptions = nil
+        guard reviewIsCurrent(pending.original, pending.asset, pending.sourceKey)
+        else { scanNotice = DeskError.staleCaptionReview.localizedDescription; return }
+        captionReview = pending
     }
 
     private func replace(_ value: Project, selecting id: UUID?, persist: Bool = true,
@@ -465,15 +540,15 @@ private final class CutDesk: ObservableObject {
     }
 
     func findBeats() async {
-        await run("Finding beat markers") { [self] in
+        await runScan("Finding beat markers") { [self] token, epoch in
             guard let clip = selection, let medium = asset(clip), medium.kind != .image, !clip.reversed
             else { throw DeskError.invalidBeatSource }
             refreshBeatGuide()
             scanningBeats = true
             defer { scanningBeats = false }
-            let result = try await BeatScan.analyze(asset: medium, clip: clip)
+            let result = try await BeatScan.analyze(asset: medium, clip: clip, progress: scanProgress(token: token, epoch: epoch))
             try Task.checkCancellation()
-            guard selection == clip, BeatScan.isCurrent(result, project: project)
+            guard workspaceEpoch == epoch, BeatScan.isCurrent(result, project: project)
             else { throw DeskError.staleBeatGuide }
             guard let guide = result.guide, !guide.timelineTicks.isEmpty else {
                 beatNotice = "No reliable beat markers were found from \(result.observationCount) measured audio windows." +
@@ -902,26 +977,28 @@ private final class CutDesk: ObservableObject {
         case .gameEvents: title = "Finding game events"
         case .removeSilence: title = "Finding quiet gaps"
         }
-        await run(title) { [self] in
+        await runScan(title) { [self] token, epoch in
             guard let clip = selection, let medium = asset(clip), medium.kind == .video, !clip.reversed
             else { throw DeskError.invalidHighlightSource }
             guard clip.playbackSpeed == nil else {
-                note = "Find highlights before changing speed, or reset the selected clip to 1× first."
+                scanNotice = "Find highlights before changing speed, or reset the selected clip to 1× first."
                 return
             }
             activeScanProfile = profile
-            highlightReview = nil
+            pendingHighlights = nil
             defer { activeScanProfile = nil }
-            // Start the optional manual shot at the paused, selected clip's
+            // Start the optional manual shot at the selected clip's
             // playhead, not at a scanner-selected event.
             let initialPinOffset: Int64
             if !seekPending, let tick = playheadTick(),
                let sourceTick = clip.timeMap?.sourceSample(atTimelineTick: tick) {
                 initialPinOffset = sourceTick - clip.sourceStartTicks
             } else { initialPinOffset = 0 }
-            let result = try await HighlightScan.suggest(asset: medium, clip: clip, profile: profile)
+            guard let key = sourceKey(clip, medium) else { throw DeskError.staleHighlights }
+            let result = try await HighlightScan.suggest(asset: medium, clip: clip, profile: profile,
+                                                         progress: scanProgress(token: token, epoch: epoch))
             try Task.checkCancellation()
-            guard selection == clip, asset(clip) == medium else { throw DeskError.staleHighlights }
+            guard workspaceEpoch == epoch, reviewIsCurrent(clip, medium, key) else { throw DeskError.staleHighlights }
             let detail = "Audio windows: \(result.audioCount) · Motion windows: \(result.motionCount) · Text windows: \(result.textCount)." +
                 (result.sensitiveFallback ? " Sensitive dual-cue candidates; review before keeping." : "")
             let scanSummary: String
@@ -947,24 +1024,25 @@ private final class CutDesk: ObservableObject {
                 case .gameEvents:
                     explanation = "No game-event candidates met both a newly recognized event phrase and a sound or motion cue. Brief events or unsupported wording may be missed. This does not mean no kills or wins occurred. Your timeline is unchanged."
                 }
-                note = explanation + scanSummary + "\n" + detail
+                scanNotice = explanation + scanSummary + "\n" + detail
                 return
             }
             guard let request = HighlightReviewRequest(original: clip, asset: medium, project: project,
                                                        suggestions: result.suggestions, profile: profile,
                                                        cacheHit: result.cacheHit, observationCount: result.observationCount,
-                                                       evidenceDetail: detail, preferredPinOffset: initialPinOffset) else {
-                note = "The proposed edit could not be represented safely. Your source and timeline remain unchanged." + scanSummary
+                                                       evidenceDetail: detail, preferredPinOffset: initialPinOffset,
+                                                       sourceKey: key) else {
+                scanNotice = "The proposed edit could not be represented safely. Your source and timeline remain unchanged." + scanSummary
                 return
             }
-            highlightReview = request
+            pendingHighlights = request
         }
     }
 
     func appendHighlights(_ request: HighlightReviewRequest, ids: [UUID]) async {
         let pacing = request.profile == .removeSilence
         await run(pacing ? "Appending shorter edit" : "Appending highlight clips") { [self] in
-            guard selection == request.original, asset(request.original) == request.asset,
+            guard reviewIsCurrent(request.original, request.asset, request.sourceKey),
                   project.canvasWidth == request.canvasWidth, project.canvasHeight == request.canvasHeight
             else { throw DeskError.staleHighlights }
             let accepted = Set(ids)
@@ -999,28 +1077,29 @@ private final class CutDesk: ObservableObject {
         }
     }
     func autoCaptions(localeIdentifier: String) async {
-        await run("Generating on-device captions") { [self] in
+        await runScan("Generating on-device captions") { [self] _, epoch in
             guard let clip = selection, let medium = asset(clip), medium.kind != .image, !clip.reversed
             else { throw DeskError.invalidCaptionSource }
             transcribingCaptions = true
-            captionReview = nil
+            pendingCaptions = nil
             defer { transcribingCaptions = false }
+            guard let key = sourceKey(clip, medium) else { throw DeskError.staleCaptionReview }
             let cues = try await SpeechTranscriber.transcribe(asset: medium, clip: clip,
                                                               localeIdentifier: localeIdentifier)
             try Task.checkCancellation()
-            guard selection == clip, asset(clip) == medium else { throw DeskError.staleCaptionReview }
+            guard workspaceEpoch == epoch, reviewIsCurrent(clip, medium, key) else { throw DeskError.staleCaptionReview }
             guard !cues.isEmpty else {
-                note = "No speech captions were recognized on this device. Existing captions and clips remain unchanged."
+                scanNotice = "No speech captions were recognized on this device. Existing captions and clips remain unchanged."
                 return
             }
-            captionReview = CaptionReviewRequest(original: clip, asset: medium, cues: cues,
-                                                  localeIdentifier: localeIdentifier)
+            pendingCaptions = CaptionReviewRequest(original: clip, asset: medium, cues: cues,
+                                                  localeIdentifier: localeIdentifier, sourceKey: key)
         }
     }
 
     func applyCaptions(_ request: CaptionReviewRequest, cues: [CaptionCue]) async {
         await run("Saving caption edits") { [self] in
-            guard selection == request.original, asset(request.original) == request.asset
+            guard reviewIsCurrent(request.original, request.asset, request.sourceKey)
             else { throw DeskError.staleCaptionReview }
             var value = project
             try value.replaceCaptions(assetID: request.original.assetID,
@@ -1053,6 +1132,30 @@ private final class CutDesk: ObservableObject {
         }
     }
 #if DEBUG
+    func debugBackgroundScan() async throws -> String {
+        guard let a = project.clips.first(where: { asset($0)?.kind == .video }),
+              let b = project.clips.first(where: { $0.id != a.id }) else { throw DeskError.empty }
+        let before = project
+        choose(a)
+        let task = Task { await scanHighlights(profile: .motionPicks) }
+        let deadline = ProcessInfo.processInfo.systemUptime + 3
+        while scanStatus == nil, pendingHighlights == nil,
+              ProcessInfo.processInfo.systemUptime < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        guard busy == nil, scanStatus != nil, pendingHighlights == nil else {
+            task.cancel(); throw DeskError.staleHighlights
+        }
+        choose(b)
+        await task.value
+        guard selectedID == b.id, project == before, pendingHighlights?.original == a,
+              highlightReview == nil, scanStatus == nil else { throw DeskError.staleHighlights }
+        reviewHighlights()
+        guard highlightReview?.original == a, selectedID == b.id else { throw DeskError.staleHighlights }
+        highlightReview = nil
+        return "Real local motion scan survived selecting another clip while the project remained unchanged; result stayed pending until explicit Review."
+    }
+
     func markEmptyLaunchIfNeeded() {
         let arguments = ProcessInfo.processInfo.arguments
         guard !arguments.contains("--zxc-demo"), !arguments.contains("--zxc-smoke"),
@@ -1142,6 +1245,10 @@ private final class CutDesk: ObservableObject {
     }
 
     func exportMovie(captionStyle: CaptionBurnStyle? = nil) async {
+        guard scanOperation == nil else {
+            scanNotice = "Finish or cancel the source scan before rendering a full movie."
+            return
+        }
         await run(captionStyle == nil ? "Rendering clean MP4" : "Rendering MP4 with captions") { [self] in
             guard let preview = prepared else { throw DeskError.empty }
             let plan: CaptionBurnPlan?
@@ -1401,6 +1508,7 @@ struct EditorView: View {
             } else {
             VStack(spacing: 0) {
                 header
+                scanStrip
                 Rectangle().fill(EditorPalette.hairline).frame(height: 1)
                 ScrollView {
                     if wide {
@@ -1444,6 +1552,13 @@ struct EditorView: View {
 #if DEBUG
             await desk.loadDemoIfRequested()
             desk.markEmptyLaunchIfNeeded()
+            if ProcessInfo.processInfo.arguments.contains("--angel-scan-ui-smoke") {
+                let receiptPath = FileManager.default.temporaryDirectory.appendingPathComponent("angel-scan-ui-receipt.json")
+                let receipt: DebugHighlightSmoke.Receipt
+                do { receipt = .init(ok: true, observations: [try await desk.debugBackgroundScan()]) }
+                catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
+                if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
+            }
             if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo"),
                let asset = desk.project.assets.first(where: { $0.kind == .video && $0.filename.hasPrefix("Synthetic-Arcade-") }),
                let url = try? MediaPipeline.mediaURL(for: asset) {
@@ -1544,7 +1659,7 @@ struct EditorView: View {
             }
 #endif
         }
-        .onDisappear { desk.player.pause(); highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel() }
+        .onDisappear { desk.player.pause() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { desk.refreshBeatGuide(); desk.refreshMovieReceipts() }
         }
@@ -1637,13 +1752,21 @@ struct EditorView: View {
             }.preferredColorScheme(.dark)
         }
         .sheet(item: $desk.highlightReview) { request in
+            let epoch = desk.workspaceEpoch
             HighlightReview(request: request) { updated, ids in
-                Task { await desk.appendHighlights(updated, ids: ids) }
+                Task {
+                    guard desk.workspaceEpoch == epoch else { return }
+                    await desk.appendHighlights(updated, ids: ids)
+                }
             }.preferredColorScheme(.dark)
         }
         .sheet(item: $desk.captionReview) { request in
+            let epoch = desk.workspaceEpoch
             CaptionReview(request: request) { cues in
-                Task { await desk.applyCaptions(request, cues: cues) }
+                Task {
+                    guard desk.workspaceEpoch == epoch else { return }
+                    await desk.applyCaptions(request, cues: cues)
+                }
             }.preferredColorScheme(.dark)
         }
         .alert("Editor notice", isPresented: Binding(get: { desk.note != nil }, set: { if !$0 { desk.note = nil } })) {
@@ -1681,6 +1804,43 @@ struct EditorView: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(EditorPalette.ground)
+    }
+
+    @ViewBuilder private var scanStrip: some View {
+        if let progress = desk.scanStatus {
+            EditorTaskBar(title: progress.title, completed: progress.completed, total: progress.total,
+                          cancel: desk.cancelScan)
+                .padding(.horizontal, 12).padding(.bottom, 4)
+        }
+        if desk.pendingHighlights != nil || desk.pendingCaptions != nil || desk.scanNotice != nil {
+            VStack(alignment: .leading, spacing: 5) {
+                if let request = desk.pendingHighlights {
+                    Button(action: desk.reviewHighlights) {
+                        Label("Review moments · " + request.asset.filename, systemImage: "sparkles")
+                            .lineLimit(1).frame(minHeight: 44)
+                    }
+                }
+                if let request = desk.pendingCaptions {
+                    Button(action: desk.reviewCaptions) {
+                        Label("Review captions · " + request.asset.filename, systemImage: "text.bubble")
+                            .lineLimit(1).frame(minHeight: 44)
+                    }
+                }
+                if let message = desk.scanNotice {
+                    HStack {
+                        Text(LocalizedStringKey(message)).font(.caption).lineLimit(3)
+                        Spacer(minLength: 0)
+                        Button(action: desk.clearScanNotice) {
+                            Image(systemName: "xmark").frame(width: 44, height: 44)
+                        }.accessibilityLabel("Dismiss scan notice")
+                    }
+                }
+            }
+            .font(.caption.weight(.medium)).padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .modifier(EditorGlass(radius: 14))
+            .padding(.horizontal, 12).padding(.bottom, 4)
+        }
     }
 
     private var brand: some View {
@@ -1725,7 +1885,7 @@ struct EditorView: View {
             }.disabled(!desk.canRedo).accessibilityLabel("Redo edit")
         }.font(.subheadline.weight(.semibold))
             .buttonStyle(.plain)
-            .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 11))
+            .modifier(EditorGlass(radius: 11))
     }
 
     private var exportAction: some View {
