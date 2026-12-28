@@ -445,3 +445,22 @@
 "Restoring project backup" = "Restoring project backup";
 "Project restored as a separate editable draft." = "Project restored as a separate editable draft.";
 "Cancel operation" = "Cancel operation";
+
+"Privacy mask" = "Privacy mask";
+"Cover a face, number plate or another region of the original picture. The source itself remains unchanged." = "Cover a face, number plate or another region of the original picture. The source itself remains unchanged.";
+"Show masked preview" = "Show masked preview";
+"Mask style" = "Mask style";
+"Pixelate" = "Pixelate";
+"Opaque cover" = "Opaque cover";
+"Review source time" = "Review source time";
+"Horizontal position" = "Horizontal position";
+"Vertical position" = "Vertical position";
+"Tracked region — review every frame" = "Tracked region — review every frame";
+"Use a fixed region instead" = "Use a fixed region instead";
+"Find face" = "Find face";
+"Track selected region" = "Track selected region";
+"Analyzing locally" = "Analyzing locally";
+"Tracking is sampled and may miss motion or occlusion. Review the entire exported video. Blur and pixelation are not guaranteed anonymity; opaque cover is strongest. Original source-frame tools intentionally remain unmasked." = "Tracking is sampled and may miss motion or occlusion. Review the entire exported video. Blur and pixelation are not guaranteed anonymity; opaque cover is strongest. Original source-frame tools intentionally remain unmasked.";
+"Remove privacy mask" = "Remove privacy mask";
+"Applying privacy mask" = "Applying privacy mask";
+"Privacy mask applied" = "Privacy mask applied";

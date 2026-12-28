@@ -252,6 +252,9 @@ enum MediaPipeline {
         var sourceSize: CGSize
         var grade: ClipColorGrade?
         var chromaKey: ChromaKeySettings?
+        var privacyMask: PrivacyMask?
+        var clipSourceStart: Int64
+        var clipTimelineStart: Int64
         var supportsGradeGeometry: Bool
         let motion: MotionPath?
         let fittedSize: CGSize
@@ -494,9 +497,9 @@ enum MediaPipeline {
         }
         guard let resolution = CanvasResolution(width: project.canvasWidth, height: project.canvasHeight)
         else { throw PipelineIssue.unsupported("Use even dimensions within the 7680 × 4320 UHD 8K pixel budget.") }
-        let hasGradeCandidate = project.clips.contains { ($0.colorGrade.map { !$0.isNeutral } ?? false) || $0.chromaKey != nil }
+        let hasGradeCandidate = project.clips.contains { ($0.colorGrade.map { !$0.isNeutral } ?? false) || $0.chromaKey != nil || $0.privacyMask != nil }
         if hasGradeCandidate, resolution.exceedsUHD {
-            throw PipelineIssue.unsupported("Color grade and green screen currently support up to 4K. Choose a smaller canvas or reset these effects before Original/8K export.")
+            throw PipelineIssue.unsupported("Color grade, green screen and privacy masks currently support up to 4K. Choose a smaller canvas; effects are never silently removed.")
         }
         let preflight = fullResolutionStills && resolution.exceedsUHD
         if preflight { try await requireHighResolutionEncoder(resolution) }
@@ -649,18 +652,20 @@ enum MediaPipeline {
                         order: clip.track, picture: index, track: dest,
                         sourceCrop: picture.sourceCrop, transform: picture.transform,
                         sourceSize: info.naturalSize, grade: grade, chromaKey: clip.chromaKey,
+                        privacyMask: clip.privacyMask, clipSourceStart: clip.sourceStartTicks,
+                        clipTimelineStart: clip.timelineStartTicks,
                         supportsGradeGeometry: info.supportsGradeGeometry,
                         motion: MotionPath(clip: clip), fittedSize: bounds.applying(picture.transform).size))
                 }
             }
         }
-        let useGradeCompositor = layers.contains { $0.grade != nil || $0.chromaKey != nil }
+        let useGradeCompositor = layers.contains { $0.grade != nil || $0.chromaKey != nil || $0.privacyMask != nil }
         if useGradeCompositor, !layers.allSatisfy({ $0.supportsGradeGeometry }) {
             // Every currently visible source (graded or not) will use the
             // custom compositor. Reject ambiguous source coordinates instead
             // of rendering a padded/offset/anisotropic frame against the
             // clean-aperture transform or silently falling back to no grade.
-            throw PipelineIssue.unsupported("Color grading requires all picture sources to have stable, square-pixel full-frame dimensions.")
+            throw PipelineIssue.unsupported("Color grading, green screen and privacy masks require all picture sources to have stable, square-pixel full-frame dimensions.")
         }
         // Explicit black plate: leading gaps, gaps after a non-ripple trim, and
         // audio-only edits have real video frames rather than undefined pixels.
@@ -709,7 +714,9 @@ enum MediaPipeline {
                                                  sourceSize: layer.sourceSize, sourceCrop: layer.sourceCrop,
                                                  transform: try layer.placement(at: start, canvas: canvas),
                                                  grade: layer.grade, chromaKey: layer.chromaKey,
-                                                 endTransform: try layer.placement(at: until, canvas: canvas))
+                                                 endTransform: try layer.placement(at: until, canvas: canvas),
+                                                 privacyMask: layer.privacyMask,
+                                                 clipSourceStart: layer.clipSourceStart, clipTimelineStart: layer.clipTimelineStart)
                 }
                 if stack.isEmpty {
                     stack.append(GradeCompositionLayer(trackID: plate.trackID,

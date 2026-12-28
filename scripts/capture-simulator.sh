@@ -259,3 +259,27 @@ file -b "$photo" | grep -q '^PNG image data,'
 cp "$photo" "$OUT/07-studio-export.png"
 assert_alive
 printf '%s\n' "Captured the editor, audio mix and photo studio plus decoded MP4 and exported PNG."
+
+
+# Privacy masks: actual moving fixture, three export styles, local Vision
+# tracking, transparent-key compositor compatibility through saved timeline.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-privacy-smoke
+privacy="$DATA/tmp/angel-privacy-receipt.json"
+wait_file "$privacy" 240
+cp "$privacy" "$OUT/Angel-privacy-receipt.json"
+python3 - "$OUT/Angel-privacy-receipt.json" <<'PYPRIVACY'
+import json, sys
+with open(sys.argv[1]) as file:
+    receipt = json.load(file)
+if not isinstance(receipt, dict) or receipt.get("ok") is not True:
+    sys.exit("Native privacy smoke did not pass; see Angel-privacy-receipt.json")
+print("Native privacy smoke receipt passed")
+PYPRIVACY
+for name in Angel-privacy-before.png Angel-privacy-blur.png Angel-privacy-tracked-cover.png; do
+  actual="$DATA/Documents/$name"
+  wait_file "$actual" 30
+  file -b "$actual" | grep -q '^PNG image data,'
+  cp "$actual" "$OUT/$name"
+done
+assert_alive
