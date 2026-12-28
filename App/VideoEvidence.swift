@@ -35,6 +35,7 @@ enum VideoEvidence {
 
     private struct Pending {
         let time: Double
+        let precedingTime: Double?
         let difference: Difference?
     }
 
@@ -46,6 +47,19 @@ enum VideoEvidence {
     /// At most 3600 seeks, with 4Hz short clips and 2Hz long clips. Keep only the
     /// previous grayscale frame and a pending *scalar* difference observation.
     static func samples(url: URL, start: Double, duration: Double, progress: MediaScanProgressSink? = nil) async throws -> [HighlightSample] {
+        try await collect(url: url, start: start, duration: duration, includeDirector: false, progress: progress).samples
+    }
+
+    /// The Director admits extra scalar measurements from the same existing
+    /// frames. Isolated broad transitions are bracketed, not asserted as
+    /// frame-accurate or semantic scene cuts.
+    static func directorTrace(url: URL, start: Double, duration: Double,
+                              progress: MediaScanProgressSink? = nil) async throws -> DirectorVisualTrace {
+        try await collect(url: url, start: start, duration: duration, includeDirector: true, progress: progress)
+    }
+
+    private static func collect(url: URL, start: Double, duration: Double, includeDirector: Bool,
+                                progress: MediaScanProgressSink?) async throws -> DirectorVisualTrace {
         try Task.checkCancellation()
         guard url.isFileURL,
               let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
@@ -84,6 +98,9 @@ enum VideoEvidence {
         var pending: Pending?
         var earlierActivity: Double?
         var usable = 0
+        var quality: [DirectorVisualTrace.Frame] = []
+        var discontinuities: [DirectorVisualTrace.Discontinuity] = []
+        if includeDirector { quality.reserveCapacity(count) }
 
         func emit(_ observation: Pending, following: Difference?) {
             // A broad, isolated transition (for example a cut to a stationary
@@ -93,6 +110,9 @@ enum VideoEvidence {
             if let d = observation.difference, d.broadJump,
                (earlierActivity ?? 0) < 0.10, (following?.activity ?? 0) < 0.10 {
                 evidence = nil
+                if includeDirector, let before = observation.precedingTime, before < observation.time {
+                    discontinuities.append(.init(before: before, after: observation.time))
+                }
             } else {
                 evidence = observation.difference?.activity
             }
@@ -156,6 +176,23 @@ enum VideoEvidence {
             if let previous, actual - previous.actual < 0.001 { breakSequence(); continue }
             let frame = try autoreleasepool { try raster(decoded.image) }
             usable += 1
+            if includeDirector {
+                var histogram = [Int](repeating: 0, count: 256)
+                for byte in frame.luminance { histogram[Int(byte)] += 1 }
+                let clipped = histogram[0...5].reduce(0,+) + histogram[250...255].reduce(0,+)
+                func quantile(_ q: Double) -> Int {
+                    let target = Int(Double(frame.luminance.count - 1) * q)
+                    var accumulated = 0
+                    for i in histogram.indices {
+                        accumulated += histogram[i]
+                        if accumulated > target { return i }
+                    }
+                    return 255
+                }
+                quality.append(.init(time: actual-start,
+                                     clippedLumaFraction: Double(clipped) / Double(frame.luminance.count),
+                                     lumaSpread: Double(quantile(0.9)-quantile(0.1))/255))
+            }
             let current: Difference?
             if let previous, actual - previous.actual <= 1.6 * step,
                frame.width == previous.frame.width, frame.height == previous.frame.height {
@@ -164,14 +201,16 @@ enum VideoEvidence {
                 current = nil
             }
             if let pending { emit(pending, following: current) }
-            pending = Pending(time: actual - start, difference: current)
+            pending = Pending(time: actual - start,
+                              precedingTime: current == nil ? nil : previous.map { $0.actual-start },
+                              difference: current)
             previous = (frame, actual)
         }
         try Task.checkCancellation()
         meter.report(count)
         if let pending { emit(pending, following: nil) }
         guard usable > 0 else { throw Issue.noUsableFrames }
-        return result
+        return DirectorVisualTrace(samples: result, frames: quality, discontinuities: discontinuities)
     }
 
     private static func raster(_ image: CGImage) throws -> GrayFrame {

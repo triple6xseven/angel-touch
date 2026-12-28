@@ -108,6 +108,8 @@ enum DebugHighlightSmoke {
             throw Failure(detail: "Expected exactly one dual-cue suggestion near 11s; audio-only at 6s and motion-only at 16s must not be suggested.")
         }
         notes.append("One dual-cue video suggestion; two negative-control single-cue events suppressed.")
+        notes.append(try await DirectorQualification.run(asset: asset, clip: clip, originalURL: originalURL,
+                                                         originalBytes: originalBytes))
 
         // The separate motion profile can reuse a full tape but must not
         // interpret sound-only peaks as visual activity.

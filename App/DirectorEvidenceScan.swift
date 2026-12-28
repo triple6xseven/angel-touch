@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: MIT
+import Foundation
+@preconcurrency import AVFoundation
+import EditingCore
+
+struct DirectorScanOptions: Equatable, Sendable {
+    var beats = true
+    var gameEvents = false // explicit opt-in; separate higher-resolution OCR pass
+}
+
+struct DirectorScanSnapshot: Sendable {
+    let sourceClip: Clip
+    let asset: MediaAsset
+    let sourceKey: EvidenceCache.Key
+    let options: DirectorScanOptions
+    let evidence: DirectorEvidence
+    let audioPasses: Int
+    let videoPasses: Int
+    let ocrPasses: Int
+    let reusedLegacyAudio: Bool
+    let notes: [String]
+}
+
+enum DirectorScanIssue: LocalizedError {
+    case unsupported, changed, invalid
+    var errorDescription: String? {
+        switch self {
+        case .unsupported: return "Director needs a forward normal-speed video range of at most 15 minutes."
+        case .changed: return "The selected source changed. Scan it again."
+        case .invalid: return "The media evidence could not be validated."
+        }
+    }
+}
+
+/// One explicit analysis job; all modes consume its immutable snapshot.
+/// Existing native PCM, motion and OCR adapters are reused. Beat mode derives
+/// coarse RMS from the same complete 20ms PCM bins; no second audio pass.
+/// The optional high-resolution OCR adapter is a separate, disclosed pass.
+@MainActor
+enum DirectorEvidenceScan {
+    static func scan(asset: MediaAsset, clip: Clip, options: DirectorScanOptions,
+                     progress: MediaScanProgressSink? = nil) async throws -> DirectorScanSnapshot {
+        guard let scope = DirectorScope(asset: asset, clip: clip),
+              let url = try? MediaPipeline.mediaURL(for: asset),
+              let key = EvidenceCache.key(for: url, assetID: asset.id, startTicks: scope.range.start,
+                                          durationTicks: scope.range.duration) else { throw DirectorScanIssue.unsupported }
+        try Task.checkCancellation()
+        let worker = Task.detached(priority: .userInitiated) {
+            try await collect(asset: asset, clip: clip, scope: scope, url: url, key: key,
+                              options: options, progress: progress)
+        }
+        let result = try await withTaskCancellationHandler(operation: {
+            try await worker.value
+        }, onCancel: { worker.cancel() })
+        try Task.checkCancellation()
+        guard current(asset: asset, clip: clip, key: key) else { throw DirectorScanIssue.changed }
+        return result
+    }
+
+    static func isCurrent(_ snapshot: DirectorScanSnapshot, project: Project) -> Bool {
+        guard let clip = project.clips.first(where: { $0.id == snapshot.sourceClip.id }),
+              let asset = project.assets.first(where: { $0.id == snapshot.asset.id }),
+              clip == snapshot.sourceClip, asset == snapshot.asset else { return false }
+        return current(asset: asset, clip: clip, key: snapshot.sourceKey)
+    }
+
+    private static func current(asset: MediaAsset, clip: Clip, key: EvidenceCache.Key) -> Bool {
+        guard let url = try? MediaPipeline.mediaURL(for: asset) else { return false }
+        return EvidenceCache.key(for: url, assetID: asset.id, startTicks: clip.sourceStartTicks,
+                                 durationTicks: clip.sourceDurationTicks) == key
+    }
+
+    private nonisolated static func collect(asset: MediaAsset, clip: Clip, scope: DirectorScope,
+                                            url: URL, key: EvidenceCache.Key, options: DirectorScanOptions,
+                                            progress: MediaScanProgressSink?) async throws -> DirectorScanSnapshot {
+        func verify() throws {
+            try Task.checkCancellation()
+            guard EvidenceCache.key(for: url, assetID: asset.id, startTicks: scope.range.start,
+                                    durationTicks: scope.range.duration) == key else { throw DirectorScanIssue.changed }
+        }
+        try verify()
+        let offset = Double(scope.range.start) / Double(Project.timescale)
+        let duration = Double(scope.range.duration) / Double(Project.timescale)
+        let start = CMTime(value: scope.range.start, timescale: Project.timescale)
+        let end = CMTime(value: scope.range.end, timescale: Project.timescale)
+        guard CMTimeCompare(CMTime(seconds: offset, preferredTimescale: 600_000), start) == 0,
+              CMTimeCompare(CMTime(seconds: offset+duration, preferredTimescale: 600_000), end) == 0
+        else { throw DirectorScanIssue.unsupported }
+        // Validate the actual local asset just as HighlightScan does. A
+        // shortened/replaced source must not admit unplayable lead-out.
+        let source = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        try await withTaskCancellationHandler(operation: {
+            try Task.checkCancellation()
+            let actualDuration = try await source.load(.duration)
+            guard actualDuration.isNumeric, actualDuration > .zero, end <= actualDuration,
+                  !(try await source.loadTracks(withMediaType: .video)).isEmpty else {
+                throw DirectorScanIssue.unsupported
+            }
+        }, onCancel: { source.cancelLoading() })
+        try verify()
+        var notes: [String] = []
+        var audio: [HighlightSample] = [], beatTicks: [Int64] = []
+        var audioPasses = 0, ocrPasses = 0, reusedAudio = false
+        let useBeats = options.beats && duration <= 300
+        if useBeats {
+            audioPasses += 1
+            do {
+                let fine = try await AudioEvidence.beatSamples(url: url, start: offset, duration: duration, progress: progress)
+                try verify()
+                audio = DirectorAudioProjection.coarse(from: fine, durationTicks: scope.range.duration)
+                let rhythm = BeatAnalyzer.analyze(samples: fine, duration: duration)
+                beatTicks = rhythm.markers.compactMap { scope.tick($0.time) }
+                if beatTicks.isEmpty { notes.append("No supported beat markers; rhythm remains unknown.") }
+            } catch {
+                try verify()
+                notes.append("Audio/beat measurements unavailable.")
+            }
+        } else {
+            if options.beats { notes.append("Beat analysis is unavailable above five minutes.") }
+            // The old durable tape is exact for coarse audio but has no
+            // scene/quality sidecar. Reuse its audio, not its missing cues.
+            if let cached = await EvidenceCache.shared.load(key), cached.duration == duration,
+               !cached.samples.isEmpty, cached.samples.allSatisfy({
+                   $0.textEvidence == nil && !($0.audioRMS != nil && $0.sceneActivity != nil)
+               }) {
+                try verify()
+                audio = cached.samples.compactMap { row in row.audioRMS.map { HighlightSample(time: row.time, audioRMS: $0) } }
+                reusedAudio = true
+            } else {
+                audioPasses += 1
+                do { audio = try await AudioEvidence.samples(url: url, start: offset, duration: duration, progress: progress) }
+                catch { try verify(); notes.append("Audio measurements unavailable.") }
+            }
+        }
+        try verify()
+        let visual = try await VideoEvidence.directorTrace(url: url, start: offset, duration: duration, progress: progress)
+        try verify()
+        var text: [HighlightSample] = []
+        if options.gameEvents {
+            if duration <= 300 {
+                ocrPasses += 1
+                do { text = try await GameEventOCR.samples(url: url, start: offset, duration: duration, progress: progress) }
+                catch { try verify(); notes.append("Game-event OCR unavailable.") }
+            } else { notes.append("Game-event OCR is unavailable above five minutes.") }
+        }
+        if asset.captionCues?.isEmpty != false { notes.append("No stored speech captions; speech remains unknown.") }
+        try verify()
+        guard audio.allSatisfy({ $0.sceneActivity == nil && $0.textEvidence == nil }),
+              visual.samples.allSatisfy({ $0.audioRMS == nil && $0.textEvidence == nil }),
+              text.count <= 300, text.allSatisfy({ $0.audioRMS == nil && $0.sceneActivity == nil }),
+              let tape = EvidenceTape(duration: duration, samples: audio + visual.samples + text)
+        else { throw DirectorScanIssue.invalid }
+        let quality = visual.frames.compactMap { frame in
+            scope.tick(frame.time).flatMap { DirectorVisualSample(tick: $0, clippedLumaFraction: frame.clippedLumaFraction, lumaSpread: frame.lumaSpread) }
+        }
+        let boundaries = visual.discontinuities.compactMap { marker -> DirectorRange? in
+            guard let before = scope.tick(marker.before), let after = scope.tick(marker.after) else { return nil }
+            return DirectorRange(start: before, end: after)
+        }
+        guard let evidence = DirectorEvidence(scope: scope, tape: tape, captions: asset.captionCues ?? [],
+                                               beats: beatTicks, discontinuities: boundaries, quality: quality)
+        else { throw DirectorScanIssue.invalid }
+        try verify()
+        return DirectorScanSnapshot(sourceClip: clip, asset: asset, sourceKey: key, options: options,
+                                    evidence: evidence, audioPasses: audioPasses, videoPasses: 1,
+                                    ocrPasses: ocrPasses, reusedLegacyAudio: reusedAudio, notes: notes)
+    }
+}
