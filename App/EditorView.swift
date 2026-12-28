@@ -202,7 +202,23 @@ private final class CutDesk: ObservableObject {
     @Published private(set) var pendingCaptions: CaptionReviewRequest?
     @Published private(set) var pendingCrop: CropReview?
     @Published private(set) var pendingImport: PreparedImport?
-    var canPrepareImport: Bool { scanOperation == nil && operation == nil && pendingImport == nil }
+    @Published private(set) var backgroundRenderActive = false
+    var canPrepareImport: Bool { scanOperation == nil && operation == nil && pendingImport == nil && !backgroundRenderActive }
+
+    func setBackgroundRenderActive(_ value:Bool) { backgroundRenderActive=value }
+
+    func captureBackgroundMovie(style:CaptionBurnStyle?=nil)throws -> BackgroundExportSnapshot {
+        guard isProjectOpen else { throw BackgroundExportSnapshot.Issue.empty }
+        guard operation==nil,scanOperation==nil,!backgroundRenderActive else {
+            throw BackgroundExportSnapshot.Issue.busy
+        }
+        return try BackgroundExportSnapshot(projectKey:projectID,project:project,captionStyle:style)
+    }
+
+    func matchesBackgroundMovie(_ snapshot:BackgroundExportSnapshot)->Bool {
+        isProjectOpen && snapshot.matches(projectKey:projectID,project:project)
+    }
+
     @Published private(set) var selectedID: UUID?
     @Published private(set) var busy: String?
     // Keep at most one clean and one captioned receipt. Sharing a newly
@@ -358,6 +374,10 @@ private final class CutDesk: ObservableObject {
     /// stop playback or take the project mutation lock just to read a source.
     private func runScan(_ title: String,
                          _ work: @escaping @MainActor (UUID, UUID) async throws -> Void) async {
+        if backgroundRenderActive {
+            scanNotice = "Finish or cancel background export before starting another media scan."
+            return
+        }
         guard scanOperation == nil, operation == nil, isProjectOpen else { return }
         let token = UUID(), epoch = workspaceEpoch
         scanToken = token; scanStatus = MediaScanProgress(title: title); scanNotice = nil
@@ -1441,6 +1461,55 @@ private final class CutDesk: ObservableObject {
         return "SMART_CROP_BACKGROUND_V1: actual local 320×180 photo, source A decoded while B selected; pending crop kept project unchanged until explicit Apply to A, original bytes and B unchanged, Undo exact; stale canvas rejected."
     }
 
+    func debugBackgroundMovieExport() async throws -> String {
+        let test=CutDesk(recordsLastProject:false)
+        await test.newProject(persistEmpty:false)
+        guard test.isProjectOpen else { throw DeskError.empty }
+        let id=test.projectID
+        let fixture=FileManager.default.temporaryDirectory.appendingPathComponent("angel-background-movie-"+UUID().uuidString+".png")
+        let queue=BackgroundMovieQueue()
+        defer {
+            queue.cancel()
+            let assets=test.project.assets
+            test.closeProject()
+            do {
+                try WorkspaceProjects.remove(id)
+                for asset in assets { try? MediaPipeline.discardUncommittedImport(asset) }
+            } catch {}
+            try? FileManager.default.removeItem(at:fixture)
+            for receipt in queue.receipts { try? FileManager.default.removeItem(at:receipt.url.deletingLastPathComponent()) }
+        }
+        try DebugRenderSmoke.fixture(to:fixture)
+        await test.importFiles([fixture])
+        await test.setCanvas(width:320,height:180)
+        guard let source=test.project.assets.first else { throw DeskError.empty }
+        let url=try MediaPipeline.mediaURL(for:source),bytes=try Data(contentsOf:url)
+        let captured=try test.captureBackgroundMovie()
+        var edited=false
+        queue.debugSnapshot = { snapshot in
+            guard queue.running,test.busy==nil,snapshot==captured else { return }
+            await test.setCanvas(width:360,height:200)
+            edited=test.busy==nil && test.project.canvasWidth==360 && !test.matchesBackgroundMovie(snapshot)
+        }
+        test.setBackgroundRenderActive(true)
+        queue.start(captured)
+        await queue.waitForCurrent()
+        test.setBackgroundRenderActive(false)
+        queue.debugSnapshot=nil
+        guard edited,queue.issue==nil,queue.receipts.count==1,let receipt=queue.receipts.first,
+              receipt.snapshot==captured,test.project.canvasWidth==360,
+              !test.matchesBackgroundMovie(receipt.snapshot),
+              try Data(contentsOf:url)==bytes else {
+            throw NSError(domain:"Angel.BackgroundMovieSmoke",code:1,userInfo:[NSLocalizedDescriptionKey:queue.issue ?? "Background movie snapshot/edit verification failed."])
+        }
+        let video=AVURLAsset(url:receipt.url)
+        let tracks=try await video.loadTracks(withMediaType:.video)
+        guard let track=tracks.first,let duration=try? await video.load(.duration),duration.seconds>0 else { throw DeskError.empty }
+        let size=try await track.load(.naturalSize)
+        guard abs(size.width)==320,abs(size.height)==180 else { throw DeskError.selectionChanged }
+        return "BACKGROUND_MOVIE_SNAPSHOT_V1: actual independent 320×180 MP4 rendered while a real editor canvas edit to 360×200 succeeded, earlier snapshot receipt classified correctly, source bytes unchanged. No preview item replaced by export."
+    }
+
     func debugBackgroundImport() async throws -> String {
         let test = CutDesk(recordsLastProject: false)
         test.closeProject()
@@ -1574,6 +1643,7 @@ private final class CutDesk: ObservableObject {
         quickExports.removeAll { !FileManager.default.fileExists(atPath: $0.url.path) }
     }
     func exportQuick(_ kind: QuickOutputKind) async {
+        guard !backgroundRenderActive else { note="Finish or cancel the background export first.";return }
         await run(kind == .audio ? "Extracting timeline audio" : "Saving clean frame") { [self] in
             guard let prepared, length > 0 else { throw DeskError.empty }
             let at = playheadTick()
@@ -1602,6 +1672,7 @@ private final class CutDesk: ObservableObject {
     }
 
     func exportMovie(captionStyle: CaptionBurnStyle? = nil) async {
+        guard !backgroundRenderActive else { note="Finish or cancel the background export first.";return }
         guard scanOperation == nil else {
             scanNotice = "Finish or cancel the source scan before rendering a full movie."
             return
@@ -1804,6 +1875,9 @@ struct EditorView: View {
     @Environment(\.editorPalette) private var palette
     @StateObject private var desk = CutDesk()
     @StateObject private var fastCrop = FastCropController()
+    @StateObject private var backgroundMovie = BackgroundMovieQueue()
+    @State private var showBackgroundMovies = false
+
     @State private var showFastCrop = false
     @State private var fastCropEditSource: URL?
     @State private var studio: StudioRequest?
@@ -1936,6 +2010,20 @@ struct EditorView: View {
         .background(palette.ground.ignoresSafeArea())
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
+                if backgroundMovie.running || !backgroundMovie.receipts.isEmpty || backgroundMovie.issue != nil {
+                    Button { showBackgroundMovies=true } label: {
+                        HStack(spacing:8) {
+                            Image(systemName:"film").foregroundStyle(palette.mint)
+                            if backgroundMovie.running { ProgressView().controlSize(.small) }
+                            Text(backgroundMovie.running ? "Rendering in background" : backgroundMovie.issue != nil ? "Export notice" : "\(backgroundMovie.receipts.count) exports ready")
+                                .font(.caption.weight(.semibold))
+                            Spacer(minLength:0)
+                            Image(systemName:"chevron.right").font(.caption)
+                        }.padding(.horizontal,10).frame(minHeight:36)
+                            .modifier(EditorGlass(radius:10))
+                    }.buttonStyle(.plain).padding(.horizontal,12)
+                        .accessibilityLabel("Open background exports")
+                }
                 if let batch = fastCrop.batch, fastCrop.running || fastCrop.saving || !batch.readyIDs.isEmpty {
                     Button { showFastCrop = true } label: {
                         HStack(spacing:8) {
@@ -2110,7 +2198,8 @@ struct EditorView: View {
                     let motion = try await desk.debugBackgroundScan()
                     let crop = try await desk.debugBackgroundCrop()
                     let imported = try await desk.debugBackgroundImport()
-                    receipt = .init(ok: true, observations: [motion, crop, imported])
+                    let movie = try await desk.debugBackgroundMovieExport()
+                    receipt = .init(ok: true, observations: [motion, crop, imported, movie])
                 } catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
                 if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
             }
@@ -2218,7 +2307,13 @@ struct EditorView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 desk.refreshBeatGuide(); desk.refreshMovieReceipts()
-                fastCrop.resumeIfForeground()
+                backgroundMovie.refresh()
+                if !backgroundMovie.running { fastCrop.resumeIfForeground() }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            if backgroundMovie.running {
+                backgroundMovie.cancel(reason:"Background export stopped to protect available memory. Use regular Export to retry.")
             }
         }
         .onChange(of: desk.isProjectOpen) { _, open in
@@ -2300,13 +2395,17 @@ struct EditorView: View {
                 }
             }.preferredColorScheme(.dark)
         }
+        .sheet(isPresented: $showBackgroundMovies) {
+            BackgroundMoviePanel(queue:backgroundMovie,isCurrent:{ desk.matchesBackgroundMovie($0) })
+                .presentationDetents([.medium,.large])
+        }
         .sheet(isPresented: $showFastCrop, onDismiss: {
             if let url=fastCropEditSource {
                 fastCropEditSource=nil
                 studio=StudioRequest(assetURL:url)
             }
         }) {
-            FastCropPanel(queue: fastCrop, editSource: { url in
+            FastCropPanel(queue: fastCrop, allowsNewWork: !backgroundMovie.running, editSource: { url in
                 fastCropEditSource=url
                 showFastCrop=false
             }).presentationDetents([.medium,.large])
@@ -3052,12 +3151,38 @@ struct EditorView: View {
                 }
             }
         }
+        Section("Background export · up to 1080p") {
+            Button("Clean MP4 in background",systemImage:"film") { startBackgroundMovie(style:nil) }
+                .disabled(backgroundMovie.running || fastCrop.running || fastCrop.saving)
+            if !desk.captionTimeline.isEmpty {
+                Button("Captioned MP4 in background",systemImage:"captions.bubble") { startBackgroundMovie(style:captionStyle) }
+                    .disabled(backgroundMovie.running || fastCrop.running || fastCrop.saving)
+            }
+            Button("Background exports",systemImage:"tray.full") { showBackgroundMovies=true }
+        }
         Section("Quick outputs") {
             Button { Task { await desk.exportQuick(.audio) } } label: { Label("Timeline audio · M4A", systemImage: "waveform") }
                 .disabled(!desk.project.clips.contains { desk.asset($0)?.kind != .image })
             Button { Task { await desk.exportQuick(.frame) } } label: { Label("Clean frame · PNG (up to 1920 px)", systemImage: "photo") }
                 .disabled(desk.seekPending || !desk.project.clips.contains { desk.asset($0)?.kind != .audio })
         }
+    }
+
+    private func startBackgroundMovie(style:CaptionBurnStyle?) {
+        guard !backgroundMovie.running,!fastCrop.running,!fastCrop.saving else {
+            desk.note="Finish the current media job before starting another.";return
+        }
+        do {
+            let captured=try desk.captureBackgroundMovie(style:style)
+            // Pause playback, not the editor. The existing player and timeline
+            // remain available for seeking/editing; the export owns a new graph.
+            desk.player.pause()
+            let started=backgroundMovie.start(captured) {
+                desk.setBackgroundRenderActive(false)
+                fastCrop.resumeIfForeground()
+            }
+            if started { desk.setBackgroundRenderActive(true) }
+        } catch { desk.note=error.localizedDescription }
     }
 
     private var exportAction: some View {

@@ -604,3 +604,22 @@
 "A screenshot changed or its exact current source differs. No originals were edited; save a copy instead." = "Один из скриншотов изменился. Оригиналы не редактировались; сохраните копию.";
 "This reversible mode supports up to six eligible screenshots with their original content available locally." = "Обратимый режим поддерживает до шести подходящих скриншотов с доступным локальным содержимым.";
 "The reversible Photos JPEG could not be verified. No originals were edited." = "Не удалось проверить JPEG для Фото. Оригиналы не редактировались.";
+
+"Background exports" = "Фоновые экспорты";
+"Background export · up to 1080p" = "Фоновый экспорт · до 1080p";
+"Clean MP4 in background" = "MP4 в фоне";
+"Captioned MP4 in background" = "MP4 с субтитрами в фоне";
+"Rendering in background" = "Фоновый рендер";
+"Export notice" = "Сообщение об экспорте";
+"Open background exports" = "Открыть фоновые экспорты";
+"Preparing captured timeline" = "Подготовка снимка таймлайна";
+"Rendering captured timeline" = "Рендер снимка таймлайна";
+"Current snapshot" = "Текущий снимок";
+"Earlier snapshot" = "Предыдущий снимок";
+"You can continue editing. This export uses the timeline as it was when you started it." = "Монтаж можно продолжать. Экспорт использует состояние таймлайна на момент запуска.";
+"Background export currently supports up to 1080p. iOS may suspend long operations; use regular Export for larger canvases." = "Фоновый экспорт пока до 1080p. iOS может прерывать длительные операции; для большего разрешения используйте обычный экспорт.";
+"Background export is limited to 1080p for now. Use regular Export for larger canvases." = "Фоновый экспорт пока до 1080p. Для большего разрешения используйте обычный экспорт.";
+"Finish the current editor operation or media scan before starting a background export." = "Завершите текущую операцию или сканирование перед фоновым экспортом.";
+"Background export stopped to protect available memory. Use regular Export to retry." = "Фоновый экспорт остановлен для экономии памяти. Повторите обычным экспортом.";
+"Background time ended. Start a new export when you return." = "Время работы в фоне истекло. Запустите экспорт снова после возвращения.";
+"Finish or cancel background export before starting another media scan." = "Завершите или отмените фоновый экспорт перед сканированием.";

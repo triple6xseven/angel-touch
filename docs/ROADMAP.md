@@ -193,6 +193,19 @@ p50/p95. Keep manual pixel-exact adjustment for uncertain results.
   handle expiration, resume on foreground, never promise processing after
   suspension or termination. Extend this durable job model to import/export
   and other passive operations, rather than holding an editor-wide lock.
+- First video background export candidate: independent immutable
+  project/caption snapshot and one render lane, explicit Export in background
+  for up to 1080p, ordinary timeline editing remains enabled, no mutation
+  of the current player's composition by the export, honest preparing/rendering
+  phases and cancellable operation, generic completion notification and explicit
+  share of a current or earlier snapshot. Pause playback at admission; larger
+  canvases keep the existing dedicated export. Prevent concurrent source
+  scans, photo batch and foreground full exports to bound resources; cancel
+  on memory warning or finite background expiration. The movie snapshot is
+  session-local initially, not a promise of resuming after process death.
+  Native fixture verifies independently decoded snapshot dimensions after
+  an actual editor canvas change and unchanged original bytes.
+
 - Default save creates only verified cropped copies after explicit Save.
   Original Photos assets remain untouched. Uncertain Photos commit recovery
   must not automatically repeat writes. Next: optional read/write permission

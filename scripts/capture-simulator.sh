@@ -325,9 +325,11 @@ if receipt.get("ok") is not True:
     sys.exit("Nonmodal scan smoke failed: " + repr(receipt))
 if not any("SMART_CROP_BACKGROUND_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background crop qualification is missing")
+if not any("BACKGROUND_MOVIE_SNAPSHOT_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Background movie snapshot native fixture missing")
 if not any("BACKGROUND_IMPORT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background import qualification is missing")
-print("Nonmodal scan, crop and import smoke passed")
+print("Nonmodal scan, crop, import and snapshot export smoke passed")
 PYSCANUI
 assert_alive
 

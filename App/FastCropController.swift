@@ -270,6 +270,7 @@ struct FastCropPanel: View {
     @State private var confirmEdit=false
     @State private var confirmedEditIDs:[UUID]=[]
     @AppStorage(FastCropOutputMode.storageKey) private var preferredOutput=FastCropOutputMode.copies.rawValue
+    let allowsNewWork:Bool
     let editSource:(URL)->Void
 
     var body: some View {
@@ -287,18 +288,18 @@ struct FastCropPanel: View {
                             if queue.running {
                                 Button("Pause",systemImage:"pause.fill") { queue.pause() }.buttonStyle(.bordered)
                             } else if !batch.stagedIDs.isEmpty || !batch.awaitingIDs.isEmpty {
-                                Button("Resume",systemImage:"play.fill") { queue.resume() }.buttonStyle(.bordered)
+                                Button("Resume",systemImage:"play.fill") { queue.resume() }.buttonStyle(.bordered).disabled(!allowsNewWork)
                             }
                             if !batch.readyIDs.isEmpty {
                                 if FastCropOutputMode.read(preferredOutput) == .reversibleEdit && !queue.eligibleOriginalIDs.isEmpty {
                                     Button("Edit \(queue.eligibleOriginalIDs.count) originals",systemImage:"photo.badge.checkmark") {
                                         confirmedEditIDs=queue.eligibleOriginalIDs;confirmEdit=true
-                                    }.buttonStyle(.borderedProminent).disabled(queue.running || queue.saving)
+                                    }.buttonStyle(.borderedProminent).disabled(queue.running || queue.saving || !allowsNewWork)
                                     Button("Save copies") { queue.saveCopies() }
-                                        .buttonStyle(.bordered).disabled(queue.running || queue.saving)
+                                        .buttonStyle(.bordered).disabled(queue.running || queue.saving || !allowsNewWork)
                                 } else {
                                     Button("Save \(batch.readyIDs.count) copies",systemImage:"photo.badge.plus") { queue.saveCopies() }
-                                        .buttonStyle(.borderedProminent).disabled(queue.running || queue.saving)
+                                        .buttonStyle(.borderedProminent).disabled(queue.running || queue.saving || !allowsNewWork)
                                 }
                             }
                             Spacer(minLength:0)
@@ -307,7 +308,7 @@ struct FastCropPanel: View {
                            !queue.eligibleOriginalIDs.isEmpty {
                             Button("Edit originals in Photos instead",systemImage:"photo.badge.checkmark") {
                                 confirmedEditIDs=queue.eligibleOriginalIDs;confirmEdit=true
-                            }.buttonStyle(.bordered).disabled(queue.running || queue.saving)
+                            }.buttonStyle(.bordered).disabled(queue.running || queue.saving || !allowsNewWork)
                         }
                         if !batch.readyIDs.isEmpty {
                             Text("Reversible edits require exact current-session screenshot identity and Photos access; JPEG render keeps an original for Revert. A changed or unavailable source is refused.")
@@ -326,7 +327,7 @@ struct FastCropPanel: View {
                         }
                         Button(role:.destructive) { confirmClear=true } label: {
                             Label("Clear local batch",systemImage:"trash")
-                        }.frame(minHeight:44).disabled(queue.running || queue.saving)
+                        }.frame(minHeight:44).disabled(queue.running || queue.saving || !allowsNewWork)
                             .confirmationDialog("Clear this local queue and unsaved cropped files?",isPresented:$confirmClear,titleVisibility:.visible) {
                                 Button("Clear local batch",role:.destructive) { queue.clear() }
                                 Button("Cancel",role:.cancel){}
@@ -351,7 +352,7 @@ struct FastCropPanel: View {
                         } label: {
                             Label("Start background crop",systemImage:"sparkles")
                                 .font(.headline).frame(maxWidth:.infinity,minHeight:50)
-                        }.buttonStyle(.borderedProminent).disabled(selected.isEmpty)
+                        }.buttonStyle(.borderedProminent).disabled(selected.isEmpty || !allowsNewWork)
                         Divider()
                         recentSection
                         Text("Your original photos stay untouched. Review the results and save new copies when ready.")
@@ -430,7 +431,7 @@ struct FastCropPanel: View {
                 } label: {
                     Label("Crop \(recentSelection.orderedIDs.count) selected",systemImage:"crop")
                         .font(.headline).frame(maxWidth:.infinity,minHeight:44)
-                }.buttonStyle(.borderedProminent).disabled(recentSelection.orderedIDs.isEmpty)
+                }.buttonStyle(.borderedProminent).disabled(recentSelection.orderedIDs.isEmpty || !allowsNewWork)
             }
         }
     }

@@ -604,3 +604,22 @@
 "A screenshot changed or its exact current source differs. No originals were edited; save a copy instead." = "A screenshot changed or its exact current source differs. No originals were edited; save a copy instead.";
 "This reversible mode supports up to six eligible screenshots with their original content available locally." = "This reversible mode supports up to six eligible screenshots with their original content available locally.";
 "The reversible Photos JPEG could not be verified. No originals were edited." = "The reversible Photos JPEG could not be verified. No originals were edited.";
+
+"Background exports" = "Background exports";
+"Background export · up to 1080p" = "Background export · up to 1080p";
+"Clean MP4 in background" = "Clean MP4 in background";
+"Captioned MP4 in background" = "Captioned MP4 in background";
+"Rendering in background" = "Rendering in background";
+"Export notice" = "Export notice";
+"Open background exports" = "Open background exports";
+"Preparing captured timeline" = "Preparing captured timeline";
+"Rendering captured timeline" = "Rendering captured timeline";
+"Current snapshot" = "Current snapshot";
+"Earlier snapshot" = "Earlier snapshot";
+"You can continue editing. This export uses the timeline as it was when you started it." = "You can continue editing. This export uses the timeline as it was when you started it.";
+"Background export currently supports up to 1080p. iOS may suspend long operations; use regular Export for larger canvases." = "Background export currently supports up to 1080p. iOS may suspend long operations; use regular Export for larger canvases.";
+"Background export is limited to 1080p for now. Use regular Export for larger canvases." = "Background export is limited to 1080p for now. Use regular Export for larger canvases.";
+"Finish the current editor operation or media scan before starting a background export." = "Finish the current editor operation or media scan before starting a background export.";
+"Background export stopped to protect available memory. Use regular Export to retry." = "Background export stopped to protect available memory. Use regular Export to retry.";
+"Background time ended. Start a new export when you return." = "Background time ended. Start a new export when you return.";
+"Finish or cancel background export before starting another media scan." = "Finish or cancel background export before starting another media scan.";
