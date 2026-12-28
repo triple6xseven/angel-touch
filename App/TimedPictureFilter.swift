@@ -7,7 +7,8 @@ import EditingCore
 /// Crop before effect, bound output to the chosen source: hidden margins and
 /// black letterbox cannot bleed into a glow. No separate texture or frame cache.
 enum TimedPictureFilter {
-    static func apply(_ image: CIImage, effect: TimedPictureEffect, amount: Double) throws -> CIImage {
+    static func apply(_ image: CIImage, effect: TimedPictureEffect, sample: TimedPictureEffect.Sample) throws -> CIImage {
+        let amount = sample.amount
         guard amount.isFinite, (0...1).contains(amount), !image.extent.isEmpty,
               !image.extent.isNull, !image.extent.isInfinite else { throw Issue.invalidEffect }
         guard amount > 0 else { return image }
@@ -16,6 +17,20 @@ enum TimedPictureFilter {
             return try highlightBloom(image, amount: amount)
         case .rgbSplit:
             return try splitRGB(image, amount: amount)
+        case .cameraShake:
+            guard let pose = TimedPictureEffect.shakePose(seconds: sample.sourceSeconds, amount: amount), pose.coversCrop
+            else { throw Issue.invalidEffect }
+            let bounds = image.extent
+            let scale = CGFloat(pose.zoom)
+            // Zoom and translate once inside the cropped source. The pose
+            // proves full crop coverage; clamp is a floating-point boundary
+            // safeguard, not a way to sample outside the original crop.
+            let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+                tx: bounds.midX * (1 - scale) + CGFloat(pose.x) * bounds.width,
+                ty: bounds.midY * (1 - scale) + CGFloat(pose.y) * bounds.height)
+            let result = image.clampedToExtent().transformed(by: transform).cropped(to: bounds)
+            guard result.extent == bounds else { throw Issue.invalidEffect }
+            return result
         }
     }
 

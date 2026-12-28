@@ -567,3 +567,14 @@ sampling clamps at crop boundaries. Native proof checks actual red/blue
 fringes, stationary white center, black bars, and preview/encoded MP4
 agreement. The shared panel can switch styles without losing the source
 clock. This is chromatic separation, not a reconstruction of motion blur.
+
+Camera Shake uses a deterministic, bounded dual-axis source-time pose on the
+same effect descriptor. Two independent low-frequency blends per axis are
+sampled from the canonical clock; the effect has no random state or frame
+history. A constant zoom for steady strength covers the maximum translation,
+with smooth zoom/amplitude for the breathe envelope. The native graph applies
+one affine transform to the cropped/redacted picture and clips output to
+the same bounds, without losing the letterbox or revealing outside-crop
+pixels. Native proof measures the moving square's centroid at two known
+source positions, preview/export agreement and edge coverage. Beat-locked
+timeline accents and true motion-vector blur remain separate future work.

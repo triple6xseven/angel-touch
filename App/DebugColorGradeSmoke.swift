@@ -298,9 +298,10 @@ enum DebugColorGradeSmoke {
         try savePair(baseline: baselineStack, graded: resultStack, temporaryDirectory: root,
                      baselineURL: baselineArtifact, gradedURL: gradedArtifact)
         let effectReceipt = try await qualifyTimedGlow(in: root, documents: documents)
+        let shakeReceipt = try await qualifyCameraShake(in: root, documents: documents)
         return String(format: "Native color grade: neutral compositor bypass, actual preview custom compositor, 3s 320×320 MP4s with matching decoded diagnostic audio. MultiView green/red %@/%@ → grayscale %@/%@; exposure +1 stop gray %@ → %@ (linear-SDR predicted %@). Black letterbox, explicit inside crop, adjacent ungraded clip, preview/export agreement and original bytes verified. %@ Same-time decoded PNGs in Documents. Graded export %.3f ms. Synthetic-only, no device performance claim.",
                       beforeTop.description, beforeBottom.description, afterTop.description, afterBottom.description,
-                      baselineGray.description, resultGray.description, expectedExposure.description, captionReceipt + " " + dipReceipt + " " + effectReceipt, exportMS)
+                      baselineGray.description, resultGray.description, expectedExposure.description, captionReceipt + " " + dipReceipt + " " + effectReceipt + " " + shakeReceipt, exportMS)
     }
 
     private static func qualifyTimedGlow(in root: URL, documents: URL) async throws -> String {
@@ -407,6 +408,92 @@ enum DebugColorGradeSmoke {
                      baselineURL: documents.appendingPathComponent("ZXC-rgb-preview.png"),
                      gradedURL: documents.appendingPathComponent("ZXC-rgb-export.png"))
         return "RGB_SPLIT_V1: actual preview and decoded MP4 blue/red fringes \(left.description)/\(right.description), stationary white center \(center.description), black bars and source unchanged."
+    }
+
+    private static func qualifyCameraShake(in root: URL, documents: URL) async throws -> String {
+        let path = root.appendingPathComponent("shake-fixture.png")
+        guard let ctx = CGContext(data: nil, width: 320, height: 192, bitsPerComponent: 8,
+                                  bytesPerRow: 1280, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw Failure(detail: "Cannot create shake fixture.") }
+        ctx.setFillColor(red: 0.45, green: 0.45, blue: 0.45, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 320, height: 192))
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ctx.fill(CGRect(x: 144, y: 80, width: 32, height: 32))
+        guard let image = ctx.makeImage(), let writer = CGImageDestinationCreateWithURL(path as CFURL,
+            UTType.png.identifier as CFString, 1, nil) else { throw Failure(detail: "Cannot generate shake PNG.") }
+        CGImageDestinationAddImage(writer, image, nil)
+        guard CGImageDestinationFinalize(writer) else { throw Failure(detail: "Cannot write shake PNG.") }
+        let asset = try await MediaPipeline.importFile(path)
+        defer { try? MediaPipeline.discardUncommittedImport(asset) }
+        let original = try MediaPipeline.mediaURL(for: asset)
+        let bytes = try Data(contentsOf: original)
+        let clip = Clip(assetID: asset.id, sourceDurationTicks: 1800)
+        var project = Project(assets: [asset], clips: [clip], canvasWidth: side, canvasHeight: side)
+        guard let shake = TimedPictureEffect(style: .cameraShake, intensityPercent: 100, envelope: .steady,
+                                             sourceStart: 0, sourceDuration: 1800)
+        else { throw Failure(detail: "Invalid shake descriptor.") }
+        try project.setPictureEffect(clipID: clip.id, effect: shake)
+        let prepared = try await MediaPipeline.prepare(project)
+        let item = prepared.makePlayerItem()
+        let preview = AVAssetImageGenerator(asset: item.asset)
+        preview.videoComposition = item.videoComposition
+        setExactTime(preview)
+        let movie = root.appendingPathComponent("shake.mp4")
+        try await MediaPipeline.export(prepared, to: movie)
+        let decoded = generator(movie)
+        // The deterministic waveform has two well-separated horizontal
+        // extrema at these exact 30fps ticks. Use decoded pixels, not metadata.
+        let first = try await frame(decoded, tick: 680)
+        let second = try await frame(decoded, tick: 1180)
+        let previewA = try await frame(preview, tick: 680)
+        let previewB = try await frame(preview, tick: 1180)
+        func centerX(_ frame: CGImage) throws -> Double {
+            guard let patch = frame.cropping(to: CGRect(x: 96, y: 96, width: 128, height: 128))
+            else { throw Failure(detail: "Cannot sample shake centroid.") }
+            let w = 128, h = 128
+            var rgba = [UInt8](repeating: 0, count: w*h*4)
+            let success = rgba.withUnsafeMutableBytes { raw -> Bool in
+                guard let draw = CGContext(data: raw.baseAddress, width: w, height: h,
+                    bitsPerComponent: 8, bytesPerRow: w*4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)
+                else { return false }
+                draw.draw(patch, in:CGRect(x:0,y:0,width:w,height:h))
+                return true
+            }
+            guard success else { throw Failure(detail: "Cannot rasterize shake centroid.") }
+            var sum = 0.0, count = 0
+            for y in 0..<h {
+                for x in 0..<w {
+                    let i = (y*w+x)*4
+                    if min(rgba[i], rgba[i+1], rgba[i+2]) > 220 {
+                        sum += Double(96+x)+0.5; count += 1
+                    }
+                }
+            }
+            guard count > 200 else { throw Failure(detail: "Shake centroid lost white target.") }
+            return sum / Double(count)
+        }
+        let a = try centerX(first), b = try centerX(second)
+        let pa = try centerX(previewA), pb = try centerX(previewB)
+        guard let poseA = TimedPictureEffect.shakePose(seconds: 680.0/600, amount: 1),
+              let poseB = TimedPictureEffect.shakePose(seconds: 1180.0/600, amount: 1),
+              abs(a - (160 + poseA.x * 320)) < 3, abs(b - (160 + poseB.x * 320)) < 3,
+              abs(a-pa) < 2, abs(b-pb) < 2, b-a > 12
+        else { throw Failure(detail: "Camera shake preview/encoded centroid mismatch: \(a)→\(b), preview \(pa)→\(pb).") }
+        for f in [first, second] {
+            let left = try pixel(f, x: 4, y: 160), right = try pixel(f, x: 315, y: 160)
+            let bar = try pixel(f, x: 160, y: 20)
+            // Content extends to both original crop edges. Letterbox must
+            // remain exactly outside the effect's scope.
+            guard left.mean > 65, right.mean > 65, bar.maximum <= 10
+            else { throw Failure(detail: "Camera shake exposed a crop edge or altered the letterbox.") }
+        }
+        guard try Data(contentsOf: original) == bytes else { throw Failure(detail: "Camera shake changed original media.") }
+        try savePair(baseline: first, graded: second, temporaryDirectory: root,
+                     baselineURL: documents.appendingPathComponent("ZXC-shake-left.png"),
+                     gradedURL: documents.appendingPathComponent("ZXC-shake-right.png"))
+        return "CAMERA_SHAKE_V1: actual decoded MP4 centroid \(a)→\(b), preview \(pa)→\(pb); crop edges covered, black letterbox and source preserved."
     }
 
     private static func qualifyGradedDip(project: Project, into clipID: UUID,

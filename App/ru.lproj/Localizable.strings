@@ -644,3 +644,8 @@
 "Glow" = "Свечение";
 "Effect strength" = "Сила эффекта";
 "Source-timed glow and RGB split with adjustable strength" = "Свечение и разделение RGB с регулируемой силой, привязанные ко времени исходника";
+
+"Camera shake" = "Тряска камеры";
+"Shake" = "Тряска";
+"Source-timed movement with a small automatic zoom to cover the edges." = "Движение по времени исходника с небольшим автоматическим зумом, скрывающим края.";
+"Source-timed glow, RGB split and camera shake with adjustable strength" = "Свечение, RGB и тряска с регулируемой силой, привязанные ко времени исходника";

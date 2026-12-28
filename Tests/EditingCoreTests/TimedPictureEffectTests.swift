@@ -62,6 +62,46 @@ final class TimedPictureEffectTests: XCTestCase {
         let clock = try XCTUnwrap(clip.timeMap)
         XCTAssertEqual(split.amount(clock: clock, elapsedTimelineTicks: 120), 0.35, accuracy: 1e-12)
     }
+    func testShakePoseDeterministicAndCoversEveryCrop() throws {
+        for step in 0..<12_000 {
+            let time = Double(step) / 30
+            for strength in [0.0, 0.1, 0.55, 1.0] {
+                let pose = try XCTUnwrap(TimedPictureEffect.shakePose(seconds: time, amount: strength))
+                XCTAssertTrue(pose.coversCrop)
+                XCTAssertLessThanOrEqual(abs(pose.x), 0.03 * strength + 1e-12)
+                XCTAssertLessThanOrEqual(abs(pose.y), 0.024 * strength + 1e-12)
+                XCTAssertEqual(pose.zoom, 1 + 0.066 * strength, accuracy: 1e-12)
+                XCTAssertEqual(pose, TimedPictureEffect.shakePose(seconds: time, amount: strength))
+            }
+        }
+        XCTAssertNil(TimedPictureEffect.shakePose(seconds: .nan, amount: 1))
+        XCTAssertNil(TimedPictureEffect.shakePose(seconds: 1, amount: 1.1))
+        let zero = try XCTUnwrap(TimedPictureEffect.shakePose(seconds: 1, amount: 0))
+        XCTAssertEqual(zero.x, 0); XCTAssertEqual(zero.y, 0); XCTAssertEqual(zero.zoom, 1)
+    }
+    func testShakeSourceClockMatchesAfterSplitAndVariableSpeed() throws {
+        let (p0, clip) = fixture()
+        var p = p0
+        let shake = try XCTUnwrap(TimedPictureEffect(style: .cameraShake, intensityPercent: 70, envelope: .steady,
+                                                    sourceStart: 600, sourceDuration: 1200))
+        try p.setPictureEffect(clipID: clip.id, effect: shake)
+        let slow = try XCTUnwrap(VelocityPiece(sourceTicks: 600, timelineTicks: 1200))
+        let fast = try XCTUnwrap(VelocityPiece(sourceTicks: 600, timelineTicks: 300))
+        let plan = try XCTUnwrap(VelocityPlan(pieces: [slow, fast]))
+        p.clips[0].velocityPlan = plan
+        try p.validate()
+        let map = try XCTUnwrap(p.clips[0].timeMap)
+        let anchor = try XCTUnwrap(shake.sample(clock: map, elapsedTimelineTicks: 1440))
+        let id = try p.split(clipID: clip.id, atTimelineTick: 1400)
+        let right = try XCTUnwrap(p.clips.first { $0.id == id })
+        let rightMap = try XCTUnwrap(right.timeMap)
+        let after = try XCTUnwrap(shake.sample(clock: rightMap, elapsedTimelineTicks: 240))
+        XCTAssertEqual(anchor, after)
+        XCTAssertEqual(TimedPictureEffect.shakePose(seconds: anchor.sourceSeconds, amount: anchor.amount),
+                       TimedPictureEffect.shakePose(seconds: after.sourceSeconds, amount: after.amount))
+        XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p)), p)
+        XCTAssertEqual(try schema(p), Project.pictureEffectFormatVersion)
+    }
     func testVersionGateRemovalAndMalformedAnchor() throws {
         let (p0, clip) = fixture()
         var p = p0

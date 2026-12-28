@@ -644,3 +644,8 @@
 "Glow" = "Glow";
 "Effect strength" = "Effect strength";
 "Source-timed glow and RGB split with adjustable strength" = "Source-timed glow and RGB split with adjustable strength";
+
+"Camera shake" = "Camera shake";
+"Shake" = "Shake";
+"Source-timed movement with a small automatic zoom to cover the edges." = "Source-timed movement with a small automatic zoom to cover the edges.";
+"Source-timed glow, RGB split and camera shake with adjustable strength" = "Source-timed glow, RGB split and camera shake with adjustable strength";

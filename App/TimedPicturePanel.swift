@@ -19,6 +19,21 @@ struct TimedPicturePanel: View {
         _envelope = State(initialValue: request.clip.pictureEffect?.envelope ?? .steady)
     }
 
+    private var styleTitle: LocalizedStringKey {
+        switch style {
+        case .cinematicGlow: "Cinematic glow"
+        case .rgbSplit: "RGB split"
+        case .cameraShake: "Camera shake"
+        }
+    }
+    private var styleDetail: LocalizedStringKey {
+        switch style {
+        case .cinematicGlow: "Soft highlight bloom, rendered in the actual video."
+        case .rgbSplit: "Subtle chromatic separation or a strong digital glitch."
+        case .cameraShake: "Source-timed movement with a small automatic zoom to cover the edges."
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -27,9 +42,8 @@ struct TimedPicturePanel: View {
                         Image(systemName: "sparkles").font(.title2.weight(.semibold))
                             .foregroundStyle(palette.mint)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(style == .cinematicGlow ? "Cinematic glow" : "RGB split").font(.headline)
-                            Text(style == .cinematicGlow ? "Soft highlight bloom, rendered in the actual video." :
-                                 "Subtle chromatic separation or a strong digital glitch.")
+                            Text(styleTitle).font(.headline)
+                            Text(styleDetail)
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 0)
@@ -37,6 +51,7 @@ struct TimedPicturePanel: View {
                     Picker("Effect", selection: $style) {
                         Text("Glow").tag(TimedPictureEffect.Style.cinematicGlow)
                         Text("RGB split").tag(TimedPictureEffect.Style.rgbSplit)
+                        Text("Shake").tag(TimedPictureEffect.Style.cameraShake)
                     }.pickerStyle(.segmented)
                     Picker("Envelope", selection: $envelope) {
                         Text("Steady").tag(TimedPictureEffect.Envelope.steady)
