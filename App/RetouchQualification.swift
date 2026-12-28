@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #if DEBUG
 import Foundation
+import Darwin
 import CoreGraphics
 import CoreImage
 import EditingCore
@@ -349,6 +350,28 @@ enum RetouchQualification {
         return "RETOUCH_SCALE_V1: 1600×800 preview and 1800×900 export-resolution render target/outside color witnesses matched."
     }
 
+    /// Debug-only observation of the current app process (not device-wide
+    /// free memory or an isolated Core Image allocation). The two fields
+    /// are reported in bytes by XNU MACH_TASK_BASIC_INFO.
+    private static func processRSS() -> (resident: UInt64, peak: UInt64)? {
+        var info = mach_task_basic_info_data_t()
+        let expectedCount = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info_data_t>.stride /
+                                                     MemoryLayout<natural_t>.stride)
+        var count = expectedCount
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(expectedCount)) {
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS, count >= expectedCount else { return nil }
+        return (UInt64(info.resident_size), UInt64(info.resident_size_max))
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Int {
+        let c = duration.components
+        return Int((Double(c.seconds) * 1000 + Double(c.attoseconds) / 1e15).rounded())
+    }
+
     /// Full-size synthetic source: a 1px stripe can be attenuated by a
     /// 1600px proxy. Verify it directly at export pixels before Auto commits.
     /// No requirement that Auto guesses: a clean manual donor is the fallback.
@@ -376,7 +399,12 @@ enum RetouchQualification {
             try renderer.writePNG(cg, to: input)
         }
         let original = try Data(contentsOf: input)
+        let clock = ContinuousClock()
+        let baseline = processRSS()
+        let decodeStart = clock.now
         let full = try renderer.load(input, maxPixelSize: 4096)
+        let decodeMs = milliseconds(decodeStart.duration(to: clock.now))
+        let afterDecode = processRSS()
         try require(full.width == w && full.height == h, "detail fixture unexpectedly resized")
         let radius: Double = 0.008
         let pixels = radius * Double(h)
@@ -390,8 +418,11 @@ enum RetouchQualification {
                                                      radius: CGFloat(pixels), referenceRGB: reference),
                     "clean detail disk was refused")
         let target = CGPoint(x: 2016.5 / Double(w), y: 1512.5 / Double(h))
+        let autoStart = clock.now
         let automatic = try RetouchSampler.suggest(image: full, target: target, radius: radius, softness: 0.45,
                                                     originalPixels: CGSize(width: w, height: h))
+        let autoMs = milliseconds(autoStart.duration(to: clock.now))
+        let afterAuto = processRSS()
         guard let manual = RetouchSpot(donor: CGPoint(x: clean.x / CGFloat(w), y: clean.y / CGFloat(h)),
                                        target: target, radius: radius, softness: 0.45) else {
             throw Failure(detail: "clean manual donor")
@@ -410,11 +441,16 @@ enum RetouchQualification {
                                                          radius: CGFloat(pixels), referenceRGB: reference),
                         "automatic donor included fine stripe")
         }
+        let exportStart = clock.now
         try autoreleasepool {
             let result = try renderer.render(full, edit: PhotoEdit(), retouches: [chosen])
             try renderer.writePNG(result, to: output)
         }
+        let exportMs = milliseconds(exportStart.duration(to: clock.now))
+        let afterExport = processRSS()
+        let resultDecodeStart = clock.now
         let decoded = try renderer.load(output, maxPixelSize: 4096)
+        let resultDecodeMs = milliseconds(resultDecodeStart.duration(to: clock.now))
         let repaired = pixel(decoded, 2016, 1512)
         let shiftedStripe = pixel(decoded, 2028, 1512)
         try require(decoded.width == w && decoded.height == h &&
@@ -424,7 +460,15 @@ enum RetouchQualification {
         let sourceUnchanged = try Data(contentsOf: input) == original
         try require(pixel(decoded, stripes[0], 1512) == pixel(full, stripes[0], 1512) &&
                     sourceUnchanged, "detail repair changed outside stripe or original")
-        return "RETOUCH_DETAIL_V1: 4032×3024 PNG, thin two-phase donor stripe rejected, \(automatic == nil ? "manual fallback" : "Auto clean donor") verified, clean target/outside stripe retained."
+        let afterDecodeResult = processRSS()
+        func memory(_ measurement: (resident: UInt64, peak: UInt64)?) -> String {
+            guard let measurement else { return "unavailable" }
+            return "\(measurement.resident)/\(measurement.peak)"
+        }
+        // Timings surround operations already required by the pixel tests;
+        // no duplicate large-image render or performance-dependent pass bar.
+        let performance = "RETOUCH_PERF_V1: sourcePNGBytes=\(original.count), decodedRasterBytes=\(full.bytesPerRow * full.height), decodeSourceMs=\(decodeMs), autoSamplerMs=\(autoMs), renderEncodeWarmMs=\(exportMs), decodeResultMs=\(resultDecodeMs), processResident/LifetimePeakBytes baselineAfterFixture=\(memory(baseline)), decoded=\(memory(afterDecode)), auto=\(memory(afterAuto)), exported=\(memory(afterExport)), verified=\(memory(afterDecodeResult))."
+        return "RETOUCH_DETAIL_V1: 4032×3024 PNG, thin two-phase donor stripe rejected, \(automatic == nil ? "manual fallback" : "Auto clean donor") verified, clean target/outside stripe retained. | \(performance)"
     }
 
     private static func qualifySamplerGrid() throws {
