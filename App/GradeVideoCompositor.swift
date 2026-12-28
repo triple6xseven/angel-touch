@@ -95,13 +95,14 @@ struct GradeCompositionLayer: @unchecked Sendable {
     let grade: ClipColorGrade?
     let chromaKey: ChromaKeySettings?
     let privacyMask: PrivacyMask?
+    let cleanPlatePatch: CleanPlatePatch?
     let clipSourceStart: Int64
     let clipTimelineStart: Int64
     fileprivate let vectors: GradeFilter.Vectors?
 
     init(trackID: CMPersistentTrackID, sourceSize: CGSize, sourceCrop: CGRect?,
          transform: CGAffineTransform, grade: ClipColorGrade?, chromaKey: ChromaKeySettings? = nil,
-         endTransform: CGAffineTransform? = nil, privacyMask: PrivacyMask? = nil,
+         endTransform: CGAffineTransform? = nil, privacyMask: PrivacyMask? = nil, cleanPlatePatch: CleanPlatePatch? = nil,
          clipSourceStart: Int64 = 0, clipTimelineStart: Int64 = 0) {
         self.trackID = trackID
         self.sourceSize = sourceSize
@@ -111,6 +112,7 @@ struct GradeCompositionLayer: @unchecked Sendable {
         self.grade = grade
         self.chromaKey = chromaKey
         self.privacyMask = privacyMask
+        self.cleanPlatePatch = cleanPlatePatch
         self.clipSourceStart = clipSourceStart
         self.clipTimelineStart = clipTimelineStart
         self.vectors = grade.flatMap { $0.isNeutral ? nil : GradeFilter.Vectors($0) }
@@ -380,9 +382,12 @@ final class GradeVideoCompositor: NSObject, AVVideoCompositing, @unchecked Senda
                   CVPixelBufferGetWidth(sourceBuffer) == Int(layer.sourceSize.width),
                   CVPixelBufferGetHeight(sourceBuffer) == Int(layer.sourceSize.height)
             else { throw GradeRenderIssue.unsupportedSource }
-            let source = CIImage(cvPixelBuffer: sourceBuffer)
-            guard source.extent == CGRect(origin: .zero, size: layer.sourceSize)
+            let original = CIImage(cvPixelBuffer: sourceBuffer)
+            guard original.extent == CGRect(origin: .zero, size: layer.sourceSize)
             else { throw GradeRenderIssue.unsupportedSource }
+            let source: CIImage
+            if let patch = layer.cleanPlatePatch { source = try CleanPlateFilter.apply(original, patch: patch) }
+            else { source = original }
             // Apply the source's grade before crop, orientation, resize or
             // compositing. Thus letterbox and any other clip's pixels do not
             // change. Both synchronized views can use this same raw grade.

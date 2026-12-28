@@ -464,3 +464,16 @@
 "Remove privacy mask" = "Remove privacy mask";
 "Applying privacy mask" = "Applying privacy mask";
 "Privacy mask applied" = "Privacy mask applied";
+
+"Background repair" = "Background repair";
+"Choose a frame where the object is absent. Replace the selected area with real background pixels from that clean frame. Best for a static camera; this is not generative inpainting." = "Choose a frame where the object is absent. Replace the selected area with real background pixels from that clean frame. Best for a static camera; this is not generative inpainting.";
+"Target frame" = "Target frame";
+"Show repaired preview" = "Show repaired preview";
+"Target clip time" = "Target clip time";
+"Clean reference from original" = "Clean reference from original";
+"Reference source time" = "Reference source time";
+"Drag a rectangle on the target preview, or adjust its edges below." = "Drag a rectangle on the target preview, or adjust its edges below.";
+"Choose a region no larger than half the frame." = "Choose a region no larger than half the frame.";
+"Remove background repair" = "Remove background repair";
+"Applying background repair" = "Applying background repair";
+"Background repair applied" = "Background repair applied";

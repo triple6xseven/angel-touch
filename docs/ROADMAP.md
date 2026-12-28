@@ -1,0 +1,207 @@
+# Angel Touch — native, AI-first editing roadmap
+
+Status: 2026-12-28. This is a living engineering plan, not a list of claims
+about the released binary. The goal is a competitive everyday iPhone video
+and photo editor: every suggested edit is a real, editable timeline operation,
+not an irreversible generated MP4. Build and test together with the owner on
+his iPhone XS Max; simulator evidence is not a physical-device benchmark.
+
+## Product and engineering constraints
+
+- Native iOS 18+ application. No Electron, Python runtime, browser/web
+  shell, mandatory account, mandatory server or mandatory paid inference.
+  Larger local models and GPU pipelines are welcome when they provide a real
+  feature; load them only on demand and retain the lightweight manual editor.
+- Original media stays local and immutable. Explicit file sharing only.
+  All edits are undoable, versioned and reproducible; preview and export use
+  the same render graph. Unknown analysis is not a confident result.
+- Keep the existing application identity
+  `io.github.triple6xseven.zxctouch`, even as the app and repo are Angel Touch.
+  Patch old projects deliberately. A new format containing unsupported
+  effects must be rejected by an older reader, not silently lose edits.
+- Every release: passing portable tests and actual iOS simulator media
+  decode/preview/export checks; independently inspect the output, original
+  bytes and release IPA. Test responsiveness, memory, thermals, energy and
+  quality on the XS Max with real media before publishing performance claims.
+  Experimental capabilities have explicit limits, opt-in and cancellation.
+
+## Technology decisions
+
+| Layer | Technology | Decision |
+|---|---|---|
+| Interface | SwiftUI | Keep native, fast timeline gestures, accessible controls, compact and landscape layouts. |
+| Editing engine | AVFoundation / AVAssetReader, AVAssetWriter, AVMutableComposition | Keep native hardware-backed decode/encode and one edited project graph. Use VideoToolbox where measured and needed. |
+| GPU effects | Core Image today; Metal/Metal Performance Shaders next | Core Image already gives a real accelerated path for grade/key/masks. Add custom Metal shader stages only where a common compositor and measured benefit justify it; no second incompatible renderer. |
+| PixelSnap | Swift geometry + Accelerate/vImage | Improve robust boundary classification and vectorized image analysis, no model required for ordinary cases. |
+| MultiZone | Existing synchronized MultiView + Core Image/Metal | Extend two regions to reusable layouts, pixel-exact mapping, separate optional overlays and a common original clock. |
+| Local intelligence | Vision, Core ML | Vision for face/OCR/object evidence; optional trained models for semantic analysis, segmentation, depth and speech. Quantized models and device capability tiers, benchmark before default enablement. |
+| Audio analysis | AVFoundation + Accelerate/vDSP | Real PCM, efficient FFT/onset/pacing, beat markers and tempo estimates. Reuse existing bounded tape rather than repeat scans. |
+| Captions | On-device Apple Speech (existing), evaluate whisper.cpp and Core ML | Test local multilingual ASR including word timestamps and confidence; optional model packs, no Python. Compare word error rate, latency, peak memory and energy on owned device. Faster Whisper is a research baseline, not an iOS Python dependency. |
+| Project storage | Versioned Codable JSON + separately owned media and portable backups | Keep canonical JSON, typed edits, atomic transactions. Consider SwiftData only as a derived search/cache index after measurement, not a second source of truth. |
+| CI/build | XcodeGen, GitHub Actions | Keep unsigned IPA and native/portable tests; preserve separate simulator and physical-device facts. |
+| Monetization | StoreKit 2 and optional AdMob later | Design for free core editing, export and local-first use. Evaluate optional subscription/add-ons and limited advertising only once core usability is proven; separate privacy/consent/offline behavior, no tracking SDK by default and no purchase flow now. |
+
+## Baseline and active work
+
+- **Released baseline (build 80, 0.2.1):** local timeline, import/export,
+  crop/pixel magnet, synchronized MultiView, highlights/pacing/game-event
+  analysis, beat guide, local captions/SRT/burn-in, clip audio gain/fades,
+  grade, green screen/overlay, timeline M4A and clean PNG. Native proofs are
+  synthetic and device tests are pending.
+- **#20, merged source:** reorder, ripple trim and delete, extended photos,
+  Motion Picks for silent footage, pinned manual shots. PR native and portable
+  green (203 tests); main build #83 publication retry pending at this checkpoint.
+- **#21, candidate green (217 tests + five native receipts):** Photo Studio,
+  Vision subject cutout/manual erase-restore brush, photo filters/background
+  replacement and PNG/JPEG, source-frame extraction, project organizer,
+  seven camera movement presets, slideshow, English/Russian. Ready on main;
+  wait for ordered publish.
+- **#22, candidate:** portable editable project backup/restore. Local
+  `.angeltouch` stream with manifest/per-original digests, no overwrite,
+  cap 4 GiB/512 sources/8 MiB project manifest. Core and iOS compilation
+  successful; native restoration/export proof pending.
+- **#23, candidate:** fixed privacy blur/pixelation/opaque cover, initial
+  face suggestion, bounded local generic tracking of selected face, plate or
+  other object. Source-anchored v5, shared render graph, no silent fallback,
+  reject lost tracking, review required. Single region and 30-second track
+  limit for first implementation. Native tests pending at this checkpoint.
+- **Background repair candidate:** real clean reference frame patch to
+  remove an object from a static camera shot. v6 retains masks and all earlier
+  fields. User chooses a frame where object is absent. This is useful removal,
+  not generative inpainting; native tests required. General moving-camera
+  object removal is separately planned.
+
+## Implementation order following the active stack
+
+### 1. Timeline and timing foundation (highest leverage)
+
+- Constant speed and **Velocity / Speed Ramp**: a single monotonic source↔
+  timeline time mapping with exact source intervals, keyframes, trim, split,
+  reverse/hold and undo. AVFoundation time scaling first; then pitch-preserving
+  audio and quality modes for slow motion, avoiding hidden frame duplication.
+- Native **Beat Sync**: snap transitions/cuts/velocity keyframes to verified
+  beat markers, selectable bar density and confidence; original audio and
+  timeline untouched until a reviewed proposal is applied.
+- Shared timed effect descriptor/parameter curves, frame budget and
+  independent render parity. Add **RGB Glitch**, chromatic aberration,
+  **Camera Shake**, **Motion Blur** (real motion-dependent sampling, not
+  whole-frame blur), **Cinematic Glow**, film grain and color looks. Effects
+  should be bounded, reversible, aesthetic presets with adjustable intensity.
+- **Dynamic Captions**: word-level timings and safe word highlighting,
+  editable transcript, layout templates (safe margins, contrast, optional
+  animation), export burn-in and SRT separately. Existing cue-level captions
+  are the fallback when exact word timing is unavailable.
+- **3D Zoom / Parallax**: start with real camera moves (already in #21);
+  optional depth estimation and foreground segmentation with Core ML for
+  actual layered parallax. No required model for ordinary editing.
+
+### 2. Media Intelligence Engine
+
+One bounded source analysis index, keyed by immutable source identity, source
+time range, analysis version and model ID. Publish independent observations
+and unknown ranges rather than inventing confidence. Async jobs, cancellation,
+model unloading, memory limits and source-safe reuse.
+
+- Speech → editable word/utterance observations and language/timing quality.
+- Visual motion → existing Motion Picks and sustained activity evidence.
+- Scene cuts → histogram/perceptual features, stable shots, hard cut detector.
+- Music → PCM RMS/FFT/onsets, beat/bar confidence and tempo candidates.
+- Game highlights → combine motion, audio, HUD/event OCR, actual domain-specific
+  evidence where supported; don't label a loud flash a kill without evidence.
+- Composition → face/person/objects, safe portrait crop, MultiZone suggestions,
+  boundary checks and privacy region proposals.
+- Background: fixed selected-region mask and simple known-background clean
+  plate first; next multiple masks, keyframe corrections, automatic plate OCR
+  proposals, background/foreground segmentation, then local temporal
+  inpainting for moving cameras. Compare lightweight Core ML/C++ model
+  candidates with real video (temporal flicker, edges, occlusion, RAM, thermal
+  load); no promise of universal object removal before its actual test.
+- Asset-free/rights-cleared editing templates and user-supplied media only;
+  never rely on copyrighted embedded soundtracks or remote media collection.
+
+### 3. AI Editing Director
+
+```text
+Local video, photos, user-provided music
+          ↓
+Media Intelligence (versioned timestamped evidence)
+          ↓
+Director (request → explicit editable edit plan)
+          ↓
+Typed commands + validation + single undo transaction
+          ↓
+Editable Timeline / native preview
+          ↓
+Same GPU Render Engine / independently checked output
+```
+
+A request such as "Make a dynamic 30-second short from my game recording,
+choose the best observed moments, align them with the music and add restrained
+velocity and motion effects" should create a reviewable project with actual
+cuts, captions, effects, and audio tracks. First ship deterministic
+templates/scoring/planning over evidence; compare optional local language
+models for natural-language instruction, not a giant model doing video
+decoding. Keep each action typed, bounded, and verifiable. The director can
+explain why it chose a shot, permit manual pins/replacements and undo as a
+group; a human can revise any individual edit. No forced API subscription,
+external AI may be explicitly opt-in later. Optional native integrations/MCP
+should call the same edit commands, not duplicate state or pretend to edit
+via screenshots.
+
+### 4. PixelSnap qualification matrix
+
+| Fixture | Required result |
+|---|---|
+| White and black bars | Accurate outer boundary; original unchanged. |
+| JPEG compression ringing/artifacts | Robust edge detection and no clipping valid content. |
+| Transparent PNG | Remove only transparent outer margins. |
+| Dark photograph without bars | No false cropping. |
+| Moving subject in a video | Consistent conservative crop across observed frames, no clipping. |
+| Asymmetric margins | Four independent measured sides. |
+| Ambiguous boundary | Conservative preview; explicit user approval, no destructive crop. |
+
+Use actual decoded image/video fixtures, EXIF rotations, odd source
+dimensions, off-center regions and boundary pixels. Compare predicted crop
+with known fixture truth; track false positives, missed border and runtime
+p50/p95. Keep manual pixel-exact adjustment for uncertain results.
+
+## Open-source study targets and license gates
+
+Verified public repository links/declared top-level licenses on 2026-12-28.
+These are research candidates, not dependencies. Before reuse, pin an exact
+commit, review actual source/submodule/asset/model licenses, required notices,
+distribution terms and iOS suitability. Do not copy restricted components.
+
+| Repository | What to study | Reuse decision |
+|---|---|---|
+| [Sprocket](https://github.com/SprocketVideo/Sprocket), [architecture](https://github.com/SprocketVideo/Sprocket/blob/main/ARCHITECTURE.md), [plan](https://github.com/SprocketVideo/Sprocket/blob/main/PLAN.md) | Pure timeline model, native decode/GPU composition, shared preview/export, render cache, proxy policy, time maps, undoable commands and MCP as consumer of command interface. | [MIT root](https://github.com/SprocketVideo/Sprocket/blob/main/LICENSE); desktop C#/.NET/FFmpeg/Skia alpha. Study first; port only useful concepts or individually verified permissive material, no C# desktop runtime in iOS. |
+| [Kadro](https://github.com/kadro-studio/kadro) | CapCut-like dynamics and beat-synced montage, templates, local AI workflow, proxy UX. | [MIT + Commons Clause](https://github.com/kadro-studio/kadro/blob/main/LICENSE) restricts selling software whose value substantially derives from it. **Design inspiration only; do not copy code into commercial Angel Touch without separate permission.** Electron/WebGL2 stack not used. |
+| [Auto-Editor](https://github.com/WyattBlue/auto-editor) | Conservative automatic pacing, silence/motion segmentation and interoperable timeline ideas. | Declares Unlicense; inspect component terms if reuse. Reimplement native, no Python runtime. |
+| [Cutlass](https://github.com/1mrnewton/cutlass) | Agent uses same edit tools as human, command registry/MCP, native mobile constraints, effects and exports. | Root MIT/Apache-2.0 dual license; review individual dependencies. Native iOS/Android capability differs from desktop; no assumption that full desktop engine works on XS Max. |
+| [MLT Framework](https://github.com/mltframework/mlt) | Mature non-linear scheduling, producers/consumers, effect graph. | LGPL-2.1 root with optional GPL components. Architecture only for now; no engine replacement. |
+| [Shotcut](https://github.com/mltframework/shotcut) | Proven NLE UX, filters, timeline/codec workflows and QA. | GPLv3; reference only, no code copied to MIT app. |
+| [Faster Whisper](https://github.com/SYSTRAN/faster-whisper) | CTranslate2 ASR evaluation and timestamp methodology. | Root MIT; Python wrapper is a reference baseline only. |
+| [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | C/C++ local ASR, Metal/Core ML choices and iOS examples. | MIT root; audit exact code, model weights and terms before bundling. Benchmark small model and native Swift bridge; no dependency now. |
+
+[CapCut's velocity guide](https://www.capcut.com/resource/how-to-do-velocity-on-capcut)
+is a feature/workflow reference for speed ramps and music timing, not a
+license to copy source, proprietary presets or media. Our differentiator:
+native editable output, local/private by default, original-source integrity,
+repeatable verified quality and a smooth manual alternative to AI.
+
+## Acceptance and physical-device testing with the owner
+
+- First close current verified release sequence. Keep stable prior IPA
+  available, same bundle ID, no forced reinstall or loss of drafts.
+- Use synthetic CI media + owner-supplied real test clips (games, portrait,
+  car plates, faces, music supplied/authorized by owner) without uploading
+  originals, secrets or private recordings to the public repository.
+- Test XS Max portrait/landscape, 1080p 30/60, long clips, several layers,
+  pinch/drag/trim responsiveness, memory peak and thermal throttling,
+  model-load/unload, cancellation, foreground/background resume, file-provider
+  import, signing/update and backup recovery. 4K capability and heavier
+  models are optional, not default performance claims.
+- For each milestone, compare repeatable before/after output and real measured
+  latency/memory; report negatives and failure to track or detect. Avoid
+  claiming privacy certainty, generative removal, automatic kills or
+  word-perfect speech based only on synthetic fixtures.

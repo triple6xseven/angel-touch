@@ -283,3 +283,26 @@ for name in Angel-privacy-before.png Angel-privacy-blur.png Angel-privacy-tracke
   cp "$actual" "$OUT/$name"
 done
 assert_alive
+
+
+# Static camera object removal: clean reference background is real footage.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-clean-plate-smoke
+repair="$DATA/tmp/angel-clean-plate-receipt.json"
+wait_file "$repair" 180
+cp "$repair" "$OUT/Angel-clean-plate-receipt.json"
+python3 - "$OUT/Angel-clean-plate-receipt.json" <<'PYREPAIR'
+import json, sys
+with open(sys.argv[1]) as file:
+    receipt = json.load(file)
+if not isinstance(receipt, dict) or receipt.get("ok") is not True:
+    sys.exit("Native background repair smoke did not pass; see Angel-clean-plate-receipt.json")
+print("Native background repair smoke receipt passed")
+PYREPAIR
+for name in Angel-repair-before.png Angel-repair-after.png; do
+  actual="$DATA/Documents/$name"
+  wait_file "$actual" 30
+  file -b "$actual" | grep -q '^PNG image data,'
+  cp "$actual" "$OUT/$name"
+done
+assert_alive

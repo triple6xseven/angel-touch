@@ -810,6 +810,17 @@ private final class CutDesk: ObservableObject {
         }
     }
 
+    func applyCleanPlate(_ request: PrivacyMaskRequest, plate: CleanPlate?) async {
+        await run("Applying background repair") { [self] in
+            guard selection == request.clip, asset(request.clip) == request.asset,
+                  request.asset.kind == .video, !request.clip.reversed else { throw DeskError.selectionChanged }
+            let position = seekPending ? nil : playheadTick()
+            var value = project
+            try value.setCleanPlate(clipID: request.clip.id, plate: plate)
+            try await commit(value, selecting: request.clip.id, preservingPlayhead: position)
+        }
+    }
+
     func moveToOverlay() async {
         await run("Placing overlay") { [self] in
             guard let clip = selection, !seekPending, let tick = playheadTick(),
@@ -1325,6 +1336,7 @@ struct EditorView: View {
     @State private var colorGradeRequest: ColorGradeRequest?
     @State private var greenScreenRequest: GreenScreenRequest?
     @State private var privacyMaskRequest: PrivacyMaskRequest?
+    @State private var cleanPlateRequest: PrivacyMaskRequest?
     @State private var highlightTask: Task<Void, Never>?
     @State private var captionTask: Task<Void, Never>?
     @State private var beatTask: Task<Void, Never>?
@@ -1428,6 +1440,13 @@ struct EditorView: View {
             if ProcessInfo.processInfo.arguments.contains("--zxc-smoke") {
                 await DebugRenderSmoke.run()
             }
+            if ProcessInfo.processInfo.arguments.contains("--angel-clean-plate-smoke") {
+                let receiptPath = FileManager.default.temporaryDirectory.appendingPathComponent("angel-clean-plate-receipt.json")
+                let receipt: DebugHighlightSmoke.Receipt
+                do { receipt = .init(ok: true, observations: [try await DebugCleanPlateSmoke.run()]) }
+                catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
+                if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
+            }
             if ProcessInfo.processInfo.arguments.contains("--angel-privacy-smoke") {
                 let receiptPath = FileManager.default.temporaryDirectory.appendingPathComponent("angel-privacy-receipt.json")
                 let receipt: DebugHighlightSmoke.Receipt
@@ -1513,7 +1532,7 @@ struct EditorView: View {
         .onChange(of: desk.isProjectOpen) { _, open in
             if !open {
                 pickingFiles = false; pickingPhotos = false; pickerEpoch = nil
-                photosItems = []; trimming = nil; durationPhoto = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; greenScreenRequest = nil; privacyMaskRequest = nil
+                photosItems = []; trimming = nil; durationPhoto = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; greenScreenRequest = nil; privacyMaskRequest = nil; cleanPlateRequest = nil
                 highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel()
             }
         }
@@ -1586,6 +1605,11 @@ struct EditorView: View {
         .sheet(item: $privacyMaskRequest) { request in
             PrivacyMaskPanel(request: request) { mask in
                 Task { await desk.applyPrivacyMask(request, mask: mask) }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(item: $cleanPlateRequest) { request in
+            CleanPlatePanel(request: request) { plate in
+                Task { await desk.applyCleanPlate(request, plate: plate) }
             }.preferredColorScheme(.dark)
         }
         .sheet(item: $colorGradeRequest) { request in
@@ -2134,7 +2158,8 @@ struct EditorView: View {
                         let gradeStatus = clip.colorGrade?.isNeutral == false ? "Color grade applied" : nil
                         let keyStatus = clip.chromaKey == nil ? nil : "Green screen applied"
                         let privacyStatus = clip.privacyMask == nil ? nil : "Privacy mask applied"
-                        let status = [framingStatus, gradeStatus, keyStatus, privacyStatus].compactMap { $0 }.joined(separator: " · ")
+                        let repairStatus = clip.cleanPlate == nil ? nil : "Background repair applied"
+                        let status = [framingStatus, gradeStatus, keyStatus, privacyStatus, repairStatus].compactMap { $0 }.joined(separator: " · ")
                         if !status.isEmpty {
                             Text(status).font(.caption2).foregroundStyle(EditorPalette.mint)
                         }
@@ -2209,6 +2234,14 @@ struct EditorView: View {
             }
             tool("Smart crop", icon: "crop", accent: EditorPalette.mint) { Task { await desk.smartCrop() } }
             if !clip.reversed {
+                if desk.asset(clip)?.kind == .video {
+                    tool("Background repair", icon: "eraser", accent: clip.cleanPlate == nil ? EditorPalette.lavender : EditorPalette.mint) {
+                        if let asset = desk.asset(clip) {
+                            desk.player.pause()
+                            cleanPlateRequest = PrivacyMaskRequest(clip: clip, asset: asset)
+                        }
+                    }.accessibilityHint("Replace a static background region from a real clean source frame")
+                }
                 tool("Privacy mask", icon: "eye.slash", accent: clip.privacyMask == nil ? EditorPalette.lavender : EditorPalette.mint) {
                     if let asset = desk.asset(clip), asset.kind != .audio {
                         desk.player.pause()

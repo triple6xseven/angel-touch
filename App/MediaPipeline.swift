@@ -253,6 +253,7 @@ enum MediaPipeline {
         var grade: ClipColorGrade?
         var chromaKey: ChromaKeySettings?
         var privacyMask: PrivacyMask?
+        var cleanPlatePatch: CleanPlatePatch?
         var clipSourceStart: Int64
         var clipTimelineStart: Int64
         var supportsGradeGeometry: Bool
@@ -497,9 +498,9 @@ enum MediaPipeline {
         }
         guard let resolution = CanvasResolution(width: project.canvasWidth, height: project.canvasHeight)
         else { throw PipelineIssue.unsupported("Use even dimensions within the 7680 × 4320 UHD 8K pixel budget.") }
-        let hasGradeCandidate = project.clips.contains { ($0.colorGrade.map { !$0.isNeutral } ?? false) || $0.chromaKey != nil || $0.privacyMask != nil }
+        let hasGradeCandidate = project.clips.contains { ($0.colorGrade.map { !$0.isNeutral } ?? false) || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlate != nil }
         if hasGradeCandidate, resolution.exceedsUHD {
-            throw PipelineIssue.unsupported("Color grade, green screen and privacy masks currently support up to 4K. Choose a smaller canvas; effects are never silently removed.")
+            throw PipelineIssue.unsupported("Color grade, green screen, privacy masks and background repair currently support up to 4K. Choose a smaller canvas; effects are never silently removed.")
         }
         let preflight = fullResolutionStills && resolution.exceedsUHD
         if preflight { try await requireHighResolutionEncoder(resolution) }
@@ -522,6 +523,8 @@ enum MediaPipeline {
         // of compositor is made from inserted picture layers below, so a
         // trimmed-out or otherwise absent graded picture does not activate it.
         var metadata: [UUID: VideoMetadata] = [:]
+        var cleanPlates: [(UUID, CleanPlate, CleanPlatePatch)] = []
+        var cleanPlatePixels = 0
         var insertedEnds: [CMPersistentTrackID: CMTime] = [:]
         var layers: [Layer] = []
         let totalTicks = project.clips.map { $0.timelineStartTicks + $0.sourceDurationTicks }.max()!
@@ -639,6 +642,21 @@ enum MediaPipeline {
                     throw PipelineIssue.unsupported("Cropping requires a video with stable square-pixel dimensions.")
                 }
 
+                let patch: CleanPlatePatch?
+                if let plate = clip.cleanPlate {
+                    if let cached = cleanPlates.first(where: { $0.0 == asset.id && $0.1 == plate }) {
+                        patch = cached.2
+                    } else {
+                        guard cleanPlates.count < CleanPlateFilter.maximumPatches, info.supportsGradeGeometry else {
+                            throw CleanPlateFilter.Issue.budget
+                        }
+                        let loaded = try await CleanPlateFilter.load(asset: av, plate: plate, size: info.naturalSize,
+                            remainingPixels: CleanPlateFilter.maximumTotalPixels - cleanPlatePixels)
+                        cleanPlatePixels += loaded.pixelCount
+                        cleanPlates.append((asset.id, plate, loaded))
+                        patch = loaded
+                    }
+                } else { patch = nil }
                 let grade: ClipColorGrade? = clip.colorGrade.flatMap { $0.isNeutral ? nil : $0 }
                 // Both views use exactly the same source interval and grade;
                 // splitting the visual never advances, repeats or doubles sound.
@@ -652,20 +670,20 @@ enum MediaPipeline {
                         order: clip.track, picture: index, track: dest,
                         sourceCrop: picture.sourceCrop, transform: picture.transform,
                         sourceSize: info.naturalSize, grade: grade, chromaKey: clip.chromaKey,
-                        privacyMask: clip.privacyMask, clipSourceStart: clip.sourceStartTicks,
+                        privacyMask: clip.privacyMask, cleanPlatePatch: patch, clipSourceStart: clip.sourceStartTicks,
                         clipTimelineStart: clip.timelineStartTicks,
                         supportsGradeGeometry: info.supportsGradeGeometry,
                         motion: MotionPath(clip: clip), fittedSize: bounds.applying(picture.transform).size))
                 }
             }
         }
-        let useGradeCompositor = layers.contains { $0.grade != nil || $0.chromaKey != nil || $0.privacyMask != nil }
+        let useGradeCompositor = layers.contains { $0.grade != nil || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlatePatch != nil }
         if useGradeCompositor, !layers.allSatisfy({ $0.supportsGradeGeometry }) {
             // Every currently visible source (graded or not) will use the
             // custom compositor. Reject ambiguous source coordinates instead
             // of rendering a padded/offset/anisotropic frame against the
             // clean-aperture transform or silently falling back to no grade.
-            throw PipelineIssue.unsupported("Color grading, green screen and privacy masks require all picture sources to have stable, square-pixel full-frame dimensions.")
+            throw PipelineIssue.unsupported("Color grading, green screen, privacy masks and background repair require all picture sources to have stable, square-pixel full-frame dimensions.")
         }
         // Explicit black plate: leading gaps, gaps after a non-ripple trim, and
         // audio-only edits have real video frames rather than undefined pixels.
@@ -715,7 +733,7 @@ enum MediaPipeline {
                                                  transform: try layer.placement(at: start, canvas: canvas),
                                                  grade: layer.grade, chromaKey: layer.chromaKey,
                                                  endTransform: try layer.placement(at: until, canvas: canvas),
-                                                 privacyMask: layer.privacyMask,
+                                                 privacyMask: layer.privacyMask, cleanPlatePatch: layer.cleanPlatePatch,
                                                  clipSourceStart: layer.clipSourceStart, clipTimelineStart: layer.clipTimelineStart)
                 }
                 if stack.isEmpty {
