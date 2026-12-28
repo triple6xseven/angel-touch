@@ -457,7 +457,16 @@ enum DebugColorGradeSmoke {
                 context.draw(part, in: CGRect(x: 0, y: 0, width: w, height: h)); return true
             }
             guard drawn else { throw Failure(detail: "Film grain patch could not decode.") }
-            return stride(from: 0, to: rgb.count, by: 4).map { (Double(rgb[$0]) + Double(rgb[$0+1]) + Double(rgb[$0+2])) / 3 }
+            var samples: [Double] = []
+            samples.reserveCapacity(w * h)
+            for i in stride(from: 0, to: rgb.count, by: 4) {
+                let red = Double(rgb[i])
+                let green = Double(rgb[i + 1])
+                let blue = Double(rgb[i + 2])
+                let average = (red + green + blue) / 3.0
+                samples.append(average)
+            }
+            return samples
         }
         func stats(_ p: [Double]) -> (mean: Double, sigma: Double) {
             let m = p.reduce(0,+) / Double(p.count)
