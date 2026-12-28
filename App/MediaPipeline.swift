@@ -834,6 +834,20 @@ enum MediaPipeline {
             audioMix = nil
         }
         try Task.checkCancellation()
+        if project.clips.contains(where: { $0.playbackSpeed != nil }) {
+            // Validate native composition timing independently of our model.
+            // A writer must never hide an overlong retimed track by trimming
+            // the export. Emit exact track durations to diagnose SDK behavior.
+            let actualDuration = try await comp.load(.duration)
+            guard CMTimeCompare(actualDuration, end) == 0 else {
+                var details: [String] = []
+                for track in try await comp.load(.tracks) {
+                    let actualRange = try await track.load(.timeRange)
+                    details.append("\(track.mediaType.rawValue): \(actualRange.start.seconds)+\(actualRange.duration.seconds)")
+                }
+                throw PipelineIssue.unsupported("Native retimed composition duration \(actualDuration.seconds)s differs from timeline \(end.seconds)s; " + details.joined(separator: ", "))
+            }
+        }
         return PreparedMedia(composition: comp, visuals: visuals, audioMix: audioMix, duration: end,
                              hasAudio: !audioLanes.isEmpty, hasPicture: !layers.isEmpty, sources: Array(opened.values) + [backgroundAsset], temporaryFiles: temporaryFiles, highResolutionPreflight: preflight)
     }
@@ -974,6 +988,10 @@ enum MediaPipeline {
                   session.supportedFileTypes.contains(.mp4) else { throw PipelineIssue.cannotRender }
             session.videoComposition = prepared.visuals
             session.audioMix = prepared.audioMix
+            // The project clock defines the requested range, not the native
+            // exporter's inference from the last (possibly sparse or scaled)
+            // source sample. The decoded output is still validated below.
+            session.timeRange = CMTimeRange(start: .zero, duration: prepared.duration)
             session.shouldOptimizeForNetworkUse = true
             try await session.export(to: scratch, as: .mp4)
         }
@@ -985,7 +1003,12 @@ enum MediaPipeline {
         let tracks = try await encoded.loadTracks(withMediaType: .video)
         guard tracks.count == 1, let video = tracks.first, seconds.isFinite, seconds > 0,
               abs(seconds - prepared.duration.seconds) <= 0.10 else {
-            throw PipelineIssue.unsupported("The exported video did not match the timeline duration.")
+            var details: [String] = []
+            for track in try await encoded.load(.tracks) {
+                let range = try await track.load(.timeRange)
+                details.append("\(track.mediaType.rawValue): \(range.start.seconds)+\(range.duration.seconds)")
+            }
+            throw PipelineIssue.unsupported("The exported video did not match the timeline duration: expected \(prepared.duration.seconds)s, observed \(seconds)s, \(tracks.count) picture tracks; " + details.joined(separator: ", "))
         }
         let actualSize = try await video.load(.naturalSize)
         let transform = try await video.load(.preferredTransform)
