@@ -145,10 +145,11 @@ public struct ClipTimeMap: Equatable, Sendable {
 }
 
 public extension Clip {
-    /// Distinguish the two clocks even for existing 1x/reversed projects.
-    /// The next schema must opt into retiming only after native composition,
-    /// audio envelopes, all effects and editing operations support it.
-    var timelineDurationTicks: Int64 { sourceDurationTicks }
+    /// Invalid persisted rate/range combinations fail project validation.
+    var timelineDurationTicks: Int64 {
+        guard let playbackSpeed else { return sourceDurationTicks }
+        return playbackSpeed.duration(forSourceTicks: sourceDurationTicks) ?? 0
+    }
     var timeMap: ClipTimeMap? {
         ClipTimeMap(sourceStart: sourceStartTicks, sourceDuration: sourceDurationTicks,
                     timelineStart: timelineStartTicks, timelineDuration: timelineDurationTicks,

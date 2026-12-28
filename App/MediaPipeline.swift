@@ -280,6 +280,20 @@ enum MediaPipeline {
         let source: CMTimeRange
         let timelineStart: CMTime
         let envelope: ClipAudioEnvelope?
+        let speed: PlaybackSpeed?
+    }
+
+    /// Keep native track delays at rational CMTime precision, including
+    /// sub-project-tick audio and video positions.
+    private static func scaledTime(_ source: CMTime, speed: PlaybackSpeed?) throws -> CMTime {
+        guard source.isNumeric, source >= .zero else { throw PipelineIssue.invalidTime }
+        guard let speed else { return source }
+        let target = CMTimeMultiplyByRatio(source, multiplier: speed.timelineUnits, divisor: speed.sourceUnits)
+        guard target.isNumeric,
+              CMTimeCompare(CMTimeMultiplyByRatio(target, multiplier: speed.sourceUnits,
+                                                   divisor: speed.timelineUnits), source) == 0
+        else { throw PipelineIssue.invalidTime }
+        return target
     }
 
     // Unity segments must never share a native track whose volume automation
@@ -354,10 +368,11 @@ enum MediaPipeline {
         result.reserveCapacity(boundaries.count)
         for boundary in boundaries {
             let delta = boundary - start
-            let mapped = segment.timelineStart + delta
+            let scaled = try scaledTime(delta, speed: segment.speed)
+            let mapped = segment.timelineStart + scaled
             guard delta.isNumeric, mapped.isNumeric,
                   CMTimeCompare(start + delta, boundary) == 0,
-                  CMTimeCompare(mapped - segment.timelineStart, delta) == 0,
+                  CMTimeCompare(mapped - segment.timelineStart, scaled) == 0,
                   result.last.map({ mapped > $0.time }) ?? true else { throw PipelineIssue.invalidTime }
             result.append(AudioPoint(time: mapped, gain: try sourceGain(segment.envelope, at: boundary)))
         }
@@ -540,18 +555,18 @@ enum MediaPipeline {
         // shift later samples on the same AVMutableCompositionTrack.
         func append(_ portion: CMTimeRange, of source: AVAssetTrack,
                     to destination: AVMutableCompositionTrack, at position: CMTime,
-                    stillDuration: CMTime? = nil) throws {
+                    outputDuration: CMTime? = nil) throws {
             let previous = insertedEnds[destination.trackID] ?? .zero
             guard position >= previous else { throw PipelineIssue.malformed }
             if position > previous {
                 destination.insertEmptyTimeRange(CMTimeRange(start: previous, end: position))
             }
             try destination.insertTimeRange(portion, of: source, at: position)
-            if let stillDuration, stillDuration != portion.duration {
+            if let outputDuration, outputDuration != portion.duration {
                 destination.scaleTimeRange(CMTimeRange(start: position, duration: portion.duration),
-                                           toDuration: stillDuration)
+                                           toDuration: outputDuration)
             }
-            insertedEnds[destination.trackID] = position + (stillDuration ?? portion.duration)
+            insertedEnds[destination.trackID] = position + (outputDuration ?? portion.duration)
         }
         for clip in project.clips.sorted(by: { $0.timelineStartTicks < $1.timelineStartTicks }) {
             try Task.checkCancellation()
@@ -601,9 +616,8 @@ enum MediaPipeline {
             }
             let source = CMTimeRange(start: tick(timeMap.sourceStart), duration: tick(timeMap.sourceDuration))
             let at = tick(timeMap.timelineStart)
-            // Do not silently render at 1x if a future schema begins supplying
-            // a nonidentity map before native scaling is implemented.
-            guard timeMap.isUnitSpeed else { throw PipelineIssue.invalidTime }
+            guard CMTimeCompare(try scaledTime(source.duration, speed: clip.playbackSpeed),
+                                tick(timeMap.timelineDuration)) == 0 else { throw PipelineIssue.invalidTime }
             // Track start times need not match asset start: preserve delayed audio
             // and trim offsets instead of moving a soundtrack ahead of its picture.
             for type in [AVMediaType.video, AVMediaType.audio] {
@@ -612,20 +626,24 @@ enum MediaPipeline {
                 let still = asset.kind == .image && type == .video
                 let portion = still ? actual : CMTimeRangeGetIntersection(source, otherRange: actual)
                 guard portion.isValid, portion.duration > .zero else { continue }
-                let position = still ? at : at + (portion.start - source.start)
+                let offset = still ? CMTime.zero : portion.start - source.start
+                let scaledOffset = try scaledTime(offset, speed: clip.playbackSpeed)
+                let position = at + scaledOffset
+                let outputDuration = still ? source.duration : try scaledTime(portion.duration, speed: clip.playbackSpeed)
+                guard position.isNumeric, outputDuration.isNumeric, outputDuration > .zero,
+                      CMTimeCompare(position - at, scaledOffset) == 0 else { throw PipelineIssue.invalidTime }
                 if type == .audio {
                     var adjusted: AudioSegment?
                     if evaluateAudioEnvelopes, clip.audioEnvelope != nil {
-                        let offset = portion.start - source.start
-                        guard offset.isNumeric, position.isNumeric,
-                              CMTimeCompare(source.start + offset, portion.start) == 0,
-                              CMTimeCompare(position - at, offset) == 0 else { throw PipelineIssue.invalidTime }
-                        let segment = AudioSegment(source: portion, timelineStart: position, envelope: clip.audioEnvelope)
+                        guard CMTimeCompare(source.start + offset, portion.start) == 0
+                        else { throw PipelineIssue.invalidTime }
+                        let segment = AudioSegment(source: portion, timelineStart: position,
+                                                   envelope: clip.audioEnvelope, speed: clip.playbackSpeed)
                         if try audioPoints(segment).contains(where: { $0.gain != 1 }) { adjusted = segment }
                     }
                     let key = AudioLane(track: clip.track, adjusted: adjusted != nil)
                     let dest = try lane(key, type, in: &audioLanes)
-                    try append(portion, of: src, to: dest, at: position)
+                    try append(portion, of: src, to: dest, at: position, outputDuration: outputDuration)
                     if let adjusted { audioSegments[dest.trackID, default: []].append(adjusted) }
                     continue
                 }
@@ -666,9 +684,9 @@ enum MediaPipeline {
                     let key = PictureLane(track: clip.track, layer: index)
                     let dest = try lane(key, .video, in: &videoLanes)
                     try append(portion, of: src, to: dest, at: position,
-                               stillDuration: still ? source.duration : nil)
+                               outputDuration: outputDuration)
                     let bounds = picture.sourceCrop ?? CGRect(origin: .zero, size: info.naturalSize)
-                    layers.append(Layer(start: position, end: position + (still ? source.duration : portion.duration),
+                    layers.append(Layer(start: position, end: position + outputDuration,
                         order: clip.track, picture: index, track: dest,
                         sourceCrop: picture.sourceCrop, transform: picture.transform,
                         sourceSize: info.naturalSize, grade: grade, chromaKey: clip.chromaKey,

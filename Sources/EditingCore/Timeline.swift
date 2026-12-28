@@ -86,12 +86,14 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
     public var privacyMask: PrivacyMask?
     /// Real clean reference frame patch for a static camera shot.
     public var cleanPlate: CleanPlate?
+    /// Nil is normal playback; only a v7 project may persist nonunit rates.
+    public var playbackSpeed: PlaybackSpeed?
 
     public init(id: UUID = UUID(), assetID: UUID, sourceStartTicks: Int64 = 0,
                 sourceDurationTicks: Int64, timelineStartTicks: Int64 = 0,
                 track: Int = 0, reversed: Bool = false, visualLayout: ClipVisualLayout? = nil,
                 audioEnvelope: ClipAudioEnvelope? = nil, colorGrade: ClipColorGrade? = nil,
-                chromaKey: ChromaKeySettings? = nil, motion: ClipMotion? = nil, privacyMask: PrivacyMask? = nil, cleanPlate: CleanPlate? = nil) {
+                chromaKey: ChromaKeySettings? = nil, motion: ClipMotion? = nil, privacyMask: PrivacyMask? = nil, cleanPlate: CleanPlate? = nil, playbackSpeed: PlaybackSpeed? = nil) {
         self.id = id
         self.assetID = assetID
         self.sourceStartTicks = sourceStartTicks
@@ -106,6 +108,7 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
         self.motion = motion
         self.privacyMask = privacyMask
         self.cleanPlate = cleanPlate
+        self.playbackSpeed = playbackSpeed
     }
 }
 
@@ -138,6 +141,7 @@ public struct Project: Codable, Equatable, Sendable {
     public static let motionFormatVersion: Int = 4
     public static let privacyFormatVersion: Int = 5
     public static let cleanPlateFormatVersion: Int = 6
+    public static let speedFormatVersion: Int = 7
 
     public var assets: [MediaAsset]
     public var clips: [Clip]
@@ -163,11 +167,11 @@ public struct Project: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let version = try c.decode(Int.self, forKey: .version)
         guard [Self.formatVersion, Self.transitionFormatVersion, Self.extendedPhotoFormatVersion,
-               Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion].contains(version),
+               Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion].contains(version),
               try c.decode(Int32.self, forKey: .timescale) == Self.timescale
         else { throw TimelineError.unsupportedFormat }
         if version == Self.transitionFormatVersion ||
-            ([Self.extendedPhotoFormatVersion, Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion].contains(version) && c.contains(.transitions)) {
+            ([Self.extendedPhotoFormatVersion, Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion].contains(version) && c.contains(.transitions)) {
             transitions = try c.decode([ClipTransition].self, forKey: .transitions)
             guard !transitions.isEmpty else { throw TimelineError.unsupportedFormat }
         } else {
@@ -176,14 +180,15 @@ public struct Project: Codable, Equatable, Sendable {
         }
         assets = try c.decode([MediaAsset].self, forKey: .assets)
         clips = try c.decode([Clip].self, forKey: .clips)
-        guard clips.contains(where: { $0.cleanPlate != nil }) == (version == Self.cleanPlateFormatVersion),
-              version == Self.cleanPlateFormatVersion || clips.contains(where: { $0.privacyMask != nil }) == (version == Self.privacyFormatVersion),
-              [Self.cleanPlateFormatVersion, Self.privacyFormatVersion].contains(version) ||
+        guard clips.contains(where: { $0.playbackSpeed != nil }) == (version == Self.speedFormatVersion),
+              version == Self.speedFormatVersion || clips.contains(where: { $0.cleanPlate != nil }) == (version == Self.cleanPlateFormatVersion),
+              [Self.speedFormatVersion, Self.cleanPlateFormatVersion].contains(version) || clips.contains(where: { $0.privacyMask != nil }) == (version == Self.privacyFormatVersion),
+              [Self.speedFormatVersion, Self.cleanPlateFormatVersion, Self.privacyFormatVersion].contains(version) ||
                 clips.contains(where: { $0.motion != nil }) == (version == Self.motionFormatVersion)
         else { throw TimelineError.unsupportedFormat }
         canvasWidth = try c.decode(Int.self, forKey: .canvasWidth)
         canvasHeight = try c.decode(Int.self, forKey: .canvasHeight)
-        guard [Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion].contains(version) || (version == Self.extendedPhotoFormatVersion) == isExtendedPhotoProject
+        guard [Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion].contains(version) || (version == Self.extendedPhotoFormatVersion) == isExtendedPhotoProject
         else { throw TimelineError.unsupportedFormat }
         try validate()
     }
@@ -195,11 +200,12 @@ public struct Project: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         try validate()
         var c = encoder.container(keyedBy: CodingKeys.self)
-        let version = clips.contains(where: { $0.cleanPlate != nil }) ? Self.cleanPlateFormatVersion :
+        let version = clips.contains(where: { $0.playbackSpeed != nil }) ? Self.speedFormatVersion :
+            (clips.contains(where: { $0.cleanPlate != nil }) ? Self.cleanPlateFormatVersion :
             (clips.contains(where: { $0.privacyMask != nil }) ? Self.privacyFormatVersion :
             (clips.contains(where: { $0.motion != nil }) ? Self.motionFormatVersion :
             (isExtendedPhotoProject ? Self.extendedPhotoFormatVersion :
-                (transitions.isEmpty ? Self.formatVersion : Self.transitionFormatVersion))))
+                (transitions.isEmpty ? Self.formatVersion : Self.transitionFormatVersion)))))
         try c.encode(version, forKey: .version)
         try c.encode(Self.timescale, forKey: .timescale)
         try c.encode(assets, forKey: .assets)
@@ -248,6 +254,11 @@ public struct Project: Codable, Equatable, Sendable {
             guard clip.track >= 0 else { throw TimelineError.invalidTrack }
             let sourceEnd = try checkedEnd(clip.sourceStartTicks, clip.sourceDurationTicks)
             guard sourceEnd <= asset.durationTicks else { throw TimelineError.invalidRange }
+            if let speed = clip.playbackSpeed {
+                guard asset.kind != .image, !clip.reversed else { throw PlaybackSpeedError.unsupportedClip }
+                guard speed.duration(forSourceTicks: clip.sourceDurationTicks) != nil
+                else { throw PlaybackSpeedError.unalignedBoundary }
+            }
             if let plate = clip.cleanPlate {
                 guard asset.kind == .video, !clip.reversed, plate.referenceSourceTick < asset.durationTicks
                 else { throw TimelineError.invalidCleanPlate }
@@ -421,6 +432,11 @@ public struct Project: Codable, Equatable, Sendable {
         let oldEnd = try checkedEnd(clip.sourceStartTicks, clip.sourceDurationTicks)
         guard sourceStartTicks >= clip.sourceStartTicks, end <= oldEnd
         else { throw TimelineError.trimOutsideClip }
+        if let speed = clip.playbackSpeed {
+            guard speed.alignsSourceOffset(sourceStartTicks - clip.sourceStartTicks),
+                  speed.duration(forSourceTicks: sourceDurationTicks) != nil
+            else { throw PlaybackSpeedError.unalignedBoundary }
+        }
         guard let range = clip.timeMap?.timelineRange(forSourceRange: sourceStartTicks..<end)
         else { throw TimelineError.trimOutsideClip }
         clip.timelineStartTicks = range.lowerBound
@@ -436,6 +452,10 @@ public struct Project: Codable, Equatable, Sendable {
         try validate()
         let i = try index(clipID)
         let original = clips[i]
+        if let speed = original.playbackSpeed, tick > original.timelineStartTicks,
+           !speed.alignsTimelineOffset(tick - original.timelineStartTicks) {
+            throw PlaybackSpeedError.unalignedBoundary
+        }
         guard let map = original.timeMap, tick > map.timelineStart, tick < map.timelineEnd,
               let leftRange = map.sourceRange(forTimelineRange: map.timelineStart..<tick),
               let rightRange = map.sourceRange(forTimelineRange: tick..<map.timelineEnd)
@@ -492,6 +512,7 @@ public struct Project: Codable, Equatable, Sendable {
         guard clips[i].motion == nil else { throw TimelineError.invalidMotion }
         guard clips[i].privacyMask == nil else { throw TimelineError.invalidPrivacyMask }
         guard clips[i].cleanPlate == nil else { throw TimelineError.invalidCleanPlate }
+        guard clips[i].playbackSpeed == nil else { throw PlaybackSpeedError.unsupportedClip }
         clips[i].reversed.toggle()
         pruneTransitions()
     }

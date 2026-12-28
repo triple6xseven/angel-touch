@@ -225,3 +225,20 @@ segments, including audio/delayed tracks, masks and motion cuts. Test real
 decoded variable-rate frames, A/V sync, caption timestamps, saved project
 roundtrip, and edits at every boundary. Never silently render 1x or drop an
 effect. No performance claim until a physical-device run.
+
+### Constant rate candidate (0.3.5)
+
+Edit → Speed introduces 0.25×, 0.5×, 1×, 2× and 4×, one undoable change
+that ripples subsequent clips only on the chosen lane. Video and embedded
+audio share the same rational native composition scaling; source-time captions,
+gain, mask and camera-motion positions keep their anchors. A separate audio
+lane can be retimed independently. Existing projects keep their old schema,
+v7 is emitted only if a clip uses a nonunit rate. Exact 600Hz source/cut grid
+required: unavailable speed options are disabled, invalid cuts fail explicitly
+rather than silently trim or drift. Run automatic highlight/quiet-gap work
+before retiming (1× required for that workflow). No claim of pitch-preserving
+audio, optical flow, smooth variable-rate curves, reverse rendering or device
+performance. Native qualification observes actual four-rate MP4 frames and
+audio, split/reopen and exact captions. Source media remains unmodified.
+Apple references: [native track scaling](https://developer.apple.com/documentation/avfoundation/avmutablecompositiontrack/scaletimerange(_:toduration:)),
+[exact time multiplication](https://developer.apple.com/documentation/coremedia/cmtimemultiplybyratio(_:multiplier:divisor:)).
