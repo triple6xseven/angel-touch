@@ -8,17 +8,20 @@ import EditingCore
 final class DirectorDraftSession: ObservableObject {
     @Published private(set) var snapshot: DirectorScanSnapshot?
     @Published private(set) var draft: DirectorDraft?
+    @Published private(set) var speechCaptionDraft: DirectorSpeechCaptionDraft?
     @Published private(set) var mode: DirectorMode = .gamingHighlights
     @Published private(set) var budget: DirectorBudget = .seconds30
     @Published private(set) var revision = UUID()
     @Published private(set) var progress: MediaScanProgress?
     @Published private(set) var issue: String?
+    @Published private(set) var speechNotice: String?
     @Published private(set) var scanCount = 0
     @Published private(set) var planCount = 0
     private var selection = DirectorSelection()
     private var work: Task<Void, Never>?
     private var generation = UUID()
     private var rebuildAfterDrain = false
+    private var pendingCaptionBinding: DirectorSpeechCaptionBinding?
 
     var isBusy: Bool { work != nil }
     var canApply: Bool {
@@ -31,8 +34,8 @@ final class DirectorDraftSession: ObservableObject {
     func start(asset: MediaAsset, clip: Clip, options: DirectorScanOptions) {
         guard work == nil else { return }
         if let prior = snapshot, prior.options == options,
-           let refreshed = DirectorEvidenceScan.replacingCaptions(in: prior, asset: asset, clip: clip) {
-            if prior.asset != asset { draft = nil }
+           let refreshed = DirectorEvidenceScan.replacingCaptions(in: prior, asset: asset, clip: clip, confirmedBinding: pendingCaptionBinding) {
+            if prior.asset != asset { draft = nil; speechCaptionDraft = nil; pendingCaptionBinding = nil }
             snapshot = refreshed
             rebuild()
             return
@@ -41,7 +44,10 @@ final class DirectorDraftSession: ObservableObject {
         generation = token
         revision = UUID()
         issue = nil
+        speechNotice = nil
         draft = nil
+        speechCaptionDraft = nil
+        pendingCaptionBinding = nil
         snapshot = nil
         selection = DirectorSelection()
         progress = MediaScanProgress(title: "Reading local evidence")
@@ -62,6 +68,60 @@ final class DirectorDraftSession: ObservableObject {
                 try await propose(scan, token: token)
             } catch is CancellationError {} catch {
                 if generation == token && !Task.isCancelled { issue = error.localizedDescription }
+            }
+        }
+    }
+
+    /// One explicit local Speech job, admitted in the same worker slot as
+    /// the video scan/planner. Cancellation and source changes invalidate
+    /// its generation before publishing anything. A failed request retains
+    /// the prior reviewed draft and its stored-caption fallback.
+    var canRecognizeSpeech: Bool {
+        guard !isBusy, let snapshot else { return false }
+        return snapshot.asset.captionCues == nil &&
+            snapshot.evidence.scope.range.duration <= DirectorSpeechEvidence.maximumCaptureTicks
+    }
+
+    func recognizeSpeech(asset: MediaAsset, clip: Clip, localeIdentifier: String) {
+        guard canRecognizeSpeech, let prior = snapshot,
+              prior.asset == asset, prior.sourceClip == clip else { return }
+        let token = UUID()
+        generation = token
+        revision = UUID()
+        issue = nil
+        speechNotice = nil
+        pendingCaptionBinding = nil
+        progress = MediaScanProgress(title: "Recognizing speech on device")
+        let previousDraft = draft
+        work = Task {
+            defer { finish(token) }
+            var recognized: DirectorScanSnapshot?
+            do {
+                let refreshed = try await DirectorEvidenceScan.recognizingSpeech(in: prior,
+                    asset: asset, clip: clip, localeIdentifier: localeIdentifier)
+                try Task.checkCancellation()
+                guard generation == token else { return }
+                recognized = refreshed
+                // Plan using the new evidence before exposing its revision.
+                try await propose(refreshed, token: token)
+            } catch is CancellationError {} catch {
+                if generation == token && !Task.isCancelled {
+                    draft = previousDraft
+                    if let recognized {
+                        // New evidence succeeded, but the existing pins may
+                        // now cut into speech. Retain it for an explicit
+                        // unpin/rebuild without repeating recognition; block
+                        // old draft Apply until the new plan is valid.
+                        snapshot = recognized
+                        speechCaptionDraft = recognized.evidence.rawSpeech.flatMap {
+                            DirectorSpeechCaptionDraft(evidence: $0, asset: recognized.asset, clip: recognized.sourceClip)
+                        }
+                        issue = "Speech was recognized but the draft needs review: " + error.localizedDescription
+                    } else {
+                        snapshot = prior
+                        speechNotice = error.localizedDescription
+                    }
+                }
             }
         }
     }
@@ -94,10 +154,13 @@ final class DirectorDraftSession: ObservableObject {
     /// discard it. No pending task may publish a previous caption plan.
     func reconcileSource(asset: MediaAsset, clip: Clip) {
         guard let prior = snapshot,
-              let refreshed = DirectorEvidenceScan.replacingCaptions(in: prior, asset: asset, clip: clip)
+              let refreshed = DirectorEvidenceScan.replacingCaptions(in: prior, asset: asset, clip: clip, confirmedBinding: pendingCaptionBinding)
         else { invalidateSource(); return }
         guard prior.asset != asset else { return }
         snapshot = refreshed
+        speechCaptionDraft = nil
+        pendingCaptionBinding = nil
+        speechNotice = nil
         draft = nil // old plan may cut into a newly supplied spoken interval
         revision = UUID()
         issue = nil
@@ -113,6 +176,9 @@ final class DirectorDraftSession: ObservableObject {
         cancel()
         snapshot = nil
         draft = nil
+        speechCaptionDraft = nil
+        pendingCaptionBinding = nil
+        speechNotice = nil
         selection = DirectorSelection()
         issue = nil
     }
@@ -165,6 +231,23 @@ final class DirectorDraftSession: ObservableObject {
         } catch { issue = "This replacement cannot fit without changing another shot." }
     }
 
+    func editSpeechCaption(cueID: UUID, text: String, revision: UUID) throws {
+        guard revision == self.revision, !isBusy, var review = speechCaptionDraft else { throw DirectorError.staleSource }
+        try review.replaceText(cueID: cueID, with: text)
+        speechCaptionDraft = review
+    }
+
+    /// Separate explicit host transaction, not a side effect of planning.
+    /// A selection/asset/file or revision change refuses the old proposal.
+    func captionProject(project: Project, revision: UUID, edits: [UUID: String] = [:]) throws -> Project {
+        guard revision == self.revision, !isBusy, let snapshot, var review = speechCaptionDraft,
+              DirectorEvidenceScan.isCurrent(snapshot, project: project) else { throw DirectorError.staleSource }
+        for (id, text) in edits { try review.replaceText(cueID: id, with: text) }
+        let candidate = try review.applying(to: project)
+        pendingCaptionBinding = review.confirmedBinding(in: candidate)
+        return candidate
+    }
+
     func montage(project: Project, revision: UUID) throws -> Project {
         guard revision == self.revision, canApply, let snapshot, let draft,
               DirectorEvidenceScan.isCurrent(snapshot, project: project) else { throw DirectorError.staleSource }
@@ -198,6 +281,14 @@ final class DirectorDraftSession: ObservableObject {
             try Task.checkCancellation()
             guard generation == token else { return }
             if chosenMode != mode || chosenBudget != budget || chosenSelection != selection { continue }
+            // Publish the exact evidence and its draft together, including
+            // when a Speech job was canceled before it could publish.
+            if snapshot?.evidence.rawSpeech != scan.evidence.rawSpeech || snapshot?.asset != scan.asset {
+                speechCaptionDraft = scan.evidence.rawSpeech.flatMap {
+                    DirectorSpeechCaptionDraft(evidence: $0, asset: scan.asset, clip: scan.sourceClip)
+                }
+            }
+            snapshot = scan
             draft = value
             revision = UUID()
             return

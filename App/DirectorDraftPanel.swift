@@ -11,9 +11,13 @@ struct DirectorDraftPanel: View {
     let project: Project
     let onPreview: (DirectorRange) -> Void
     let onApply: (Project) -> Void
+    /// Optional host adapter commits a complete caption-only project value
+    /// through the editor's undo stack. Never send it to the montage callback.
+    var onApplySpeechCaptions: ((Project, Project) -> Void)? = nil
     @State private var includeGameEvents = false
     @State private var selected: DirectorRange?
     @State private var applyIssue: String?
+    @State private var captionEdits: [UUID: String] = [:]
 
     private var currentSelection: Bool {
         session.snapshot?.sourceClip == clip && session.snapshot?.asset == asset
@@ -40,6 +44,58 @@ struct DirectorDraftPanel: View {
             Toggle("Game-event OCR (local)", isOn: $includeGameEvents)
                 .font(.caption).disabled(session.isBusy)
                 .accessibilityHint("Optional separate high-resolution text analysis")
+            if session.mode == .talkingVideo, currentSelection, asset.captionCues == nil {
+                if let raw = session.snapshot?.evidence.rawSpeech {
+                    Text("\(raw.localeIdentifier ?? "Local") · \(raw.segments.count) reported segments · timing approximate")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                if (session.snapshot?.evidence.scope.range.duration ?? 0) <= DirectorSpeechEvidence.maximumCaptureTicks {
+                    Menu(session.snapshot?.evidence.rawSpeech == nil ? "Local speech" : "Recognize again") {
+                        Button("English (US)") { session.recognizeSpeech(asset: asset, clip: clip, localeIdentifier: "en-US") }
+                        Button("Russian · Русский") { session.recognizeSpeech(asset: asset, clip: clip, localeIdentifier: "ru-RU") }
+                        Button("Polish · Polski") { session.recognizeSpeech(asset: asset, clip: clip, localeIdentifier: "pl-PL") }
+                    }.font(.caption).frame(minHeight: 44).disabled(!session.canRecognizeSpeech)
+                        .accessibilityHint("Optional on-device recognition. Does not change stored captions.")
+                } else {
+                    Text("Local speech analysis supports source selections up to 60 seconds.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            if let notice = session.speechNotice {
+                Text(notice).font(.caption2).foregroundStyle(.secondary)
+            }
+            if currentSelection, let captions = session.speechCaptionDraft {
+                DisclosureGroup("Review captions (\(captions.cues.count))") {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 6) {
+                            ForEach(captions.cues) { cue in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Source \(seconds(cue.startTicks))–\(seconds(cue.startTicks + cue.durationTicks))s")
+                                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                                    TextField("Caption", text: Binding(get: { captionEdits[cue.id] ?? cue.text },
+                                        set: { captionEdits[cue.id] = $0 }), axis: .vertical)
+                                        .lineLimit(1...3).disabled(session.isBusy)
+                                }.frame(minHeight: 44)
+                            }
+                        }
+                    }.frame(maxHeight: 140)
+                    if let onApplySpeechCaptions {
+                        Text("Changes are staged until Apply captions.").font(.caption2)
+                        Button("Apply captions") {
+                            do {
+                                let candidate = try session.captionProject(project: project, revision: session.revision, edits: captionEdits)
+                                onApplySpeechCaptions(project, candidate)
+                                applyIssue = nil
+                            } catch { applyIssue = error.localizedDescription }
+                        }.buttonStyle(.bordered).disabled(session.isBusy || captionEdits.values.contains { text in
+                            text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text.utf8.count > CaptionCue.maximumTextUTF8Bytes || text.utf8.contains(0)
+                        })
+                    } else {
+                        Text("Preview only until the editor connects the caption Apply action.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }.font(.caption)
+            }
             if let progress = session.progress {
                 EditorTaskBar(title: progress.title, completed: progress.completed,
                               total: progress.total, cancel: session.cancel)
@@ -96,7 +152,7 @@ struct DirectorDraftPanel: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let snapshot = session.snapshot {
-                Text("Source scans: \(session.scanCount) · plans: \(session.planCount)")
+                Text("Source scans: \(session.scanCount) · speech: \(snapshot.speechPasses) · plans: \(session.planCount)")
                     .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                 ForEach(snapshot.notes, id: \.self) { note in
                     Text(note).font(.caption2).foregroundStyle(.secondary)
@@ -119,6 +175,7 @@ struct DirectorDraftPanel: View {
         .onDisappear { session.cancel() }
         .onChange(of: clip) { _, _ in session.reconcileSource(asset: asset, clip: clip); selected = nil }
         .onChange(of: asset) { _, _ in session.reconcileSource(asset: asset, clip: clip); selected = nil }
+        .onChange(of: session.speechCaptionDraft?.cues.map(\.id) ?? []) { _, _ in captionEdits.removeAll() }
         .onChange(of: session.revision) { _, _ in
             if session.draft?.shots.contains(where: { $0.range == selected }) != true {
                 selected = session.draft?.shots.first?.range
@@ -179,7 +236,9 @@ struct DirectorDraftPanel: View {
         case .observedEventText: return "New event text"
         case .sustainedMotion: return "Sustained motion"
         case .captionedSpeech: return "Captioned speech"
+        case .observedSpeechSegment: return "Observed local speech segment"
         case .clippedCaption: return "Caption clipped at selected source boundary"
+        case .clippedSpeechSegment: return "Reported speech segment clipped at analysis boundary"
         case .sourceBeat: return "Source audio accent"
         case .visualQuality: return "Measured luma"
         case .cutCandidateBoundary: return "Visual transition"

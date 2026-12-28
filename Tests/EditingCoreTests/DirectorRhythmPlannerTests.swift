@@ -38,6 +38,38 @@ final class DirectorRhythmPlannerTests: XCTestCase {
         XCTAssertEqual(shortage.duration, 9000)
     }
 
+    func testExactBudgetMaySacrificeAlignmentAndMustExposeTheTradeoff() throws {
+        let video = MediaAsset(filename: "owned.mov", kind: .video, durationTicks: 12000)
+        let input = Clip(assetID: video.id, sourceDurationTicks: 12000)
+        let scope = try XCTUnwrap(DirectorScope(asset: video, clip: input))
+        let tape = try XCTUnwrap(EvidenceTape(duration: 20, samples: []))
+        let quality = (0..<40).compactMap { DirectorVisualSample(tick: Int64($0) * 300 + 150, clippedLumaFraction: 0.02, lumaSpread: 0.5) }
+        let evidence = try XCTUnwrap(DirectorEvidence(scope: scope, tape: tape, captions: nil, quality: quality))
+        let shots = [shot(range(0,2400)), shot(range(3600,2400), fixed: true), shot(range(7200,3900), fixed: true)]
+        let baseline = DirectorDraft(scope: scope, mode: .cinematicMusic, budget: .seconds15,
+            selection: .init(pinned: Set(shots.dropFirst().map(\.range))), alternatives: shots, shots: shots)
+        let audio = MediaAsset(filename: "pulse.wav", kind: .audio, durationTicks: 8700)
+        let bed = Clip(assetID: audio.id, sourceDurationTicks: 8700, track: 1)
+        let soundScope = try XCTUnwrap(DirectorSoundtrackScope(asset: audio, clip: bed))
+        let markers = [Int64(2400),2700,4800].map { DirectorProjectedBeat(source: .init(sourceTick: $0, strength: 0.8), draftTick: $0, projectTick: $0) }
+        let projected = DirectorSoundtrackProjection(sourceScope: soundScope, proposedClip: bed, appendOriginTicks: 0,
+            draftStartTicks: 0, draftEndTicks: 8700, estimatedSourceBPM: nil, status: .observedTempoUncertain, beats: markers)
+        let result = try DirectorRhythmPlanner.refine(baseline: baseline, evidence: evidence, soundtrack: projected)
+        XCTAssertEqual(baseline.durationTicks, 8700)
+        XCTAssertEqual(result.durationTicks, 9000)
+        XCTAssertEqual(result.baselineMetrics.matchedCuts, 2)
+        XCTAssertEqual(result.metrics.matchedCuts, 1)
+        XCTAssertEqual(result.status, .durationTradeoff)
+        let shorter = try XCTUnwrap(result.shorterBaselineAlternative())
+        XCTAssertEqual(shorter.durationTicks, 8700)
+        XCTAssertEqual(shorter.metrics.matchedCuts, 2)
+        XCTAssertEqual(shorter.shots.map(\.range), baseline.shots.map(\.range))
+        XCTAssertEqual(shorter.shortfallTicks, 300)
+        XCTAssertEqual(shorter.status, .unchanged)
+        XCTAssertNil(shorter.shorterBaselineAlternative())
+        XCTAssertNoThrow(try shorter.reviewedMontage(videoAsset: video, originalVideo: input,
+            soundtrackAsset: audio, originalSoundtrack: bed, canvasWidth: 320, canvasHeight: 180))
+    }
     func testShortPinnedShotNeverReusesOneMarkerAndToleranceIsExplicit() throws {
         let slots = [slot(0,[300]), slot(400,[1], fixed: true), slot(500,[300])]
         let result = try XCTUnwrap(DirectorRhythmPlanner.solve(slots: slots, budget: 601, beats: beats([300,301]), pacing: .energetic))

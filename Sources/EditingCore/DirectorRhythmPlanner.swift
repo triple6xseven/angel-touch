@@ -36,7 +36,7 @@ public struct DirectorRhythmShot: Equatable, Sendable {
 }
 
 public enum DirectorRhythmStatus: String, Equatable, Sendable {
-    case noUsableMarkers, unchanged, refined
+    case noUsableMarkers, unchanged, refined, durationTradeoff
 }
 
 public struct DirectorRhythmProposal: Equatable, Sendable {
@@ -55,7 +55,24 @@ public struct DirectorRhythmProposal: Equatable, Sendable {
     public var soundtrackOverhangTicks: Int64 { max(0, soundtrack.draftEndTicks - durationTicks) }
     public var soundtrackCoversEntireDraft: Bool { soundtrack.draftStartTicks == 0 && soundtrack.draftEndTicks >= durationTicks }
 
-    private static func metrics(_ cuts: [DirectorRhythmCut]) -> DirectorRhythmMetrics {
+    /// When exact/greater duration sacrifices alignment, expose the unchanged
+    /// shorter option for review instead of claiming a rhythm improvement.
+    /// A longer soundtrack may still overhang that option; montage admission
+    /// must refuse it rather than silently trimming audio.
+    public func shorterBaselineAlternative() -> DirectorRhythmProposal? {
+        guard status == .durationTradeoff else { return nil }
+        var cursor: Int64 = 0
+        let original = baseline.shots.map { shot in
+            let placed = DirectorRhythmShot(original: shot, range: shot.range, draftStartTicks: cursor)
+            cursor += shot.range.duration
+            return placed
+        }
+        return .init(baseline: baseline, soundtrack: soundtrack, pacing: pacing, status: .unchanged,
+                     effectiveToleranceTicks: effectiveToleranceTicks, shots: original,
+                     cuts: baselineCuts, baselineCuts: baselineCuts)
+    }
+
+    fileprivate static func metrics(_ cuts: [DirectorRhythmCut]) -> DirectorRhythmMetrics {
         let errors = cuts.compactMap { cut in cut.signedErrorTicks.map { abs($0) } }
         let mean = errors.isEmpty ? nil : Double(errors.reduce(Int64.zero, +)) / Double(errors.count)
         return .init(internalCuts: cuts.count, matchedCuts: errors.count,
@@ -298,8 +315,17 @@ public enum DirectorRhythmPlanner {
                          shots: baselineShots, cuts: baselineCuts, baselineCuts: baselineCuts)
         }
         let changed = refined != baselineShots
+        let before = DirectorRhythmProposal.metrics(baselineCuts)
+        let after = DirectorRhythmProposal.metrics(matched)
+        // Counts precede error: a lower mean over fewer matched cuts is not
+        // a rhythm improvement. Compare timing error only at equal coverage.
+        let poorerAlignment = after.matchedCuts < before.matchedCuts ||
+            (after.matchedCuts == before.matchedCuts &&
+             (after.meanAbsoluteErrorTicks ?? 0) > (before.meanAbsoluteErrorTicks ?? 0))
+        let durationTradeoff = result.duration > baseline.durationTicks && poorerAlignment
         return .init(baseline: baseline, soundtrack: soundtrack, pacing: pacing,
-                     status: changed ? .refined : .unchanged, effectiveToleranceTicks: result.tolerance,
+                     status: durationTradeoff ? .durationTradeoff : changed ? .refined : .unchanged,
+                     effectiveToleranceTicks: result.tolerance,
                      shots: refined, cuts: matched, baselineCuts: baselineCuts)
     }
 
