@@ -535,3 +535,7 @@
 "Swap panels" = "Поменять панели местами";
 "Reset layout" = "Сбросить расположение";
 "Pause playback" = "Приостановить воспроизведение";
+
+"Privacy & startup" = "Приватность и запуск";
+"Resume last project on launch" = "Открывать последний проект при запуске";
+"Off by default. Angel Touch opens Home without showing your saved projects. Enable only if you want to resume automatically." = "По умолчанию выключено. Angel Touch открывает главный экран, не показывая сохранённые проекты. Включите, только если хотите автоматически продолжать работу.";

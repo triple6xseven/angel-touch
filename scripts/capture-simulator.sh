@@ -91,7 +91,12 @@ xcrun simctl status_bar "$DEVICE" override --time '9:41' --dataNetwork wifi \
   --batteryState discharging --batteryLevel 100 || true
 launch() {
   local result
-  result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" "$@"); echo "$result"
+  if (( $# > 0 )) && [[ "$1" != "--angel-startup-private" && "$1" != "--angel-startup-resume" ]]; then
+    result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" --angel-use-demo-workspace "$@")
+  else
+    result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" "$@")
+  fi
+  echo "$result"
   PID=$(printf '%s\n' "$result" | awk -F ': ' -v id="$BUNDLE_ID" '$1 == id {print $2}')
   [[ "$PID" =~ ^[0-9]+$ ]] || { echo "simctl did not report an app PID" >&2; exit 1; }
 }
@@ -361,6 +366,20 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
 print("Native playback speed smoke receipt passed")
 PYSPEED
 assert_alive
+
+# Cold-start privacy must be measured with an existing valid project.
+# These two launches intentionally do not use the DEBUG demo bypass.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-startup-private
+wait_file "$DATA/tmp/angel-startup-private-ready" 90
+[[ "$(cat "$DATA/tmp/angel-startup-private-ready")" == ready ]]
+screenshot "$OUT/20-private-startup.png"
+cp "$DATA/tmp/angel-startup-private-ready" "$OUT/Angel-startup-private.txt"
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-startup-resume
+wait_file "$DATA/tmp/angel-startup-resume-ready" 120
+[[ "$(cat "$DATA/tmp/angel-startup-resume-ready")" == ready ]]
+cp "$DATA/tmp/angel-startup-resume-ready" "$OUT/Angel-startup-resume.txt"
 
 # Actual native settings and project navigation screens, with the same custom
 # glass path on iOS 18+; verify the appearance survives a fresh process.
