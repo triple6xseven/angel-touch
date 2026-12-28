@@ -45,6 +45,24 @@ final class PhotoRenderer: @unchecked Sendable {
         return image
     }
 
+    /// Full upright source dimensions from Image I/O metadata, without
+    /// decoding a full-size bitmap solely to snap a retouch coordinate.
+    func uprightDimensions(_ url: URL) -> CGSize? {
+        guard url.isFileURL,
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(
+                  source, CGImageSourceGetPrimaryImageIndex(source), nil
+              ) as? [CFString: Any],
+              let w = properties[kCGImagePropertyPixelWidth] as? NSNumber,
+              let h = properties[kCGImagePropertyPixelHeight] as? NSNumber,
+              w.doubleValue.isFinite, h.doubleValue.isFinite,
+              w.doubleValue >= 1, h.doubleValue >= 1 else { return nil }
+        let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        let rotated = (5...8).contains(orientation)
+        return CGSize(width: rotated ? h.doubleValue : w.doubleValue,
+                      height: rotated ? w.doubleValue : h.doubleValue)
+    }
+
     /// Scale the soft Vision matte before any manual corrections. A larger
     /// source can guide the interpolation with its own luminance edges. Keep
     /// the work in the lazy Core Image graph until rendering or brush painting.
@@ -74,7 +92,7 @@ final class PhotoRenderer: @unchecked Sendable {
     /// The optional grayscale mask belongs to the upright, uncropped original.
     /// Reproject it before applying the same orientation and crop to both layers.
     func render(_ image: CGImage, edit: PhotoEdit, mask: CIImage? = nil,
-                backgroundImage: CGImage? = nil) throws -> CGImage {
+                backgroundImage: CGImage? = nil, retouches: [RetouchSpot] = []) throws -> CGImage {
         try Task.checkCancellation()
         var recipe = edit.normalized
         guard max(image.width, image.height) <= 4096,
@@ -83,7 +101,7 @@ final class PhotoRenderer: @unchecked Sendable {
             guard max(backgroundImage.width, backgroundImage.height) <= 4096 else { throw Failure.render }
             recipe.backdrop = .clear
         }
-        let source = CIImage(cgImage: image)
+        let source = try RetouchRenderer.apply(retouches, to: CIImage(cgImage: image))
         let original = framed(source, edit: recipe, rect: rect)
         var result = graded(original, edit: recipe)
         if let mask {
@@ -107,6 +125,18 @@ final class PhotoRenderer: @unchecked Sendable {
             result = result.composited(over: underlay)
         }
         return try rasterize(result, in: original.extent)
+    }
+
+    /// Render small display-only layers from exactly the selected mask and
+    /// the same orientation/crop used by the independent photo render.
+    func maskReveal(_ mask: CIImage, image: CGImage, edit: PhotoEdit) throws -> MaskRevealFrame {
+        try Task.checkCancellation()
+        let recipe = edit.normalized
+        guard let rect = recipe.cropRect(width: image.width, height: image.height) else { throw Failure.mask }
+        let matte = framed(try alignedMask(mask, to: image), edit: recipe, rect: rect)
+        let layers = try MaskReveal.layers(matte)
+        return try MaskRevealFrame(fill: rasterize(layers.fill, in: layers.fill.extent),
+                                   contour: rasterize(layers.contour, in: layers.contour.extent))
     }
 
     /// Render each swatch from the same small, centered square of the photo.
@@ -357,7 +387,9 @@ extension PhotoRenderer {
         let previews = try renderer.thumbnails(source, size: 64)
         guard previews.count == PhotoLook.allCases.count,
               previews.values.allSatisfy({ $0.width == 64 && $0.height == 64 }) else { throw Failure.render }
-        return "Photo studio: rotated and mirrored mask, 200×200 PNG alpha, overwrite protection, Noir, white and center-cropped photo backgrounds free-corner PNG geometry/orientation and \(previews.count) thumbnails verified."
+        let retouch = try RetouchQualification.run(renderer: renderer)
+        let reveal = try RetouchQualification.reveal(renderer: renderer)
+        return "Photo studio: rotated and mirrored mask, 200×200 PNG alpha, overwrite protection, Noir, white and center-cropped photo backgrounds free-corner PNG geometry/orientation and \(previews.count) thumbnails verified. | \(retouch) | \(reveal)"
     }
 }
 #endif

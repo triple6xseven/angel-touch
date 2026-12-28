@@ -10,8 +10,16 @@ struct PhotoStudio: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var session = StudioSession()
     @State private var tool = StudioTool.cutout
+    @State private var retouching = false
+    @State private var retouchMode = RetouchMode.sample
+    @State private var retouchDonor: CGPoint?
+    @State private var retouchZoom = 1.0
+    @State private var retouchPan: CGSize = .zero
+    @State private var retouchRadius = 0.018
+    @State private var retouchSoftness = 0.65
     @State private var brush = StudioBrush.select
     @State private var brushSize = 0.085
     @State private var comparing = false
@@ -59,9 +67,18 @@ struct PhotoStudio: View {
                 tool = ProcessInfo.processInfo.arguments.contains("--angel-crop-demo") ? .crop : .looks
             }
 #endif
+            updateRevealPreference()
             session.open(request)
         }
         .onDisappear { session.close() }
+        .onChange(of: reduceMotion) { _, _ in updateRevealPreference() }
+        .onChange(of: scenePhase) { _, _ in updateRevealPreference() }
+        .onChange(of: tool) { _, _ in updateRevealPreference() }
+        .onChange(of: retouching) { _, _ in updateRevealPreference() }
+        .onChange(of: comparing) { _, _ in updateRevealPreference() }
+        .onChange(of: session.recipe) { _, _ in
+            if comparing && retouching { endComparison() }
+        }
         .onChange(of: photoItem) { _, item in
             if let item { session.open(item); photoItem = nil }
         }
@@ -96,14 +113,14 @@ struct PhotoStudio: View {
             Text("Photo studio").font(.headline).lineLimit(1).minimumScaleFactor(0.65)
             Spacer(minLength: 0)
             if session.original != nil {
-                Button { session.undo(redo: false) } label: {
+                Button { endComparison(); session.undo(redo: false) } label: {
                     Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
                 }.disabled(!session.canUndo).accessibilityLabel("Undo")
-                Button { session.undo(redo: true) } label: {
+                Button { endComparison(); session.undo(redo: true) } label: {
                     Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
                 }.disabled(!session.canRedo).accessibilityLabel("Redo")
                 Button {
-                    comparing = false
+                    endComparison()
                     session.export()
                 } label: {
                     Text("Export").font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.75)
@@ -142,24 +159,37 @@ struct PhotoStudio: View {
 
     private var stage: some View {
         VStack(spacing: 3) {
-            PhotoStage(session: session, tool: tool, brush: brush, brushSize: brushSize, comparing: comparing)
-                .padding(.horizontal, 10)
+            Group {
+                if retouching {
+                    RetouchStage(session: session, mode: $retouchMode, donor: $retouchDonor,
+                                 zoom: $retouchZoom, pan: $retouchPan, radius: retouchRadius, softness: retouchSoftness,
+                                 comparing: comparing)
+                } else {
+                    PhotoStage(session: session, tool: tool, brush: brush, brushSize: brushSize, comparing: comparing)
+                }
+            }.padding(.horizontal, 10)
             HStack(spacing: 8) {
                 Button {
                     comparing.toggle()
+                    if retouching { session.setRetouchComparison(comparing) }
                 } label: {
-                    Label(LocalizedStringKey(comparing ? "Show edit" : "Original"), systemImage: "rectangle.lefthalf.inset.filled")
+                    Label(LocalizedStringKey(comparing ? "Show edit" : retouching ? "Before retouch" : "Original"),
+                          systemImage: "rectangle.lefthalf.inset.filled")
                         .frame(minHeight: 44)
                 }.foregroundStyle(comparing ? palette.mint : Color.white)
+                    .disabled(retouching && (session.busy != nil || session.rendering || session.previewFailed))
                 Spacer()
                 if session.rendering { ProgressView().controlSize(.small) }
-                Text(LocalizedStringKey(session.previewFailed ? "RENDER FAILED" : comparing ? "BEFORE" : tool == .crop ? "SOURCE CROP" : (session.pickingMore ? "TAP TO ADD" : "PREVIEW")))
+                Text(LocalizedStringKey(session.previewFailed ? "RENDER FAILED" : comparing ?
+                    (retouching && session.retouchBefore == nil ? "PREPARING BEFORE" : "BEFORE") :
+                    retouching ? "RETOUCH" : tool == .crop ? "SOURCE CROP" : (session.pickingMore ? "TAP TO ADD" : "PREVIEW")))
                     .font(.caption2.monospaced().bold()).tracking(1).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                 Spacer()
                 Button {
+                    endComparison()
                     session.showAllForPicking(false); session.change { $0 = StudioRecipe() }
-                    comparing = false; brush = .select
+                    brush = .select; retouchDonor = nil; retouchMode = .sample; retouchZoom = 1; retouchPan = .zero
                 } label: { Image(systemName: "arrow.counterclockwise").frame(minWidth: 44, minHeight: 44) }
                     .disabled(!session.changed).accessibilityLabel("Reset photo edits")
                 if session.readyExport != nil {
@@ -176,33 +206,84 @@ struct PhotoStudio: View {
         }
     }
 
+    private func updateRevealPreference() {
+        session.setRevealEnabled(!reduceMotion && scenePhase == .active && !retouching &&
+                                 !comparing && tool == .cutout)
+    }
+
+    private func endComparison() {
+        comparing = false
+        session.setRetouchComparison(false)
+    }
+
     private var shelf: some View {
         VStack(spacing: 0) {
             ScrollView {
-                StudioControls(session: session, tool: tool, brush: $brush, brushSize: $brushSize)
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-            }.id(tool).disabled(comparing || (tool == .cutout && session.busy != nil))
+                Group {
+                    if retouching {
+                        RetouchControls(session: session, mode: $retouchMode, donor: $retouchDonor,
+                                        zoom: $retouchZoom, radius: $retouchRadius,
+                                        softness: $retouchSoftness, comparing: comparing)
+                    } else {
+                        StudioControls(session: session, tool: tool, brush: $brush, brushSize: $brushSize)
+                    }
+                }.padding(.horizontal, 16).padding(.vertical, 10)
+            }.id(retouching ? "retouch" : tool.rawValue)
+                .disabled((comparing && !retouching) || session.busy != nil)
             Divider()
-            HStack(spacing: 4) {
-                ForEach(StudioTool.allCases, id: \.self) { item in
-                    Button {
-                        if session.pickingMore { session.showAllForPicking(false) }
-                        comparing = false
-                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0)) { tool = item }
-                    } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: item.icon).font(.title3)
-                            Text(LocalizedStringKey(item.rawValue)).font(.caption.weight(.semibold))
-                                .lineLimit(1).minimumScaleFactor(0.8)
-                        }.frame(maxWidth: .infinity, minHeight: 56)
-                            .foregroundStyle(tool == item ? palette.mint : Color.secondary)
-                            .background(tool == item ? palette.mint.opacity(0.10) : .clear,
-                                        in: RoundedRectangle(cornerRadius: 14))
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityAddTraits(tool == item ? .isSelected : [])
-                }
-            }.padding(6)
+            ScrollView(.horizontal, showsIndicators: true) {
+                HStack(spacing: 4) {
+                    toolButton(.cutout)
+                    retouchButton
+                    ForEach(StudioTool.allCases.filter { $0 != .cutout }, id: \.self) { item in
+                        toolButton(item)
+                    }
+                }.padding(6)
+            }
         }.modifier(EditorGlass(radius: 20)).padding(.horizontal, 6)
+    }
+
+    private func toolButton(_ item: StudioTool) -> some View {
+        let active = !retouching && tool == item
+        return Button {
+            if session.pickingMore { session.showAllForPicking(false) }
+            endComparison()
+            session.endGesture()
+            if item != .cutout { session.leaveCutout() }
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0)) {
+                retouching = false; tool = item
+            }
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: item.icon).font(.title3)
+                Text(LocalizedStringKey(item.rawValue)).font(.caption.weight(.semibold))
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }.frame(minWidth: 62, minHeight: 56)
+                .foregroundStyle(active ? palette.mint : Color.secondary)
+                .background(active ? palette.mint.opacity(0.10) : .clear,
+                            in: RoundedRectangle(cornerRadius: 14))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private var retouchButton: some View {
+        Button {
+            if session.pickingMore { session.showAllForPicking(false) }
+            endComparison()
+            session.endGesture()
+            session.leaveCutout()
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0)) { retouching = true }
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: "bandage").font(.title3)
+                Text("Retouch").font(.caption.weight(.semibold))
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }.frame(minWidth: 70, minHeight: 56)
+                .foregroundStyle(retouching ? palette.mint : Color.secondary)
+                .background(retouching ? palette.mint.opacity(0.10) : .clear,
+                            in: RoundedRectangle(cornerRadius: 14))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(retouching ? .isSelected : [])
     }
 }
 

@@ -13,6 +13,12 @@ struct StudioRequest: Identifiable {
 final class StudioSession: ObservableObject {
     private let lab = StudioLab()
     @Published private(set) var original: CGImage?
+    @Published private(set) var uprightPixels: CGSize = .zero
+    @Published private(set) var retouchBefore: CGImage?
+    @Published private(set) var maskReveal: MaskRevealFrame?
+    private var revealGate = MaskRevealGate()
+    var revealEnabled: Bool { revealGate.enabled }
+    private var selectingSubjects = false
     @Published private(set) var preview: CGImage?
     @Published private(set) var thumbnails: [PhotoLook:CGImage] = [:]
     @Published private(set) var recipe = StudioRecipe()
@@ -26,6 +32,7 @@ final class StudioSession: ObservableObject {
     private var maskIntent = UUID()
     private var operation: Task<Void, Never>?
     private var renderTask: Task<Void, Never>?
+    private var compareTask: Task<Void, Never>?
     private var back: [StudioRecipe] = []
     private var forward: [StudioRecipe] = []
     private var gestureStart: StudioRecipe?
@@ -37,12 +44,34 @@ final class StudioSession: ObservableObject {
     var edit: PhotoEdit { recipe.edit }
 
     func cancelOperation() {
+        invalidateReveal()
         operation?.cancel()
     }
 
+    private func invalidateReveal() {
+        revealGate.invalidate()
+        maskReveal = nil
+    }
+
+    func setRevealEnabled(_ enabled: Bool) {
+        revealGate.setEnabled(enabled)
+        if !enabled { maskReveal = nil }
+    }
+
+    /// Leaving the Cutout tool invalidates pending inference publication
+    /// and any not-yet-produced animation without cancelling unrelated exports.
+    func leaveCutout() {
+        maskIntent = UUID()
+        invalidateReveal()
+        if selectingSubjects { operation?.cancel() }
+    }
+
     func close() {
+        maskIntent = UUID()
         cancelOperation()
         renderTask?.cancel()
+        setRetouchComparison(false)
+        maskReveal = nil
         rendering = false
     }
 
@@ -105,15 +134,20 @@ final class StudioSession: ObservableObject {
     }
 
     private func load(_ url: URL, owner: PickerOwnedFile?) async throws {
-        let image = try await lab.open(url: url, owner: owner)
+        let (image, dimensions) = try await lab.open(url: url, owner: owner)
         let swatches = try? await lab.thumbnails()
         try Task.checkCancellation()
+        maskIntent = UUID()
+        invalidateReveal()
+        setRetouchComparison(false)
+        uprightPixels = dimensions
         original = image
         preview = image
         thumbnails = swatches ?? [:]
 #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo") {
             guard thumbnails.count == PhotoLook.allCases.count else { throw StudioIssue.input }
+            try await qualifyRetouchHistory(url: url)
             change { $0.edit.look = .chrome; $0.edit.crop = .square }
             startGesture()
             change { $0.edit.zoom = 1.2 }
@@ -149,19 +183,70 @@ final class StudioSession: ObservableObject {
 #endif
     }
 
+#if DEBUG
+    /// Actual session history and actor display/export, on the existing
+    /// disposable photo demo source. The existing ready marker is only
+    /// emitted if this witness succeeds.
+    private func qualifyRetouchHistory(url: URL) async throws {
+        let bytes = try Data(contentsOf: url)
+        guard let a = RetouchSpot(donor: CGPoint(x: 0.3, y: 0.4), target: CGPoint(x: 0.5, y: 0.4),
+                                  radius: 0.025, softness: 0.6),
+              let b = RetouchSpot(donor: CGPoint(x: 0.4, y: 0.6), target: CGPoint(x: 0.6, y: 0.6),
+                                  radius: 0.035, softness: 0.7),
+              let c = RetouchSpot(donor: CGPoint(x: 0.6, y: 0.5), target: CGPoint(x: 0.7, y: 0.5),
+                                  radius: 0.02, softness: 0.4) else { throw StudioIssue.input }
+        retouch(a)
+        retouch(b)
+        undo(redo: false)
+        try RetouchQualification.require(recipe.retouches == [a], "first undo")
+        undo(redo: false)
+        try RetouchQualification.require(recipe.retouches.isEmpty, "second undo")
+        undo(redo: true)
+        try RetouchQualification.require(recipe.retouches == [a], "first redo")
+        undo(redo: true)
+        try RetouchQualification.require(recipe.retouches == [a, b], "second redo")
+        undo(redo: false)
+        retouch(c)
+        try RetouchQualification.require(!canRedo && recipe.retouches == [a, c], "redo branch not invalidated")
+        await renderTask?.value
+        guard let displayed = preview, !previewFailed else { throw StudioIssue.input }
+        let exported = try await lab.export(recipe)
+        defer { try? FileManager.default.removeItem(at: exported.url.deletingLastPathComponent()) }
+        let decoded = try PhotoRenderer().load(exported.url, maxPixelSize: 4096)
+        let delta = try RetouchQualification.delta(displayed, decoded)
+        let alpha = try RetouchQualification.alphaDelta(displayed, decoded)
+        try RetouchQualification.require(delta <= 1 && alpha == 0, "session preview/decoded PNG mismatch")
+        try RetouchQualification.require(try Data(contentsOf: url) == bytes, "session changed source file")
+        change { $0 = StudioRecipe() }
+        await renderTask?.value
+        back.removeAll()
+        forward.removeAll()
+        try RetouchQualification.require(!previewFailed && recipe == StudioRecipe(), "session reset failed")
+        let receipt = ["marker": "RETOUCH_HISTORY_V1", "undoRedo": "passed",
+                       "originalUnchanged": "true", "pngMaxChannelDelta": String(delta),
+                       "pngAlphaDelta": String(alpha)]
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("angel-retouch-history.json")
+        try JSONEncoder().encode(receipt).write(to: file, options: .atomic)
+    }
+#endif
+
     /// The selection is only committed once Vision returns a valid mask.
     /// A tap on empty space leaves the previous edit and undo stack intact.
     func select(_ point: CGPoint?) {
+        guard operation == nil else { return }
+        selectingSubjects = true
+        invalidateReveal()
         let existing = pickingMore ? recipe.subjects ?? [] : []
         let next = point.map { existing + [$0] } ?? []
         let intent = maskIntent
         run("Finding subjects on device") { [self] in
+            defer { selectingSubjects = false }
             _ = try await lab.select(next)
             try Task.checkCancellation()
             guard maskIntent == intent else { return }
             pickingMore = false
-            if recipe.subjects == next { refresh() }
-            else { change { $0.subjects = next } }
+            if recipe.subjects == next { refresh(reveal: revealEnabled) }
+            else { change(reveal: revealEnabled) { $0.subjects = next } }
         }
     }
 
@@ -171,14 +256,14 @@ final class StudioSession: ObservableObject {
         refresh()
     }
 
-    func change(_ update: (inout StudioRecipe) -> Void) {
+    func change(reveal: Bool = false, _ update: (inout StudioRecipe) -> Void) {
         var next = recipe
         update(&next)
         next.edit = next.edit.normalized
         guard next != recipe else { return }
         if next.subjects != recipe.subjects || next.strokes != recipe.strokes ||
-            next.background != recipe.background || next.edit.backdrop != recipe.edit.backdrop ||
-            next.edit.edge != recipe.edit.edge || next.edit.outline != recipe.edit.outline {
+            next.background != recipe.background || next.edit != recipe.edit ||
+            next.retouches != recipe.retouches {
             maskIntent = UUID()
         }
         if gestureStart == nil {
@@ -187,7 +272,7 @@ final class StudioSession: ObservableObject {
         }
         forward.removeAll()
         recipe = next
-        refresh()
+        refresh(reveal: reveal)
     }
 
     func startGesture() {
@@ -235,6 +320,45 @@ final class StudioSession: ObservableObject {
         change { $0.strokes.append(stroke) }
     }
 
+    func retouch(_ spot: RetouchSpot) {
+        guard recipe.retouches.count < RetouchSpot.limit else {
+            issue = RetouchFailure.limit.localizedDescription
+            return
+        }
+        endGesture()
+        change { $0.retouches.append(spot) }
+    }
+
+    /// Comparison retains crop, quarter turns, look, backdrop and cutout.
+    /// No viewport action is stored in the recipe or writes to export.
+    func setRetouchComparison(_ enabled: Bool) {
+        compareTask?.cancel()
+        compareTask = nil
+        retouchBefore = nil
+        guard enabled, original != nil, !rendering, !previewFailed else { return }
+        let current = recipe
+        if current.retouches.isEmpty {
+            retouchBefore = preview
+            return
+        }
+        var baseline = current
+        baseline.retouches = []
+        compareTask = Task {
+            do {
+                let image = try await lab.display(baseline)
+                try Task.checkCancellation()
+                guard recipe == current else { return }
+                retouchBefore = image
+            } catch {
+                if !Task.isCancelled { issue = error.localizedDescription }
+            }
+        }
+    }
+
+    func finishReveal(_ id: UUID) {
+        if maskReveal?.id == id { maskReveal = nil }
+    }
+
     func clearMask() {
         maskIntent = UUID()
         pickingMore = false
@@ -248,8 +372,12 @@ final class StudioSession: ObservableObject {
         }
     }
 
-    private func refresh() {
+    private func refresh(reveal: Bool = false) {
+        let previous = !rendering && !previewFailed ? preview : nil
         renderTask?.cancel()
+        setRetouchComparison(false)
+        invalidateReveal()
+        let epoch = revealGate.token
         var snapshot = recipe
         if pickingMore {
             snapshot.subjects = nil
@@ -258,9 +386,21 @@ final class StudioSession: ObservableObject {
         rendering = true
         renderTask = Task {
             do {
-                let image = try await lab.display(snapshot)
+                let image: CGImage
+                var frame: MaskRevealFrame? = nil
+                if reveal && revealEnabled {
+                    let rendered = try await lab.displayReveal(snapshot)
+                    image = rendered.0
+                    frame = rendered.1
+                } else {
+                    image = try await lab.display(snapshot)
+                }
                 try Task.checkCancellation()
+                if let previous, previous.width == image.width, previous.height == image.height {
+                    frame?.previous = previous
+                }
                 preview = image
+                maskReveal = revealGate.admits(epoch) ? frame : nil
                 previewFailed = false
                 rendering = false
             } catch {

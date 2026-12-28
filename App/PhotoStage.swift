@@ -54,6 +54,9 @@ struct PhotoStage: View {
                     Image(decorative: image, scale: 1).resizable().interpolation(.high)
                     if !comparing {
                         if tool == .cutout, brush != .select { paintedTrail(size) }
+                        if tool == .cutout, let frame = session.maskReveal {
+                            MaskRevealOverlay(frame: frame, finished: session.finishReveal)
+                        }
                     }
                 }
                 .frame(width: size.width, height: size.height)

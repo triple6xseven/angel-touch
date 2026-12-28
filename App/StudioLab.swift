@@ -22,6 +22,7 @@ struct StudioRecipe: Equatable, Sendable {
     var background: StudioBackground?
     var subjects: [CGPoint]? // nil = no AI, empty = all instances
     var strokes: [MaskStroke] = []
+    var retouches: [RetouchSpot] = []
     var hasMask: Bool { subjects != nil || !strokes.isEmpty }
 }
 
@@ -50,6 +51,7 @@ actor StudioLab {
     private var preview: CGImage?
     private var ownedFile: PickerOwnedFile?
     private var sourceURL: URL?
+    private var sourceGeneration = UUID()
     private var vision: MagneticCutout?
     private var lastSelection: [CGPoint]?
     private var lastMask: CIImage?
@@ -64,17 +66,19 @@ actor StudioLab {
         return image
     }
 
-    func open(url: URL, owner: PickerOwnedFile?) throws -> CGImage {
+    func open(url: URL, owner: PickerOwnedFile?) throws -> (CGImage, CGSize) {
         try Task.checkCancellation()
         let input = try renderer.load(url, maxPixelSize: 1600)
         try Task.checkCancellation()
         // Cache identity belongs to this source, never to the session alone.
+        sourceGeneration = UUID()
         vision = nil; lastSelection = nil; lastMask = nil
         correctedMask = nil; backgroundPreview = nil
         ownedFile = owner
         sourceURL = url
         preview = input
-        return input
+        let dimensions = renderer.uprightDimensions(url) ?? CGSize(width: input.width, height: input.height)
+        return (input, dimensions)
     }
 
     func thumbnails() throws -> [PhotoLook:CGImage] {
@@ -86,19 +90,28 @@ actor StudioLab {
         try Task.checkCancellation()
         if points == lastSelection, let lastMask { return lastMask }
         guard let preview else { throw StudioIssue.input }
-        if vision == nil { vision = try await MagneticCutout(image: preview) }
+        let generation = sourceGeneration
+        if vision == nil {
+            let detected = try await MagneticCutout(image: preview)
+            try Task.checkCancellation()
+            guard sourceGeneration == generation else { throw CancellationError() }
+            // Another reentrant request may already have completed inference.
+            if vision == nil { vision = detected }
+        }
         guard let vision else { throw StudioIssue.mask }
         let mask = try await vision.mask(at: points)
         try Task.checkCancellation()
+        guard sourceGeneration == generation else { throw CancellationError() }
         lastMask = mask
         lastSelection = points
         correctedMask = nil
         return mask
     }
 
-    private func render(_ recipe: StudioRecipe, export: Bool) async throws -> CGImage {
+    private func render(_ recipe: StudioRecipe, export: Bool, reveal: Bool = false) async throws -> (CGImage, MaskRevealFrame?) {
         try Task.checkCancellation()
         guard let preview, let sourceURL else { throw StudioIssue.input }
+        let generation = sourceGeneration
         var mask: CIImage?
         if let points = recipe.subjects {
             mask = try await select(points)
@@ -108,6 +121,8 @@ actor StudioLab {
             correctedMask = nil
         }
         try Task.checkCancellation()
+        guard sourceGeneration == generation else { throw CancellationError() }
+        let realSelection = mask
         let image = export ? try renderer.load(sourceURL, maxPixelSize: 4096) : preview
         if !recipe.strokes.isEmpty {
             if !export, let correctedMask, recipe.subjects == correctedMask.subjects,
@@ -126,15 +141,28 @@ actor StudioLab {
             guard mask != nil else { return nil }
             return try background(source, export: export)
         }
-        return try renderer.render(image, edit: recipe.edit, mask: mask, backgroundImage: replacement)
+        let rendered = try renderer.render(image, edit: recipe.edit, mask: mask,
+                                           backgroundImage: replacement, retouches: recipe.retouches)
+        // Optional decoration must never cause a successful edit to fail.
+        // Use the real selection before manual corrections, never output alpha.
+        let frame: MaskRevealFrame? = reveal && !export ? realSelection.flatMap {
+            try? renderer.maskReveal($0, image: image, edit: recipe.edit)
+        } : nil
+        try Task.checkCancellation()
+        guard sourceGeneration == generation else { throw CancellationError() }
+        return (rendered, frame)
     }
 
     func display(_ recipe: StudioRecipe) async throws -> CGImage {
-        try await render(recipe, export: false)
+        try await render(recipe, export: false).0
+    }
+
+    func displayReveal(_ recipe: StudioRecipe) async throws -> (CGImage, MaskRevealFrame?) {
+        try await render(recipe, export: false, reveal: true)
     }
 
     func export(_ recipe: StudioRecipe) async throws -> StudioResult {
-        let image = try await render(recipe, export: true)
+        let image = try await render(recipe, export: true).0
         try Task.checkCancellation()
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent("Angel-Photo-" + UUID().uuidString,
