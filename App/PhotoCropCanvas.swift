@@ -17,85 +17,134 @@ struct PhotoCropCanvas: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let edit = draft ?? session.edit
-            let rotated = !edit.normalized.quarterTurns.isMultiple(of: 2)
-            let w = CGFloat(rotated ? original.height : original.width)
-            let h = CGFloat(rotated ? original.width : original.height)
-            let scale = min(max(1, proxy.size.width - 18) / w, max(1, proxy.size.height - 18) / h)
-            let size = CGSize(width: w * scale, height: h * scale)
-            let frame = CGRect(x: (proxy.size.width - size.width) / 2,
-                               y: (proxy.size.height - size.height) / 2,
-                               width: size.width, height: size.height)
-            if let region = edit.cropRegion(width: original.width, height: original.height) {
-                let box = CGRect(x: frame.minX + CGFloat(region.x) * size.width,
-                                 y: frame.minY + CGFloat(region.y) * size.height,
-                                 width: CGFloat(region.width) * size.width,
-                                 height: CGFloat(region.height) * size.height)
-                ZStack {
-                    TransparencyGrid()
-                        .frame(width: size.width, height: size.height)
-                        .position(x: frame.midX, y: frame.midY)
-                    Image(decorative: original, scale: 1)
-                        .resizable().interpolation(.high)
-                        .frame(width: rotated ? size.height : size.width,
-                               height: rotated ? size.width : size.height)
-                        .rotationEffect(.degrees(Double(edit.normalized.quarterTurns) * 90))
-                        .scaleEffect(x: edit.mirrored ? -1 : 1, y: 1)
-                        .position(x: frame.midX, y: frame.midY)
-                    Canvas { context, _ in
-                        drawGuides(context: context, frame: frame, box: box)
-                    }.allowsHitTesting(false)
-                }
-                .frame(width: proxy.size.width, height: proxy.size.height)
-                .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .local)
-                    .onChanged { value in
-                        guard !invalidatedDrag else { return }
-                        if base == nil {
-                            base = session.edit
-                            dragSize = size
-                            handle = hit(value.startLocation, box: box)
-                        }
-                        // A task bar appearing/disappearing or a device rotation
-                        // must not change the ruler beneath a held thumb.
-                        guard let dragSize, dragSize == size else {
-                            draft = nil; base = nil; handle = nil; invalidatedDrag = true; return
-                        }
-                        guard var edit = base, let handle else { return }
-                        edit.adjustCrop(handle, dx: value.translation.width / dragSize.width,
-                                        dy: value.translation.height / dragSize.height,
-                                        width: original.width, height: original.height)
-                        draft = edit
-                    }
-                    .onEnded { _ in
-                        defer { draft = nil; base = nil; handle = nil; dragSize = nil; invalidatedDrag = false }
-                        guard let base, let draft, session.edit == base else { return }
-                        session.change { $0.edit = draft }
-                    })
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Editable crop frame")
-                .accessibilityHint("Drag a corner to resize freely; drag inside to move the frame.")
-                .accessibilityAction(named: Text("Move top-left inward")) { nudge(.topLeft, 0.02, 0.02) }
-                .accessibilityAction(named: Text("Move top-left outward")) { nudge(.topLeft, -0.02, -0.02) }
-                .accessibilityAction(named: Text("Move top-right inward")) { nudge(.topRight, -0.02, 0.02) }
-                .accessibilityAction(named: Text("Move top-right outward")) { nudge(.topRight, 0.02, -0.02) }
-                .accessibilityAction(named: Text("Move bottom-left inward")) { nudge(.bottomLeft, 0.02, -0.02) }
-                .accessibilityAction(named: Text("Move bottom-left outward")) { nudge(.bottomLeft, -0.02, 0.02) }
-                .accessibilityAction(named: Text("Move bottom-right inward")) { nudge(.bottomRight, -0.02, -0.02) }
-                .accessibilityAction(named: Text("Move bottom-right outward")) { nudge(.bottomRight, 0.02, 0.02) }
-                .accessibilityAction(named: Text("Left edge inward")) { nudge(.topLeft, 0.02, 0) }
-                .accessibilityAction(named: Text("Left edge outward")) { nudge(.topLeft, -0.02, 0) }
-                .accessibilityAction(named: Text("Right edge inward")) { nudge(.topRight, -0.02, 0) }
-                .accessibilityAction(named: Text("Right edge outward")) { nudge(.topRight, 0.02, 0) }
-                .accessibilityAction(named: Text("Top edge inward")) { nudge(.topLeft, 0, 0.02) }
-                .accessibilityAction(named: Text("Top edge outward")) { nudge(.topLeft, 0, -0.02) }
-                .accessibilityAction(named: Text("Bottom edge inward")) { nudge(.bottomLeft, 0, -0.02) }
-                .accessibilityAction(named: Text("Bottom edge outward")) { nudge(.bottomLeft, 0, 0.02) }
-            }
+            viewport(edit: draft ?? session.edit, available: proxy.size)
         }
         .onChange(of: session.edit) { _, value in
             if let base, value != base { draft = nil; self.base = nil; handle = nil; invalidatedDrag = true }
         }
+    }
+
+    @ViewBuilder
+    private func viewport(edit: PhotoEdit, available: CGSize) -> some View {
+        let rotated = !edit.normalized.quarterTurns.isMultiple(of: 2)
+        let w = CGFloat(rotated ? original.height : original.width)
+        let h = CGFloat(rotated ? original.width : original.height)
+        let scale = min(max(1, available.width - 18) / w, max(1, available.height - 18) / h)
+        let size = CGSize(width: w * scale, height: h * scale)
+        let frame = CGRect(x: (available.width - size.width) / 2,
+                           y: (available.height - size.height) / 2,
+                           width: size.width, height: size.height)
+        if let region = edit.cropRegion(width: original.width, height: original.height) {
+            let box = CGRect(x: frame.minX + CGFloat(region.x) * size.width,
+                             y: frame.minY + CGFloat(region.y) * size.height,
+                             width: CGFloat(region.width) * size.width,
+                             height: CGFloat(region.height) * size.height)
+            accessibleSurface(edit: edit, available: available, size: size, frame: frame, box: box,
+                              rotated: rotated)
+        }
+    }
+
+    private func photo(edit: PhotoEdit, size: CGSize, frame: CGRect, rotated: Bool) -> some View {
+        let width: CGFloat = rotated ? size.height : size.width
+        let height: CGFloat = rotated ? size.width : size.height
+        let angle = Angle.degrees(Double(edit.normalized.quarterTurns) * 90)
+        let mirror: CGFloat = edit.mirrored ? -1 : 1
+        return Image(decorative: original, scale: 1)
+            .resizable().interpolation(.high)
+            .frame(width: width, height: height)
+            .rotationEffect(angle)
+            .scaleEffect(x: mirror, y: 1)
+            .position(x: frame.midX, y: frame.midY)
+    }
+
+    private func surface(edit: PhotoEdit, available: CGSize, size: CGSize, frame: CGRect,
+                         box: CGRect, rotated: Bool) -> some View {
+        ZStack {
+            TransparencyGrid()
+                .frame(width: size.width, height: size.height)
+                .position(x: frame.midX, y: frame.midY)
+            photo(edit: edit, size: size, frame: frame, rotated: rotated)
+            Canvas { context, _ in
+                drawGuides(context: context, frame: frame, box: box)
+            }.allowsHitTesting(false)
+        }
+        .frame(width: available.width, height: available.height)
+        .contentShape(Rectangle())
+        .gesture(cropDrag(size: size, box: box))
+    }
+
+    private func cropDrag(size: CGSize, box: CGRect) -> some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .local)
+            .onChanged { value in updateDrag(value, size: size, box: box) }
+            .onEnded { _ in finishDrag() }
+    }
+
+    private func updateDrag(_ value: DragGesture.Value, size: CGSize, box: CGRect) {
+        guard !invalidatedDrag else { return }
+        if base == nil {
+            base = session.edit
+            dragSize = size
+            handle = hit(value.startLocation, box: box)
+        }
+        // A task bar appearing/disappearing or a device rotation
+        // must not change the ruler beneath a held thumb.
+        guard let dragSize, dragSize == size else {
+            draft = nil; base = nil; handle = nil; invalidatedDrag = true; return
+        }
+        guard var edit = base, let handle else { return }
+        let dx = Double(value.translation.width / dragSize.width)
+        let dy = Double(value.translation.height / dragSize.height)
+        edit.adjustCrop(handle, dx: dx, dy: dy, width: original.width, height: original.height)
+        draft = edit
+    }
+
+    private func finishDrag() {
+        defer { draft = nil; base = nil; handle = nil; dragSize = nil; invalidatedDrag = false }
+        guard let base, let draft, session.edit == base else { return }
+        session.change { $0.edit = draft }
+    }
+
+    private struct Nudge {
+        let title: LocalizedStringKey
+        let handle: PhotoEdit.CropHandle
+        let x: Double
+        let y: Double
+        init(_ title: LocalizedStringKey, _ handle: PhotoEdit.CropHandle, _ x: Double, _ y: Double) {
+            self.title = title; self.handle = handle; self.x = x; self.y = y
+        }
+    }
+
+    private static let nudges: [Nudge] = [
+        Nudge("Move top-left inward", .topLeft, 0.02, 0.02),
+        Nudge("Move top-left outward", .topLeft, -0.02, -0.02),
+        Nudge("Move top-right inward", .topRight, -0.02, 0.02),
+        Nudge("Move top-right outward", .topRight, 0.02, -0.02),
+        Nudge("Move bottom-left inward", .bottomLeft, 0.02, -0.02),
+        Nudge("Move bottom-left outward", .bottomLeft, -0.02, 0.02),
+        Nudge("Move bottom-right inward", .bottomRight, -0.02, -0.02),
+        Nudge("Move bottom-right outward", .bottomRight, 0.02, 0.02),
+        Nudge("Left edge inward", .topLeft, 0.02, 0),
+        Nudge("Left edge outward", .topLeft, -0.02, 0),
+        Nudge("Right edge inward", .topRight, -0.02, 0),
+        Nudge("Right edge outward", .topRight, 0.02, 0),
+        Nudge("Top edge inward", .topLeft, 0, 0.02),
+        Nudge("Top edge outward", .topLeft, 0, -0.02),
+        Nudge("Bottom edge inward", .bottomLeft, 0, -0.02),
+        Nudge("Bottom edge outward", .bottomLeft, 0, 0.02)
+    ]
+
+    private func accessibleSurface(edit: PhotoEdit, available: CGSize, size: CGSize,
+                                   frame: CGRect, box: CGRect, rotated: Bool) -> some View {
+        surface(edit: edit, available: available, size: size, frame: frame, box: box, rotated: rotated)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Editable crop frame")
+            .accessibilityHint("Drag a corner to resize freely; drag inside to move the frame.")
+            .accessibilityActions {
+                ForEach(Self.nudges.indices, id: \.self) { index in
+                    let action = Self.nudges[index]
+                    Button(action.title) { nudge(action.handle, action.x, action.y) }
+                }
+            }
     }
 
     // Keep the immediate-mode drawing outside the SwiftUI result-builder.
