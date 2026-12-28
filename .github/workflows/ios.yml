@@ -11,7 +11,9 @@ jobs:
     runs-on: ubuntu-latest
     container: swift:6.2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - run: swift test
   ios-native:
     # Standard public Intel runner; keep the same arm64 IPA and Simulator gates.
@@ -20,7 +22,9 @@ jobs:
     # native assertion mandatory while allowing the bounded OCR suite to finish.
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Toolchain
         run: |
           xcodebuild -version
@@ -53,7 +57,7 @@ jobs:
           ditto "$APP" "$RUNNER_TEMP/ipa/Payload/AngelTouch.app"
           (cd "$RUNNER_TEMP/ipa" && zip -qry Angel-Touch-unsigned.ipa Payload)
           unzip -t "$RUNNER_TEMP/ipa/Angel-Touch-unsigned.ipa"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Angel-Touch-unsigned-iOS
           path: ${{ runner.temp }}/ipa/Angel-Touch-unsigned.ipa
@@ -77,7 +81,7 @@ jobs:
           bash scripts/capture-simulator.sh \
             "$RUNNER_TEMP/zxc-simulator-build/Build/Products/Debug-iphonesimulator/AngelTouch.app" \
             "$RUNNER_TEMP/zxc-simulator-artifacts"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: Angel-Touch-iOS-Simulator
@@ -96,8 +100,10 @@ jobs:
       group: angel-touch-release-publication
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: Angel-Touch-unsigned-iOS
           path: release

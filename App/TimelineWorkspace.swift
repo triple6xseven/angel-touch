@@ -14,6 +14,7 @@ struct TimelineWorkspace: View {
     let seekPending: Bool
     let choose: (Clip) -> Void
     let seek: (Int64) -> Void
+    var compact: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -26,8 +27,8 @@ struct TimelineWorkspace: View {
     private let maximumZoom = 64.0
     private let rulerHeight: CGFloat = 44
     private let rowSpacing: CGFloat = 4
-    private var laneHeight: CGFloat { min(118, max(58, scaledLaneHeight)) }
-    private var labelWidth: CGFloat { typeSize.isAccessibilitySize ? 74 : 62 }
+    private var laneHeight: CGFloat { compact ? 44 : min(118, max(58, scaledLaneHeight)) }
+    private var labelWidth: CGFloat { compact ? 44 : (typeSize.isAccessibilitySize ? 74 : 62) }
     private var ordered: [Clip] {
         project.clips.sorted {
             if $0.track != $1.track { return $0.track < $1.track }
@@ -48,9 +49,11 @@ struct TimelineWorkspace: View {
         let tracks = lanes
         VStack(alignment: .leading, spacing: 9) {
             if duration > 0, !tracks.isEmpty {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { zoomControls; Spacer(minLength: 4); selectionMenu(tracks) }
-                    VStack(alignment: .leading, spacing: 6) { zoomControls; selectionMenu(tracks) }
+                if !compact {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { zoomControls; Spacer(minLength: 4); selectionMenu(tracks) }
+                        VStack(alignment: .leading, spacing: 6) { zoomControls; selectionMenu(tracks) }
+                    }
                 }
                 GeometryReader { proxy in
                     let width = max(1, Double(proxy.size.width - labelWidth))
@@ -70,9 +73,11 @@ struct TimelineWorkspace: View {
                 .background(palette.ground, in: RoundedRectangle(cornerRadius: 10))
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(palette.hairline) }
-                Text("Tap the ruler to seek. Select clip includes narrow segments.")
-                    .font(.caption2).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !compact {
+                    Text("Tap the ruler to seek. Select clip includes narrow segments.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             } else {
                 Text("Add a clip to begin editing the timeline.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -129,10 +134,16 @@ struct TimelineWorkspace: View {
                 }
             }
         } label: {
-            Label("Select clip", systemImage: "list.bullet.rectangle")
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 10).frame(minHeight: 44)
-                .background(palette.raised, in: RoundedRectangle(cornerRadius: 8))
+            if compact {
+                Image(systemName: "list.bullet.rectangle")
+                    .font(.caption.weight(.semibold)).frame(width: 44, height: 44)
+                    .accessibilityLabel("Select clip")
+            } else {
+                Label("Select clip", systemImage: "list.bullet.rectangle")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10).frame(minHeight: 44)
+                    .background(palette.raised, in: RoundedRectangle(cornerRadius: 8))
+            }
         }
         .disabled(seekPending)
         .accessibilityHint("Includes every clip, even those too narrow to tap in the timeline")
@@ -172,12 +183,16 @@ struct TimelineWorkspace: View {
     private func trackLabels(_ tracks: [TimelineLane]) -> some View {
         let byID = assets
         return VStack(spacing: rowSpacing) {
-            HStack(spacing: 3) {
-                Image(systemName: "clock")
-                Text("Time").lineLimit(1).minimumScaleFactor(0.65)
+            if compact {
+                selectionMenu(tracks).frame(height: rulerHeight)
+            } else {
+                HStack(spacing: 3) {
+                    Image(systemName: "clock")
+                    Text("Time").lineLimit(1).minimumScaleFactor(0.65)
+                }
+                .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                .frame(height: rulerHeight)
             }
-            .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-            .frame(height: rulerHeight)
             ForEach(tracks) { lane in
                 let kinds = Set(lane.clips.compactMap { byID[$0.assetID]?.kind.rawValue })
                 VStack(spacing: 4) {
@@ -185,9 +200,11 @@ struct TimelineWorkspace: View {
                         .foregroundStyle(kinds == ["audio"] ? palette.lavender : palette.mint)
                     Text("T\(lane.track)").font(.caption2.monospacedDigit().weight(.medium))
                         .lineLimit(1).minimumScaleFactor(0.5)
-                    Text(kinds == ["audio"] ? "Audio" : kinds == ["image"] ? "Still" : kinds == ["video"] ? "Video" : "Mixed")
-                        .font(.caption2).foregroundStyle(.secondary)
-                        .lineLimit(1).minimumScaleFactor(0.65)
+                    if !compact {
+                        Text(kinds == ["audio"] ? "Audio" : kinds == ["image"] ? "Still" : kinds == ["video"] ? "Video" : "Mixed")
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .lineLimit(1).minimumScaleFactor(0.65)
+                    }
                 }
                 .frame(maxWidth: .infinity).frame(height: laneHeight)
                 .accessibilityElement(children: .ignore).accessibilityLabel("Track \(lane.track)")
@@ -222,7 +239,7 @@ struct TimelineWorkspace: View {
         // intersection instead of consuming decode budget on overscanned tiles.
         let thumbnailLeft = window.start + (visible.width > 0 ? 24 : 0)
         let thumbnailRight = min(viewport.contentWidth, window.start + viewport.viewportWidth)
-        let thumbnailIDs = Set(visibleClips.filter { clip in
+        let thumbnailIDs = Set((compact ? [Clip]() : visibleClips).filter { clip in
             guard let asset = byID[clip.assetID], asset.kind != .audio, let end = timelineEnd(clip) else { return false }
             let start = viewport.x(forTick: clip.timelineStartTicks)
             return viewport.x(forTick: end) - start >= 132 && start + 56 > thumbnailLeft && start < thumbnailRight
@@ -475,7 +492,7 @@ private struct TimelineClipBlock: View {
                             .foregroundStyle(.primary)
                         Text(workspaceTime(clip.timelineDurationTicks, details: true))
                             .font(.caption2.monospacedDigit()).lineLimit(1).foregroundStyle(accent)
-                        if clip.reversed, width >= 90 {
+                        if clip.reversed, width >= 90, height >= 58 {
                             Image(systemName: "arrow.left.arrow.right").font(.caption2).foregroundStyle(.secondary)
                         }
                     }

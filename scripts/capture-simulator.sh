@@ -292,7 +292,9 @@ if receipt.get("ok") is not True:
     sys.exit("Nonmodal scan smoke failed: " + repr(receipt))
 if not any("SMART_CROP_BACKGROUND_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background crop qualification is missing")
-print("Nonmodal scan and crop smoke passed")
+if not any("BACKGROUND_IMPORT_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Background import qualification is missing")
+print("Nonmodal scan, crop and import smoke passed")
 PYSCANUI
 assert_alive
 
@@ -436,6 +438,20 @@ xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 rm -f "$DATA/tmp/angel-floating-restored-ready"
 launch --angel-floating-restored-demo
 capture_landscape "$DATA/tmp/angel-floating-restored-ready" "$OUT/16-floating-restored.png"
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-quick-pocket-ready"
+launch --angel-quick-pocket-demo
+capture_landscape "$DATA/tmp/angel-quick-pocket-ready" "$OUT/17-quick-pocket.png"
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-quick-pocket-restored-ready"
+launch --angel-quick-pocket-restored-demo
+capture_landscape "$DATA/tmp/angel-quick-pocket-restored-ready" "$OUT/18-quick-pocket-restored.png"
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-quick-photo-ready"
+launch --angel-quick-photo-demo
+capture_landscape "$DATA/tmp/angel-quick-photo-ready" "$OUT/19-inline-photo-duration.png"
+
+
 python3 - "$OUT/14-landscape-tools.png" "$OUT/15-floating-tools.png" "$OUT/16-floating-restored.png" <<'PYFLOAT'
 import hashlib, struct, sys
 hashes = []
