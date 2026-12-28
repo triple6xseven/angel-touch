@@ -20,13 +20,20 @@ public struct LandscapeWorkspaceLayout: Equatable, Sendable {
         self.inspectorWidth = usable - preview
     }
 
+    // A drag already has a width in points. Keep it as such rather than
+    // converting to a fraction and back (which can perturb exact clamp endpoints).
+    private init(usableWidth: Double, clampedPreviewWidth: Double) {
+        self.usableWidth = usableWidth
+        self.previewWidth = clampedPreviewWidth
+        self.inspectorWidth = usableWidth - clampedPreviewWidth
+    }
+
     public var previewFraction: Double { previewWidth / usableWidth }
 
     public func resized(translation: Double) -> Self {
         guard translation.isFinite else { return self }
         let next = min(usableWidth - Self.minimumPanelWidth,
                        max(Self.minimumPanelWidth, previewWidth + translation))
-        return Self(containerWidth: usableWidth + Self.dividerWidth,
-                    previewFraction: next / usableWidth) ?? self
+        return Self(usableWidth: usableWidth, clampedPreviewWidth: next)
     }
 }
