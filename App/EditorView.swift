@@ -230,6 +230,9 @@ private final class CutDesk: ObservableObject {
     private var restored = false
 #if DEBUG
     private var demoAttempted = false
+    // A native smoke can interleave the real selection action after the
+    // immutable source snapshot is captured, regardless of runner/cache speed.
+    private var debugScanSnapshot: ((Clip, MediaAsset) async -> Void)?
 #endif
 
     var selection: Clip? { project.clips.first { $0.id == selectedID } }
@@ -381,6 +384,30 @@ private final class CutDesk: ObservableObject {
         guard let url = try? MediaPipeline.mediaURL(for: asset) else { return nil }
         return EvidenceCache.key(for: url, assetID: asset.id, startTicks: clip.sourceStartTicks,
                                  durationTicks: clip.sourceDurationTicks)
+    }
+
+    struct ScanSource {
+        let clip: Clip
+        let asset: MediaAsset
+        let epoch: UUID
+        let key: EvidenceCache.Key?
+        let canvasWidth: Int
+        let canvasHeight: Int
+        let pinOffset: Int64
+    }
+
+    /// Capture at the synchronous button action, not inside the child scan task.
+    /// Selection or playhead changes immediately after tapping cannot retarget it.
+    func captureScanSource() -> ScanSource? {
+        guard isProjectOpen, let clip = selection, let medium = asset(clip) else { return nil }
+        let offset: Int64
+        if !seekPending, let tick = playheadTick(),
+           let sourceTick = clip.timeMap?.sourceSample(atTimelineTick: tick) {
+            offset = sourceTick - clip.sourceStartTicks
+        } else { offset = 0 }
+        return ScanSource(clip: clip, asset: medium, epoch: workspaceEpoch,
+                          key: sourceKey(clip, medium), canvasWidth: project.canvasWidth,
+                          canvasHeight: project.canvasHeight, pinOffset: offset)
     }
 
     private func reviewIsCurrent(_ clip: Clip, _ asset: MediaAsset, _ key: EvidenceCache.Key?) -> Bool {
@@ -539,9 +566,11 @@ private final class CutDesk: ObservableObject {
         beatNotice = nil
     }
 
-    func findBeats() async {
+    func findBeats(source: ScanSource) async {
         await runScan("Finding beat markers") { [self] token, epoch in
-            guard let clip = selection, let medium = asset(clip), medium.kind != .image, !clip.reversed
+            let clip = source.clip, medium = source.asset
+            guard source.epoch == epoch, medium.kind != .image, !clip.reversed,
+                  reviewIsCurrent(clip, medium, source.key)
             else { throw DeskError.invalidBeatSource }
             refreshBeatGuide()
             scanningBeats = true
@@ -969,7 +998,7 @@ private final class CutDesk: ObservableObject {
             note = "Border crop applied to the primary view from sampled media. Check the preview; Undo restores the previous framing."
         }
     }
-    func scanHighlights(profile: EditingProfile = .highlights) async {
+    func scanHighlights(profile: EditingProfile = .highlights, source: ScanSource) async {
         let title: String
         switch profile {
         case .highlights: title = "Finding quick highlights"
@@ -978,7 +1007,10 @@ private final class CutDesk: ObservableObject {
         case .removeSilence: title = "Finding quiet gaps"
         }
         await runScan(title) { [self] token, epoch in
-            guard let clip = selection, let medium = asset(clip), medium.kind == .video, !clip.reversed
+            let clip = source.clip, medium = source.asset
+            guard source.epoch == epoch, medium.kind == .video, !clip.reversed,
+                  reviewIsCurrent(clip, medium, source.key),
+                  source.canvasWidth == project.canvasWidth, source.canvasHeight == project.canvasHeight
             else { throw DeskError.invalidHighlightSource }
             guard clip.playbackSpeed == nil else {
                 scanNotice = "Find highlights before changing speed, or reset the selected clip to 1× first."
@@ -987,18 +1019,17 @@ private final class CutDesk: ObservableObject {
             activeScanProfile = profile
             pendingHighlights = nil
             defer { activeScanProfile = nil }
-            // Start the optional manual shot at the selected clip's
-            // playhead, not at a scanner-selected event.
-            let initialPinOffset: Int64
-            if !seekPending, let tick = playheadTick(),
-               let sourceTick = clip.timeMap?.sourceSample(atTimelineTick: tick) {
-                initialPinOffset = sourceTick - clip.sourceStartTicks
-            } else { initialPinOffset = 0 }
-            guard let key = sourceKey(clip, medium) else { throw DeskError.staleHighlights }
+            let initialPinOffset = source.pinOffset
+            guard let key = source.key else { throw DeskError.staleHighlights }
+#if DEBUG
+            if let snapshot = debugScanSnapshot { await snapshot(clip, medium) }
+#endif
             let result = try await HighlightScan.suggest(asset: medium, clip: clip, profile: profile,
                                                          progress: scanProgress(token: token, epoch: epoch))
             try Task.checkCancellation()
-            guard workspaceEpoch == epoch, reviewIsCurrent(clip, medium, key) else { throw DeskError.staleHighlights }
+            guard workspaceEpoch == epoch, reviewIsCurrent(clip, medium, key),
+                  source.canvasWidth == project.canvasWidth, source.canvasHeight == project.canvasHeight
+            else { throw DeskError.staleHighlights }
             let detail = "Audio windows: \(result.audioCount) · Motion windows: \(result.motionCount) · Text windows: \(result.textCount)." +
                 (result.sensitiveFallback ? " Sensitive dual-cue candidates; review before keeping." : "")
             let scanSummary: String
@@ -1076,14 +1107,16 @@ private final class CutDesk: ObservableObject {
             }
         }
     }
-    func autoCaptions(localeIdentifier: String) async {
+    func autoCaptions(localeIdentifier: String, source: ScanSource) async {
         await runScan("Generating on-device captions") { [self] _, epoch in
-            guard let clip = selection, let medium = asset(clip), medium.kind != .image, !clip.reversed
+            let clip = source.clip, medium = source.asset
+            guard source.epoch == epoch, medium.kind != .image, !clip.reversed,
+                  reviewIsCurrent(clip, medium, source.key)
             else { throw DeskError.invalidCaptionSource }
             transcribingCaptions = true
             pendingCaptions = nil
             defer { transcribingCaptions = false }
-            guard let key = sourceKey(clip, medium) else { throw DeskError.staleCaptionReview }
+            guard let key = source.key else { throw DeskError.staleCaptionReview }
             let cues = try await SpeechTranscriber.transcribe(asset: medium, clip: clip,
                                                               localeIdentifier: localeIdentifier)
             try Task.checkCancellation()
@@ -1134,26 +1167,35 @@ private final class CutDesk: ObservableObject {
 #if DEBUG
     func debugBackgroundScan() async throws -> String {
         guard let a = project.clips.first(where: { asset($0)?.kind == .video }),
-              let b = project.clips.first(where: { $0.id != a.id }) else { throw DeskError.empty }
+              let b = project.clips.first(where: { $0.id != a.id }),
+              let source = asset(a) else { throw DeskError.empty }
         let before = project
         choose(a)
-        let task = Task { await scanHighlights(profile: .motionPicks) }
-        let deadline = ProcessInfo.processInfo.systemUptime + 3
-        while scanStatus == nil, pendingHighlights == nil,
-              ProcessInfo.processInfo.systemUptime < deadline {
-            try await Task.sleep(for: .milliseconds(5))
+        guard let captured = captureScanSource() else { throw DeskError.invalidHighlightSource }
+        var observed = false
+        debugScanSnapshot = { [self] clip, medium in
+            // Yield once so the real scan task is in flight. Do not rely on
+            // a 5 ms polling loop observing a possibly instantaneous cache hit.
+            await Task.yield()
+            observed = busy == nil && scanStatus != nil && pendingHighlights == nil &&
+                selectedID == a.id && clip == a && medium == source
+            if observed { choose(b) }
         }
-        guard busy == nil, scanStatus != nil, pendingHighlights == nil else {
-            task.cancel(); throw DeskError.staleHighlights
+        defer { debugScanSnapshot = nil }
+        await scanHighlights(profile: .motionPicks, source: captured)
+        func failure(_ stage: String) -> NSError {
+            NSError(domain: "Angel.BackgroundScanSmoke", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: stage + "; notice=" + (scanNotice ?? "none")])
         }
-        choose(b)
-        await task.value
-        guard selectedID == b.id, project == before, pendingHighlights?.original == a,
-              highlightReview == nil, scanStatus == nil else { throw DeskError.staleHighlights }
+        guard observed else { throw failure("Immutable source snapshot or active scan missing") }
+        guard selectedID == b.id, project == before else { throw failure("Selection or project changed unexpectedly") }
+        guard pendingHighlights?.original == a, highlightReview == nil, scanStatus == nil
+        else { throw failure("Pending result missing, automatically presented, or not finished") }
         reviewHighlights()
-        guard highlightReview?.original == a, selectedID == b.id else { throw DeskError.staleHighlights }
+        guard highlightReview?.original == a, selectedID == b.id
+        else { throw failure("Explicit review failed or selected a different source") }
         highlightReview = nil
-        return "Real local motion scan survived selecting another clip while the project remained unchanged; result stayed pending until explicit Review."
+        return "Real local motion scan captured source A, selected B while active, decoded A and left the project unchanged; result stayed pending until explicit Review."
     }
 
     func markEmptyLaunchIfNeeded() {
@@ -2201,25 +2243,28 @@ struct EditorView: View {
     }
 
     private func startAnalysis(_ profile: EditingProfile) {
-        guard highlightTask == nil, captionTask == nil, beatTask == nil else { return }
+        guard highlightTask == nil, captionTask == nil, beatTask == nil,
+              let source = desk.captureScanSource() else { return }
         highlightTask = Task {
-            await desk.scanHighlights(profile: profile)
+            await desk.scanHighlights(profile: profile, source: source)
             highlightTask = nil
         }
     }
 
     private func startCaptions(_ localeIdentifier: String) {
-        guard highlightTask == nil, captionTask == nil, beatTask == nil else { return }
+        guard highlightTask == nil, captionTask == nil, beatTask == nil,
+              let source = desk.captureScanSource() else { return }
         captionTask = Task {
-            await desk.autoCaptions(localeIdentifier: localeIdentifier)
+            await desk.autoCaptions(localeIdentifier: localeIdentifier, source: source)
             captionTask = nil
         }
     }
 
     private func startBeatScan() {
-        guard highlightTask == nil, captionTask == nil, beatTask == nil else { return }
+        guard highlightTask == nil, captionTask == nil, beatTask == nil,
+              let source = desk.captureScanSource() else { return }
         beatTask = Task {
-            await desk.findBeats()
+            await desk.findBeats(source: source)
             beatTask = nil
         }
     }
