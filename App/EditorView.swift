@@ -195,6 +195,8 @@ private final class CutDesk: ObservableObject {
     @Published private(set) var pendingHighlights: HighlightReviewRequest?
     @Published private(set) var pendingCaptions: CaptionReviewRequest?
     @Published private(set) var pendingCrop: CropReview?
+    @Published private(set) var pendingImport: PreparedImport?
+    var canPrepareImport: Bool { scanOperation == nil && operation == nil && pendingImport == nil }
     @Published private(set) var selectedID: UUID?
     @Published private(set) var busy: String?
     // Keep at most one clean and one captioned receipt. Sharing a newly
@@ -251,6 +253,7 @@ private final class CutDesk: ObservableObject {
         canUndo = false; canRedo = false
         highlightReview = nil; captionReview = nil
         pendingHighlights = nil; pendingCaptions = nil; pendingCrop = nil; scanNotice = nil; scanStatus = nil
+        discardPreparedImport()
         captionTimeline = CaptionPreviewIndex(cues: [])
         beatResult = nil; beatNotice = nil
         seekToken = UUID(); seekPending = false
@@ -688,25 +691,103 @@ private final class CutDesk: ObservableObject {
         try outcome.get()
     }
 
+    struct PreparedImport {
+        let epoch: UUID
+        let assets: [MediaAsset]
+    }
+
+    /// The decoder lane owns the copies until preparation completes. Never
+    /// retain a stale Project snapshot across a provider read or still encode.
+    private func prepareImport<Source>(_ sources: [Source], title: String,
+                            importing: @escaping @MainActor (Source) async throws -> MediaAsset) async {
+        guard !sources.isEmpty else { return }
+        guard sources.count <= ImportBatch.maximumCount else {
+            scanNotice = "Select up to 12 items per import."
+            return
+        }
+        guard canPrepareImport else {
+            scanNotice = "Finish or dismiss the current import or source scan first."
+            return
+        }
+        await runScan(title) { [self] token, epoch in
+            var copied: [MediaAsset] = []
+            var retained = false
+            defer {
+                if !retained {
+                    for asset in copied { try? MediaPipeline.discardUncommittedImport(asset) }
+                }
+            }
+            scanStatus = MediaScanProgress(title: title, completed: 0, total: sources.count)
+            for source in sources {
+                try Task.checkCancellation()
+                let asset = try await importing(source)
+                copied.append(asset)
+                try Task.checkCancellation()
+                guard workspaceEpoch == epoch, scanToken == token, isProjectOpen
+                else { throw CancellationError() }
+                scanStatus = MediaScanProgress(title: title, completed: copied.count, total: sources.count)
+            }
+            pendingImport = PreparedImport(epoch: epoch, assets: copied)
+            retained = true
+        }
+    }
+
+    func prepareFiles(_ urls: [URL]) async {
+        await prepareImport(urls, title: "Preparing media") { try await MediaPipeline.importFile($0) }
+    }
+
+    func preparePhotos(_ items: [PhotosPickerItem]) async {
+        await prepareImport(items, title: "Preparing Photos") { item in
+            try await Self.importPickedPhotoOrMovie(item)
+        }
+    }
+
+    func discardPreparedImport() {
+        // During the final commit, the exclusive operation retains ownership.
+        // closeProject cancels it and releaseClosedProject runs after it exits.
+        guard operation == nil, let pending = pendingImport else { return }
+        pendingImport = nil
+        for asset in pending.assets { try? MediaPipeline.discardUncommittedImport(asset) }
+    }
+
+    func applyPreparedImport() async {
+        guard busy == nil, let pending = pendingImport, pending.epoch == workspaceEpoch else { return }
+        await run("Adding prepared media") { [self] in
+            guard pendingImport?.epoch == workspaceEpoch, pending.epoch == workspaceEpoch,
+                  isProjectOpen else { throw CancellationError() }
+            let plan = try ImportBatch.append(pending.assets, to: project)
+            let current = selectedID
+            let position = seekPending ? nil : playheadTick()
+            try await commit(plan.project, selecting: current ?? plan.appended.last,
+                             preservingPlayhead: current == nil ? nil : position)
+            pendingImport = nil // Project now owns the source directories.
+            note = "Media added to the timeline. Undo is available."
+        }
+    }
+
+    private static func importPickedPhotoOrMovie(_ item: PhotosPickerItem) async throws -> MediaAsset {
+        guard let type = item.supportedContentTypes.first(where: { $0.conforms(to: .image) || $0.conforms(to: .movie) }) else {
+            throw DeskError.photosUnavailable
+        }
+        let file: PickerOwnedFile
+        if type.conforms(to: .movie) {
+            guard let picked = try await item.loadTransferable(type: PickedMovie.self)
+            else { throw DeskError.photosUnavailable }
+            file = picked.file
+        } else {
+            guard let picked = try await item.loadTransferable(type: PickedPhoto.self)
+            else { throw DeskError.photosUnavailable }
+            file = picked.file
+        }
+        defer { file.discard() }
+        try Task.checkCancellation()
+        return try await MediaPipeline.importFile(file.url)
+    }
+
     func importPhotos(_ items: [PhotosPickerItem]) async {
         await run("Importing from Photos") { [self] in
             try await append(items) { item in
-                guard let type = item.supportedContentTypes.first(where: { $0.conforms(to: .image) || $0.conforms(to: .movie) }) else {
-                    throw DeskError.photosUnavailable
-                }
-                let file: PickerOwnedFile
-                if type.conforms(to: .movie) {
-                    guard let picked = try await item.loadTransferable(type: PickedMovie.self)
-                    else { throw DeskError.photosUnavailable }
-                    file = picked.file
-                } else {
-                    guard let picked = try await item.loadTransferable(type: PickedPhoto.self)
-                    else { throw DeskError.photosUnavailable }
-                    file = picked.file
-                }
-                defer { file.discard() }
-                try Task.checkCancellation()
-                return try await MediaPipeline.importFile(file.url)
+                try await Self.importPickedPhotoOrMovie(item)
             }
         }
     }
@@ -964,6 +1045,17 @@ private final class CutDesk: ObservableObject {
             let position = seekPending ? nil : playheadTick()
             var value = project
             try value.setColorGrade(clipID: request.clip.id, grade: grade)
+            try await commit(value, selecting: request.clip.id, preservingPlayhead: position)
+        }
+    }
+
+    func applyQuickGain(_ request: AudioMixRequest, gainPercent: Int) async {
+        await run("Changing volume") { [self] in
+            guard selection == request.clip, asset(request.clip) == request.asset
+            else { throw DeskError.staleAudioMix }
+            let position = seekPending ? nil : playheadTick()
+            var value = project
+            try value.setAudioGain(clipID: request.clip.id, gainPercent: gainPercent)
             try await commit(value, selecting: request.clip.id, preservingPlayhead: position)
         }
     }
@@ -1319,6 +1411,78 @@ private final class CutDesk: ObservableObject {
         return "SMART_CROP_BACKGROUND_V1: actual local 320×180 photo, source A decoded while B selected; pending crop kept project unchanged until explicit Apply to A, original bytes and B unchanged, Undo exact; stale canvas rejected."
     }
 
+    func debugBackgroundImport() async throws -> String {
+        let test = CutDesk()
+        test.closeProject()
+        await test.newProject(persistEmpty: false)
+        guard test.isProjectOpen, test.projectID != WorkspaceProjects.legacyID else { throw DeskError.empty }
+        let id = test.projectID
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("angel-import-" + UUID().uuidString + ".png")
+        var owned: [MediaAsset] = []
+        defer {
+            test.closeProject()
+            do {
+                try WorkspaceProjects.remove(id)
+                for asset in owned { try? MediaPipeline.discardUncommittedImport(asset) }
+            } catch { /* retain if the test project remains saved */ }
+            try? FileManager.default.removeItem(at: fixture)
+        }
+        try DebugRenderSmoke.fixture(to: fixture)
+        let bytes = try Data(contentsOf: fixture)
+        await test.importFiles([fixture])
+        guard let original = test.project.assets.first, let selected = test.selection else { throw DeskError.empty }
+        owned.append(original)
+        var interleaved = false
+        await test.prepareImport([fixture, fixture], title: "Preparing fixture media") { source in
+            let asset = try await MediaPipeline.importFile(source)
+            owned.append(asset)
+            if owned.count == 2 {
+                interleaved = test.busy == nil && test.scanStatus?.completed == 0 &&
+                    test.project.assets == [original]
+                await test.setCanvas(width: 720, height: 1280)
+                guard test.project.canvasWidth == 720 else { throw DeskError.selectionChanged }
+            }
+            return asset
+        }
+        guard interleaved, let prepared = test.pendingImport, prepared.assets.count == 2,
+              test.project.assets == [original], test.project.canvasWidth == 720,
+              test.scanStatus == nil, test.selectedID == selected.id else {
+            throw NSError(domain: "Angel.BackgroundImportSmoke", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Preparing files blocked the unrelated edit or changed its project."])
+        }
+        let before = test.project
+        await test.applyPreparedImport()
+        guard test.pendingImport == nil, test.project.assets == [original] + prepared.assets,
+              test.project.clips.first == selected, test.project.canvasWidth == 720,
+              test.selectedID == selected.id, test.canUndo,
+              test.project.clips.map(\.timelineStartTicks) == [0, 1800, 3600] else {
+            throw DeskError.selectionChanged
+        }
+        for asset in owned {
+            guard try Data(contentsOf: MediaPipeline.mediaURL(for: asset)) == bytes else {
+                throw DeskError.selectionChanged
+            }
+        }
+        await test.undo(false)
+        guard test.project == before else { throw DeskError.selectionChanged }
+        await test.prepareFiles([fixture])
+        guard let discard = test.pendingImport?.assets.first else { throw DeskError.empty }
+        let discardURL = try MediaPipeline.mediaURL(for: discard)
+        test.discardPreparedImport()
+        guard test.pendingImport == nil, !FileManager.default.fileExists(atPath: discardURL.path),
+              test.project == before else { throw DeskError.selectionChanged }
+        var canceledURL: URL?
+        await test.prepareImport([fixture], title: "Cancel fixture import") { source in
+            let asset = try await MediaPipeline.importFile(source)
+            canceledURL = try MediaPipeline.mediaURL(for: asset)
+            test.cancelScan()
+            return asset
+        }
+        guard let canceledURL, !FileManager.default.fileExists(atPath: canceledURL.path),
+              test.pendingImport == nil, test.project == before else { throw DeskError.selectionChanged }
+        return "BACKGROUND_IMPORT_V1: actual local media staged while unrelated canvas edit succeeded; current lane ends used, existing clip and original bytes unchanged, one Undo, discard and canceled staging removed only uncommitted copies."
+    }
+
     func markEmptyLaunchIfNeeded() {
         let arguments = ProcessInfo.processInfo.arguments
         guard !arguments.contains("--zxc-demo"), !arguments.contains("--zxc-smoke"),
@@ -1618,6 +1782,9 @@ struct EditorView: View {
     @State private var photosItems: [PhotosPickerItem] = []
     @State private var trimming: Clip?
     @State private var durationPhoto: Clip?
+    @State private var inlineDurationPhoto: Clip?
+    @State private var inlineAudioMix: AudioMixRequest?
+    @AppStorage("angel.workspace.quickPocket.v1") private var quickPocketStored = "__default__"
     @State private var framing: FramingSheet?
     @State private var audioMixRequest: AudioMixRequest?
     @State private var colorGradeRequest: ColorGradeRequest?
@@ -1665,7 +1832,7 @@ struct EditorView: View {
         GeometryReader { proxy in
             let wide = proxy.size.width >= 700 && !typeSize.isAccessibilitySize
             let phoneLandscape = proxy.size.width >= 560 && proxy.size.width > proxy.size.height &&
-                proxy.size.height < 500 && !typeSize.isAccessibilitySize
+                !typeSize.isAccessibilitySize
             // The contextual shelf stays within thumb reach on a regular
             // portrait phone. Allow it to flow in the scroll view in a short
             // landscape window or with large accessibility fonts.
@@ -1685,7 +1852,8 @@ struct EditorView: View {
                 } else {
                     projectsHome
                 }
-            } else if count == 0 && !desk.canUndo && !desk.canRedo {
+            } else if count == 0 && !desk.canUndo && !desk.canRedo && desk.scanStatus == nil &&
+                        desk.pendingImport == nil && desk.scanNotice == nil {
                 startHome
             } else {
             VStack(spacing: 0) {
@@ -1773,7 +1941,10 @@ struct EditorView: View {
             if ProcessInfo.processInfo.arguments.contains("--angel-landscape-demo") ||
                 ProcessInfo.processInfo.arguments.contains("--angel-landscape-tools-demo") ||
                 ProcessInfo.processInfo.arguments.contains("--angel-floating-demo") ||
-                ProcessInfo.processInfo.arguments.contains("--angel-floating-restored-demo") {
+                ProcessInfo.processInfo.arguments.contains("--angel-floating-restored-demo") ||
+                ProcessInfo.processInfo.arguments.contains("--angel-quick-pocket-demo") ||
+                ProcessInfo.processInfo.arguments.contains("--angel-quick-pocket-restored-demo") ||
+                ProcessInfo.processInfo.arguments.contains("--angel-quick-photo-demo") {
                 let arguments = ProcessInfo.processInfo.arguments
                 if arguments.contains("--angel-floating-demo") {
                     floatingTools = true
@@ -1782,6 +1953,41 @@ struct EditorView: View {
                     floatingTools = false
                 }
                 landscapeInspectorTab = arguments.contains("--angel-landscape-tools-demo") ? "tools" : "timeline"
+                if arguments.contains("--angel-quick-pocket-demo") || arguments.contains("--angel-quick-pocket-restored-demo"),
+                   let clip = desk.project.clips.first(where: { desk.asset($0)?.kind == .video && !$0.reversed }),
+                   let asset = desk.asset(clip) {
+                    if arguments.contains("--angel-quick-pocket-demo") {
+                        var configured = QuickPocket(stored: nil)
+                        configured.move(.audioMix, by: -1)
+                        quickPocketStored = configured.stored
+                        let request = AudioMixRequest(clip: clip, asset: asset)
+                        desk.choose(clip)
+                        let baseline = desk.project
+                        let newGain = (clip.audioEnvelope?.gainPercent ?? 100) == 40 ? 60 : 40
+                        await desk.applyQuickGain(request, gainPercent: newGain)
+                        if desk.selection?.audioEnvelope?.gainPercent == newGain {
+                            await desk.undo(false)
+                            if desk.project == baseline, let restored = desk.selection,
+                               let original = desk.asset(restored) {
+                                quickTool(.audioMix, clip: restored, asset: original)
+                            }
+                        }
+                    } else {
+                        desk.choose(clip)
+                        quickTool(.audioMix, clip: clip, asset: asset)
+                    }
+                }
+                if arguments.contains("--angel-quick-photo-demo") {
+                    let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("angel-quick-photo-" + UUID().uuidString + ".png")
+                    defer { try? FileManager.default.removeItem(at: fixture) }
+                    do {
+                        try DebugRenderSmoke.fixture(to: fixture)
+                        await desk.importFiles([fixture])
+                        if let clip = desk.selection, let asset = desk.asset(clip), asset.kind == .image {
+                            quickTool(.trimDuration, clip: clip, asset: asset)
+                        }
+                    } catch { desk.note = error.localizedDescription }
+                }
                 if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
                     scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { error in
                         let diagnostic = FileManager.default.temporaryDirectory.appendingPathComponent("angel-landscape-error")
@@ -1802,7 +2008,8 @@ struct EditorView: View {
                 do {
                     let motion = try await desk.debugBackgroundScan()
                     let crop = try await desk.debugBackgroundCrop()
-                    receipt = .init(ok: true, observations: [motion, crop])
+                    let imported = try await desk.debugBackgroundImport()
+                    receipt = .init(ok: true, observations: [motion, crop, imported])
                 } catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
                 if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
             }
@@ -1913,12 +2120,18 @@ struct EditorView: View {
         .onChange(of: desk.isProjectOpen) { _, open in
             if !open {
                 pickingFiles = false; pickingPhotos = false; pickerEpoch = nil
-                photosItems = []; trimming = nil; durationPhoto = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; greenScreenRequest = nil; privacyMaskRequest = nil; cleanPlateRequest = nil
+                photosItems = []; trimming = nil; durationPhoto = nil; inlineDurationPhoto = nil; inlineAudioMix = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; greenScreenRequest = nil; privacyMaskRequest = nil; cleanPlateRequest = nil
                 highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel(); cropTask?.cancel()
             }
         }
         .onChange(of: desk.selectedID) { _, _ in
+            if inlineDurationPhoto?.id != desk.selectedID { inlineDurationPhoto = nil }
+            if inlineAudioMix?.id != desk.selectedID { inlineAudioMix = nil }
             if !availableGroups.contains(toolGroup) { toolGroup = .edit }
+        }
+        .onChange(of: desk.selection) { _, current in
+            if let clip = inlineDurationPhoto, clip != current { inlineDurationPhoto = nil }
+            if let request = inlineAudioMix, request.clip != current { inlineAudioMix = nil }
         }
         .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.movie, .audio, .image], allowsMultipleSelection: true) { result in
             guard let epoch = pickerEpoch, desk.workspaceEpoch == epoch, desk.isProjectOpen else { return }
@@ -1926,7 +2139,7 @@ struct EditorView: View {
             switch result {
             case .success(let urls): Task {
                 guard desk.workspaceEpoch == epoch else { return }
-                await desk.importFiles(urls)
+                await desk.prepareFiles(urls)
             }
             case .failure(let error):
                 let e = error as NSError
@@ -1943,7 +2156,7 @@ struct EditorView: View {
             pickerEpoch = nil
             Task {
                 guard desk.workspaceEpoch == epoch else { return }
-                await desk.importPhotos(items)
+                await desk.preparePhotos(items)
             }
         }
         .sheet(isPresented: $showSettings) {
@@ -2113,7 +2326,7 @@ struct EditorView: View {
                 }
             }
 #if DEBUG
-            .task(id: "\(area.size.width)x\(area.size.height)-\(landscapeInspectorTab)-\(count)-\(desk.selectedID?.uuidString ?? "none")-\(landscapeFocusPreview)-\(floatingTools)-\(floatingX)-\(floatingY)-\(floatingWidth)-\(floatingHeight)") {
+            .task(id: "\(area.size.width)x\(area.size.height)-\(landscapeInspectorTab)-\(count)-\(desk.selectedID?.uuidString ?? "none")-\(landscapeFocusPreview)-\(floatingTools)-\(floatingX)-\(floatingY)-\(floatingWidth)-\(floatingHeight)-\(quickPocketStored)-\(inlineAudioMix?.id.uuidString ?? "none")-\(inlineDurationPhoto?.id.uuidString ?? "none")") {
                 let args = ProcessInfo.processInfo.arguments
                 if let floating, count > 0, desk.selection != nil,
                    args.contains("--angel-floating-demo") || args.contains("--angel-floating-restored-demo") {
@@ -2131,6 +2344,20 @@ struct EditorView: View {
                     } else if !restored && !saved {
                         floatingX = 0.20; floatingY = 0.40
                         floatingWidth = 0.39; floatingHeight = 0.66
+                    }
+                }
+                if args.contains("--angel-quick-photo-demo"), let clip = inlineDurationPhoto,
+                   desk.selection == clip, desk.asset(clip)?.kind == .image,
+                   effectiveLandscapeTab == "timeline", !floatingTools, !landscapeFocusPreview {
+                    await markLandscapeReady("angel-quick-photo-ready", size: area.size)
+                }
+                if args.contains("--angel-quick-pocket-demo") || args.contains("--angel-quick-pocket-restored-demo") {
+                    let restored = args.contains("--angel-quick-pocket-restored-demo")
+                    let expected = Array(QuickPocket.defaults.dropLast(2)) + [.audioMix, .colorGrade]
+                    if let request = inlineAudioMix, desk.selection == request.clip,
+                       !floatingTools, !landscapeFocusPreview, effectiveLandscapeTab == "timeline",
+                       QuickPocket(stored: quickPocketStored).tools == Array(expected) {
+                        await markLandscapeReady(restored ? "angel-quick-pocket-restored-ready" : "angel-quick-pocket-ready", size: area.size)
                     }
                 }
                 if ProcessInfo.processInfo.arguments.contains("--angel-landscape-demo") ||
@@ -2230,25 +2457,105 @@ struct EditorView: View {
                     }
                 }
             }
-            ScrollView {
-                if effectiveLandscapeTab == "tools" && !toolsFloating {
-                    toolShelf(landscapeGrid: true)
-                    if !desk.captionTimeline.isEmpty { captionControls }
-                } else {
-                    timelineCard
-                    if desk.selection != nil && !toolsFloating {
-                        Button {
-                            landscapeInspectorTab = "tools"
-                        } label: {
-                            Label("Tools", systemImage: "slider.horizontal.3")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .modifier(EditorGlass(radius: 12))
-                        }.buttonStyle(.plain)
+            ScrollViewReader { reader in
+                ScrollView {
+                    if let clip = inlineDurationPhoto, desk.selection == clip {
+                        inlineDurationCard(clip).id("quick-control")
+                    } else if let mix = inlineAudioMix, desk.selection == mix.clip {
+                        InlineVolume(clip: mix.clip, cancel: { inlineAudioMix = nil },
+                            apply: { gain in
+                                inlineAudioMix = nil
+                                Task { await desk.applyQuickGain(mix, gainPercent: gain) }
+                            },
+                            advanced: {
+                                inlineAudioMix = nil; audioMixRequest = mix
+                            }).id("quick-control")
                     }
+                    if effectiveLandscapeTab == "tools" && !toolsFloating {
+                        toolShelf(landscapeGrid: true)
+                        if !desk.captionTimeline.isEmpty { captionControls }
+                    } else {
+                        timelineCard(compact: inlineDurationPhoto != nil || inlineAudioMix != nil)
+                    }
+                }.scrollIndicators(.visible)
+                .onChange(of: inlineDurationPhoto?.id ?? inlineAudioMix?.id) { _, value in
+                    if value != nil { reader.scrollTo("quick-control", anchor: .top) }
                 }
-            }.scrollIndicators(.visible)
+            }
+            if let clip = desk.selection, let asset = desk.asset(clip) {
+                QuickPocketView(stored: $quickPocketStored,
+                                available: availableQuickTools(clip: clip, asset: asset),
+                                isPhoto: asset.kind == .image,
+                                awaitingSeek: desk.seekPending,
+                                invoke: { quickTool($0, clip: clip, asset: asset) },
+                                allTools: {
+                                    if toolsFloating { dockFloatingTools() }
+                                    else { landscapeInspectorTab = "tools" }
+                                })
+            }
         }
+    }
+
+    private func availableQuickTools(clip: Clip, asset: MediaAsset) -> Set<QuickTool> {
+        var result: Set<QuickTool> = [.trimDuration, .duplicate, .split]
+        if asset.kind != .audio {
+            result.formUnion([.smartCrop, .framing])
+            if !clip.reversed { result.formUnion([.colorGrade, .photoStudio, .privacyMask]) }
+        }
+        if !clip.reversed && asset.kind != .image { result.formUnion([.audioMix, .beats]) }
+        if !clip.reversed && asset.kind == .video { result.formUnion([.highlights, .gameEvents]) }
+        return result
+    }
+
+    private func quickTool(_ item: QuickTool, clip: Clip, asset: MediaAsset) {
+        guard desk.selection == clip, desk.asset(clip) == asset, desk.busy == nil,
+              availableQuickTools(clip: clip, asset: asset).contains(item) else { return }
+        switch item {
+        case .trimDuration:
+            desk.player.pause()
+            if asset.kind == .image { openInlineDuration(clip) }
+            else { trimming = clip }
+        case .split:
+            guard !desk.seekPending else { return }
+            Task { await desk.split() }
+        case .duplicate: Task { await desk.duplicate() }
+        case .smartCrop: startSmartCrop()
+        case .framing:
+            desk.player.pause(); framing = FramingSheet(clip: clip, asset: asset)
+        case .colorGrade:
+            desk.player.pause(); colorGradeRequest = ColorGradeRequest(clip: clip, asset: asset)
+        case .photoStudio:
+            if asset.kind == .image || !desk.seekPending { studio = desk.studioRequest(for: clip) }
+        case .audioMix:
+            desk.player.pause()
+            inlineDurationPhoto = nil
+            inlineAudioMix = AudioMixRequest(clip: clip, asset: asset)
+            landscapeInspectorTab = "timeline"
+            floatingTools = false
+        case .beats: startBeatScan()
+        case .highlights: startAnalysis(.highlights)
+        case .gameEvents: startAnalysis(.gameEvents)
+        case .privacyMask:
+            desk.player.pause(); privacyMaskRequest = PrivacyMaskRequest(clip: clip, asset: asset)
+        }
+    }
+
+    private func openInlineDuration(_ clip: Clip) {
+        inlineAudioMix = nil
+        inlineDurationPhoto = clip
+        landscapeInspectorTab = "timeline"
+        floatingTools = false
+    }
+
+    private func inlineDurationCard(_ clip: Clip) -> some View {
+        InlinePhotoDuration(clip: clip, cancel: { inlineDurationPhoto = nil }, apply: { duration in
+            inlineDurationPhoto = nil
+            let epoch = desk.workspaceEpoch
+            Task {
+                guard desk.workspaceEpoch == epoch else { return }
+                await desk.photoDuration(clip, duration: duration)
+            }
+        }).id(clip.id)
     }
 
     private func landscapeTab(_ title: LocalizedStringKey, icon: String, value: String, forceActive: Bool = false) -> some View {
@@ -2305,7 +2612,8 @@ struct EditorView: View {
 
     private var scanResultCount: Int {
         (desk.pendingHighlights == nil ? 0 : 1) + (desk.pendingCaptions == nil ? 0 : 1) +
-        (desk.scanNotice == nil ? 0 : 1) + (desk.pendingCrop == nil ? 0 : 1)
+        (desk.scanNotice == nil ? 0 : 1) + (desk.pendingCrop == nil ? 0 : 1) +
+        (desk.pendingImport == nil ? 0 : 1)
     }
 
     /// Keep a single-height task lane in landscape, even when several completed
@@ -2319,6 +2627,13 @@ struct EditorView: View {
                 }
                 if scanResultCount > 0 {
                     Menu {
+                        if let batch = desk.pendingImport {
+                            Button("Add \(batch.assets.count) prepared items", systemImage: "plus.circle") {
+                                Task { await desk.applyPreparedImport() }
+                            }.disabled(desk.busy != nil)
+                            Button("Discard prepared items", systemImage: "xmark", action: desk.discardPreparedImport)
+                                .disabled(desk.busy != nil)
+                        }
                         if let request = desk.pendingHighlights {
                             Button("Review moments · " + request.asset.filename, systemImage: "sparkles",
                                    action: desk.reviewHighlights)
@@ -2346,7 +2661,7 @@ struct EditorView: View {
                             .padding(.horizontal, 12).frame(minHeight: 44)
                             .modifier(EditorGlass(radius: 12))
                     }.buttonStyle(.plain)
-                      .accessibilityLabel("\(scanResultCount) scan updates")
+                      .accessibilityLabel("\(scanResultCount) task updates")
                 }
                 if desk.scanStatus == nil { Spacer(minLength: 0) }
             }
@@ -2360,8 +2675,23 @@ struct EditorView: View {
                           cancel: desk.cancelScan)
                 .padding(.horizontal, 12).padding(.bottom, 4)
         }
-        if desk.pendingHighlights != nil || desk.pendingCaptions != nil || desk.pendingCrop != nil || desk.scanNotice != nil {
+        if desk.pendingHighlights != nil || desk.pendingCaptions != nil || desk.pendingCrop != nil ||
+            desk.pendingImport != nil || desk.scanNotice != nil {
             VStack(alignment: .leading, spacing: 5) {
+                if let batch = desk.pendingImport {
+                    HStack {
+                        Button {
+                            Task { await desk.applyPreparedImport() }
+                        } label: {
+                            Label("Add \(batch.assets.count) prepared items", systemImage: "plus.circle")
+                                .lineLimit(1).frame(minHeight: 44)
+                        }.disabled(desk.busy != nil)
+                        Spacer(minLength: 0)
+                        Button(action: desk.discardPreparedImport) {
+                            Image(systemName: "xmark").frame(width: 44, height: 44)
+                        }.accessibilityLabel("Discard prepared items").disabled(desk.busy != nil)
+                    }
+                }
                 if let request = desk.pendingHighlights {
                     Button(action: desk.reviewHighlights) {
                         Label("Review moments · " + request.asset.filename, systemImage: "sparkles")
@@ -2722,11 +3052,19 @@ struct EditorView: View {
     }
 
     private func openFiles() {
+        guard desk.canPrepareImport else {
+            desk.note = "Finish or dismiss the current import or source scan first."
+            return
+        }
         pickerEpoch = desk.workspaceEpoch
         pickingFiles = true
     }
 
     private func openPhotos() {
+        guard desk.canPrepareImport else {
+            desk.note = "Finish or dismiss the current import or source scan first."
+            return
+        }
         pickerEpoch = desk.workspaceEpoch
         pickingPhotos = true
     }
@@ -2824,24 +3162,28 @@ struct EditorView: View {
         desk.seek(to: ticks)
     }
 
-    private var timelineCard: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Timeline").font(.headline.weight(.semibold))
-                Spacer(minLength: 4)
-                (Text("Clips · \(count)") + Text(" · " + timeLabel(Double(desk.length) / scale)))
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+    private var timelineCard: some View { timelineCard(compact: false) }
+
+    private func timelineCard(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 3 : 9) {
+            if !compact {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Timeline").font(.headline.weight(.semibold))
+                    Spacer(minLength: 4)
+                    (Text("Clips · \(count)") + Text(" · " + timeLabel(Double(desk.length) / scale)))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
             }
             if count > 0 {
                 TimelineWorkspace(project: desk.project, selectedID: desk.selectedID,
                                   player: desk.player, seekPending: desk.seekPending,
-                                  choose: { desk.choose($0) }, seek: { seekTimeline($0) })
+                                  choose: { desk.choose($0) }, seek: { seekTimeline($0) }, compact: compact)
             } else {
                 Text("Clips will appear here with their exact timing.")
                     .font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
-            if let guide = desk.beatGuide {
+            if !compact, let guide = desk.beatGuide {
                 BeatGuidePanel(guide: guide,
                                observationCount: desk.beatResult?.observationCount ?? 0,
                                sourceName: desk.asset(guide.sourceClip)?.filename ?? "Source clip",
@@ -2852,15 +3194,19 @@ struct EditorView: View {
                                split: { Task { await desk.splitOnBeat() } },
                                clear: { desk.clearBeatGuide() })
             }
-            if let notice = desk.beatNotice {
+            if !compact, let notice = desk.beatNotice {
                 Text(notice).font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-        }.padding(11).background(palette.panel, in: RoundedRectangle(cornerRadius: 16))
+        }.padding(compact ? 4 : 11).background(palette.panel, in: RoundedRectangle(cornerRadius: 16))
             .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.hairline) }
     }
 
     private func startAnalysis(_ profile: EditingProfile) {
+        guard desk.scanStatus == nil else {
+            desk.note = "Finish or cancel the current background task first."
+            return
+        }
         guard highlightTask == nil, captionTask == nil, beatTask == nil, cropTask == nil,
               let source = desk.captureScanSource() else { return }
         highlightTask = Task {
@@ -2870,6 +3216,10 @@ struct EditorView: View {
     }
 
     private func startCaptions(_ localeIdentifier: String) {
+        guard desk.scanStatus == nil else {
+            desk.note = "Finish or cancel the current background task first."
+            return
+        }
         guard highlightTask == nil, captionTask == nil, beatTask == nil, cropTask == nil,
               let source = desk.captureScanSource() else { return }
         captionTask = Task {
@@ -2879,6 +3229,10 @@ struct EditorView: View {
     }
 
     private func startBeatScan() {
+        guard desk.scanStatus == nil else {
+            desk.note = "Finish or cancel the current background task first."
+            return
+        }
         guard highlightTask == nil, captionTask == nil, beatTask == nil, cropTask == nil,
               let source = desk.captureScanSource() else { return }
         beatTask = Task {
@@ -2888,6 +3242,10 @@ struct EditorView: View {
     }
 
     private func startSmartCrop() {
+        guard desk.scanStatus == nil else {
+            desk.note = "Finish or cancel the current background task first."
+            return
+        }
         guard highlightTask == nil, captionTask == nil, beatTask == nil, cropTask == nil,
               let source = desk.captureScanSource(forCrop: true), source.asset.kind != .audio else { return }
         cropTask = Task {
@@ -2997,7 +3355,7 @@ struct EditorView: View {
                 if !collapsible || compactToolsOpen {
                     if landscapeGrid {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 106), spacing: 6)], spacing: 6) {
-                            tools(for: shownGroup, clip: clip)
+                            tools(for: shownGroup, clip: clip, inlineControls: true)
                         }
                     } else if !typeSize.isAccessibilitySize && (shownGroup == .frame || shownGroup == .edit) {
                         ScrollView(.horizontal, showsIndicators: true) {
@@ -3040,12 +3398,14 @@ struct EditorView: View {
         }.buttonStyle(.plain)
     }
 
-    @ViewBuilder private func tools(for group: ToolGroup, clip: Clip) -> some View {
+    @ViewBuilder private func tools(for group: ToolGroup, clip: Clip, inlineControls: Bool = false) -> some View {
         switch group {
         case .edit:
             if desk.asset(clip)?.kind == .image {
                 tool("Duration", icon: "timer") {
-                    desk.player.pause(); durationPhoto = clip
+                    desk.player.pause()
+                    if inlineControls { openInlineDuration(clip) }
+                    else { durationPhoto = clip }
                 }
             } else {
                 tool("Trim", icon: "slider.horizontal.3") {
