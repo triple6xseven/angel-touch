@@ -135,8 +135,10 @@ private func pruneExpiredMovieExports() {
         let montages = name.hasPrefix("ZXC-Montage-")
         let quick = name.hasPrefix("Angel-Quick-")
         let photo = name.hasPrefix("Angel-Photo-")
-        guard movies || montages || quick || photo else { continue }
-        let prefix = movies ? "ZXC-Movie-" : (montages ? "ZXC-Montage-" : (photo ? "Angel-Photo-" : "Angel-Quick-"))
+        let backup = name.hasPrefix("Angel-Backup-")
+        guard movies || montages || quick || photo || backup else { continue }
+        let prefix = movies ? "ZXC-Movie-" : (montages ? "ZXC-Montage-" :
+            (photo ? "Angel-Photo-" : (backup ? "Angel-Backup-" : "Angel-Quick-")))
         guard UUID(uuidString: String(name.dropFirst(prefix.count))) != nil,
               folder.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath().path == root.path,
               folder.standardizedFileURL.resolvingSymlinksInPath().deletingLastPathComponent().path == root.path,
@@ -147,7 +149,7 @@ private func pruneExpiredMovieExports() {
                             includingPropertiesForKeys: Array(childProperties),
                             options: [])
         else { continue }
-        let knownNames: Set<String> = photo ? ["Angel-Photo.png", "Angel-Photo.jpg"] : movies
+        let knownNames: Set<String> = backup ? ["Angel-Project.angeltouch"] : photo ? ["Angel-Photo.png", "Angel-Photo.jpg"] : movies
             ? ["ZXC-Clean.mp4", "ZXC-Captioned.mp4", "Angel-Clean.mp4", "Angel-Captioned.mp4"]
             : (montages ? ["ZXC-Montage.mp4", "ZXC-Montage-Clean.mp4", "ZXC-Montage-Captioned.mp4"]
                         : ["Angel-Timeline.m4a", "Angel-Frame.png"])
@@ -191,6 +193,7 @@ private final class CutDesk: ObservableObject {
     @Published private(set) var isProjectOpen = true
     @Published private(set) var workspaceEpoch = UUID()
     @Published private(set) var drafts: [WorkspaceDraft] = []
+    @Published private(set) var backupReceipt: URL?
     private var projectID = WorkspaceProjects.legacyID
     private var operation: Task<Void, Never>?
     @Published private(set) var selectedID: UUID?
@@ -262,6 +265,24 @@ private final class CutDesk: ObservableObject {
     }
 
     func cancelOperation() { operation?.cancel() }
+
+    func createBackup(_ draft: WorkspaceDraft) async {
+        guard !isProjectOpen else { return }
+        await run("Preparing project backup", allowClosed: true) { [self] in
+            let snapshot = try WorkspaceProjects.read(draft.id)
+            let url = try await PortableDraftArchive.create(project: snapshot, title: draft.title)
+            backupReceipt = url
+        }
+    }
+
+    func restoreBackup(_ url: URL) async {
+        guard !isProjectOpen else { return }
+        await run("Restoring project backup", allowClosed: true) { [self] in
+            _ = try await PortableDraftArchive.restore(url)
+            refreshDrafts()
+            note = String(localized: "Project restored as a separate editable draft.")
+        }
+    }
 
     func openProject(_ id: String) async {
         guard !isProjectOpen, operation == nil else { return }
@@ -1614,7 +1635,12 @@ struct EditorView: View {
                        newProject: { Task { await desk.newProject() } },
                        open: { id in Task { await desk.openProject(id) } },
                        studio: { studio = StudioRequest() },
-                       refresh: { desk.refreshDrafts() })
+                       refresh: { desk.refreshDrafts() },
+                       backup: { draft in Task { await desk.createBackup(draft) } },
+                       restoreBackup: { url in Task { await desk.restoreBackup(url) } },
+                       backupReceipt: desk.backupReceipt,
+                       cancelOperation: { desk.cancelOperation() },
+                       reportIssue: { desk.note = $0 })
     }
 
     private var historyButtons: some View {

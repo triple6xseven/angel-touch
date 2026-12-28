@@ -245,6 +245,100 @@ enum DebugRenderSmoke {
         }
         observations.append("Local project store: legacy and second UUID draft reopen independently, legacy bytes unchanged.")
         observations.append(try WorkspaceProjects.qualifyLibrary(in: drafts))
+        // The backup must reopen as an independently owned editable draft.
+        // Test actual still+audio files, extended photo clocks, motion, grade,
+        // key, captions and the saved audio envelope through a native export.
+        var portable = stillProject
+        let photoID = portable.clips[0].id
+        try portable.setPhotoDuration(clipID: photoID, durationTicks: 4200)
+        try portable.setMotion(clipID: photoID, preset: .driftLeft)
+        guard let grade = ClipColorGrade(exposureQuarterStops: 1, contrastPercent: 100,
+                                         saturationPercent: 100, warmthPercent: 0) else {
+            throw Failure(message: "Invalid portable grade fixture.")
+        }
+        portable.clips[0].colorGrade = grade
+        portable.clips[0].chromaKey = .standard
+        var sound = audio
+        sound.captionCues = [CaptionCue(startTicks: 300, durationTicks: 600, text: "Backup witness")]
+        portable.assets.append(sound)
+        let soundClip = Clip(assetID: sound.id, sourceDurationTicks: min(sound.durationTicks, 3600), track: 1)
+        portable.clips.append(soundClip)
+        try portable.setAudioEnvelope(clipID: soundClip.id, gainPercent: 50, fadeInTicks: 0, fadeOutTicks: 0)
+        let archive = try await PortableDraftArchive.create(project: portable, title: "Native backup witness", root: root)
+        let beforeCount = try WorkspaceProjects.list(root: drafts).count
+        let restoredID = try await PortableDraftArchive.restore(archive, draftRoot: drafts, tempRoot: root)
+        let reopened = try WorkspaceProjects.read(restoredID, root: drafts)
+        defer { for asset in reopened.assets { try? MediaPipeline.discardUncommittedImport(asset) } }
+        let mapping = Dictionary(uniqueKeysWithValues: zip(reopened.assets, portable.assets).map { ($0.id, $1.id) })
+        guard Set(portable.assets.map(\.id)).isDisjoint(with: reopened.assets.map(\.id)),
+              reopened.assets.count == portable.assets.count,
+              try WorkspaceProjects.list(root: drafts).count == beforeCount + 1,
+              try WorkspaceProjects.list(root: drafts).first(where: { $0.id == restoredID })?.title == "Native backup witness",
+              try Data(contentsOf: legacy) == bytes else {
+            throw Failure(message: "Portable backup overwrote existing draft or reused original ownership.")
+        }
+        var normalized = reopened
+        for i in normalized.assets.indices {
+            guard let id = mapping[normalized.assets[i].id] else { throw Failure(message: "Missing restored original mapping.") }
+            normalized.assets[i].id = id
+        }
+        for i in normalized.clips.indices {
+            guard let id = mapping[normalized.clips[i].assetID] else { throw Failure(message: "Missing restored clip mapping.") }
+            normalized.clips[i].assetID = id
+        }
+        guard normalized == portable,
+              try CaptionTimeline.projected(project: reopened) == CaptionTimeline.projected(project: portable) else {
+            throw Failure(message: "Portable restore lost editable timeline, effects or caption data.")
+        }
+        for (original, copy) in zip(portable.assets, reopened.assets) {
+            guard try Data(contentsOf: MediaPipeline.mediaURL(for: original)) ==
+                      Data(contentsOf: MediaPipeline.mediaURL(for: copy)) else {
+                throw Failure(message: "Portable restore changed original media bytes.")
+            }
+        }
+        let restoredPrepared = try await MediaPipeline.prepare(reopened, fullResolutionStills: true)
+        let originalPrepared = try await MediaPipeline.prepare(portable, fullResolutionStills: true)
+        let restoredMovie = root.appendingPathComponent("restored.mp4")
+        let originalMovie = root.appendingPathComponent("before-backup.mp4")
+        try await MediaPipeline.export(originalPrepared, to: originalMovie)
+        try await MediaPipeline.export(restoredPrepared, to: restoredMovie)
+        guard abs(try await AVURLAsset(url: restoredMovie).load(.duration).seconds - 7) < 0.1 else {
+            throw Failure(message: "Restored timeline duration changed.")
+        }
+        for time in [1.0, 5.0] {
+            let a = try await frame(originalMovie, seconds: time)
+            let b = try await frame(restoredMovie, seconds: time)
+            let before = try pixel(a, x: a.width/2, y: a.height/2)
+            let after = try pixel(b, x: b.width/2, y: b.height/2)
+            guard (time == 1.0 ? isRed(before) : before.prefix(3).allSatisfy { $0 < 45 }),
+                  zip(before.prefix(3), after.prefix(3)).allSatisfy({ abs(Int($0.0) - Int($0.1)) <= 5 }) else {
+                throw Failure(message: "Restored decoded image changed at \(time)s.")
+            }
+        }
+        let beforePCM = try await AudioEvidence.samples(url: originalMovie, start: 0.125, duration: 0.25)
+        let afterPCM = try await AudioEvidence.samples(url: restoredMovie, start: 0.125, duration: 0.25)
+        let beforeRMS = beforePCM.compactMap(\.audioRMS).max() ?? 0
+        let afterRMS = afterPCM.compactMap(\.audioRMS).max() ?? 0
+        guard beforeRMS > 0.02, abs(afterRMS / beforeRMS - 1) < 0.08 else {
+            throw Failure(message: "Restored audio mix changed.")
+        }
+
+        // Flip only the final digest of a small disposable fixture. A
+        // corrupted backup must not publish a new draft.
+        let corrupt = root.appendingPathComponent("damaged.angeltouch")
+        var damaged = try Data(contentsOf: archive)
+        damaged[damaged.index(before: damaged.endIndex)] ^= 1
+        try damaged.write(to: corrupt)
+        do {
+            _ = try await PortableDraftArchive.restore(corrupt, draftRoot: drafts, tempRoot: root)
+            throw Failure(message: "Damaged backup was accepted.")
+        } catch PortableDraftArchive.Issue.checksum { }
+        guard try WorkspaceProjects.list(root: drafts).count == beforeCount + 1,
+              try Data(contentsOf: legacy) == bytes else {
+            throw Failure(message: "Corrupted backup left a new draft or modified the legacy project.")
+        }
+        observations.append("Portable backup: exact original photo/audio bytes, independent IDs, grade/key/motion/extended duration/caption/audio envelope survived reopen; 7s real MP4 picture/audio matched; damaged digest rejected without a new draft.")
+
     }
 
     private static func fixture(to url: URL) throws {

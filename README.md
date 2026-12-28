@@ -178,3 +178,19 @@ ranges. Native CI checks a real quiet source interval mixed with motion
 candidates, including the resulting decoded MP4 image. The original source
 and timeline remain untouched until an explicit append. Physical phone
 interaction and real-gameplay editorial quality still require testing.
+
+### Portable editable project backups (local)
+From **Projects → … → Create project backup**, save the resulting
+`.angeltouch` file to Files using Share. **Restore project backup** creates
+a separate draft and new original-media references; it never replaces the
+current project. The backup includes the selected draft's original media and
+editable timeline, including captions, transitions, color grade, chroma key,
+motion and audio envelopes. No cloud service or external library is required.
+The bounded uncompressed stream stores exact lengths and SHA-256 digests of
+the manifest and each original; corrupt files, unknown versions and incorrect
+source metadata are rejected. The format is not encrypted: keep copies private.
+Current limit: 4 GiB of originals, 512 assets, 8 MiB project manifest. Keep enough
+free disk for temporary files and restored originals. Share into Files rather
+than relying on the temporary export. Native CI checks real source bytes,
+independent IDs, decoded MP4 and rejected corruption; physical XS Max remains
+untested.

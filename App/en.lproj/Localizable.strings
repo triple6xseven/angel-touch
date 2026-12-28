@@ -436,3 +436,12 @@
 "Border crop applied to the primary view from sampled media. Check the preview; Undo restores the previous framing." = "Border crop applied to the primary view from sampled media. Check the preview; Undo restores the previous framing.";
 "No speech captions were recognized on this device. Existing captions and clips remain unchanged." = "No speech captions were recognized on this device. Existing captions and clips remain unchanged.";
 "Captions saved for this source range. Choose a preview style, then export a captioned MP4, a clean MP4, or a separate SRT file." = "Captions saved for this source range. Choose a preview style, then export a captioned MP4, a clean MP4, or a separate SRT file.";
+
+"Create project backup" = "Create project backup";
+"Restore project backup" = "Restore project backup";
+"Share project backup" = "Share project backup";
+"Save the backup in Files. It contains original media and the editable timeline; it is not encrypted." = "Save the backup in Files. It contains original media and the editable timeline; it is not encrypted.";
+"Preparing project backup" = "Preparing project backup";
+"Restoring project backup" = "Restoring project backup";
+"Project restored as a separate editable draft." = "Project restored as a separate editable draft.";
+"Cancel operation" = "Cancel operation";
