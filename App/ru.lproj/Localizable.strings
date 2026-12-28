@@ -574,3 +574,33 @@
 "Apply detected borders" = "Применить найденные границы";
 "Dismiss crop suggestion" = "Отклонить предложение обрезки";
 "No reliable border found. Your current crop is unchanged." = "Надёжные границы не найдены. Текущее кадрирование не изменено.";
+
+"Photo filter" = "Фильтр фотографий";
+"Screenshots" = "Скриншоты";
+"All images" = "Все изображения";
+"Recent screenshots" = "Последние скриншоты";
+"Show" = "Показать";
+"Refresh" = "Обновить";
+"Optional. Only looks at up to six allowed screenshots after you tap Show; the normal picker needs no library access." = "Необязательно. До шести доступных скриншотов только после нажатия «Показать». Обычному выбору доступ к медиатеке не нужен.";
+"Latest" = "Последний";
+"Latest only" = "Только последний";
+"Latest screenshot" = "Последний скриншот";
+"No accessible recent screenshots. Use the system picker instead." = "Нет доступных последних скриншотов. Используйте обычный выбор фото.";
+"Choose screenshots with the system picker, or allow selected Photos access for recent suggestions." = "Выберите скриншоты обычным способом или разрешите доступ к выбранным фото для быстрых предложений.";
+"A selected screenshot is not available locally." = "Выбранный скриншот недоступен локально.";
+"The screenshot's original orientation or format could not be verified." = "Не удалось проверить исходную ориентацию или формат скриншота.";
+
+"Fast crop output" = "Результат быстрой обрезки";
+"Preferred output" = "Предпочтительный результат";
+"Keep originals · PNG copies" = "Сохранять оригиналы · копии PNG";
+"Edit in Photos · reversible JPEG" = "Редактировать в Фото · обратимый JPEG";
+"Every Photos edit requires a separate confirmation and exact source verification. No original is deleted." = "Каждое редактирование в Фото требует отдельного подтверждения и точной проверки источника. Оригиналы не удаляются.";
+"Save copies" = "Сохранить копии";
+"Edit originals in Photos instead" = "Вместо этого редактировать оригиналы в Фото";
+"Edit selected originals in Photos?" = "Редактировать выбранные оригиналы в Фото?";
+"Photos stores a rendered JPEG and preserves the original for Revert. No original is deleted. Every selected screenshot must still match its verified source." = "Фото сохранит обработанный JPEG и оригинал для возврата изменений. Оригиналы не удаляются. Каждый скриншот должен соответствовать проверенному источнику.";
+"Reversible edits require exact current-session screenshot identity and Photos access; JPEG render keeps an original for Revert. A changed or unavailable source is refused." = "Обратимое редактирование требует точной идентификации скриншота текущей сессии и доступа к Фото. Оригинал сохраняется. Изменённый или недоступный источник отклоняется.";
+"Editing the original requires explicit Photos access." = "Редактирование оригинала требует явного разрешения доступа к Фото.";
+"A screenshot changed or its exact current source differs. No originals were edited; save a copy instead." = "Один из скриншотов изменился. Оригиналы не редактировались; сохраните копию.";
+"This reversible mode supports up to six eligible screenshots with their original content available locally." = "Обратимый режим поддерживает до шести подходящих скриншотов с доступным локальным содержимым.";
+"The reversible Photos JPEG could not be verified. No originals were edited." = "Не удалось проверить JPEG для Фото. Оригиналы не редактировались.";

@@ -574,3 +574,33 @@
 "Apply detected borders" = "Apply detected borders";
 "Dismiss crop suggestion" = "Dismiss crop suggestion";
 "No reliable border found. Your current crop is unchanged." = "No reliable border found. Your current crop is unchanged.";
+
+"Photo filter" = "Photo filter";
+"Screenshots" = "Screenshots";
+"All images" = "All images";
+"Recent screenshots" = "Recent screenshots";
+"Show" = "Show";
+"Refresh" = "Refresh";
+"Optional. Only looks at up to six allowed screenshots after you tap Show; the normal picker needs no library access." = "Optional. Only looks at up to six allowed screenshots after you tap Show; the normal picker needs no library access.";
+"Latest" = "Latest";
+"Latest only" = "Latest only";
+"Latest screenshot" = "Latest screenshot";
+"No accessible recent screenshots. Use the system picker instead." = "No accessible recent screenshots. Use the system picker instead.";
+"Choose screenshots with the system picker, or allow selected Photos access for recent suggestions." = "Choose screenshots with the system picker, or allow selected Photos access for recent suggestions.";
+"A selected screenshot is not available locally." = "A selected screenshot is not available locally.";
+"The screenshot's original orientation or format could not be verified." = "The screenshot's original orientation or format could not be verified.";
+
+"Fast crop output" = "Fast crop output";
+"Preferred output" = "Preferred output";
+"Keep originals · PNG copies" = "Keep originals · PNG copies";
+"Edit in Photos · reversible JPEG" = "Edit in Photos · reversible JPEG";
+"Every Photos edit requires a separate confirmation and exact source verification. No original is deleted." = "Every Photos edit requires a separate confirmation and exact source verification. No original is deleted.";
+"Save copies" = "Save copies";
+"Edit originals in Photos instead" = "Edit originals in Photos instead";
+"Edit selected originals in Photos?" = "Edit selected originals in Photos?";
+"Photos stores a rendered JPEG and preserves the original for Revert. No original is deleted. Every selected screenshot must still match its verified source." = "Photos stores a rendered JPEG and preserves the original for Revert. No original is deleted. Every selected screenshot must still match its verified source.";
+"Reversible edits require exact current-session screenshot identity and Photos access; JPEG render keeps an original for Revert. A changed or unavailable source is refused." = "Reversible edits require exact current-session screenshot identity and Photos access; JPEG render keeps an original for Revert. A changed or unavailable source is refused.";
+"Editing the original requires explicit Photos access." = "Editing the original requires explicit Photos access.";
+"A screenshot changed or its exact current source differs. No originals were edited; save a copy instead." = "A screenshot changed or its exact current source differs. No originals were edited; save a copy instead.";
+"This reversible mode supports up to six eligible screenshots with their original content available locally." = "This reversible mode supports up to six eligible screenshots with their original content available locally.";
+"The reversible Photos JPEG could not be verified. No originals were edited." = "The reversible Photos JPEG could not be verified. No originals were edited.";

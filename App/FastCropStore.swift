@@ -162,6 +162,23 @@ actor FastCropStore {
         return u
     }
 
+    func prepareOriginalEdit(_ mapping:[UUID:String])throws->(FastCropBatch,[FastCropOriginalFile]) {
+        guard var batch=current else { throw Issue.invalid }
+        let ids=batch.readyIDs.filter { mapping[$0] != nil }
+        guard ids.count==mapping.count,FastCropOriginalGuard.validBatch(ids.compactMap{mapping[$0]}) else { throw Issue.unsupported }
+        let outputs=try publicFiles()
+        var files:[FastCropOriginalFile]=[]
+        for id in ids {
+            guard let item=batch.items.first(where:{$0.id==id}),let assetID=mapping[id],
+                  let source=try sourceFile(id),let cropped=outputs[id],
+                  let width=item.sourceWidth,let height=item.sourceHeight,let rect=item.crop else { throw Issue.missing }
+            files.append(.init(queueID:id,assetID:assetID,sourceURL:source,croppedURL:cropped,width:width,height:height,crop:rect))
+        }
+        guard batch.beginSaving(ids) else { throw Issue.invalid }
+        try save(batch)
+        return (batch,files)
+    }
+
     func prepareSave()throws->(FastCropBatch,[UUID],[URL]) {
         guard var batch=current else { throw Issue.invalid }
         let ids=batch.readyIDs, files=try publicFiles()

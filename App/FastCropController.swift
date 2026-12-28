@@ -15,7 +15,11 @@ final class FastCropController: ObservableObject {
     @Published var issue:String?
     private let store=FastCropStore()
     private var operation:Task<Void,Never>?
-    private var pending:[UUID:PhotosPickerItem]=[:]
+    private enum Input { case picker(PhotosPickerItem), recent(String) }
+    private var pending:[UUID:Input]=[:]
+    // Current session only. A durable manifest deliberately contains no
+    // Photos identity after an app relaunch. Copy save remains available.
+    private var originalRefs:[UUID:String]=[:]
     private var loaded=false
     private var background:UIBackgroundTaskIdentifier = .invalid
     private var resumeAfterForeground=false
@@ -47,6 +51,16 @@ final class FastCropController: ObservableObject {
     }
 
     func start(_ selection:[PhotosPickerItem]) {
+        startInputs(selection.map { .picker($0) })
+    }
+
+    func startRecent(_ ids:[String]) {
+        guard !ids.isEmpty,ids.count<=RecentScreenshotSelection.capacity,
+              Set(ids).count==ids.count else { return }
+        startInputs(ids.map { .recent($0) })
+    }
+
+    private func startInputs(_ selection:[Input]) {
         guard !selection.isEmpty,selection.count<=FastCropBatch.maximumItems,
               batch==nil,operation==nil,!saving else { return }
         issue=nil;running=true;resumeAfterForeground=false
@@ -57,6 +71,14 @@ final class FastCropController: ObservableObject {
                 let initial=try await store.create(count:selection.count)
                 batch=initial
                 pending=Dictionary(uniqueKeysWithValues:zip(initial.items.map(\.id),selection))
+                originalRefs=[:]
+                for (entry,choice) in zip(initial.items,selection) {
+                    switch choice {
+                    case .picker(let item):
+                        if let id=item.itemIdentifier,!id.isEmpty { originalRefs[entry.id]=id }
+                    case .recent(let id): originalRefs[entry.id]=id
+                    }
+                }
                 try await work()
             } catch is CancellationError {} catch { issue=error.localizedDescription }
         }
@@ -84,11 +106,18 @@ final class FastCropController: ObservableObject {
                 try Task.checkCancellation()
                 guard let provider=pending[id] else { continue }
                 do {
-                    guard let photo=try await provider.loadTransferable(type:PickedPhoto.self) else {
-                        throw FastCropStore.Issue.missing
+                    let file:PickerOwnedFile
+                    switch provider {
+                    case .picker(let item):
+                        guard let photo=try await item.loadTransferable(type:PickedPhoto.self) else {
+                            throw FastCropStore.Issue.missing
+                        }
+                        file=photo.file
+                    case .recent(let selectedID):
+                        file=try await RecentScreenshotReader.localFile(selectedID)
                     }
                     try Task.checkCancellation()
-                    batch=try await store.stage(id,source:photo.file.url)
+                    batch=try await store.stage(id,source:file.url)
                     pending.removeValue(forKey:id)
                 } catch is CancellationError { throw CancellationError() } catch {
                     try Task.checkCancellation()
@@ -160,13 +189,58 @@ final class FastCropController: ObservableObject {
         }
     }
 
+    var eligibleOriginalIDs:[UUID] {
+        var seen=Set<String>(),ids:[UUID]=[]
+        for id in batch?.readyIDs ?? [] {
+            guard ids.count<FastCropOriginalGuard.maximumEdits else { break }
+            if let original=originalRefs[id],seen.insert(original).inserted { ids.append(id) }
+        }
+        return ids
+    }
+
+    /// Requires the panel's explicit per-transaction confirmation. A preference
+    /// merely changes which action is offered; it never starts a Photos write.
+    func editOriginals(confirmed:[UUID]) {
+        guard operation==nil,!running,!saving,!confirmed.isEmpty,confirmed==eligibleOriginalIDs else { return }
+        let map=Dictionary(uniqueKeysWithValues:confirmed.compactMap { id in originalRefs[id].map{ (id,$0) } })
+        guard map.count==confirmed.count else { return }
+        saving=true;issue=nil
+        beginGracePeriod()
+        operation=Task { [self] in
+            defer { saving=false;operation=nil;endGracePeriod() }
+            do {
+                let (marked,inputs)=try await store.prepareOriginalEdit(map)
+                batch=marked
+                let prepared:[FastCropPhotosEditor.Prepared]
+                do {
+                    prepared=try await FastCropPhotosEditor.prepare(inputs)
+                    try FastCropPhotosEditor.validateCurrent(prepared)
+                    try Task.checkCancellation()
+                } catch {
+                    // No PhotoKit change block was called: safe to retry.
+                    batch=try await store.finishSave(confirmed,success:false)
+                    throw error
+                }
+                do { try await FastCropPhotosEditor.commit(prepared) }
+                catch {
+                    if !Task.isCancelled { batch=try await store.finishSave(confirmed,success:false) }
+                    throw error
+                }
+                // If the process is lost after the commit, .saving is recovered
+                // as saveUnknown. We never repeat a possible edit automatically.
+                batch=try await store.finishSave(confirmed,success:true)
+                files=try await store.publicFiles()
+            } catch is CancellationError {} catch { issue=error.localizedDescription }
+        }
+    }
+
     func clear() {
         guard operation==nil,!saving,batch != nil else { return }
         operation=Task { [self] in
             defer { operation=nil }
             do {
                 try await store.clear()
-                batch=nil;files=[:];pending=[:];issue=nil
+                batch=nil;files=[:];pending=[:];originalRefs=[:];issue=nil
             } catch { issue=error.localizedDescription }
         }
     }
@@ -184,7 +258,18 @@ struct FastCropPanel: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var queue:FastCropController
     @State private var selected:[PhotosPickerItem]=[]
+    @State private var screenshotsOnly=true
+    @State private var recentCandidates:[RecentScreenshotCandidate]=[]
+    @State private var recentSelection=RecentScreenshotSelection([])
+    @State private var recentLoading=false
+    @State private var recentMessage:String?
+    @State private var recentEpoch=UUID()
+    @State private var recentTask:Task<Void,Never>?
+
     @State private var confirmClear=false
+    @State private var confirmEdit=false
+    @State private var confirmedEditIDs:[UUID]=[]
+    @AppStorage(FastCropOutputMode.storageKey) private var preferredOutput=FastCropOutputMode.copies.rawValue
     let editSource:(URL)->Void
 
     var body: some View {
@@ -205,10 +290,28 @@ struct FastCropPanel: View {
                                 Button("Resume",systemImage:"play.fill") { queue.resume() }.buttonStyle(.bordered)
                             }
                             if !batch.readyIDs.isEmpty {
-                                Button("Save \(batch.readyIDs.count) copies",systemImage:"photo.badge.plus") { queue.saveCopies() }
-                                    .buttonStyle(.borderedProminent).disabled(queue.running || queue.saving)
+                                if FastCropOutputMode.read(preferredOutput) == .reversibleEdit && !queue.eligibleOriginalIDs.isEmpty {
+                                    Button("Edit \(queue.eligibleOriginalIDs.count) originals",systemImage:"photo.badge.checkmark") {
+                                        confirmedEditIDs=queue.eligibleOriginalIDs;confirmEdit=true
+                                    }.buttonStyle(.borderedProminent).disabled(queue.running || queue.saving)
+                                    Button("Save copies") { queue.saveCopies() }
+                                        .buttonStyle(.bordered).disabled(queue.running || queue.saving)
+                                } else {
+                                    Button("Save \(batch.readyIDs.count) copies",systemImage:"photo.badge.plus") { queue.saveCopies() }
+                                        .buttonStyle(.borderedProminent).disabled(queue.running || queue.saving)
+                                }
                             }
                             Spacer(minLength:0)
+                        }
+                        if !batch.readyIDs.isEmpty,FastCropOutputMode.read(preferredOutput) == .copies,
+                           !queue.eligibleOriginalIDs.isEmpty {
+                            Button("Edit originals in Photos instead",systemImage:"photo.badge.checkmark") {
+                                confirmedEditIDs=queue.eligibleOriginalIDs;confirmEdit=true
+                            }.buttonStyle(.bordered).disabled(queue.running || queue.saving)
+                        }
+                        if !batch.readyIDs.isEmpty {
+                            Text("Reversible edits require exact current-session screenshot identity and Photos access; JPEG render keeps an original for Revert. A changed or unavailable source is refused.")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                         if batch.items.contains(where:{$0.phase == .saveUnknown || $0.phase == .saving}) && !queue.saving {
                             Text("A previous Photos save was interrupted. Check Photos before repeating it; the app will not duplicate those outputs automatically.")
@@ -224,12 +327,21 @@ struct FastCropPanel: View {
                         Button(role:.destructive) { confirmClear=true } label: {
                             Label("Clear local batch",systemImage:"trash")
                         }.frame(minHeight:44).disabled(queue.running || queue.saving)
+                            .confirmationDialog("Clear this local queue and unsaved cropped files?",isPresented:$confirmClear,titleVisibility:.visible) {
+                                Button("Clear local batch",role:.destructive) { queue.clear() }
+                                Button("Cancel",role:.cancel){}
+                            } message: { Text("Photos originals and previously saved copies will not be deleted.") }
                     } else {
                         Label("Fast Crop Screenshot Borders",systemImage:"crop").font(.title2.bold())
                         Text("Choose up to 50 images. Angel Touch checks their real pixels and prepares only reliable border crops.")
                             .font(.subheadline).foregroundStyle(.secondary)
+                        Picker("Photo filter",selection:$screenshotsOnly) {
+                            Text("Screenshots").tag(true)
+                            Text("All images").tag(false)
+                        }.pickerStyle(.segmented)
+                            .onChange(of:screenshotsOnly) { _,_ in selected=[] }
                         PhotosPicker(selection:$selected,maxSelectionCount:FastCropBatch.maximumItems,
-                                     selectionBehavior:.ordered,matching:.images,preferredItemEncoding:.current) {
+                                     selectionBehavior:.ordered,matching:screenshotsOnly ? .screenshots : .images,preferredItemEncoding:.current) {
                             Label(selected.isEmpty ? "Choose photos" : "\(selected.count) selected",systemImage:"photo.on.rectangle.angled")
                                 .font(.headline).frame(maxWidth:.infinity,minHeight:50)
                         }.buttonStyle(.bordered)
@@ -240,6 +352,8 @@ struct FastCropPanel: View {
                             Label("Start background crop",systemImage:"sparkles")
                                 .font(.headline).frame(maxWidth:.infinity,minHeight:50)
                         }.buttonStyle(.borderedProminent).disabled(selected.isEmpty)
+                        Divider()
+                        recentSection
                         Text("Your original photos stay untouched. Review the results and save new copies when ready.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -250,11 +364,95 @@ struct FastCropPanel: View {
             }.background(palette.ground.ignoresSafeArea())
                 .navigationTitle("Fast crop").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done") { dismiss() } } }
-        }.confirmationDialog("Clear this local queue and unsaved cropped files?",isPresented:$confirmClear,titleVisibility:.visible) {
-            Button("Clear local batch",role:.destructive) { queue.clear() }
+        }
+        .confirmationDialog("Edit selected originals in Photos?",isPresented:$confirmEdit,titleVisibility:.visible) {
+            Button("Edit \(confirmedEditIDs.count) screenshots") { queue.editOriginals(confirmed:confirmedEditIDs) }
             Button("Cancel",role:.cancel){}
-        } message: { Text("Photos originals and previously saved copies will not be deleted.") }
+        } message: {
+            Text("Photos stores a rendered JPEG and preserves the original for Revert. No original is deleted. Every selected screenshot must still match its verified source.")
+        }
         .preferredColorScheme(.dark)
+        .onDisappear {
+            recentEpoch=UUID()
+            recentTask?.cancel();recentTask=nil
+            recentLoading=false;recentCandidates=[]
+            recentSelection=RecentScreenshotSelection([])
+        }
+    }
+
+    private var recentSection:some View {
+        VStack(alignment:.leading,spacing:9) {
+            HStack {
+                Label("Recent screenshots",systemImage:"clock").font(.headline)
+                Spacer(minLength:0)
+                if recentLoading { ProgressView().controlSize(.small) }
+                Button(recentCandidates.isEmpty ? "Show" : "Refresh") { requestRecent() }
+                    .buttonStyle(.bordered).disabled(recentLoading)
+            }
+            Text("Optional. Only looks at up to six allowed screenshots after you tap Show; the normal picker needs no library access.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let recentMessage { Text(recentMessage).font(.caption).foregroundStyle(.secondary) }
+            if !recentCandidates.isEmpty {
+                ScrollView(.horizontal,showsIndicators:false) {
+                    HStack(spacing:8) {
+                        ForEach(Array(recentCandidates.enumerated()),id:\.element.id) { index,candidate in
+                            Button {
+                                recentSelection.toggle(candidate.id)
+                            } label: {
+                                VStack(spacing:4) {
+                                    ZStack(alignment:.topTrailing) {
+                                        Group {
+                                            if let bytes=candidate.preview,let photo=UIImage(data:bytes) {
+                                                Image(uiImage:photo).resizable().scaledToFit()
+                                            } else {
+                                                Image(systemName:"photo").font(.title2).foregroundStyle(.secondary)
+                                            }
+                                        }.frame(width:80,height:80).background(palette.ground,in:RoundedRectangle(cornerRadius:8))
+                                        Image(systemName:recentSelection.contains(candidate.id) ? "checkmark.circle.fill" : "circle")
+                                            .foregroundStyle(palette.mint).background(.black.opacity(0.5),in:Circle()).padding(4)
+                                    }
+                                    Text(index==0 ? "Latest" : "Previous \(index)").font(.caption2)
+                                }.padding(4)
+                            }.buttonStyle(.plain)
+                                .accessibilityLabel(index==0 ? "Latest screenshot" : "Previous screenshot \(index)")
+                                .accessibilityAddTraits(recentSelection.contains(candidate.id) ? .isSelected : [])
+                        }
+                    }
+                }
+                HStack(spacing:6) {
+                    Button("Latest only") { recentSelection.selectLatest() }.buttonStyle(.bordered)
+                    Button("Include all \(recentCandidates.count)") { recentSelection.includeAll() }.buttonStyle(.bordered)
+                    Spacer(minLength:0)
+                }
+                Button {
+                    let ids=recentSelection.orderedIDs
+                    queue.startRecent(ids);dismiss()
+                } label: {
+                    Label("Crop \(recentSelection.orderedIDs.count) selected",systemImage:"crop")
+                        .font(.headline).frame(maxWidth:.infinity,minHeight:44)
+                }.buttonStyle(.borderedProminent).disabled(recentSelection.orderedIDs.isEmpty)
+            }
+        }
+    }
+
+    private func requestRecent() {
+        let epoch=UUID()
+        recentEpoch=epoch;recentTask?.cancel()
+        recentCandidates=[];recentSelection=RecentScreenshotSelection([])
+        recentMessage=nil;recentLoading=true
+        recentTask=Task {
+            defer { if recentEpoch==epoch { recentLoading=false;recentTask=nil } }
+            do {
+                let found=try await RecentScreenshotReader.requestCandidates()
+                try Task.checkCancellation()
+                guard recentEpoch==epoch else { return }
+                recentCandidates=found
+                recentSelection=RecentScreenshotSelection(found.map(\.id))
+                if found.isEmpty { recentMessage="No accessible recent screenshots. Use the system picker instead." }
+            } catch is CancellationError {} catch {
+                if recentEpoch==epoch { recentMessage=error.localizedDescription }
+            }
+        }
     }
 
     private func row(index:Int,item:FastCropBatch.Item)->some View {

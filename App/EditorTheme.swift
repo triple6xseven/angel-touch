@@ -119,6 +119,8 @@ struct EditorSettings: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage(EditorTheme.storageKey) private var selected = EditorTheme.classic.rawValue
     @AppStorage(WorkspaceStartup.resumeKey) private var resumeLastProject = false
+    @AppStorage(FastCropOutputMode.storageKey) private var fastCropMode = FastCropOutputMode.copies.rawValue
+
     private var palette: EditorPalette { (EditorTheme(rawValue: selected) ?? .classic).palette }
 
     var body: some View {
@@ -136,6 +138,14 @@ struct EditorSettings: View {
                         .padding(12).background(palette.raised, in: RoundedRectangle(cornerRadius: 12))
                         .accessibilityIdentifier("settings.resumeLastProject")
                     Text("Off by default. Angel Touch opens Home without showing your saved projects. Enable only if you want to resume automatically.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("Fast crop output").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Picker("Preferred output",selection:$fastCropMode) {
+                        Text("Keep originals · PNG copies").tag(FastCropOutputMode.copies.rawValue)
+                        Text("Edit in Photos · reversible JPEG").tag(FastCropOutputMode.reversibleEdit.rawValue)
+                    }.pickerStyle(.menu)
+                        .padding(12).background(palette.raised,in:RoundedRectangle(cornerRadius:12))
+                    Text("Every Photos edit requires a separate confirmation and exact source verification. No original is deleted.")
                         .font(.caption).foregroundStyle(.secondary)
                     Label("Native effects · Local editing", systemImage: "lock.shield")
                         .font(.footnote.weight(.medium)).foregroundStyle(.secondary)

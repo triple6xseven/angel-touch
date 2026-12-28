@@ -1978,6 +1978,13 @@ struct EditorView: View {
             await desk.restore()
             await fastCrop.restore()
 #if DEBUG
+            if startupTest.contains("--angel-fast-crop-home-demo") {
+                if !desk.isProjectOpen && showHomeWhenClosed && fastCrop.batch == nil {
+                    showFastCrop = true
+                    let marker = FileManager.default.temporaryDirectory.appendingPathComponent("angel-fast-crop-home-ready")
+                    try? Data("ready".utf8).write(to: marker, options: .atomic)
+                }
+            }
             if startupTest.contains("--angel-startup-private") || startupTest.contains("--angel-startup-resume") {
                 let resume = startupTest.contains("--angel-startup-resume")
                 let file = FileManager.default.temporaryDirectory.appendingPathComponent(resume ? "angel-startup-resume-ready" : "angel-startup-private-ready")

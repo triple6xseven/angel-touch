@@ -91,7 +91,7 @@ xcrun simctl status_bar "$DEVICE" override --time '9:41' --dataNetwork wifi \
   --batteryState discharging --batteryLevel 100 || true
 launch() {
   local result
-  if (( $# > 0 )) && [[ "$1" != "--angel-startup-private" && "$1" != "--angel-startup-resume" ]]; then
+  if (( $# > 0 )) && [[ "$1" != "--angel-startup-private" && "$1" != "--angel-startup-resume" && "$1" != "--angel-fast-crop-home-demo" ]]; then
     result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" --angel-use-demo-workspace "$@")
   else
     result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" "$@")
@@ -160,7 +160,7 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native render smoke test did not pass; see ZXC-smoke-receipt.json")
 if not any("FAST_CROP_BATCH_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Fast crop real pixel/journal fixture missing")
-for marker in ("BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "RETOUCH_V1", "MASK_REVEAL_V1"):
+for marker in ("BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1"):
     if not any(marker in observation for observation in receipt.get("observations", [])):
         sys.exit("Missing required photo integration proof: " + marker)
 print("Native render, retouch, background blur, Photo Studio crop and fast crop batch smoke receipts passed")
@@ -503,6 +503,13 @@ xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 rm -f "$DATA/tmp/angel-velocity-editor-ready"
 launch --angel-velocity-editor-demo
 capture_landscape "$DATA/tmp/angel-velocity-editor-ready" "$OUT/21-velocity-editor.png"
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-fast-crop-home-ready"
+launch --angel-fast-crop-home-demo
+wait_file "$DATA/tmp/angel-fast-crop-home-ready" 60
+[[ "$(cat "$DATA/tmp/angel-fast-crop-home-ready")" == ready ]]
+sleep 2
+screenshot "$OUT/22-fast-crop-picker.png"
 
 
 python3 - "$OUT/14-landscape-tools.png" "$OUT/15-floating-tools.png" "$OUT/16-floating-restored.png" <<'PYFLOAT'

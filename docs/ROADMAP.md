@@ -198,7 +198,14 @@ p50/p95. Keep manual pixel-exact adjustment for uncertain results.
   must not automatically repeat writes. Next: optional read/write permission
   on demand to offer the latest screenshot and up to five recent screenshots,
   letting the user decline and choose any other photos; do not read recent
-  media on normal application startup.
+  media on normal application startup. The explicit recent picker selects
+  only the newest allowed screenshot initially, with an opt-in to select
+  the additional five, manual toggles, and a Screenshots / All images
+  system picker that does not request broad library access. Recent lookup
+  honors limited Photos permission, excludes Hidden assets, does not initiate
+  iCloud downloads, keeps at most six ephemeral thumbnails, and revalidates
+  the selected asset and embedded orientation at staging. No persistent
+  Photos identifier or thumbnail in the queue journal.
 - Settings output choice: Keep originals (default), Edit in Photos
   (nondestructive PHContentEditingOutput with an adjustment record and a
   recoverable original; Photos stores a rendered JPEG with adjustment data,
@@ -207,7 +214,17 @@ p50/p95. Keep manual pixel-exact adjustment for uncertain results.
   assets, verify successful output before a separate deletion transaction).
   Never implement deletion as an automatic fallback for failed saves,
   ambiguous crops, Live Photos or unsupported assets. These two optional
-  write modes need separate native/device qualification.
+  write modes need separate native/device qualification. The reversible
+  candidate admits at most six current-session screenshot identities per
+  confirmed transaction, revalidates read/write access, edit capability,
+  exact staged/current SHA-256, full upright source/crop dimensions, embedded
+  orientation, opaque pixels, and modification date before a single PhotoKit
+  change block. Refused sources do not trigger any fallback write. The
+  preferred output setting only presents a mode; it is not consent. The
+  local JPEG/identity fixture qualifies rendering, but an actual Photos
+  edit and Revert need a device test. Delete-original remains intentionally
+  unimplemented until a separately verified save/delete and confirmation flow.
+
 - References: Apple Photos contentEditingOutput and UIKit extending app
   background execution time; actual behavior is framework/OS constrained.
 
