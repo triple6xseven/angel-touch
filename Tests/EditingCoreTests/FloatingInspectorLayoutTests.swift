@@ -97,6 +97,19 @@ extension FloatingInspectorLayoutTests {
         XCTAssertTrue(left.meetsInspectorDivider(410, inspectorOnRight: false))
         XCTAssertFalse(left.meetsInspectorDivider(410, inspectorOnRight: true))
         XCTAssertFalse(start.meetsInspectorDivider(.nan, inspectorOnRight: true))
+        // The very same drop geometry must behave differently when magnet
+        // is disabled. A vertical-only move or minimized window cannot dock.
+        XCTAssertTrue(right.shouldDock(magnet: true, mode: .normal, horizontalDrag: 40,
+                                       divider: 390, inspectorOnRight: true))
+        XCTAssertFalse(right.shouldDock(magnet: false, mode: .normal, horizontalDrag: 40,
+                                        divider: 390, inspectorOnRight: true))
+        XCTAssertFalse(right.shouldDock(magnet: true, mode: .normal, horizontalDrag: 0,
+                                        divider: 390, inspectorOnRight: true))
+        XCTAssertFalse(right.shouldDock(magnet: true, mode: .minimized, horizontalDrag: 40,
+                                        divider: 390, inspectorOnRight: true))
+        XCTAssertTrue(left.shouldDock(magnet: true, mode: .normal, horizontalDrag: -40,
+                                      divider: 410, inspectorOnRight: false))
+
         XCTAssertEqual(FloatingWindowMode.normal.toggledMinimize.toggledMinimize, .normal)
         XCTAssertEqual(FloatingWindowMode.normal.toggledMaximize.toggledMaximize, .normal)
         XCTAssertEqual(FloatingWindowMode.maximized.toggledMinimize, .minimized)

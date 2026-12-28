@@ -36,8 +36,8 @@ struct FloatingInspector<Content: View>: View {
         let minimized = mode == .minimized
         let width = maximized ? base.containerWidth - 12 : live.width
         let height = maximized ? base.containerHeight - 12 : (minimized ? 44 : live.height)
-        let dockingCandidate = magnet && mode == .normal && abs((move ?? .zero).width) >= 18 &&
-            (divider.map { live.meetsInspectorDivider($0, inspectorOnRight: inspectorOnRight) } ?? false)
+        let dockingCandidate = live.shouldDock(magnet: magnet, mode: mode,
+            horizontalDrag: Double((move ?? .zero).width), divider: divider, inspectorOnRight: inspectorOnRight)
         let x = maximized ? 6.0 : live.x
         let y = maximized ? 6.0 : live.y
         VStack(spacing: 0) {
@@ -105,8 +105,9 @@ struct FloatingInspector<Content: View>: View {
                     guard moveBase == base, abs(value.translation.width) + abs(value.translation.height) >= 1 else { return }
                     let moved = base.moved(dx: Double(value.translation.width),
                                            dy: Double(value.translation.height), snap: magnet)
-                    if magnet, mode == .normal, abs(value.translation.width) >= 18, let divider,
-                       moved.meetsInspectorDivider(divider, inspectorOnRight: inspectorOnRight) {
+                    if moved.shouldDock(magnet: magnet, mode: mode,
+                                        horizontalDrag: Double(value.translation.width),
+                                        divider: divider, inspectorOnRight: inspectorOnRight) {
                         dock()
                     } else { commit(moved) }
                 })

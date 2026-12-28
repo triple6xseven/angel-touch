@@ -2511,21 +2511,42 @@ struct EditorView: View {
         return { url in try await desk.importStudioPhoto(url, epoch: epoch) }
     }
 
-    /// Commands live in the inspector, not above the landscape preview.
-    private var landscapeCommandRail: some View {
-        HStack(spacing: 0) {
-            Button(action: openProjects) {
-                Image(systemName: "chevron.left").frame(width: 44, height: 44)
-            }.buttonStyle(.plain).accessibilityLabel("Back to Projects")
-            Menu { importOptions } label: {
-                Image(systemName: "plus").font(.headline)
-                    .frame(width: 44, height: 44).foregroundStyle(palette.mint)
-            }.buttonStyle(.plain).accessibilityLabel("Add media from Photos, Files or Photo studio")
-            Spacer(minLength: 0)
-            historyButtons
-            compactWorkspaceMenu
-        }
-        .accessibilityIdentifier("workspace.landscape.commands")
+    /// Keep all controls in the safe-area inspector. Use the trailing edge
+    /// on a wide landscape; the compact row is only a narrow/short fallback.
+    private func landscapeCommandRail(vertical: Bool) -> some View {
+        Group {
+            if vertical {
+                VStack(spacing: 2) {
+                    landscapeProjectsButton
+                    landscapeImportButton
+                    Spacer(minLength: 0)
+                    VStack(spacing: 0) { undoButton; redoButton }
+                        .modifier(EditorGlass(radius: 9))
+                    compactWorkspaceMenu
+                }.frame(width: 44)
+            } else {
+                HStack(spacing: 0) {
+                    landscapeProjectsButton
+                    landscapeImportButton
+                    Spacer(minLength: 0)
+                    historyButtons
+                    compactWorkspaceMenu
+                }
+            }
+        }.accessibilityIdentifier("workspace.landscape.commands")
+    }
+
+    private var landscapeProjectsButton: some View {
+        Button(action: openProjects) {
+            Image(systemName: "chevron.left").frame(width: 44, height: 44)
+        }.buttonStyle(.plain).accessibilityLabel("Back to Projects")
+    }
+
+    private var landscapeImportButton: some View {
+        Menu { importOptions } label: {
+            Image(systemName: "plus").font(.headline)
+                .frame(width: 44, height: 44).foregroundStyle(palette.mint)
+        }.buttonStyle(.plain).accessibilityLabel("Add media from Photos, Files or Photo studio")
     }
 
     private var compactWorkspaceMenu: some View {
@@ -2764,8 +2785,24 @@ struct EditorView: View {
     }
 
     private func landscapeInspector(toolsFloating: Bool, canFloat: Bool) -> some View {
+        GeometryReader { area in
+            if LandscapeWorkspaceLayout.usesTrailingCommands(width: Double(area.size.width),
+                                                               height: Double(area.size.height)) {
+                HStack(spacing: 4) {
+                    landscapeInspectorContent(toolsFloating: toolsFloating, canFloat: canFloat)
+                    landscapeCommandRail(vertical: true)
+                }
+            } else {
+                VStack(spacing: 5) {
+                    landscapeCommandRail(vertical: false)
+                    landscapeInspectorContent(toolsFloating: toolsFloating, canFloat: canFloat)
+                }
+            }
+        }
+    }
+
+    private func landscapeInspectorContent(toolsFloating: Bool, canFloat: Bool) -> some View {
         VStack(spacing: 5) {
-            landscapeCommandRail
             HStack(spacing: 5) {
                 landscapeTab("Timeline", icon: "film.stack", value: "timeline", forceActive: toolsFloating)
                 if toolsFloating {
@@ -3222,16 +3259,21 @@ struct EditorView: View {
                        reportIssue: { desk.note = $0 })
     }
 
+    private var undoButton: some View {
+        Button { Task { await desk.undo(false) } } label: {
+            Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
+        }.disabled(!desk.canUndo).buttonStyle(.plain).accessibilityLabel("Undo edit")
+    }
+
+    private var redoButton: some View {
+        Button { Task { await desk.undo(true) } } label: {
+            Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
+        }.disabled(!desk.canRedo).buttonStyle(.plain).accessibilityLabel("Redo edit")
+    }
+
     private var historyButtons: some View {
-        HStack(spacing: 0) {
-            Button { Task { await desk.undo(false) } } label: {
-                Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
-            }.disabled(!desk.canUndo).accessibilityLabel("Undo edit")
-            Button { Task { await desk.undo(true) } } label: {
-                Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
-            }.disabled(!desk.canRedo).accessibilityLabel("Redo edit")
-        }.font(.subheadline.weight(.semibold))
-            .buttonStyle(.plain)
+        HStack(spacing: 0) { undoButton; redoButton }
+            .font(.subheadline.weight(.semibold))
             .modifier(EditorGlass(radius: 11))
     }
 

@@ -639,7 +639,7 @@ test. Back up important drafts before applying newer effects.
 
 
 ### Compact landscape window controls (next qualification)
-- The landscape preview has no full-width command header. Project, import, history and workspace controls share the inspector rail; canvas and preview focus remain in the workspace menu.
+- The landscape preview has no full-width command header. Project, import, history and workspace controls share a trailing vertical rail inside the safe area whenever it fits, with a compact row on narrow or short inspectors; canvas and preview focus remain in the workspace menu.
 - Quick Pocket includes an inline drag-to-reorder grid of pinned tools, including temporarily unavailable ones. Drops update only the saved tool preference, not the project.
 - Floating tools support minimize, maximize, restore, close and a magnetic dock toggle. Move near the neighboring inspector boundary to dock with a highlighted outline; the explicit Dock tools action remains available. Docked timeline and tools share the inspector side-by-side on wider screens, vertically on tall enough compact screens, with an ordinary tab fallback in very short windows. Restored floating geometry is preserved independently.
 - Scope: one detachable tool panel, not arbitrary multi-window creation. Native gesture, rotation, compact-height and touch qualification on iPhone still required.

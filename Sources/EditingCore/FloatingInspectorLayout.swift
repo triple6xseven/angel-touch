@@ -120,6 +120,13 @@ public enum FloatingWindowMode: Equatable, Sendable {
 public extension FloatingInspectorLayout {
     /// A window joins its neighboring inspector only if its edge actually
     /// reaches the panel boundary. Free movement and other edges remain legal.
+    func shouldDock(magnet: Bool, mode: FloatingWindowMode, horizontalDrag: Double,
+                    divider: Double?, inspectorOnRight: Bool) -> Bool {
+        guard magnet, mode == .normal, horizontalDrag.isFinite,
+              abs(horizontalDrag) >= Self.snapDistance, let divider else { return false }
+        return meetsInspectorDivider(divider, inspectorOnRight: inspectorOnRight)
+    }
+
     func meetsInspectorDivider(_ divider: Double, inspectorOnRight: Bool) -> Bool {
         guard divider.isFinite, divider >= 0, divider <= containerWidth else { return false }
         let edge = inspectorOnRight ? x : x + width

@@ -45,3 +45,14 @@ final class LandscapeWorkspaceLayoutTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(LandscapeWorkspaceLayout(containerWidth: 780, previewFraction: 0.66)), wide)
     }
 }
+
+extension LandscapeWorkspaceLayoutTests {
+    func testTrailingCommandRailOnlyWhenAllTargetsAndEditingSpaceFit() {
+        XCTAssertTrue(LandscapeWorkspaceLayout.usesTrailingCommands(width: 340, height: 240))
+        XCTAssertTrue(LandscapeWorkspaceLayout.usesTrailingCommands(width: 520, height: 320))
+        XCTAssertFalse(LandscapeWorkspaceLayout.usesTrailingCommands(width: 339, height: 320))
+        XCTAssertFalse(LandscapeWorkspaceLayout.usesTrailingCommands(width: 520, height: 239))
+        XCTAssertFalse(LandscapeWorkspaceLayout.usesTrailingCommands(width: .nan, height: 320))
+        XCTAssertFalse(LandscapeWorkspaceLayout.usesTrailingCommands(width: 520, height: .infinity))
+    }
+}
