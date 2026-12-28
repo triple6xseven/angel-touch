@@ -445,3 +445,22 @@
 "Restoring project backup" = "Восстановление проекта";
 "Project restored as a separate editable draft." = "Проект восстановлен как отдельный редактируемый черновик.";
 "Cancel operation" = "Отменить операцию";
+
+"Privacy mask" = "Маска приватности";
+"Cover a face, number plate or another region of the original picture. The source itself remains unchanged." = "Закройте лицо, номер автомобиля или другую область исходного кадра. Оригинал не изменится.";
+"Show masked preview" = "Показать результат маски";
+"Mask style" = "Вид маски";
+"Pixelate" = "Пикселизация";
+"Opaque cover" = "Непрозрачная заливка";
+"Review source time" = "Просмотреть исходный кадр";
+"Horizontal position" = "Положение по горизонтали";
+"Vertical position" = "Положение по вертикали";
+"Tracked region — review every frame" = "Отслеживаемая область — проверьте каждый кадр";
+"Use a fixed region instead" = "Использовать фиксированную область";
+"Find face" = "Найти лицо";
+"Track selected region" = "Отслеживать область";
+"Analyzing locally" = "Локальный анализ";
+"Tracking is sampled and may miss motion or occlusion. Review the entire exported video. Blur and pixelation are not guaranteed anonymity; opaque cover is strongest. Original source-frame tools intentionally remain unmasked." = "Отслеживание по образцам может пропустить движение или перекрытие. Проверьте весь экспорт. Размытие и пикселизация не гарантируют анонимность; непрозрачная заливка надёжнее. Инструменты исходного кадра показывают оригинал без маски.";
+"Remove privacy mask" = "Удалить маску приватности";
+"Applying privacy mask" = "Применение маски приватности";
+"Privacy mask applied" = "Маска приватности применена";

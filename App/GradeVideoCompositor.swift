@@ -94,11 +94,15 @@ struct GradeCompositionLayer: @unchecked Sendable {
     let endTransform: CGAffineTransform?
     let grade: ClipColorGrade?
     let chromaKey: ChromaKeySettings?
+    let privacyMask: PrivacyMask?
+    let clipSourceStart: Int64
+    let clipTimelineStart: Int64
     fileprivate let vectors: GradeFilter.Vectors?
 
     init(trackID: CMPersistentTrackID, sourceSize: CGSize, sourceCrop: CGRect?,
          transform: CGAffineTransform, grade: ClipColorGrade?, chromaKey: ChromaKeySettings? = nil,
-         endTransform: CGAffineTransform? = nil) {
+         endTransform: CGAffineTransform? = nil, privacyMask: PrivacyMask? = nil,
+         clipSourceStart: Int64 = 0, clipTimelineStart: Int64 = 0) {
         self.trackID = trackID
         self.sourceSize = sourceSize
         self.sourceCrop = sourceCrop
@@ -106,6 +110,9 @@ struct GradeCompositionLayer: @unchecked Sendable {
         self.endTransform = endTransform == transform ? nil : endTransform
         self.grade = grade
         self.chromaKey = chromaKey
+        self.privacyMask = privacyMask
+        self.clipSourceStart = clipSourceStart
+        self.clipTimelineStart = clipTimelineStart
         self.vectors = grade.flatMap { $0.isNeutral ? nil : GradeFilter.Vectors($0) }
     }
 }
@@ -131,7 +138,7 @@ final class GradeVideoInstruction: NSObject, AVVideoCompositionInstructionProtoc
         self.canvasSize = canvasSize
         self.layers = layers
         self.dip = dip
-        self.containsTweening = dip != nil || requiresFrameTicks || layers.contains { $0.endTransform != nil }
+        self.containsTweening = dip != nil || requiresFrameTicks || layers.contains { $0.endTransform != nil || $0.privacyMask?.isTracked == true }
         var seen = Set<CMPersistentTrackID>()
         self.requiredSourceTrackIDs = layers.compactMap { layer -> NSValue? in
             guard seen.insert(layer.trackID).inserted else { return nil }
@@ -381,7 +388,15 @@ final class GradeVideoCompositor: NSObject, AVVideoCompositing, @unchecked Senda
             // change. Both synchronized views can use this same raw grade.
             let colored = try GradeFilter.apply(source, vectors: layer.vectors)
             let keyed = try GreenScreenFilter.apply(original: source, colored: colored, settings: layer.chromaKey)
-            let placed = keyed.cropped(to: mapping.sourceCrop)
+            let redacted: CIImage
+            if let mask = layer.privacyMask {
+                let elapsed = CMTimeSubtract(request.compositionTime,
+                    CMTime(value: layer.clipTimelineStart, timescale: Project.timescale)).seconds
+                guard let region = mask.region(at: Double(layer.clipSourceStart) + elapsed * Double(Project.timescale))
+                else { throw PrivacyFilter.Issue.render }
+                redacted = try PrivacyFilter.apply(keyed, region: region, style: mask.style)
+            } else { redacted = keyed }
+            let placed = redacted.cropped(to: mapping.sourceCrop)
                 .transformed(by: mapping.sourceToCanvas)
                 .cropped(to: mapping.destinationClip)
             composed = placed.composited(over: composed)

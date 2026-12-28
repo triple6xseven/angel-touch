@@ -194,3 +194,29 @@ free disk for temporary files and restored originals. Share into Files rather
 than relying on the temporary export. Native CI checks real source bytes,
 independent IDs, decoded MP4 and rejected corruption; physical XS Max remains
 untested.
+
+### Privacy masks for recorded media
+Select a forward photo or video and open **Frame → Privacy mask**.
+Choose a raw source region (portrait footage may appear sideways in this
+picker because it uses encoded coordinates) and blur, pixelate or apply an
+opaque cover. On video, **Find face** proposes the largest visible face at
+the chosen source frame; adjust it manually. To follow a face, plate or
+other selected object, go to the start, select it and choose **Track selected
+region** (up to 30 seconds; samples at 6 Hz, up to 512px, with padded unions
+and confidence rejection). If tracking loses the object, the partial track
+is not applied. Review the entire preview and **export**, especially
+occlusions and motion between samples. These are editing tools, not
+guaranteed anonymization; opaque covers are strongest. The original source,
+source-frame tools and thumbnails remain unmasked. Masks are one region per
+clip, non-destructive, source anchored, validated on restore and preserved by
+split/trim/duplicate; expanding a tracked clip beyond its evidence is rejected.
+Projects with a mask use format v5; earlier v1–v4 remain readable, while
+older apps cannot silently discard a mask. Preview, MP4 and timeline PNG use
+the same custom compositor, with the established 4K/square-pixel limits.
+Native CI checks blur/pixelation and tracking with a **synthetic** moving target.
+No automatic number plate recognition, guaranteed face coverage, or
+generative object removal is claimed.
+
+Native API references:
+[Apple Vision object tracking](https://developer.apple.com/documentation/vision/vntrackobjectrequest)
+and [raw encoded image aperture](https://developer.apple.com/documentation/avfoundation/avassetimagegenerator/aperturemode-swift.struct/encodedpixels).

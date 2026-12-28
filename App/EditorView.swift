@@ -646,6 +646,11 @@ private final class CutDesk: ObservableObject {
             guard selection == clip, start >= 0, end > start else { throw DeskError.selectionChanged }
             var value = project
             if ripple {
+                if let mask = clip.privacyMask, let asset = asset(clip),
+                   !mask.covers(start: start, end: end, assetEnd: asset.durationTicks) {
+                    note = "The tracked mask does not cover the restored range. Remove it or retrack before extending."
+                    return
+                }
                 try value.rippleTrim(clipID: clip.id, sourceStartTicks: start, sourceDurationTicks: end - start)
             } else {
                 try value.trim(clipID: clip.id, sourceStartTicks: start, sourceDurationTicks: end - start)
@@ -790,6 +795,17 @@ private final class CutDesk: ObservableObject {
             let position = seekPending ? nil : playheadTick()
             var value = project
             try value.setChromaKey(clipID: request.clip.id, settings: settings)
+            try await commit(value, selecting: request.clip.id, preservingPlayhead: position)
+        }
+    }
+
+    func applyPrivacyMask(_ request: PrivacyMaskRequest, mask: PrivacyMask?) async {
+        await run("Applying privacy mask") { [self] in
+            guard selection == request.clip, asset(request.clip) == request.asset,
+                  request.asset.kind != .audio, !request.clip.reversed else { throw DeskError.selectionChanged }
+            let position = seekPending ? nil : playheadTick()
+            var value = project
+            try value.setPrivacyMask(clipID: request.clip.id, mask: mask)
             try await commit(value, selecting: request.clip.id, preservingPlayhead: position)
         }
     }
@@ -1308,6 +1324,7 @@ struct EditorView: View {
     @State private var audioMixRequest: AudioMixRequest?
     @State private var colorGradeRequest: ColorGradeRequest?
     @State private var greenScreenRequest: GreenScreenRequest?
+    @State private var privacyMaskRequest: PrivacyMaskRequest?
     @State private var highlightTask: Task<Void, Never>?
     @State private var captionTask: Task<Void, Never>?
     @State private var beatTask: Task<Void, Never>?
@@ -1411,6 +1428,13 @@ struct EditorView: View {
             if ProcessInfo.processInfo.arguments.contains("--zxc-smoke") {
                 await DebugRenderSmoke.run()
             }
+            if ProcessInfo.processInfo.arguments.contains("--angel-privacy-smoke") {
+                let receiptPath = FileManager.default.temporaryDirectory.appendingPathComponent("angel-privacy-receipt.json")
+                let receipt: DebugHighlightSmoke.Receipt
+                do { receipt = .init(ok: true, observations: [try await DebugPrivacySmoke.run()]) }
+                catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
+                if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
+            }
             if ProcessInfo.processInfo.arguments.contains("--zxc-highlight-smoke") {
                 await DebugHighlightSmoke.run()
             }
@@ -1489,7 +1513,7 @@ struct EditorView: View {
         .onChange(of: desk.isProjectOpen) { _, open in
             if !open {
                 pickingFiles = false; pickingPhotos = false; pickerEpoch = nil
-                photosItems = []; trimming = nil; durationPhoto = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; greenScreenRequest = nil
+                photosItems = []; trimming = nil; durationPhoto = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; greenScreenRequest = nil; privacyMaskRequest = nil
                 highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel()
             }
         }
@@ -1557,6 +1581,11 @@ struct EditorView: View {
         .sheet(item: $greenScreenRequest) { request in
             GreenScreenPanel(request: request) { settings in
                 Task { await desk.applyGreenScreen(request, settings: settings) }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(item: $privacyMaskRequest) { request in
+            PrivacyMaskPanel(request: request) { mask in
+                Task { await desk.applyPrivacyMask(request, mask: mask) }
             }.preferredColorScheme(.dark)
         }
         .sheet(item: $colorGradeRequest) { request in
@@ -2104,7 +2133,8 @@ struct EditorView: View {
                         let framingStatus = clip.visualLayout.map { $0.webcam == nil ? "Custom crop applied" : "MultiView applied" }
                         let gradeStatus = clip.colorGrade?.isNeutral == false ? "Color grade applied" : nil
                         let keyStatus = clip.chromaKey == nil ? nil : "Green screen applied"
-                        let status = [framingStatus, gradeStatus, keyStatus].compactMap { $0 }.joined(separator: " · ")
+                        let privacyStatus = clip.privacyMask == nil ? nil : "Privacy mask applied"
+                        let status = [framingStatus, gradeStatus, keyStatus, privacyStatus].compactMap { $0 }.joined(separator: " · ")
                         if !status.isEmpty {
                             Text(status).font(.caption2).foregroundStyle(EditorPalette.mint)
                         }
@@ -2179,6 +2209,12 @@ struct EditorView: View {
             }
             tool("Smart crop", icon: "crop", accent: EditorPalette.mint) { Task { await desk.smartCrop() } }
             if !clip.reversed {
+                tool("Privacy mask", icon: "eye.slash", accent: clip.privacyMask == nil ? EditorPalette.lavender : EditorPalette.mint) {
+                    if let asset = desk.asset(clip), asset.kind != .audio {
+                        desk.player.pause()
+                        privacyMaskRequest = PrivacyMaskRequest(clip: clip, asset: asset)
+                    }
+                }.accessibilityHint("Blur, pixelate or cover a selected region; optionally track it locally")
                 tool("Green screen", icon: "person.crop.rectangle", accent: clip.chromaKey != nil ? EditorPalette.mint : EditorPalette.lavender) {
                     if let asset = desk.asset(clip), asset.kind != .audio {
                         desk.player.pause()
