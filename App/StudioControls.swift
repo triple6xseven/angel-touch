@@ -35,11 +35,11 @@ struct StudioControls: View {
                 ForEach(StudioBrush.allCases, id: \.self) { mode in Text(LocalizedStringKey(mode.rawValue)).tag(mode) }
             }.pickerStyle(.segmented)
                 .onChange(of: brush) { _, _ in
-                    if session.pickingMore { session.showAllForPicking(false) }
+                    if session.pickingSubjects { session.showAllForPicking(false) }
                 }
             if brush == .select {
-                if session.pickingMore {
-                    Button("Cancel adding a subject") { session.showAllForPicking(false) }
+                if session.pickingSubjects {
+                    Button("Cancel subject selection") { session.showAllForPicking(false) }
                         .buttonStyle(.bordered)
                 } else {
                     HStack {
@@ -55,8 +55,15 @@ struct StudioControls: View {
                         }
                     }
                 }
-                Text(LocalizedStringKey(session.pickingMore ? "Tap another subject to keep both."
-                     : "Tap one subject to keep it, or let AI find all subjects on device."))
+                if session.recipe.hasMask && !session.pickingSubjects {
+                    Button("Choose different subject", systemImage: "viewfinder") { session.chooseDifferentSubject() }
+                        .buttonStyle(.bordered).frame(minHeight: 44)
+                        .accessibilityIdentifier("photo.replaceSubject")
+                }
+                Text(LocalizedStringKey(session.subjectPicking == .replace
+                    ? "Tap the subject to keep. Existing mask is unchanged until the new selection succeeds."
+                    : session.subjectPicking == .add ? "Tap another subject to keep both."
+                    : "Tap one subject to keep it, or let AI find all subjects on device."))
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 HStack {
@@ -70,8 +77,11 @@ struct StudioControls: View {
                 Text(LocalizedStringKey(brush == .erase ? "Paint over the areas you want to hide." : "Paint to bring back the original pixels."))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if session.recipe.hasMask && !session.pickingMore {
+            if session.recipe.hasMask && !session.pickingSubjects {
                 backdrop
+                if session.recipe.background == nil && session.edit.backdrop == .blur {
+                    slider("Blur strength", \.backdropBlur, reset: 0.5)
+                }
                 slider("Edge", \.edge, -1...1)
                 slider("Outline", \.outline)
                 Button("Clear cutout", systemImage: "xmark.circle") { session.clearMask(); brush = .select }
@@ -182,6 +192,24 @@ struct StudioControls: View {
 
     private var crop: some View {
         VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                if session.borderScanning {
+                    ProgressView().controlSize(.small)
+                    Text("Checking photo borders").font(.caption)
+                    Spacer(minLength: 0)
+                    Button("Cancel") { session.cancelBorderScan() }.frame(minHeight: 44)
+                } else if session.borderCandidate != nil {
+                    Button("Apply detected borders", systemImage: "crop") { session.applyDetectedBorders() }
+                        .buttonStyle(.borderedProminent).frame(minHeight: 44)
+                    Button { session.cancelBorderScan() } label: {
+                        Image(systemName: "xmark.circle").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Dismiss crop suggestion")
+                } else {
+                    Button("Smart border crop", systemImage: "crop") { session.scanPhotoBorders() }
+                        .buttonStyle(.bordered).frame(minHeight: 44)
+                        .accessibilityIdentifier("photo.smartBorderCrop")
+                }
+            }
             HStack(spacing: 8) {
                 Picker("Aspect ratio", selection: Binding(get: { session.edit.crop }, set: { value in
                     let current = session.original.flatMap { session.edit.cropRegion(width: $0.width, height: $0.height) }

@@ -79,6 +79,14 @@ his iPhone XS Max; simulator evidence is not a physical-device benchmark.
   timeline time mapping with exact source intervals, keyframes, trim, split,
   reverse/hold and undo. AVFoundation time scaling first; then pitch-preserving
   audio and quality modes for slow motion, avoiding hidden frame duplication.
+  First variable-rate candidate: exact rational forward segments (0.25×–4×),
+  source-complete stepped presets, project schema v8, trim/split/ripple/undo
+  and portable-draft restoration. A source-time graph with a draggable marker
+  supports adding and joining sections, precise rate choices, actual output
+  duration and one Apply/Undo. Caption, beat and motion projections share
+  the same clock. Native preview and MP4 checks are mandatory; continuous
+  speed curves, pitch preservation, optical flow and reverse/hold combinations
+  remain separate qualification work.
 - Native **Beat Sync**: snap transitions/cuts/velocity keyframes to verified
   beat markers, selectable bar density and confidence; original audio and
   timeline untouched until a reviewed proposal is applied.
@@ -164,6 +172,75 @@ Use actual decoded image/video fixtures, EXIF rotations, odd source
 dimensions, off-center regions and boundary pixels. Compare predicted crop
 with known fixture truth; track false positives, missed border and runtime
 p50/p95. Keep manual pixel-exact adjustment for uncertain results.
+
+### Fast Crop Screenshot Borders — everyday utility
+
+- Home shortcut, explicit ordered Photos selection of up to 50 images. Use
+  the same native upright-pixel detector as timeline Smart Crop; connect
+  it to standalone Photo Studio too. Never silently downsample an automatic
+  crop, guess a boundary, or generate a duplicate when there is no reliable
+  border. Treat black system UI/home indicators as ambiguous unless a
+  strongly verified screenshot-specific rule and manual review distinguish
+  them from real content. Preserve exact source pixels and dimensions.
+- A single app-owned serial worker stages provider inputs, persists a bounded
+  UUID journal, crops/validates actual PNGs, reports real counts and lets
+  users navigate other tools. Persist already-staged inputs and outputs;
+  resume staged work after restart, require reselection for provider items
+  that were not yet locally copied. 64 MiB per file, 512 MiB input/output
+  total per queue, no source path stored in journal. Explicit pause,
+  resume, per-item review/share/manual editing, and local batch cleanup.
+  A UIKit background assertion may allow a short completion interval;
+  handle expiration, resume on foreground, never promise processing after
+  suspension or termination. Extend this durable job model to import/export
+  and other passive operations, rather than holding an editor-wide lock.
+- First video background export candidate: independent immutable
+  project/caption snapshot and one render lane, explicit Export in background
+  for up to 1080p, ordinary timeline editing remains enabled, no mutation
+  of the current player's composition by the export, honest preparing/rendering
+  phases and cancellable operation, generic completion notification and explicit
+  share of a current or earlier snapshot. Pause playback at admission; larger
+  canvases keep the existing dedicated export. Prevent concurrent source
+  scans, photo batch and foreground full exports to bound resources; cancel
+  on memory warning or finite background expiration. The movie snapshot is
+  session-local initially, not a promise of resuming after process death.
+  Native fixture verifies independently decoded snapshot dimensions after
+  an actual editor canvas change and unchanged original bytes.
+
+- Default save creates only verified cropped copies after explicit Save.
+  Original Photos assets remain untouched. Uncertain Photos commit recovery
+  must not automatically repeat writes. Next: optional read/write permission
+  on demand to offer the latest screenshot and up to five recent screenshots,
+  letting the user decline and choose any other photos; do not read recent
+  media on normal application startup. The explicit recent picker selects
+  only the newest allowed screenshot initially, with an opt-in to select
+  the additional five, manual toggles, and a Screenshots / All images
+  system picker that does not request broad library access. Recent lookup
+  honors limited Photos permission, excludes Hidden assets, does not initiate
+  iCloud downloads, keeps at most six ephemeral thumbnails, and revalidates
+  the selected asset and embedded orientation at staging. No persistent
+  Photos identifier or thumbnail in the queue journal.
+- Settings output choice: Keep originals (default), Edit in Photos
+  (nondestructive PHContentEditingOutput with an adjustment record and a
+  recoverable original; Photos stores a rendered JPEG with adjustment data,
+  not a lossless PNG-in-place), and Remove originals after saving verified copies
+  (explicit confirmation, read/write access, revalidate exact selected
+  assets, verify successful output before a separate deletion transaction).
+  Never implement deletion as an automatic fallback for failed saves,
+  ambiguous crops, Live Photos or unsupported assets. These two optional
+  write modes need separate native/device qualification. The reversible
+  candidate admits at most six current-session screenshot identities per
+  confirmed transaction, revalidates read/write access, edit capability,
+  exact staged/current SHA-256, full upright source/crop dimensions, embedded
+  orientation, opaque pixels, and modification date before a single PhotoKit
+  change block. Refused sources do not trigger any fallback write. The
+  preferred output setting only presents a mode; it is not consent. The
+  local JPEG/identity fixture qualifies rendering, but an actual Photos
+  edit and Revert need a device test. Delete-original remains intentionally
+  unimplemented until a separately verified save/delete and confirmation flow.
+
+- References: Apple Photos contentEditingOutput and UIKit extending app
+  background execution time; actual behavior is framework/OS constrained.
+
 
 ## Open-source study targets and license gates
 
@@ -464,3 +541,29 @@ noticeable lag. The resizable landscape workspace and compact preview/transport
 were particularly well received. This is qualitative hands-on feedback about
 the version tested, not a measured FPS, thermal, memory or all-device guarantee.
 The next workspace candidate still requires its own qualification.
+
+### Timed picture effect foundation (candidate)
+
+The first effect is Cinematic Glow (highlight-selective Core Image Gaussian bloom), with adjustable
+strength and a steady or smooth attack/release envelope. The canonical
+source clock, not a second per-frame clock, drives the envelope through cuts
+and velocity. Schema v9 is emitted only for an effect-bearing project;
+earlier projects remain compatible. The native custom compositor applies
+the effect after privacy redaction and crop, before placement; letterboxing
+and other layers stay untouched. The initial effect is not combinable with
+chroma-key transparency: explicitly remove it before using green screen.
+The Frame tools and configurable Quick Pocket reach the same compact panel.
+No new GPU context or texture cache. Android/desktop/server runtimes are
+not added. Native qualification requires actual decoded start/half/peak MP4
+frames, pre-encode preview agreement and unchanged source bytes, and saves
+the real comparison PNGs. More timed styles, keyframes and motion-dependent
+sampling are subsequent work; physical-device performance is not measured.
+
+RGB Split extends the same timed-effect descriptor and v9 project without a
+second timeline. Three Core Image channel planes sample the cropped source:
+red and blue displace in opposite directions while green stays centered.
+The displacement scales with the source short edge, capped at 24 pixels;
+sampling clamps at crop boundaries. Native proof checks actual red/blue
+fringes, stationary white center, black bars, and preview/encoded MP4
+agreement. The shared panel can switch styles without losing the source
+clock. This is chromatic separation, not a reconstruction of motion blur.

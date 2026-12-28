@@ -22,6 +22,7 @@ struct StudioRecipe: Equatable, Sendable {
     var background: StudioBackground?
     var subjects: [CGPoint]? // nil = no AI, empty = all instances
     var strokes: [MaskStroke] = []
+    var retouches: [RetouchSpot] = []
     var hasMask: Bool { subjects != nil || !strokes.isEmpty }
 }
 
@@ -48,9 +49,13 @@ struct StudioResult: Identifiable {
 actor StudioLab {
     private let renderer = PhotoRenderer()
     private var preview: CGImage?
+    // One bounded export-resolution decode is admitted on demand for Auto.
+    // Released on leaving Retouch or a source change; history stores no image.
+    private var retouchDetail: CGImage?
     private var ownedFile: PickerOwnedFile?
     private var sourceURL: URL?
-    private var vision: MagneticCutout?
+    private var sourceGeneration = UUID()
+    private var vision = MaskInference<MagneticCutout>()
     private var lastSelection: [CGPoint]?
     private var lastMask: CIImage?
     private var correctedMask: (subjects: [CGPoint]?, strokes: [MaskStroke], mask: CIImage)?
@@ -64,17 +69,72 @@ actor StudioLab {
         return image
     }
 
-    func open(url: URL, owner: PickerOwnedFile?) throws -> CGImage {
+    func open(url: URL, owner: PickerOwnedFile?) throws -> (CGImage, CGSize) {
         try Task.checkCancellation()
         let input = try renderer.load(url, maxPixelSize: 1600)
         try Task.checkCancellation()
         // Cache identity belongs to this source, never to the session alone.
-        vision = nil; lastSelection = nil; lastMask = nil
-        correctedMask = nil; backgroundPreview = nil
+        sourceGeneration = UUID()
+        let previousVision = vision
+        vision = MaskInference<MagneticCutout>()
+        Task { await previousVision.retire() }
+        lastSelection = nil; lastMask = nil
+        correctedMask = nil; backgroundPreview = nil; retouchDetail = nil
         ownedFile = owner
         sourceURL = url
         preview = input
-        return input
+        let dimensions = renderer.uprightDimensions(url) ?? CGSize(width: input.width, height: input.height)
+        return (input, dimensions)
+    }
+
+    func sampleRetouch(target: CGPoint, radius: Double, softness: Double,
+                       originalPixels: CGSize, matchLighting: Bool, avoiding: [RetouchTarget]) throws -> RetouchSpot? {
+        guard let preview, let sourceURL else { throw StudioIssue.input }
+        let image: CGImage
+        let previewSide = max(preview.width, preview.height)
+        // If metadata is absent, a capped proxy could conceal a larger
+        // source. Verify the export-resolution decode in that case too.
+        if previewSide >= 1600 || max(originalPixels.width, originalPixels.height) > CGFloat(previewSide) {
+            if let retouchDetail {
+                image = retouchDetail
+            } else {
+                let detail = try renderer.load(sourceURL, maxPixelSize: 4096)
+                try Task.checkCancellation()
+                retouchDetail = detail
+                image = detail
+            }
+        } else {
+            image = preview
+        }
+        return try RetouchSampler.suggest(image: image, target: target, radius: radius,
+                                          softness: softness, originalPixels: originalPixels, matchLighting: matchLighting, avoiding: avoiding)
+    }
+
+    /// Bounded batch over one owned image. All queued targets are known
+    /// defects before searching the first one; none may be its donor.
+    func sampleRetouchBatch(targets: [CGPoint], radius: Double, softness: Double,
+                            originalPixels: CGSize, matchLighting: Bool,
+                            earlier: [RetouchTarget]) throws -> RetouchBatchOutcome {
+        guard !targets.isEmpty, targets.count <= RetouchStroke.maximum,
+              earlier.count < RetouchSpot.limit else { throw RetouchFailure.limit }
+        let queued = targets.compactMap { RetouchTarget(point: $0, radius: radius) }
+        guard queued.count == targets.count else { throw RetouchFailure.render }
+        // Even points skipped because of capacity are known defects, so
+        // keep all eight queued targets out of every donor disk.
+        let exclusions = earlier + queued
+        return try RetouchBatchOutcome.evaluate(targets: targets, capacity: RetouchSpot.limit - earlier.count) { target in
+            try sampleRetouch(target: target, radius: radius, softness: softness,
+                              originalPixels: originalPixels, matchLighting: matchLighting,
+                              avoiding: exclusions)
+        }
+    }
+
+    func releaseRetouchDetail() { retouchDetail = nil }
+
+    func detectPhotoBorders() throws -> UnitRegion? {
+        guard let sourceURL else { throw StudioIssue.input }
+        try Task.checkCancellation()
+        return try MediaAnalysis.analyzeStill(sourceURL)
     }
 
     func thumbnails() throws -> [PhotoLook:CGImage] {
@@ -86,19 +146,24 @@ actor StudioLab {
         try Task.checkCancellation()
         if points == lastSelection, let lastMask { return lastMask }
         guard let preview else { throw StudioIssue.input }
-        if vision == nil { vision = try await MagneticCutout(image: preview) }
-        guard let vision else { throw StudioIssue.mask }
-        let mask = try await vision.mask(at: points)
+        let generation = sourceGeneration
+        let sourceInference = vision
+        let detector = try await sourceInference.value { try await MagneticCutout(image: preview) }
         try Task.checkCancellation()
+        guard sourceGeneration == generation else { throw CancellationError() }
+        let mask = try await detector.mask(at: points)
+        try Task.checkCancellation()
+        guard sourceGeneration == generation else { throw CancellationError() }
         lastMask = mask
         lastSelection = points
         correctedMask = nil
         return mask
     }
 
-    private func render(_ recipe: StudioRecipe, export: Bool) async throws -> CGImage {
+    private func render(_ recipe: StudioRecipe, export: Bool, reveal: Bool = false) async throws -> (CGImage, MaskRevealFrame?) {
         try Task.checkCancellation()
         guard let preview, let sourceURL else { throw StudioIssue.input }
+        let generation = sourceGeneration
         var mask: CIImage?
         if let points = recipe.subjects {
             mask = try await select(points)
@@ -108,7 +173,13 @@ actor StudioLab {
             correctedMask = nil
         }
         try Task.checkCancellation()
-        let image = export ? try renderer.load(sourceURL, maxPixelSize: 4096) : preview
+        guard sourceGeneration == generation else { throw CancellationError() }
+        let realSelection = mask
+        let image: CGImage
+        if export {
+            if let retouchDetail { image = retouchDetail }
+            else { image = try renderer.load(sourceURL, maxPixelSize: 4096) }
+        } else { image = preview }
         if !recipe.strokes.isEmpty {
             if !export, let correctedMask, recipe.subjects == correctedMask.subjects,
                recipe.strokes == correctedMask.strokes {
@@ -126,15 +197,28 @@ actor StudioLab {
             guard mask != nil else { return nil }
             return try background(source, export: export)
         }
-        return try renderer.render(image, edit: recipe.edit, mask: mask, backgroundImage: replacement)
+        let rendered = try renderer.render(image, edit: recipe.edit, mask: mask,
+                                           backgroundImage: replacement, retouches: recipe.retouches)
+        // Optional decoration must never cause a successful edit to fail.
+        // Use the real selection before manual corrections, never output alpha.
+        let frame: MaskRevealFrame? = reveal && !export ? realSelection.flatMap {
+            try? renderer.maskReveal($0, image: image, edit: recipe.edit)
+        } : nil
+        try Task.checkCancellation()
+        guard sourceGeneration == generation else { throw CancellationError() }
+        return (rendered, frame)
     }
 
     func display(_ recipe: StudioRecipe) async throws -> CGImage {
-        try await render(recipe, export: false)
+        try await render(recipe, export: false).0
+    }
+
+    func displayReveal(_ recipe: StudioRecipe) async throws -> (CGImage, MaskRevealFrame?) {
+        try await render(recipe, export: false, reveal: true)
     }
 
     func export(_ recipe: StudioRecipe) async throws -> StudioResult {
-        let image = try await render(recipe, export: true)
+        let image = try await render(recipe, export: true).0
         try Task.checkCancellation()
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent("Angel-Photo-" + UUID().uuidString,

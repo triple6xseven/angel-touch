@@ -297,9 +297,116 @@ enum DebugColorGradeSmoke {
         // instant. Do not construct an image to imitate a successful render.
         try savePair(baseline: baselineStack, graded: resultStack, temporaryDirectory: root,
                      baselineURL: baselineArtifact, gradedURL: gradedArtifact)
+        let effectReceipt = try await qualifyTimedGlow(in: root, documents: documents)
         return String(format: "Native color grade: neutral compositor bypass, actual preview custom compositor, 3s 320×320 MP4s with matching decoded diagnostic audio. MultiView green/red %@/%@ → grayscale %@/%@; exposure +1 stop gray %@ → %@ (linear-SDR predicted %@). Black letterbox, explicit inside crop, adjacent ungraded clip, preview/export agreement and original bytes verified. %@ Same-time decoded PNGs in Documents. Graded export %.3f ms. Synthetic-only, no device performance claim.",
                       beforeTop.description, beforeBottom.description, afterTop.description, afterBottom.description,
-                      baselineGray.description, resultGray.description, expectedExposure.description, captionReceipt + " " + dipReceipt, exportMS)
+                      baselineGray.description, resultGray.description, expectedExposure.description, captionReceipt + " " + dipReceipt + " " + effectReceipt, exportMS)
+    }
+
+    private static func qualifyTimedGlow(in root: URL, documents: URL) async throws -> String {
+        let path = root.appendingPathComponent("glow-fixture.png")
+        let space = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: nil, width: 320, height: 192, bitsPerComponent: 8,
+                                  bytesPerRow: 320 * 4, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw Failure(detail: "Cannot create glow fixture.") }
+        ctx.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 320, height: 192))
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ctx.fill(CGRect(x: 140, y: 76, width: 40, height: 40))
+        // Saturated highlight and separate far, below-threshold patches.
+        ctx.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        ctx.fill(CGRect(x: 76, y: 84, width: 20, height: 24))
+        ctx.setFillColor(red: 0.45, green: 0.20, blue: 0.15, alpha: 1)
+        ctx.fill(CGRect(x: 24, y: 80, width: 30, height: 32))
+        ctx.setFillColor(red: 0.42, green: 0.42, blue: 0.42, alpha: 1)
+        ctx.fill(CGRect(x: 260, y: 80, width: 40, height: 32))
+        guard let image = ctx.makeImage(), let writer = CGImageDestinationCreateWithURL(path as CFURL,
+            UTType.png.identifier as CFString, 1, nil) else { throw Failure(detail: "Cannot render glow fixture.") }
+        CGImageDestinationAddImage(writer, image, nil)
+        guard CGImageDestinationFinalize(writer) else { throw Failure(detail: "Cannot write glow fixture.") }
+        let asset = try await MediaPipeline.importFile(path)
+        defer { try? MediaPipeline.discardUncommittedImport(asset) }
+        let source = try MediaPipeline.mediaURL(for: asset)
+        let bytes = try Data(contentsOf: source)
+        let clip = Clip(assetID: asset.id, sourceDurationTicks: 1800)
+        var project = Project(assets: [asset], clips: [clip], canvasWidth: side, canvasHeight: side)
+        guard let effect = TimedPictureEffect(intensityPercent: 100, envelope: .breathe, sourceStart: 0, sourceDuration: 1800)
+        else { throw Failure(detail: "Invalid timed glow.") }
+        try project.setPictureEffect(clipID: clip.id, effect: effect)
+        let decoded = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
+        guard decoded == project else { throw Failure(detail: "Timed effect project roundtrip failed.") }
+        let prepared = try await MediaPipeline.prepare(decoded)
+        let item = prepared.makePlayerItem()
+        let preview = AVAssetImageGenerator(asset: item.asset)
+        preview.videoComposition = item.videoComposition
+        setExactTime(preview)
+        let peakPreview = try await frame(preview, tick: 900)
+        let movie = root.appendingPathComponent("glow.mp4")
+        try await MediaPipeline.export(prepared, to: movie)
+        let exported = generator(movie)
+        let start = try await frame(exported, tick: 0), half = try await frame(exported, tick: 180), peak = try await frame(exported, tick: 900)
+        // The probe lies directly outside the bright square, entirely in
+        // originally black content. It must gain light, while letterbox
+        // remains black and native preview agrees with the decoded output.
+        let a = try pixel(start, x: 136, y: 160)
+        let mid = try pixel(half, x: 136, y: 160)
+        let b = try pixel(peak, x: 136, y: 160)
+        let c = try pixel(peakPreview, x: 136, y: 160)
+        let letter = try pixel(peak, x: 160, y: 20)
+        let nearColorBefore = try pixel(start, x: 72, y: 160)
+        let nearColorAfter = try pixel(peak, x: 72, y: 160)
+        let farRedBefore = try pixel(start, x: 39, y: 160)
+        let farRedAfter = try pixel(peak, x: 39, y: 160)
+        let farGrayBefore = try pixel(start, x: 280, y: 160)
+        let farGrayAfter = try pixel(peak, x: 280, y: 160)
+        guard a.mean < 15, mid.mean >= a.mean + 3, b.mean >= mid.mean + 3, b.mean >= a.mean + 10,
+              b.distance(to: c) <= 16, letter.maximum <= 10,
+              nearColorAfter.r >= nearColorBefore.r + 10,
+              nearColorAfter.r > nearColorAfter.g + 10, nearColorAfter.r > nearColorAfter.b + 10,
+              farRedBefore.distance(to: farRedAfter) <= 12, farGrayBefore.distance(to: farGrayAfter) <= 12,
+              try Data(contentsOf: source) == bytes else {
+            throw Failure(detail: "Timed localized bloom: start \(a.description), half \(mid.description), peak \(b.description), preview \(c.description), colored \(nearColorAfter.description), far deltas \(farRedBefore.distance(to: farRedAfter)), \(farGrayBefore.distance(to: farGrayAfter)), bar \(letter.description).")
+        }
+        try savePair(baseline: start, graded: peak, temporaryDirectory: root,
+                     baselineURL: documents.appendingPathComponent("ZXC-effect-start.png"),
+                     gradedURL: documents.appendingPathComponent("ZXC-effect-peak.png"))
+        let rgbReceipt = try await qualifyRGBSplit(project: project, clip: clip, source: source, bytes: bytes, root: root, documents: documents)
+        return "TIMED_GLOW_V1: actual native preview and MP4 start/half/peak: \(a.description) to \(mid.description) to \(b.description), preview \(c.description); localized colored halo, far SDR colors, black letterbox and original PNG preserved. " + rgbReceipt
+    }
+
+    private static func qualifyRGBSplit(project: Project, clip: Clip, source: URL, bytes: Data,
+                                        root: URL, documents: URL) async throws -> String {
+        var split = project
+        guard let effect = TimedPictureEffect(style: .rgbSplit, intensityPercent: 100, envelope: .steady,
+                                              sourceStart: 0, sourceDuration: 1800)
+        else { throw Failure(detail: "Invalid RGB split.") }
+        try split.setPictureEffect(clipID: clip.id, effect: effect)
+        let prepared = try await MediaPipeline.prepare(split)
+        let item = prepared.makePlayerItem()
+        let preview = AVAssetImageGenerator(asset: item.asset)
+        preview.videoComposition = item.videoComposition
+        setExactTime(preview)
+        let beforeEncode = try await frame(preview, tick: 900)
+        let movie = root.appendingPathComponent("rgb-split.mp4")
+        try await MediaPipeline.export(prepared, to: movie)
+        let decoded = try await frame(generator(movie), tick: 900)
+        let left = try pixel(decoded, x: 136, y: 160)
+        let right = try pixel(decoded, x: 184, y: 160)
+        let center = try pixel(decoded, x: 160, y: 160)
+        let bar = try pixel(decoded, x: 160, y: 20)
+        let previewLeft = try pixel(beforeEncode, x: 136, y: 160)
+        let previewRight = try pixel(beforeEncode, x: 184, y: 160)
+        guard left.b > left.r + 35, left.b > left.g + 35,
+              right.r > right.b + 35, right.r > right.g + 35,
+              center.mean >= 220, center.spread <= 15, bar.maximum <= 10,
+              left.distance(to: previewLeft) <= 28, right.distance(to: previewRight) <= 28,
+              try Data(contentsOf: source) == bytes
+        else { throw Failure(detail: "RGB split actual left/right/center/bar did not match expected channel direction: \(left.description), \(right.description), \(center.description), \(bar.description).") }
+        try savePair(baseline: beforeEncode, graded: decoded, temporaryDirectory: root,
+                     baselineURL: documents.appendingPathComponent("ZXC-rgb-preview.png"),
+                     gradedURL: documents.appendingPathComponent("ZXC-rgb-export.png"))
+        return "RGB_SPLIT_V1: actual preview and decoded MP4 blue/red fringes \(left.description)/\(right.description), stationary white center \(center.description), black bars and source unchanged."
     }
 
     private static func qualifyGradedDip(project: Project, into clipID: UUID,
