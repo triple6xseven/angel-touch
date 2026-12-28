@@ -87,6 +87,10 @@ public enum EditingDirector {
     private static let nominal: Int64 = 1800
     private static let minimum: Int64 = 300
     private static let snapRadius: Int64 = 120
+    private struct WeightedShot {
+        let shot: DirectorShot
+        let utility: Double
+    }
 
     /// A shared partition avoids reusing footage. Protect actual caption
     /// intervals and uncertain visual discontinuity brackets. Choose only
@@ -241,31 +245,40 @@ public enum EditingDirector {
         // repeated rank within each of eight source regions. This soft
         // preference never forbids the only useful scene.
         var regionRanks: [Int: Int] = [:]
-        let diversified = ranked.map { shot -> (DirectorShot, Double) in
-            let region = min(7, Int((shot.range.start - e.scope.range.start) * 8 / e.scope.range.duration))
+        var diversified: [WeightedShot] = []
+        diversified.reserveCapacity(ranked.count)
+        for shot in ranked {
+            let offset = shot.range.start - e.scope.range.start
+            let region = min(7, Int(offset * 8 / e.scope.range.duration))
             let rank = regionRanks[region, default: 0]
             regionRanks[region] = rank + 1
-            let utility = shot.score * Double(shot.range.duration) / (1 + Double(rank) * 0.12)
-            return (shot, utility)
-        }.sorted { a, b in
-            a.1 == b.1 ? a.0.range.start < b.0.range.start : a.1 > b.1
+            let baseUtility = shot.score * Double(shot.range.duration)
+            let discount = 1.0 + Double(rank) * 0.12
+            diversified.append(WeightedShot(shot: shot, utility: baseUtility / discount))
+        }
+        diversified.sort { left, right in
+            if left.utility != right.utility { return left.utility > right.utility }
+            return left.shot.range.start < right.shot.range.start
         }
         let remaining = budget.ticks - pins.reduce(Int64.zero, { $0 + $1.duration })
         // Capacity eligibility precedes the shortlist; a high-rated long
         // shot cannot hide a shorter candidate that fits after manual pins.
-        let choices = Array(diversified.filter { $0.0.range.duration <= remaining }.prefix(maximumChoices - pins.count))
-        let shortlist = choices.map { $0.0 }
-        var alternativePool = shortlist
-        var seen = Set(shortlist.map(\.range))
+        let fitting = diversified.filter { item in item.shot.range.duration <= remaining }
+        let choices: [WeightedShot] = Array(fitting.prefix(maximumChoices - pins.count))
+        let shortlist: [DirectorShot] = choices.map { item in item.shot }
+        var alternativePool: [DirectorShot] = shortlist
+        var seen = Set<DirectorRange>(shortlist.map { shot in shot.range })
         for item in diversified where alternativePool.count < maximumChoices - pins.count {
-            if seen.insert(item.0.range).inserted { alternativePool.append(item.0) }
+            if seen.insert(item.shot.range).inserted { alternativePool.append(item.shot) }
         }
         let fixed = pins.map {
             DirectorShot(range: $0, representativeTick: $0.start + $0.duration / 2,
                          score: 0, reasons: [.userPinned])
         }
-        let selected = remaining > 0 ? selectBudget(durations: shortlist.map(\.range.duration),
-            scores: choices.map { $0.1 / Double(budget.ticks) }, budgetTicks: remaining) : []
+        let durations: [Int64] = shortlist.map { shot in shot.range.duration }
+        let scores: [Double] = choices.map { item in item.utility / Double(budget.ticks) }
+        let selected: [Int] = remaining > 0
+            ? selectBudget(durations: durations, scores: scores, budgetTicks: remaining) : []
         try Task.checkCancellation()
         let shots = (fixed + selected.map { shortlist[$0] }).sorted { $0.range.start < $1.range.start }
         return DirectorDraft(scope: e.scope, mode: mode, budget: budget, selection: selection,

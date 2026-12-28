@@ -205,7 +205,9 @@ final class DirectorDraftSession: ObservableObject {
     }
 
 #if DEBUG
-    func awaitCurrentWork() async { await work?.value }
+    func awaitCurrentWork() async {
+        while let pending = work { await pending.value }
+    }
 #endif
 
     private func finish(_ token: UUID) {

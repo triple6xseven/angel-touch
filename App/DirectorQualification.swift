@@ -96,14 +96,23 @@ enum DirectorQualification {
         var captioned = asset
         captioned.captionCues = [CaptionCue(startTicks: start+1200, durationTicks: 1200,
                                            text: "Synthetic timed caption")]
+        let obsoleteRevision = session.revision
+        session.rebuild()
         session.reconcileSource(asset: captioned, clip: clip)
+        try require(session.draft == nil, "old caption draft remained present during canceled replan")
         await session.awaitCurrentWork()
+        do {
+            _ = try session.montage(project: Project(assets: [captioned], clips: [clip]),
+                                    revision: obsoleteRevision)
+            throw Failure(detail: "old caption plan revision was accepted")
+        } catch DirectorError.staleSource {}
+
         guard let captionSnapshot = session.snapshot, let talking = session.draft,
               let captionRange = DirectorRange(start: start+1200, end: start+2400) else {
             throw Failure(detail: "caption edit did not produce current proposal")
         }
         try require(session.issue == nil && session.scanCount == 1 &&
-                    captionSnapshot.evidence.tape == scan.evidence.tape &&
+                    captionSnapshot.sourceKey == scan.sourceKey && captionSnapshot.evidence.tape == scan.evidence.tape &&
                     captionSnapshot.audioPasses == scan.audioPasses &&
                     captionSnapshot.videoPasses == scan.videoPasses &&
                     talking.shots.contains { $0.reasons.contains(.captionedSpeech) && $0.range.contains(captionRange) },
