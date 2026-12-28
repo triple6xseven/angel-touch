@@ -79,6 +79,14 @@ his iPhone XS Max; simulator evidence is not a physical-device benchmark.
   timeline time mapping with exact source intervals, keyframes, trim, split,
   reverse/hold and undo. AVFoundation time scaling first; then pitch-preserving
   audio and quality modes for slow motion, avoiding hidden frame duplication.
+  First variable-rate candidate: exact rational forward segments (0.25×–4×),
+  source-complete stepped presets, project schema v8, trim/split/ripple/undo
+  and portable-draft restoration. A source-time graph with a draggable marker
+  supports adding and joining sections, precise rate choices, actual output
+  duration and one Apply/Undo. Caption, beat and motion projections share
+  the same clock. Native preview and MP4 checks are mandatory; continuous
+  speed curves, pitch preservation, optical flow and reverse/hold combinations
+  remain separate qualification work.
 - Native **Beat Sync**: snap transitions/cuts/velocity keyframes to verified
   beat markers, selectable bar density and confidence; original audio and
   timeline untouched until a reviewed proposal is applied.

@@ -119,7 +119,53 @@ enum DebugSpeedSmoke {
               (0.25...0.8).contains(slowLoud / fastLoud),
               try Data(contentsOf: vOriginal) == vBytes, try Data(contentsOf: aOriginal) == aBytes
         else { throw Failure(detail: "Retimed source audio/gain or original preservation failed: \(fastQuiet), \(fastLoud), \(slowQuiet), \(slowLoud).") }
-        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No pitch or optical-flow guarantee."
+        // A single actual clip changes rate twice. The source's known
+        // visual and audio discontinuities must move to the same timeline
+        // boundary and the saved v8 curve must survive decoding.
+        guard let slow = VelocityPiece(sourceTicks: 600, timelineTicks: 1200),
+              let fast = VelocityPiece(sourceTicks: 300, timelineTicks: 150),
+              let normal = VelocityPiece(sourceTicks: 300, timelineTicks: 300),
+              let curve = VelocityPlan(pieces: [slow, fast, normal])
+        else { throw Failure(detail: "Invalid variable-rate fixture.") }
+        let picture = Clip(assetID: video.id, sourceDurationTicks: 1200, velocityPlan: curve)
+        let sound = Clip(assetID: audio.id, sourceDurationTicks: 1200, track: 1, velocityPlan: curve)
+        var velocity = Project(assets: [captioned, audio], clips: [picture, sound], canvasWidth: 320, canvasHeight: 180)
+        try velocity.setAudioEnvelope(clipID: sound.id, gainPercent: 50, fadeInTicks: 0, fadeOutTicks: 0)
+        let v8 = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(velocity))
+        guard v8 == velocity, try CaptionTimeline.projected(project: v8).map(\.startTicks) == [1200],
+              try CaptionTimeline.projected(project: v8).map(\.durationTicks) == [450]
+        else { throw Failure(detail: "Variable rate/caption persisted incorrectly.") }
+        let varPrepared = try await MediaPipeline.prepare(v8)
+        let varMovie = root.appendingPathComponent("velocity.mp4")
+        try await MediaPipeline.export(varPrepared, to: varMovie)
+        let varAsset = AVURLAsset(url: varMovie)
+        let varDuration = try await varAsset.load(.duration).seconds
+        let varPlayer = varPrepared.makePlayerItem()
+        let varPresent = try contrast(await frame(varAsset, at: 1.0))
+        let varAbsent = try contrast(await frame(varAsset, at: 2.45))
+        let varPreview = try contrast(await frame(varPlayer.asset, at: 1.0, composition: varPlayer.videoComposition))
+        let varQuiet = try await DebugAudioMixSmoke.rms(varMovie, start: 1.4)
+        let varLoud = try await DebugAudioMixSmoke.rms(varMovie, start: 2.35)
+        // Same exact rate plan and source, without gain. Comparing decoded
+        // samples against the control catches an ignored gain envelope even
+        // when the source's quiet/loud step would pass on its own.
+        let control = Project(assets: [captioned, audio], clips: [picture, sound], canvasWidth: 320, canvasHeight: 180)
+        let controlPrepared = try await MediaPipeline.prepare(control)
+        let controlMovie = root.appendingPathComponent("velocity-control.mp4")
+        try await MediaPipeline.export(controlPrepared, to: controlMovie)
+        let controlQuiet = try await DebugAudioMixSmoke.rms(controlMovie, start: 1.4)
+        let controlLoud = try await DebugAudioMixSmoke.rms(controlMovie, start: 2.35)
+        let quietRatio = varQuiet / controlQuiet, loudRatio = varLoud / controlLoud
+        guard controlQuiet > 0.01, controlLoud > 0.01,
+              (0.35...0.65).contains(quietRatio), (0.35...0.65).contains(loudRatio),
+              abs(varDuration - 2.75) < 0.08,
+              try await varAsset.loadTracks(withMediaType: .audio).count == 1,
+              varAbsent - varPresent > 1200, abs(varPreview - varPresent) < 650,
+              varQuiet > 0.004, varLoud > varQuiet * 1.8,
+              try Data(contentsOf: vOriginal) == vBytes, try Data(contentsOf: aOriginal) == aBytes
+        else { throw Failure(detail: "Variable-rate native MP4 parity, duration, audio or original bytes failed; gain ratios \(quietRatio), \(loudRatio).") }
+        let curveProof = " | VELOCITY_V1: actual single-clip three-rate MP4 2.75s, source caption 1200→1650, preview/decoded visual step, gain and A/V source energy step, v8 roundtrip and unchanged original; RMS \(varQuiet)→\(varLoud), 50% gain/control ratios \(quietRatio), \(loudRatio)."
+        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No pitch or optical-flow guarantee." + curveProof
     }
 }
 #endif

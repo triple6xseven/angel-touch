@@ -281,17 +281,31 @@ enum MediaPipeline {
         let timelineStart: CMTime
         let envelope: ClipAudioEnvelope?
         let speed: PlaybackSpeed?
+        let velocity: VelocityPiece?
+    }
+
+    private struct NativeRateSpan {
+        let source: CMTimeRange
+        let at: CMTime
+        let output: CMTime
+        let velocity: VelocityPiece?
     }
 
     /// Keep native track delays at rational CMTime precision, including
     /// sub-project-tick audio and video positions.
-    private static func scaledTime(_ source: CMTime, speed: PlaybackSpeed?) throws -> CMTime {
+    private static func scaledTime(_ source: CMTime, speed: PlaybackSpeed?, velocity: VelocityPiece? = nil) throws -> CMTime {
         guard source.isNumeric, source >= .zero else { throw PipelineIssue.invalidTime }
-        guard let speed else { return source }
-        let target = CMTimeMultiplyByRatio(source, multiplier: speed.timelineUnits, divisor: speed.sourceUnits)
+        let numerator: Int32, denominator: Int32
+        if let velocity {
+            guard speed == nil, let a = Int32(exactly: velocity.timelineUnit),
+                  let b = Int32(exactly: velocity.sourceUnit) else { throw PipelineIssue.invalidTime }
+            numerator = a; denominator = b
+        } else if let speed {
+            numerator = speed.timelineUnits; denominator = speed.sourceUnits
+        } else { return source }
+        let target = CMTimeMultiplyByRatio(source, multiplier: numerator, divisor: denominator)
         guard target.isNumeric,
-              CMTimeCompare(CMTimeMultiplyByRatio(target, multiplier: speed.sourceUnits,
-                                                   divisor: speed.timelineUnits), source) == 0
+              CMTimeCompare(CMTimeMultiplyByRatio(target, multiplier: denominator, divisor: numerator), source) == 0
         else { throw PipelineIssue.invalidTime }
         return target
     }
@@ -368,7 +382,7 @@ enum MediaPipeline {
         result.reserveCapacity(boundaries.count)
         for boundary in boundaries {
             let delta = boundary - start
-            let scaled = try scaledTime(delta, speed: segment.speed)
+            let scaled = try scaledTime(delta, speed: segment.speed, velocity: segment.velocity)
             let mapped = segment.timelineStart + scaled
             guard delta.isNumeric, mapped.isNumeric,
                   CMTimeCompare(start + delta, boundary) == 0,
@@ -616,83 +630,115 @@ enum MediaPipeline {
             }
             let source = CMTimeRange(start: tick(timeMap.sourceStart), duration: tick(timeMap.sourceDuration))
             let at = tick(timeMap.timelineStart)
-            guard CMTimeCompare(try scaledTime(source.duration, speed: clip.playbackSpeed),
-                                tick(timeMap.timelineDuration)) == 0 else { throw PipelineIssue.invalidTime }
+            let motionPath = MotionPath(clip: clip)
+            let rateSpans: [NativeRateSpan]
+            if let plan = clip.velocityPlan {
+                guard let spans = plan.nativeSpans(sourceStart: timeMap.sourceStart, timelineStart: timeMap.timelineStart),
+                      spans.count == plan.pieces.count else { throw PipelineIssue.invalidTime }
+                rateSpans = try zip(spans, plan.pieces).map { span, piece in
+                    let range = CMTimeRange(start: tick(span.sourceStart), duration: tick(span.sourceDuration))
+                    let output = tick(span.timelineDuration)
+                    guard CMTimeCompare(try scaledTime(range.duration, speed: nil, velocity: piece), output) == 0
+                    else { throw PipelineIssue.invalidTime }
+                    return NativeRateSpan(source: range, at: tick(span.timelineStart), output: output, velocity: piece)
+                }
+            } else {
+                let output = tick(timeMap.timelineDuration)
+                guard CMTimeCompare(try scaledTime(source.duration, speed: clip.playbackSpeed), output) == 0
+                else { throw PipelineIssue.invalidTime }
+                rateSpans = [NativeRateSpan(source: source, at: at, output: output, velocity: nil)]
+            }
             // Track start times need not match asset start: preserve delayed audio
             // and trim offsets instead of moving a soundtrack ahead of its picture.
             for type in [AVMediaType.video, AVMediaType.audio] {
                 guard let src = try await av.loadTracks(withMediaType: type).first else { continue }
                 let actual = try await src.load(.timeRange)
                 let still = asset.kind == .image && type == .video
-                let portion = still ? actual : CMTimeRangeGetIntersection(source, otherRange: actual)
-                guard portion.isValid, portion.duration > .zero else { continue }
-                let offset = still ? CMTime.zero : portion.start - source.start
-                let scaledOffset = try scaledTime(offset, speed: clip.playbackSpeed)
-                let position = at + scaledOffset
-                let outputDuration = still ? source.duration : try scaledTime(portion.duration, speed: clip.playbackSpeed)
-                guard position.isNumeric, outputDuration.isNumeric, outputDuration > .zero,
-                      CMTimeCompare(position - at, scaledOffset) == 0 else { throw PipelineIssue.invalidTime }
-                if type == .audio {
-                    var adjusted: AudioSegment?
-                    if evaluateAudioEnvelopes, clip.audioEnvelope != nil {
-                        guard CMTimeCompare(source.start + offset, portion.start) == 0
-                        else { throw PipelineIssue.invalidTime }
-                        let segment = AudioSegment(source: portion, timelineStart: position,
-                                                   envelope: clip.audioEnvelope, speed: clip.playbackSpeed)
-                        if try audioPoints(segment).contains(where: { $0.gain != 1 }) { adjusted = segment }
-                    }
-                    let key = AudioLane(track: clip.track, adjusted: adjusted != nil)
-                    let dest = try lane(key, type, in: &audioLanes)
-                    try append(portion, of: src, to: dest, at: position, outputDuration: outputDuration)
-                    if let adjusted { audioSegments[dest.trackID, default: []].append(adjusted) }
-                    continue
-                }
-
-                let info: VideoMetadata
-                if let cached = metadata[asset.id] { info = cached }
-                else {
-                    info = try await videoMetadata(src, checkGradeGeometry: hasGradeCandidate)
-                    metadata[asset.id] = info
-                }
-                let geometry = try ClipGeometry.layers(layout: clip.visualLayout,
-                    naturalSize: info.naturalSize, preferredTransform: info.preferredTransform,
-                    canvasSize: canvas)
-                guard !geometry.isEmpty, geometry.count <= 2 else { throw PipelineIssue.malformed }
-                if geometry.contains(where: { $0.sourceCrop != nil }), !info.supportsPixelCrop {
-                    throw PipelineIssue.unsupported("Cropping requires a video with stable square-pixel dimensions.")
-                }
-
-                let patch: CleanPlatePatch?
-                if let plate = clip.cleanPlate {
-                    if let cached = cleanPlates.first(where: { $0.0 == asset.id && $0.1 == plate }) {
-                        patch = cached.2
-                    } else {
-                        guard cleanPlates.count < CleanPlateFilter.maximumPatches, info.supportsGradeGeometry else {
-                            throw CleanPlateFilter.Issue.budget
+                // Native source geometry is invariant across all rate pieces.
+                // Cache it lazily: a track with no intersection must not load
+                // a reference frame or validate an unused crop.
+                var visual: (VideoMetadata, [ClipGeometry.Layer], CleanPlatePatch?)?
+                // Each verified source segment is intersected with the actual
+                // native track range, preserving delayed/short embedded audio.
+                // Append and scale strictly in chronological order, never
+                // mutate previously inserted segments, reuse same track key.
+                for span in rateSpans {
+                    try Task.checkCancellation()
+                    let portion = still ? actual : CMTimeRangeGetIntersection(span.source, otherRange: actual)
+                    guard portion.isValid, portion.duration > .zero else { continue }
+                    let offset = still ? CMTime.zero : portion.start - span.source.start
+                    let scaledOffset = try scaledTime(offset, speed: clip.playbackSpeed, velocity: span.velocity)
+                    let position = span.at + scaledOffset
+                    let outputDuration = still ? span.output : try scaledTime(portion.duration, speed: clip.playbackSpeed, velocity: span.velocity)
+                    guard position.isNumeric, outputDuration.isNumeric, outputDuration > .zero,
+                          CMTimeCompare(position - span.at, scaledOffset) == 0,
+                          position + outputDuration <= span.at + span.output else { throw PipelineIssue.invalidTime }
+                    if type == .audio {
+                        var adjusted: AudioSegment?
+                        if evaluateAudioEnvelopes, clip.audioEnvelope != nil {
+                            guard CMTimeCompare(span.source.start + offset, portion.start) == 0
+                            else { throw PipelineIssue.invalidTime }
+                            let segment = AudioSegment(source: portion, timelineStart: position,
+                                                       envelope: clip.audioEnvelope, speed: clip.playbackSpeed, velocity: span.velocity)
+                            if try audioPoints(segment).contains(where: { $0.gain != 1 }) { adjusted = segment }
                         }
-                        let loaded = try await CleanPlateFilter.load(asset: av, plate: plate, size: info.naturalSize,
-                            remainingPixels: CleanPlateFilter.maximumTotalPixels - cleanPlatePixels)
-                        cleanPlatePixels += loaded.pixelCount
-                        cleanPlates.append((asset.id, plate, loaded))
-                        patch = loaded
+                        let key = AudioLane(track: clip.track, adjusted: adjusted != nil)
+                        let dest = try lane(key, type, in: &audioLanes)
+                        try append(portion, of: src, to: dest, at: position, outputDuration: outputDuration)
+                        if let adjusted { audioSegments[dest.trackID, default: []].append(adjusted) }
+                        continue
                     }
-                } else { patch = nil }
-                let grade: ClipColorGrade? = clip.colorGrade.flatMap { $0.isNeutral ? nil : $0 }
-                // Both views use exactly the same source interval and grade;
-                // splitting the visual never advances, repeats or doubles sound.
-                for (index, picture) in geometry.enumerated() {
-                    let key = PictureLane(track: clip.track, layer: index)
-                    let dest = try lane(key, .video, in: &videoLanes)
-                    try append(portion, of: src, to: dest, at: position,
-                               outputDuration: outputDuration)
-                    let bounds = picture.sourceCrop ?? CGRect(origin: .zero, size: info.naturalSize)
-                    layers.append(Layer(start: position, end: position + outputDuration,
-                        order: clip.track, picture: index, track: dest,
-                        sourceCrop: picture.sourceCrop, transform: picture.transform,
-                        sourceSize: info.naturalSize, grade: grade, chromaKey: clip.chromaKey,
-                        privacyMask: clip.privacyMask, cleanPlatePatch: patch, timeMap: timeMap,
-                        supportsGradeGeometry: info.supportsGradeGeometry,
-                        motion: MotionPath(clip: clip), fittedSize: bounds.applying(picture.transform).size))
+
+                    if visual == nil {
+                        let info: VideoMetadata
+                        if let cached = metadata[asset.id] { info = cached }
+                        else {
+                            info = try await videoMetadata(src, checkGradeGeometry: hasGradeCandidate)
+                            metadata[asset.id] = info
+                        }
+                        let geometry = try ClipGeometry.layers(layout: clip.visualLayout,
+                            naturalSize: info.naturalSize, preferredTransform: info.preferredTransform,
+                            canvasSize: canvas)
+                        guard !geometry.isEmpty, geometry.count <= 2 else { throw PipelineIssue.malformed }
+                        if geometry.contains(where: { $0.sourceCrop != nil }), !info.supportsPixelCrop {
+                            throw PipelineIssue.unsupported("Cropping requires a video with stable square-pixel dimensions.")
+                        }
+
+                        let patch: CleanPlatePatch?
+                        if let plate = clip.cleanPlate {
+                            if let cached = cleanPlates.first(where: { $0.0 == asset.id && $0.1 == plate }) {
+                                patch = cached.2
+                            } else {
+                                guard cleanPlates.count < CleanPlateFilter.maximumPatches, info.supportsGradeGeometry else {
+                                    throw CleanPlateFilter.Issue.budget
+                                }
+                                let loaded = try await CleanPlateFilter.load(asset: av, plate: plate, size: info.naturalSize,
+                                    remainingPixels: CleanPlateFilter.maximumTotalPixels - cleanPlatePixels)
+                                cleanPlatePixels += loaded.pixelCount
+                                cleanPlates.append((asset.id, plate, loaded))
+                                patch = loaded
+                            }
+                        } else { patch = nil }
+                        visual = (info, geometry, patch)
+                    }
+                    guard let (info, geometry, patch) = visual else { throw PipelineIssue.malformed }
+                    let grade: ClipColorGrade? = clip.colorGrade.flatMap { $0.isNeutral ? nil : $0 }
+                    // Both views use exactly the same source interval and grade;
+                    // splitting the visual never advances, repeats or doubles sound.
+                    for (index, picture) in geometry.enumerated() {
+                        let key = PictureLane(track: clip.track, layer: index)
+                        let dest = try lane(key, .video, in: &videoLanes)
+                        try append(portion, of: src, to: dest, at: position,
+                                   outputDuration: outputDuration)
+                        let bounds = picture.sourceCrop ?? CGRect(origin: .zero, size: info.naturalSize)
+                        layers.append(Layer(start: position, end: position + outputDuration,
+                            order: clip.track, picture: index, track: dest,
+                            sourceCrop: picture.sourceCrop, transform: picture.transform,
+                            sourceSize: info.naturalSize, grade: grade, chromaKey: clip.chromaKey,
+                            privacyMask: clip.privacyMask, cleanPlatePatch: patch, timeMap: timeMap,
+                            supportsGradeGeometry: info.supportsGradeGeometry,
+                            motion: motionPath, fittedSize: bounds.applying(picture.transform).size))
+                    }
                 }
             }
         }
@@ -730,10 +776,11 @@ enum MediaPipeline {
         visuals.frameDuration = CMTime(value: 1, timescale: 30)
         let spans = layers.map { BoundarySweep.Span(start: $0.start, end: $0.end) }
         let dips = try project.transitionWindows()
-        var cuts = dips.flatMap { [tick($0.start), tick($0.cut), tick($0.end)] }
+        var motionCuts: Set<Int64> = []
         for layer in layers {
-            if let motion = layer.motion { cuts.append(contentsOf: motion.interiorCuts.map(tick)) }
+            if let motion = layer.motion { motionCuts.formUnion(motion.interiorCuts) }
         }
+        let cuts = dips.flatMap { [tick($0.start), tick($0.cut), tick($0.end)] } + motionCuts.sorted().map(tick)
         if useGradeCompositor {
             var instructions: [GradeVideoInstruction] = []
             // The very same boundary sweep and front-to-back ordering as the
@@ -834,7 +881,7 @@ enum MediaPipeline {
             audioMix = nil
         }
         try Task.checkCancellation()
-        if project.clips.contains(where: { $0.playbackSpeed != nil }) {
+        if project.clips.contains(where: { $0.playbackSpeed != nil || $0.velocityPlan != nil }) {
             // Validate native composition timing independently of our model.
             // A writer must never hide an overlong retimed track by trimming
             // the export. Emit exact track durations to diagnose SDK behavior.

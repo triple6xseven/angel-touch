@@ -57,6 +57,15 @@ public extension Project {
         if sourceDurationTicks == clip.sourceDurationTicks && sourceStartTicks == clip.sourceStartTicks { return }
         let prevEnd = clip.timelineStartTicks + clip.timelineDurationTicks
         var candidate = self
+        if let plan = clip.velocityPlan {
+            // Extending beyond a curve's source extent is undefined. Reset the
+            // curve explicitly before restoring external source material.
+            guard sourceStartTicks >= clip.sourceStartTicks,
+                  sourceEnd <= clip.sourceStartTicks + clip.sourceDurationTicks,
+                  let slice = plan.slice(sourceOffsets: (sourceStartTicks - clip.sourceStartTicks)..<(sourceEnd - clip.sourceStartTicks))
+            else { throw PlaybackSpeedError.unalignedBoundary }
+            candidate.clips[index].velocityPlan = slice.isUnitSpeed ? nil : slice
+        }
         candidate.clips[index].sourceStartTicks = sourceStartTicks
         candidate.clips[index].sourceDurationTicks = sourceDurationTicks
         let newDuration = candidate.clips[index].timelineDurationTicks
@@ -84,9 +93,10 @@ public extension Project {
         let clip = clips[index]
         guard assets.first(where: { $0.id == clip.assetID })?.kind != .image, !clip.reversed
         else { throw PlaybackSpeedError.unsupportedClip }
-        guard clip.playbackSpeed != speed else { return }
+        guard clip.playbackSpeed != speed || clip.velocityPlan != nil else { return }
         var candidate = self
         candidate.clips[index].playbackSpeed = speed
+        candidate.clips[index].velocityPlan = nil
         let duration = candidate.clips[index].timelineDurationTicks
         guard duration > 0 else { throw PlaybackSpeedError.unalignedBoundary }
         let previousEnd = clip.timelineStartTicks + clip.timelineDurationTicks
@@ -94,6 +104,29 @@ public extension Project {
         candidate.pruneTransitions()
         try candidate.validate()
         self = candidate
+    }
+
+    /// One transaction for a whole velocity plan. Source anchors and all
+    /// unrelated lanes survive; later clips on this lane move by the exact delta.
+    mutating func setVelocityPlan(clipID: UUID, plan: VelocityPlan?) throws {
+        try validate()
+        guard let index = clips.firstIndex(where: { $0.id == clipID }) else { throw TimelineError.missingClip }
+        let clip = clips[index]
+        guard assets.first(where: { $0.id == clip.assetID })?.kind != .image, !clip.reversed
+        else { throw PlaybackSpeedError.unsupportedClip }
+        if let plan, plan.sourceDuration != clip.sourceDurationTicks { throw PlaybackSpeedError.unalignedBoundary }
+        let normalized = plan.flatMap { $0.isUnitSpeed ? nil : $0 }
+        guard clip.velocityPlan != normalized || clip.playbackSpeed != nil else { return }
+        var next = self
+        next.clips[index].velocityPlan = normalized
+        next.clips[index].playbackSpeed = nil
+        let duration = next.clips[index].timelineDurationTicks
+        guard duration > 0 else { throw PlaybackSpeedError.unalignedBoundary }
+        try next.shiftLane(clip.track, startingAt: clip.timelineStartTicks + clip.timelineDurationTicks,
+                           by: duration - clip.timelineDurationTicks)
+        next.pruneTransitions()
+        try next.validate()
+        self = next
     }
 
     /// A photo is a constant image, not a three-second recording. Its virtual

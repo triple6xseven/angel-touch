@@ -363,7 +363,9 @@ with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native speed smoke did not pass; see Angel-speed-receipt.json")
-print("Native playback speed smoke receipt passed")
+if not any("VELOCITY_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Variable-rate native smoke marker missing")
+print("Native playback speed and velocity smoke receipt passed")
 PYSPEED
 assert_alive
 
@@ -469,6 +471,10 @@ xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 rm -f "$DATA/tmp/angel-quick-photo-ready"
 launch --angel-quick-photo-demo
 capture_landscape "$DATA/tmp/angel-quick-photo-ready" "$OUT/19-inline-photo-duration.png"
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-velocity-editor-ready"
+launch --angel-velocity-editor-demo
+capture_landscape "$DATA/tmp/angel-velocity-editor-ready" "$OUT/21-velocity-editor.png"
 
 
 python3 - "$OUT/14-landscape-tools.png" "$OUT/15-floating-tools.png" "$OUT/16-floating-restored.png" <<'PYFLOAT'

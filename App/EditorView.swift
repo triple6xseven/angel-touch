@@ -871,6 +871,20 @@ private final class CutDesk: ObservableObject {
         }
     }
 
+    func applyVelocity(_ clip: Clip, preset: VelocityPreset) async {
+        guard let plan = preset.plan(sourceDuration: clip.sourceDurationTicks) else { return }
+        await applyVelocity(clip, plan: plan)
+    }
+
+    func applyVelocity(_ clip: Clip, plan: VelocityPlan) async {
+        await run("Preparing velocity") { [self] in
+            guard selection == clip else { throw DeskError.selectionChanged }
+            var value = project
+            try value.setVelocityPlan(clipID: clip.id, plan: plan)
+            try await commit(value, selecting: clip.id)
+        }
+    }
+
     func playbackSpeed(_ clip: Clip, speed: PlaybackSpeed?) async {
         await run("Changing playback speed") { [self] in
             guard selection == clip else { throw DeskError.selectionChanged }
@@ -1173,7 +1187,7 @@ private final class CutDesk: ObservableObject {
                   reviewIsCurrent(clip, medium, source.key),
                   source.canvasWidth == project.canvasWidth, source.canvasHeight == project.canvasHeight
             else { throw DeskError.invalidHighlightSource }
-            guard clip.playbackSpeed == nil else {
+            guard clip.playbackSpeed == nil, clip.velocityPlan == nil else {
                 scanNotice = "Find highlights before changing speed, or reset the selected clip to 1× first."
                 return
             }
@@ -1800,6 +1814,8 @@ struct EditorView: View {
     @State private var durationPhoto: Clip?
     @State private var inlineDurationPhoto: Clip?
     @State private var inlineAudioMix: AudioMixRequest?
+    @State private var inlineVelocity: Clip?
+    @State private var sheetVelocity: Clip?
     @AppStorage("angel.workspace.quickPocket.v1") private var quickPocketStored = "__default__"
     @State private var framing: FramingSheet?
     @State private var audioMixRequest: AudioMixRequest?
@@ -1982,7 +1998,8 @@ struct EditorView: View {
                 ProcessInfo.processInfo.arguments.contains("--angel-floating-restored-demo") ||
                 ProcessInfo.processInfo.arguments.contains("--angel-quick-pocket-demo") ||
                 ProcessInfo.processInfo.arguments.contains("--angel-quick-pocket-restored-demo") ||
-                ProcessInfo.processInfo.arguments.contains("--angel-quick-photo-demo") {
+                ProcessInfo.processInfo.arguments.contains("--angel-quick-photo-demo") ||
+                ProcessInfo.processInfo.arguments.contains("--angel-velocity-editor-demo") {
                 let arguments = ProcessInfo.processInfo.arguments
                 if arguments.contains("--angel-floating-demo") {
                     floatingTools = true
@@ -2025,6 +2042,24 @@ struct EditorView: View {
                             quickTool(.trimDuration, clip: clip, asset: asset)
                         }
                     } catch { desk.note = error.localizedDescription }
+                }
+                if arguments.contains("--angel-velocity-editor-demo"),
+                   let clip = desk.project.clips.first(where: { desk.asset($0)?.kind == .video && !$0.reversed }),
+                   let plan = VelocityPreset.pulse.plan(sourceDuration: clip.sourceDurationTicks) {
+                    desk.choose(clip)
+                    let before = desk.project
+                    await desk.applyVelocity(clip, plan: plan)
+                    if desk.selection?.velocityPlan == plan {
+                        await desk.undo(false)
+                        if desk.project == before, let restored = desk.selection {
+                            // Reapply through the normal editor transaction;
+                            // this proves both Undo and an actual native graph.
+                            await desk.applyVelocity(restored, plan: plan)
+                            if let edited = desk.selection, edited.velocityPlan == plan {
+                                openVelocity(edited, inline: true)
+                            }
+                        }
+                    }
                 }
                 if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
                     scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { error in
@@ -2158,18 +2193,22 @@ struct EditorView: View {
         .onChange(of: desk.isProjectOpen) { _, open in
             if !open {
                 pickingFiles = false; pickingPhotos = false; pickerEpoch = nil
-                photosItems = []; trimming = nil; durationPhoto = nil; inlineDurationPhoto = nil; inlineAudioMix = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; greenScreenRequest = nil; privacyMaskRequest = nil; cleanPlateRequest = nil
+                photosItems = []; trimming = nil; durationPhoto = nil; inlineDurationPhoto = nil; inlineAudioMix = nil; inlineVelocity = nil; sheetVelocity = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; greenScreenRequest = nil; privacyMaskRequest = nil; cleanPlateRequest = nil
                 highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel(); cropTask?.cancel()
             }
         }
         .onChange(of: desk.selectedID) { _, _ in
             if inlineDurationPhoto?.id != desk.selectedID { inlineDurationPhoto = nil }
             if inlineAudioMix?.id != desk.selectedID { inlineAudioMix = nil }
+            if inlineVelocity?.id != desk.selectedID { inlineVelocity = nil }
+            if sheetVelocity?.id != desk.selectedID { sheetVelocity = nil }
             if !availableGroups.contains(toolGroup) { toolGroup = .edit }
         }
         .onChange(of: desk.selection) { _, current in
             if let clip = inlineDurationPhoto, clip != current { inlineDurationPhoto = nil }
             if let request = inlineAudioMix, request.clip != current { inlineAudioMix = nil }
+            if let clip = inlineVelocity, clip != current { inlineVelocity = nil }
+            if let clip = sheetVelocity, clip != current { sheetVelocity = nil }
         }
         .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.movie, .audio, .image], allowsMultipleSelection: true) { result in
             guard let epoch = pickerEpoch, desk.workspaceEpoch == epoch, desk.isProjectOpen else { return }
@@ -2229,6 +2268,20 @@ struct EditorView: View {
                     else { await desk.applyFraming(request.clip, layout: layout) }
                 }
             }.preferredColorScheme(.dark)
+        }
+        .sheet(item: $sheetVelocity) { clip in
+            let epoch = desk.workspaceEpoch
+            if let plan = velocityPlan(for: clip) {
+                ScrollView {
+                    VelocityEditorPanel(plan: plan, cancel: { sheetVelocity = nil }, apply: { value in
+                        sheetVelocity = nil
+                        Task {
+                            guard desk.workspaceEpoch == epoch else { return }
+                            await desk.applyVelocity(clip, plan: value)
+                        }
+                    }).padding(12)
+                }.presentationDetents([.medium, .large]).preferredColorScheme(.dark)
+            }
         }
         .sheet(item: $audioMixRequest) { request in
             AudioMixPanel(request: request) { gain, fadeIn, fadeOut in
@@ -2365,7 +2418,7 @@ struct EditorView: View {
                 }
             }
 #if DEBUG
-            .task(id: "\(area.size.width)x\(area.size.height)-\(landscapeInspectorTab)-\(count)-\(desk.selectedID?.uuidString ?? "none")-\(landscapeFocusPreview)-\(floatingTools)-\(floatingX)-\(floatingY)-\(floatingWidth)-\(floatingHeight)-\(quickPocketStored)-\(inlineAudioMix?.id.uuidString ?? "none")-\(inlineDurationPhoto?.id.uuidString ?? "none")") {
+            .task(id: "\(area.size.width)x\(area.size.height)-\(landscapeInspectorTab)-\(count)-\(desk.selectedID?.uuidString ?? "none")-\(landscapeFocusPreview)-\(floatingTools)-\(floatingX)-\(floatingY)-\(floatingWidth)-\(floatingHeight)-\(quickPocketStored)-\(inlineAudioMix?.id.uuidString ?? "none")-\(inlineDurationPhoto?.id.uuidString ?? "none")-\(inlineVelocity?.id.uuidString ?? "none")") {
                 let args = ProcessInfo.processInfo.arguments
                 if let floating, count > 0, desk.selection != nil,
                    args.contains("--angel-floating-demo") || args.contains("--angel-floating-restored-demo") {
@@ -2384,6 +2437,11 @@ struct EditorView: View {
                         floatingX = 0.20; floatingY = 0.40
                         floatingWidth = 0.39; floatingHeight = 0.66
                     }
+                }
+                if args.contains("--angel-velocity-editor-demo"), let clip = inlineVelocity,
+                   desk.selection == clip, clip.velocityPlan != nil, desk.player.currentItem != nil,
+                   effectiveLandscapeTab == "timeline", !floatingTools, !landscapeFocusPreview {
+                    await markLandscapeReady("angel-velocity-editor-ready", size: area.size)
                 }
                 if args.contains("--angel-quick-photo-demo"), let clip = inlineDurationPhoto,
                    desk.selection == clip, desk.asset(clip)?.kind == .image,
@@ -2498,7 +2556,16 @@ struct EditorView: View {
             }
             ScrollViewReader { reader in
                 ScrollView {
-                    if let clip = inlineDurationPhoto, desk.selection == clip {
+                    if let clip = inlineVelocity, desk.selection == clip, let plan = velocityPlan(for: clip) {
+                        let epoch = desk.workspaceEpoch
+                        VelocityEditorPanel(plan: plan, cancel: { inlineVelocity = nil }, apply: { value in
+                            inlineVelocity = nil
+                            Task {
+                                guard desk.workspaceEpoch == epoch else { return }
+                                await desk.applyVelocity(clip, plan: value)
+                            }
+                        }).id("quick-control")
+                    } else if let clip = inlineDurationPhoto, desk.selection == clip {
                         inlineDurationCard(clip).id("quick-control")
                     } else if let mix = inlineAudioMix, desk.selection == mix.clip {
                         InlineVolume(clip: mix.clip, cancel: { inlineAudioMix = nil },
@@ -2514,10 +2581,10 @@ struct EditorView: View {
                         toolShelf(landscapeGrid: true)
                         if !desk.captionTimeline.isEmpty { captionControls }
                     } else {
-                        timelineCard(compact: inlineDurationPhoto != nil || inlineAudioMix != nil)
+                        timelineCard(compact: inlineDurationPhoto != nil || inlineAudioMix != nil || inlineVelocity != nil)
                     }
                 }.scrollIndicators(.visible)
-                .onChange(of: inlineDurationPhoto?.id ?? inlineAudioMix?.id) { _, value in
+                .onChange(of: inlineVelocity?.id ?? inlineDurationPhoto?.id ?? inlineAudioMix?.id) { _, value in
                     if value != nil { reader.scrollTo("quick-control", anchor: .top) }
                 }
             }
@@ -2568,6 +2635,7 @@ struct EditorView: View {
         case .audioMix:
             desk.player.pause()
             inlineDurationPhoto = nil
+            inlineVelocity = nil
             inlineAudioMix = AudioMixRequest(clip: clip, asset: asset)
             landscapeInspectorTab = "timeline"
             floatingTools = false
@@ -2580,10 +2648,25 @@ struct EditorView: View {
     }
 
     private func openInlineDuration(_ clip: Clip) {
+        inlineVelocity = nil
         inlineAudioMix = nil
         inlineDurationPhoto = clip
         landscapeInspectorTab = "timeline"
         floatingTools = false
+    }
+
+    private func velocityPlan(for clip: Clip) -> VelocityPlan? {
+        clip.velocityPlan ?? VelocityPlan.constant(sourceTicks: clip.sourceDurationTicks, speed: clip.playbackSpeed)
+    }
+
+    private func openVelocity(_ clip: Clip, inline: Bool) {
+        guard desk.selection == clip, velocityPlan(for: clip) != nil else { return }
+        desk.player.pause()
+        if inline {
+            inlineDurationPhoto = nil; inlineAudioMix = nil
+            inlineVelocity = clip
+            landscapeInspectorTab = "timeline"; floatingTools = false
+        } else { sheetVelocity = clip }
     }
 
     private func inlineDurationCard(_ clip: Clip) -> some View {
@@ -3452,15 +3535,23 @@ struct EditorView: View {
             if desk.asset(clip)?.kind != .image && !clip.reversed {
                 Menu {
                     Button { Task { await desk.playbackSpeed(clip, speed: nil) } } label: {
-                        Label("1×", systemImage: clip.playbackSpeed == nil ? "checkmark" : "speedometer")
+                        Label("1×", systemImage: clip.playbackSpeed == nil && clip.velocityPlan == nil ? "checkmark" : "speedometer")
                     }
                     ForEach(PlaybackSpeed.allCases, id: \.self) { speed in
                         Button { Task { await desk.playbackSpeed(clip, speed: speed) } } label: {
                             Label(speed.label, systemImage: clip.playbackSpeed == speed ? "checkmark" : "speedometer")
                         }.disabled(speed.duration(forSourceTicks: clip.sourceDurationTicks) == nil)
                     }
+                    Button("Edit velocity", systemImage: "waveform.path") { openVelocity(clip, inline: inlineControls) }
+                    Section("Stepped velocity") {
+                        ForEach(VelocityPreset.allCases, id: \.self) { preset in
+                            Button(preset.label, systemImage: "waveform.path") {
+                                Task { await desk.applyVelocity(clip, preset: preset) }
+                            }.disabled(preset.plan(sourceDuration: clip.sourceDurationTicks) == nil)
+                        }
+                    }
                 } label: {
-                    ShelfTile(title: "Speed " + (clip.playbackSpeed?.label ?? "1×"), icon: "speedometer", accent: palette.mint)
+                    ShelfTile(title: "Speed " + (clip.velocityPlan != nil ? "Velocity" : (clip.playbackSpeed?.label ?? "1×")), icon: "speedometer", accent: palette.mint)
                         .frame(minWidth: typeSize.isAccessibilitySize ? nil : 100)
                 }.buttonStyle(.plain)
                     .accessibilityHint("Change playback speed and move later clips on this lane. Undo restores changes.")

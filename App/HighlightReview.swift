@@ -109,7 +109,7 @@ struct HighlightReviewRequest: Identifiable {
           evidenceDetail: String? = nil, preferredPinOffset: Int64 = 0,
           sourceKey: EvidenceCache.Key? = nil) {
         guard asset.kind == .video, asset.id == original.assetID, project.clips.contains(original),
-              project.assets.contains(asset), !original.reversed, original.playbackSpeed == nil,
+              project.assets.contains(asset), !original.reversed, original.playbackSpeed == nil, original.velocityPlan == nil,
               original.sourceStartTicks >= 0, original.sourceDurationTicks > 0 else { return nil }
         let (sourceEnd, overflow) = original.sourceStartTicks.addingReportingOverflow(original.sourceDurationTicks)
         guard !overflow, sourceEnd <= asset.durationTicks else { return nil }

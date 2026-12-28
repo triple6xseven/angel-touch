@@ -88,12 +88,14 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
     public var cleanPlate: CleanPlate?
     /// Nil is normal playback; only a v7 project may persist nonunit rates.
     public var playbackSpeed: PlaybackSpeed?
+    /// Exact piecewise forward rate, mutually exclusive with playbackSpeed.
+    public var velocityPlan: VelocityPlan?
 
     public init(id: UUID = UUID(), assetID: UUID, sourceStartTicks: Int64 = 0,
                 sourceDurationTicks: Int64, timelineStartTicks: Int64 = 0,
                 track: Int = 0, reversed: Bool = false, visualLayout: ClipVisualLayout? = nil,
                 audioEnvelope: ClipAudioEnvelope? = nil, colorGrade: ClipColorGrade? = nil,
-                chromaKey: ChromaKeySettings? = nil, motion: ClipMotion? = nil, privacyMask: PrivacyMask? = nil, cleanPlate: CleanPlate? = nil, playbackSpeed: PlaybackSpeed? = nil) {
+                chromaKey: ChromaKeySettings? = nil, motion: ClipMotion? = nil, privacyMask: PrivacyMask? = nil, cleanPlate: CleanPlate? = nil, playbackSpeed: PlaybackSpeed? = nil, velocityPlan: VelocityPlan? = nil) {
         self.id = id
         self.assetID = assetID
         self.sourceStartTicks = sourceStartTicks
@@ -109,6 +111,7 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
         self.privacyMask = privacyMask
         self.cleanPlate = cleanPlate
         self.playbackSpeed = playbackSpeed
+        self.velocityPlan = velocityPlan
     }
 }
 
@@ -142,6 +145,7 @@ public struct Project: Codable, Equatable, Sendable {
     public static let privacyFormatVersion: Int = 5
     public static let cleanPlateFormatVersion: Int = 6
     public static let speedFormatVersion: Int = 7
+    public static let velocityFormatVersion: Int = 8
 
     public var assets: [MediaAsset]
     public var clips: [Clip]
@@ -167,11 +171,11 @@ public struct Project: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let version = try c.decode(Int.self, forKey: .version)
         guard [Self.formatVersion, Self.transitionFormatVersion, Self.extendedPhotoFormatVersion,
-               Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion].contains(version),
+               Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion, Self.velocityFormatVersion].contains(version),
               try c.decode(Int32.self, forKey: .timescale) == Self.timescale
         else { throw TimelineError.unsupportedFormat }
         if version == Self.transitionFormatVersion ||
-            ([Self.extendedPhotoFormatVersion, Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion].contains(version) && c.contains(.transitions)) {
+            ([Self.extendedPhotoFormatVersion, Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion, Self.velocityFormatVersion].contains(version) && c.contains(.transitions)) {
             transitions = try c.decode([ClipTransition].self, forKey: .transitions)
             guard !transitions.isEmpty else { throw TimelineError.unsupportedFormat }
         } else {
@@ -180,15 +184,16 @@ public struct Project: Codable, Equatable, Sendable {
         }
         assets = try c.decode([MediaAsset].self, forKey: .assets)
         clips = try c.decode([Clip].self, forKey: .clips)
-        guard clips.contains(where: { $0.playbackSpeed != nil }) == (version == Self.speedFormatVersion),
-              version == Self.speedFormatVersion || clips.contains(where: { $0.cleanPlate != nil }) == (version == Self.cleanPlateFormatVersion),
-              [Self.speedFormatVersion, Self.cleanPlateFormatVersion].contains(version) || clips.contains(where: { $0.privacyMask != nil }) == (version == Self.privacyFormatVersion),
-              [Self.speedFormatVersion, Self.cleanPlateFormatVersion, Self.privacyFormatVersion].contains(version) ||
+        guard clips.contains(where: { $0.velocityPlan != nil }) == (version == Self.velocityFormatVersion),
+              version == Self.velocityFormatVersion || clips.contains(where: { $0.playbackSpeed != nil }) == (version == Self.speedFormatVersion),
+              [Self.velocityFormatVersion, Self.speedFormatVersion].contains(version) || clips.contains(where: { $0.cleanPlate != nil }) == (version == Self.cleanPlateFormatVersion),
+              [Self.velocityFormatVersion, Self.speedFormatVersion, Self.cleanPlateFormatVersion].contains(version) || clips.contains(where: { $0.privacyMask != nil }) == (version == Self.privacyFormatVersion),
+              [Self.velocityFormatVersion, Self.speedFormatVersion, Self.cleanPlateFormatVersion, Self.privacyFormatVersion].contains(version) ||
                 clips.contains(where: { $0.motion != nil }) == (version == Self.motionFormatVersion)
         else { throw TimelineError.unsupportedFormat }
         canvasWidth = try c.decode(Int.self, forKey: .canvasWidth)
         canvasHeight = try c.decode(Int.self, forKey: .canvasHeight)
-        guard [Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion].contains(version) || (version == Self.extendedPhotoFormatVersion) == isExtendedPhotoProject
+        guard [Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion, Self.velocityFormatVersion].contains(version) || (version == Self.extendedPhotoFormatVersion) == isExtendedPhotoProject
         else { throw TimelineError.unsupportedFormat }
         try validate()
     }
@@ -200,12 +205,14 @@ public struct Project: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         try validate()
         var c = encoder.container(keyedBy: CodingKeys.self)
-        let version = clips.contains(where: { $0.playbackSpeed != nil }) ? Self.speedFormatVersion :
-            (clips.contains(where: { $0.cleanPlate != nil }) ? Self.cleanPlateFormatVersion :
-            (clips.contains(where: { $0.privacyMask != nil }) ? Self.privacyFormatVersion :
-            (clips.contains(where: { $0.motion != nil }) ? Self.motionFormatVersion :
-            (isExtendedPhotoProject ? Self.extendedPhotoFormatVersion :
-                (transitions.isEmpty ? Self.formatVersion : Self.transitionFormatVersion)))))
+        let version: Int
+        if clips.contains(where: { $0.velocityPlan != nil }) { version = Self.velocityFormatVersion }
+        else if clips.contains(where: { $0.playbackSpeed != nil }) { version = Self.speedFormatVersion }
+        else if clips.contains(where: { $0.cleanPlate != nil }) { version = Self.cleanPlateFormatVersion }
+        else if clips.contains(where: { $0.privacyMask != nil }) { version = Self.privacyFormatVersion }
+        else if clips.contains(where: { $0.motion != nil }) { version = Self.motionFormatVersion }
+        else if isExtendedPhotoProject { version = Self.extendedPhotoFormatVersion }
+        else { version = transitions.isEmpty ? Self.formatVersion : Self.transitionFormatVersion }
         try c.encode(version, forKey: .version)
         try c.encode(Self.timescale, forKey: .timescale)
         try c.encode(assets, forKey: .assets)
@@ -257,6 +264,12 @@ public struct Project: Codable, Equatable, Sendable {
             if let speed = clip.playbackSpeed {
                 guard asset.kind != .image, !clip.reversed else { throw PlaybackSpeedError.unsupportedClip }
                 guard speed.duration(forSourceTicks: clip.sourceDurationTicks) != nil
+                else { throw PlaybackSpeedError.unalignedBoundary }
+            }
+            if let curve = clip.velocityPlan {
+                guard asset.kind != .image, !clip.reversed, clip.playbackSpeed == nil
+                else { throw PlaybackSpeedError.unsupportedClip }
+                guard curve.sourceDuration == clip.sourceDurationTicks, !curve.isUnitSpeed
                 else { throw PlaybackSpeedError.unalignedBoundary }
             }
             if let plate = clip.cleanPlate {
@@ -439,6 +452,12 @@ public struct Project: Codable, Equatable, Sendable {
         }
         guard let range = clip.timeMap?.timelineRange(forSourceRange: sourceStartTicks..<end)
         else { throw TimelineError.trimOutsideClip }
+        if let plan = clip.velocityPlan {
+            guard let slice = plan.slice(sourceOffsets: (sourceStartTicks - clip.sourceStartTicks)..<(end - clip.sourceStartTicks)),
+                  slice.timelineDuration == range.upperBound - range.lowerBound
+            else { throw PlaybackSpeedError.unalignedBoundary }
+            clip.velocityPlan = slice.isUnitSpeed ? nil : slice
+        }
         clip.timelineStartTicks = range.lowerBound
         clip.sourceStartTicks = sourceStartTicks
         clip.sourceDurationTicks = sourceDurationTicks
@@ -467,6 +486,14 @@ public struct Project: Codable, Equatable, Sendable {
         left.sourceDurationTicks = leftRange.upperBound - leftRange.lowerBound
         right.sourceStartTicks = rightRange.lowerBound
         right.sourceDurationTicks = rightRange.upperBound - rightRange.lowerBound
+        if let plan = original.velocityPlan {
+            guard let split = plan.split(atTimelineOffset: tick - map.timelineStart),
+                  split.left.sourceDuration == left.sourceDurationTicks,
+                  split.right.sourceDuration == right.sourceDurationTicks
+            else { throw PlaybackSpeedError.unalignedBoundary }
+            left.velocityPlan = split.left.isUnitSpeed ? nil : split.left
+            right.velocityPlan = split.right.isUnitSpeed ? nil : split.right
+        }
         right.id = newID
         right.timelineStartTicks = tick
         clips[i] = left
@@ -512,7 +539,7 @@ public struct Project: Codable, Equatable, Sendable {
         guard clips[i].motion == nil else { throw TimelineError.invalidMotion }
         guard clips[i].privacyMask == nil else { throw TimelineError.invalidPrivacyMask }
         guard clips[i].cleanPlate == nil else { throw TimelineError.invalidCleanPlate }
-        guard clips[i].playbackSpeed == nil else { throw PlaybackSpeedError.unsupportedClip }
+        guard clips[i].playbackSpeed == nil, clips[i].velocityPlan == nil else { throw PlaybackSpeedError.unsupportedClip }
         clips[i].reversed.toggle()
         pruneTransitions()
     }
