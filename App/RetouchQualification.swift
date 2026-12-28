@@ -46,7 +46,7 @@ enum RetouchQualification {
         return stride(from: 3, to: a.count, by: 4).map { abs(Int(a[$0]) - Int(b[$0])) }.max() ?? 0
     }
 
-    private static func pixel(_ image: CGImage, _ x: Int, _ y: Int) -> [UInt8] {
+    static func pixel(_ image: CGImage, _ x: Int, _ y: Int) -> [UInt8] {
         var result = [UInt8](repeating: 0, count: 4)
         result.withUnsafeMutableBytes { raw in
             if let address = raw.baseAddress {

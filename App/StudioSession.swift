@@ -39,7 +39,8 @@ final class StudioSession: ObservableObject {
     private var back: [StudioRecipe] = []
     private var forward: [StudioRecipe] = []
     private var gestureStart: StudioRecipe?
-    private var cached: (StudioRecipe, StudioResult)?
+    private var exportSource = UUID()
+    private var cached: (source: UUID, recipe: StudioRecipe, file: StudioResult)?
 
     var canUndo: Bool { !back.isEmpty }
     var canRedo: Bool { !forward.isEmpty }
@@ -145,6 +146,10 @@ final class StudioSession: ObservableObject {
         retouchIntent = UUID()
         invalidateReveal()
         setRetouchComparison(false)
+        exportSource = UUID()
+        cached = nil
+        readyExport = nil
+        result = nil
         uprightPixels = dimensions
         original = image
         preview = image
@@ -320,6 +325,53 @@ final class StudioSession: ObservableObject {
         await race.renderTask?.value
         try RetouchQualification.require(race.recipe.retouches.isEmpty && race.canRedo,
                                          "Undo during Auto changed history after cancellation")
+        // Exercise the current-result share shortcut, not just lab.export.
+        // Old exported pixels must not be presented after history changes.
+        guard let manual = RetouchSpot(donor: CGPoint(x: 20.5/128, y: 50.5/101),
+                                       target: targets[0], radius: radius, softness: 0.35) else {
+            throw StudioIssue.input
+        }
+        race.retouch(manual)
+        await race.renderTask?.value
+        race.export()
+        guard let exportTask = race.operation else { throw StudioIssue.input }
+        await exportTask.value
+        guard let editedFile = race.readyExport, let editedPreview = race.preview,
+              !race.previewFailed, race.issue == nil else { throw StudioIssue.input }
+        defer { try? FileManager.default.removeItem(at: editedFile.url.deletingLastPathComponent()) }
+        let png = try PhotoRenderer().load(editedFile.url, maxPixelSize: 4096)
+        let editedPixel = RetouchQualification.pixel(png, 40, 50)
+        try RetouchQualification.require(zip(editedPixel, RetouchQualification.pixel(editedPreview, 40, 50))
+            .allSatisfy { abs(Int($0.0)-Int($0.1)) <= 1 },
+            "share fixture differs from current preview")
+        race.presentExport()
+        try RetouchQualification.require(race.result?.url == editedFile.url, "current export not presented")
+        race.result = nil
+        race.undo(redo: false)
+        await race.renderTask?.value
+        guard let undone = race.preview, !race.previewFailed, race.issue == nil else { throw StudioIssue.input }
+        try RetouchQualification.require(zip(RetouchQualification.pixel(undone, 40, 50), editedPixel)
+            .contains { abs(Int($0.0)-Int($0.1)) > 20 },
+            "export regression fixture has no visible pixel change")
+        race.presentExport()
+        try RetouchQualification.require(race.readyExport == nil && race.result == nil,
+                                         "Undo presented stale edited PNG")
+        race.undo(redo: true)
+        await race.renderTask?.value
+        try RetouchQualification.require(race.readyExport?.url == editedFile.url, "exact Redo did not restore cache")
+        race.undo(redo: false)
+        await race.renderTask?.value
+        race.export()
+        guard let obsoleteExport = race.operation else { throw StudioIssue.input }
+        race.undo(redo: true)
+        await obsoleteExport.value
+        await race.renderTask?.value
+        try RetouchQualification.require(!obsoleteExport.isCancelled && race.issue == nil && !race.previewFailed,
+                                         "obsolete export failed instead of reaching publication check")
+        race.presentExport()
+        try RetouchQualification.require(race.readyExport?.url == editedFile.url && race.result?.url == editedFile.url,
+                                         "late obsolete export replaced current cached PNG")
+        race.result = nil
         race.close()
         let inference = try await MaskInferenceQualification.run()
         let receipt = ["marker": "RETOUCH_HISTORY_V1", "undoRedo": "passed",
@@ -327,7 +379,7 @@ final class StudioSession: ObservableObject {
                        "pngAlphaDelta": String(alpha), "groupUndoCount": "1", "groupRedoCount": "1",
                        "editDeleteStableID": "true", "staleNoOp": "true", "cancelNoOp": "true",
                        "actualBatchAccepted": String(accepted.count), "maskInference": inference,
-                       "undoCancelsSampling": "true"]
+                       "undoCancelsSampling": "true", "exportRecipeBound": "true"]
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("angel-retouch-history.json")
         try JSONEncoder().encode(receipt).write(to: file, options: .atomic)
     }
@@ -377,6 +429,7 @@ final class StudioSession: ObservableObject {
         }
         forward.removeAll()
         recipe = next
+        synchronizeReadyExport()
         refresh(reveal: reveal)
     }
 
@@ -423,6 +476,7 @@ final class StudioSession: ObservableObject {
             forward.append(recipe)
             recipe = previous
         }
+        synchronizeReadyExport()
         refresh()
     }
 
@@ -611,16 +665,34 @@ final class StudioSession: ObservableObject {
         }
     }
 
+    /// The shortcut is the current edit, not an unlabeled export history.
+    /// Keep a cached file for exact redo, but never offer it for another
+    /// source or recipe (including edits made while encoding).
+    private func synchronizeReadyExport() {
+        let current: StudioResult?
+        if let prior = cached, prior.source == exportSource, prior.recipe == recipe,
+           FileManager.default.fileExists(atPath: prior.file.url.path) {
+            current = prior.file
+        } else {
+            current = nil
+        }
+        if readyExport?.url != current?.url { readyExport = current }
+    }
+
     func presentExport() {
-        if let file = readyExport, FileManager.default.fileExists(atPath: file.url.path) { result = file }
+        guard !pickingMore, !rendering, !previewFailed, busy == nil else { return }
+        synchronizeReadyExport()
+        result = readyExport
     }
 
     func export() {
-        if let (prior, file) = cached, prior == recipe, FileManager.default.fileExists(atPath: file.url.path) {
-            readyExport = file
+        guard !pickingMore, !rendering, !previewFailed, busy == nil else { return }
+        synchronizeReadyExport()
+        if readyExport != nil {
             presentExport()
             return
         }
+        let source = exportSource
         let snapshot = recipe
         run("Preparing PNG") { [self] in
             let file = try await lab.export(snapshot)
@@ -629,7 +701,14 @@ final class StudioSession: ObservableObject {
                 try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent())
                 throw error
             }
-            cached = (snapshot, file)
+            guard source == exportSource, snapshot == recipe else {
+                // This new file has never been presented or shared. The
+                // user moved on; retain any previous exact-recipe cache.
+                try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent())
+                synchronizeReadyExport()
+                return
+            }
+            cached = (source, snapshot, file)
             readyExport = file
         }
     }

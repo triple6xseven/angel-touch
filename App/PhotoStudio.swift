@@ -215,6 +215,7 @@ struct PhotoStudio: View {
                 if session.readyExport != nil {
                     Button { session.presentExport() } label: { Image(systemName: "square.and.arrow.up").frame(minWidth: 44, minHeight: 44) }
                         .accessibilityLabel("View exported photo")
+                        .disabled(session.busy != nil || session.pickingMore || session.rendering || session.previewFailed)
                 }
                 Button {
                     withAnimation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0)) { focusedPreview.toggle() }
