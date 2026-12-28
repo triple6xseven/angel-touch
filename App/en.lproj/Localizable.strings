@@ -535,3 +535,7 @@
 "Swap panels" = "Swap panels";
 "Reset layout" = "Reset layout";
 "Pause playback" = "Pause playback";
+
+"Privacy & startup" = "Privacy & startup";
+"Resume last project on launch" = "Resume last project on launch";
+"Off by default. Angel Touch opens Home without showing your saved projects. Enable only if you want to resume automatically." = "Off by default. Angel Touch opens Home without showing your saved projects. Enable only if you want to resume automatically.";
