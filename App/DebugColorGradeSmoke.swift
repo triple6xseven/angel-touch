@@ -374,7 +374,66 @@ enum DebugColorGradeSmoke {
                      gradedURL: documents.appendingPathComponent("ZXC-effect-peak.png"))
         let rgbReceipt = try await qualifyRGBSplit(project: project, clip: clip, source: source, bytes: bytes, root: root, documents: documents)
         let curveReceipt = try await qualifyEffectCurve(project: project, clip: clip, source: source, bytes: bytes, root: root, documents: documents)
-        return "TIMED_GLOW_V1: actual native preview and MP4 start/half/peak: \(a.description) to \(mid.description) to \(b.description), preview \(c.description); localized colored halo, far SDR colors, black letterbox and original PNG preserved. " + rgbReceipt + " " + curveReceipt
+        let grainReceipt = try await qualifyFilmGrain(project: project, clip: clip, source: source, bytes: bytes, baseline: start, root: root, documents: documents)
+        return "TIMED_GLOW_V1: actual native preview and MP4 start/half/peak: \(a.description) to \(mid.description) to \(b.description), preview \(c.description); localized colored halo, far SDR colors, black letterbox and original PNG preserved. " + rgbReceipt + " " + curveReceipt + " " + grainReceipt
+    }
+
+    private static func qualifyFilmGrain(project: Project, clip: Clip, source: URL, bytes: Data, baseline: CGImage,
+                                         root: URL, documents: URL) async throws -> String {
+        var candidate = project
+        guard let effect = TimedPictureEffect(style: .filmGrain, intensityPercent: 100,
+            envelope: .steady, sourceStart: 0, sourceDuration: 1800)
+        else { throw Failure(detail: "Film grain descriptor unavailable.") }
+        try candidate.setPictureEffect(clipID: clip.id, effect: effect)
+        let prepared = try await MediaPipeline.prepare(candidate)
+        let item = prepared.makePlayerItem()
+        let preview = AVAssetImageGenerator(asset: item.asset)
+        preview.videoComposition = item.videoComposition
+        setExactTime(preview)
+        let before = try await frame(preview, tick: 100)
+        let movie = root.appendingPathComponent("film-grain.mp4")
+        try await MediaPipeline.export(prepared, to: movie)
+        let decoded = generator(movie)
+        let a = try await frame(decoded, tick: 100)
+        let b = try await frame(decoded, tick: 240)
+        // Inspect the interior of a truly flat gray patch, away from every
+        // edge; single-pixel variance, not a smoothed mean, proves texture.
+        func patch(_ image: CGImage) throws -> [Double] {
+            let w = 28, h = 22
+            guard let part = image.cropping(to: CGRect(x: 266, y: 149, width: w, height: h)),
+                  let space = CGColorSpace(name: CGColorSpace.sRGB)
+            else { throw Failure(detail: "Film grain patch unavailable.") }
+            var rgb = [UInt8](repeating: 0, count: w*h*4)
+            let drawn = rgb.withUnsafeMutableBytes { raw -> Bool in
+                guard let context = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                    bytesPerRow: w*4, space: space, bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue |
+                    CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                context.setBlendMode(.copy)
+                context.draw(part, in: CGRect(x: 0, y: 0, width: w, height: h)); return true
+            }
+            guard drawn else { throw Failure(detail: "Film grain patch could not decode.") }
+            return stride(from: 0, to: rgb.count, by: 4).map { (Double(rgb[$0]) + Double(rgb[$0+1]) + Double(rgb[$0+2])) / 3 }
+        }
+        func stats(_ p: [Double]) -> (mean: Double, sigma: Double) {
+            let m = p.reduce(0,+) / Double(p.count)
+            return (m, sqrt(p.reduce(0) { $0 + ($1-m)*($1-m) } / Double(p.count)))
+        }
+        func delta(_ a: [Double], _ b: [Double]) -> Double {
+            zip(a,b).reduce(0) { $0 + abs($1.0-$1.1) } / Double(a.count)
+        }
+        let base = try patch(baseline), first = try patch(a), second = try patch(b), pre = try patch(before)
+        let off = stats(base), on = stats(first), next = stats(second), native = stats(pre)
+        let change = delta(first, second), parity = delta(first, pre)
+        let bar = try pixel(a, x: 160, y: 20), white = try pixel(a, x: 160, y: 160)
+        guard on.sigma > off.sigma + 2, next.sigma > off.sigma + 2, native.sigma > off.sigma + 2,
+              abs(on.mean-off.mean) <= 12, abs(next.mean-off.mean) <= 12,
+              change >= 2, parity <= 22,
+              bar.maximum <= 10, white.mean >= 220, try Data(contentsOf: source) == bytes
+        else { throw Failure(detail: "Film grain baseline sigma \(off.sigma), encoded \(on.sigma)/\(next.sigma), preview \(native.sigma), mean \(off.mean)/\(on.mean), phase delta \(change), parity \(parity).") }
+        try savePair(baseline: baseline, graded: a, temporaryDirectory: root,
+            baselineURL: documents.appendingPathComponent("ZXC-grain-off.png"),
+            gradedURL: documents.appendingPathComponent("ZXC-grain-on.png"))
+        return "FILM_GRAIN_V1: decoded gray-patch sigma \(off.sigma)→\(on.sigma)/\(next.sigma), preview \(native.sigma), phase delta \(change), parity \(parity); gray mean/bar/white/original preserved."
     }
 
     private static func qualifyEffectCurve(project: Project, clip: Clip, source: URL, bytes: Data,

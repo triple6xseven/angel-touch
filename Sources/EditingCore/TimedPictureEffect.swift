@@ -4,7 +4,7 @@ import Foundation
 /// Source-anchored, non-destructive picture effect. A timing envelope is
 /// independent of the renderer and survives a clip split or speed edit.
 public struct TimedPictureEffect: Codable, Equatable, Sendable {
-    public enum Style: String, Codable, CaseIterable, Hashable, Sendable { case cinematicGlow, rgbSplit, cameraShake, cameraMotionBlur }
+    public enum Style: String, Codable, CaseIterable, Hashable, Sendable { case cinematicGlow, rgbSplit, cameraShake, cameraMotionBlur, filmGrain }
     public enum Envelope: String, Codable, CaseIterable, Hashable, Sendable { case steady, breathe, custom }
     public static let controlPointCount = 5
     public static let defaultControlPoints = [0, 100, 0, 100, 0]
@@ -141,6 +141,41 @@ public struct TimedPictureEffect: Codable, Equatable, Sendable {
         return CameraShutter(left: left, center: center, right: right,
                              leftTimelineTicks: leftTime, centerTimelineTicks: elapsedTimelineTicks,
                              rightTimelineTicks: rightTime)
+    }
+
+    /// One immutable 256² monochrome tile, generated once by the native
+    /// renderer. The generator is deterministic, independent of render
+    /// order, and uses no system randomness or user media.
+    public static let grainTileSide = 256
+    public static func grainTileRGBA() -> Data {
+        var bytes = Data(count: grainTileSide * grainTileSide * 4)
+        var state: UInt32 = 0x9E3779B9
+        bytes.withUnsafeMutableBytes { raw in
+            let values = raw.bindMemory(to: UInt8.self)
+            for i in stride(from: 0, to: values.count, by: 4) {
+                state ^= state << 13; state ^= state >> 17; state ^= state << 5
+                let v = UInt8(52 + (state % 152))
+                values[i] = v; values[i+1] = v; values[i+2] = v; values[i+3] = 255
+            }
+        }
+        return bytes
+    }
+
+    public struct GrainPhase: Equatable, Sendable {
+        public let x: Int
+        public let y: Int
+        public let scale: Double
+    }
+
+    /// Source-time grain at 24 discrete phases/sec. Floor a bounded time
+    /// value before converting to an integer, even on very long media.
+    /// No giant-coordinate transforms, no per-frame texture regeneration.
+    public static func grainPhase(seconds: Double, shortEdge: Double) -> GrainPhase? {
+        guard seconds.isFinite, seconds >= 0, shortEdge.isFinite, shortEdge > 0 else { return nil }
+        let cycle = Double(grainTileSide) / 24
+        let tick = Int((seconds.truncatingRemainder(dividingBy: cycle) * 24).rounded(.down)) % grainTileSide
+        return GrainPhase(x: (tick * 73) % grainTileSide, y: (tick * 151) % grainTileSide,
+                          scale: min(3, max(1, shortEdge / 720)))
     }
 
     /// Bounded displacement in original cropped source pixels. Scale to

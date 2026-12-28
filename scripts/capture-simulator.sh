@@ -213,7 +213,7 @@ assert_alive
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 launch --zxc-grade-smoke --zxc-grade-demo
 grade="$DATA/tmp/zxc-color-grade-receipt.json"
-wait_file "$grade" 420
+wait_file "$grade" 480
 cp "$grade" "$OUT/ZXC-color-grade-receipt.json"
 python3 - "$OUT/ZXC-color-grade-receipt.json" <<'PYGRADE'
 import json, sys
@@ -231,9 +231,11 @@ if not any("CAMERA_MOTION_BLUR_V1" in observation for observation in receipt.get
     sys.exit("Camera motion blur native receipt missing")
 if not any("EFFECT_CURVE_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native custom effect curve receipt missing")
+if not any("FILM_GRAIN_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native film grain receipt missing")
 print("Native color grade and timed picture effect receipts passed")
 PYGRADE
-for name in ZXC-grade-baseline.png ZXC-grade-result.png ZXC-effect-start.png ZXC-effect-peak.png ZXC-rgb-preview.png ZXC-rgb-export.png ZXC-shake-left.png ZXC-shake-right.png ZXC-blur-sharp.png ZXC-blur-trail.png ZXC-curve-trough.png ZXC-curve-peak.png; do
+for name in ZXC-grade-baseline.png ZXC-grade-result.png ZXC-effect-start.png ZXC-effect-peak.png ZXC-rgb-preview.png ZXC-rgb-export.png ZXC-shake-left.png ZXC-shake-right.png ZXC-blur-sharp.png ZXC-blur-trail.png ZXC-curve-trough.png ZXC-curve-peak.png ZXC-grain-off.png ZXC-grain-on.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   image_size=$(stat -f '%z' "$actual")

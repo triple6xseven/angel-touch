@@ -600,3 +600,15 @@ decode without curve data; malformed custom values fail closed. Native proof
 decodes two unequal glow peaks separated by a dark trough, compares the
 actual preview, and checks original media and letterbox. Arbitrary-position
 keyframes and beat-locked output-time curves remain later work.
+
+Film Grain reuses the timed picture graph and custom strength curve. One
+immutable bounded 256×256 RGBA texture (256 KiB) uses deterministic
+monochrome values around linear gray. Source-time phase translation at
+24 Hz is stable across preview/export and cuts; lazy affine tiling and
+linear-SDR soft-light blending preserve black/white endpoints, with zero
+strength bypassing the graph. The effect never samples outside the selected
+redacted crop and does not create per-frame noise buffers or a new context.
+Native qualification measures actual decoded texture variation in a flat
+gray patch, different temporal phases, native preview agreement, unchanged
+black bars, white center and original bytes. Physical GPU cost is not
+measured yet; this is procedural film-like texture, not a physical film model.

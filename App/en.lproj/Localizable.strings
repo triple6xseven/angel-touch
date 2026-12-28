@@ -661,3 +661,6 @@
 "Reanchor to selected clip" = "Reanchor to selected clip";
 "Keep the original source curve after a cut, or explicitly restart it over this clip." = "Keep the original source curve after a cut, or explicitly restart it over this clip.";
 "Curve point %lld" = "Curve point %lld";
+
+"Film grain" = "Film grain";
+"Animated monochrome film texture that follows source time." = "Animated monochrome film texture that follows source time.";

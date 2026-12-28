@@ -661,3 +661,6 @@
 "Reanchor to selected clip" = "Привязать к выбранному клипу";
 "Keep the original source curve after a cut, or explicitly restart it over this clip." = "Сохраните исходную кривую после разреза или явно начните её заново на этом клипе.";
 "Curve point %lld" = "Точка кривой %lld";
+
+"Film grain" = "Плёночное зерно";
+"Animated monochrome film texture that follows source time." = "Анимированная монохромная текстура плёнки, привязанная ко времени исходника.";

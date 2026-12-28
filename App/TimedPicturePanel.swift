@@ -33,6 +33,7 @@ struct TimedPicturePanel: View {
         case .rgbSplit: "RGB split"
         case .cameraShake: "Camera shake"
         case .cameraMotionBlur: "Camera motion blur"
+        case .filmGrain: "Film grain"
         }
     }
     private var styleDetail: LocalizedStringKey {
@@ -41,6 +42,7 @@ struct TimedPicturePanel: View {
         case .rgbSplit: "Subtle chromatic separation or a strong digital glitch."
         case .cameraShake: "Source-timed movement with a small automatic zoom to cover the edges."
         case .cameraMotionBlur: "Motion from the editor camera, sampled through a short shutter. Does not detect moving objects."
+        case .filmGrain: "Animated monochrome film texture that follows source time."
         }
     }
 
@@ -63,7 +65,8 @@ struct TimedPicturePanel: View {
                         Text("RGB split").tag(TimedPictureEffect.Style.rgbSplit)
                         Text("Shake").tag(TimedPictureEffect.Style.cameraShake)
                         Text("Blur").tag(TimedPictureEffect.Style.cameraMotionBlur)
-                    }.pickerStyle(.segmented)
+                        Text("Film grain").tag(TimedPictureEffect.Style.filmGrain)
+                    }.pickerStyle(.menu)
                     Picker("Envelope", selection: $envelope) {
                         Text("Steady").tag(TimedPictureEffect.Envelope.steady)
                         Text("Breathe").tag(TimedPictureEffect.Envelope.breathe)

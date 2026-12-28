@@ -206,6 +206,53 @@ final class TimedPictureEffectTests: XCTestCase {
         XCTAssertThrowsError(try JSONDecoder().decode(TimedPictureEffect.self, from: JSONSerialization.data(withJSONObject: bad)))
     }
 
+    func testFilmGrainTileBoundAndNeutralDistribution() throws {
+        let data = TimedPictureEffect.grainTileRGBA()
+        XCTAssertEqual(data, TimedPictureEffect.grainTileRGBA())
+        let side = TimedPictureEffect.grainTileSide
+        XCTAssertEqual(data.count, side * side * 4)
+        var sum = 0, squareSum = 0
+        data.withUnsafeBytes { raw in
+            let v = raw.bindMemory(to: UInt8.self)
+            for i in stride(from: 0, to: v.count, by: 4) {
+                let x = Int(v[i])
+                XCTAssertTrue((52...203).contains(x))
+                XCTAssertEqual(v[i], v[i+1]); XCTAssertEqual(v[i], v[i+2]); XCTAssertEqual(v[i+3], 255)
+                sum += x; squareSum += x*x
+            }
+        }
+        let mean = Double(sum) / Double(side*side)
+        let sigma = sqrt(Double(squareSum) / Double(side*side) - mean*mean)
+        XCTAssertEqual(mean, 127.5, accuracy: 1)
+        XCTAssertGreaterThan(sigma, 43)
+        XCTAssertLessThan(sigma, 45)
+    }
+
+    func testFilmGrainPhaseIsBoundedAndSourceAnchored() throws {
+        let phase = try XCTUnwrap(TimedPictureEffect.grainPhase(seconds: 0, shortEdge: 192))
+        XCTAssertEqual(phase.x, 0); XCTAssertEqual(phase.y, 0); XCTAssertEqual(phase.scale, 1)
+        let next = try XCTUnwrap(TimedPictureEffect.grainPhase(seconds: 1.1/24, shortEdge: 2160))
+        XCTAssertEqual(next.x, 73); XCTAssertEqual(next.y, 151); XCTAssertEqual(next.scale, 3)
+        XCTAssertNil(TimedPictureEffect.grainPhase(seconds: .nan, shortEdge: 192))
+        XCTAssertNil(TimedPictureEffect.grainPhase(seconds: 1, shortEdge: .infinity))
+        let huge = try XCTUnwrap(TimedPictureEffect.grainPhase(seconds: .greatestFiniteMagnitude, shortEdge: 720))
+        XCTAssertTrue((0..<256).contains(huge.x) && (0..<256).contains(huge.y))
+        let (p0, clip) = fixture()
+        var p = p0
+        let fx = try XCTUnwrap(TimedPictureEffect(style: .filmGrain, intensityPercent: 70, envelope: .steady,
+            sourceStart: 600, sourceDuration: 1200))
+        try p.setPictureEffect(clipID: clip.id, effect: fx)
+        let map = try XCTUnwrap(clip.timeMap)
+        let id = try p.split(clipID: clip.id, atTimelineTick: 800)
+        let after = try XCTUnwrap(p.clips.first { $0.id == id }?.timeMap)
+        let a = try XCTUnwrap(fx.sample(clock: map, elapsedTimelineTicks: 900))
+        let b = try XCTUnwrap(fx.sample(clock: after, elapsedTimelineTicks: 300))
+        XCTAssertEqual(a, b)
+        XCTAssertEqual(TimedPictureEffect.grainPhase(seconds: a.sourceSeconds, shortEdge: 720),
+                       TimedPictureEffect.grainPhase(seconds: b.sourceSeconds, shortEdge: 720))
+        XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p)), p)
+    }
+
     func testVersionGateRemovalAndMalformedAnchor() throws {
         let (p0, clip) = fixture()
         var p = p0
