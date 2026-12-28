@@ -137,7 +137,7 @@ public struct BatchCutoutJournal: Codable, Equatable, Sendable {
 
     public enum Phase: String, Codable, Sendable { case awaitingSource, staged, rendering, ready, failed }
     public enum Failure: String, Codable, Sendable {
-        case providerUnavailable, unsupportedSource, noForeground, invalidMask, writeFailed, corruptResult
+        case providerUnavailable, unsupportedSource, noForeground, invalidMask, writeFailed, corruptResult, outputLimit
     }
     public struct Item: Identifiable, Codable, Equatable, Sendable {
         public let id: UUID

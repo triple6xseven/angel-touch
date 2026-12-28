@@ -162,6 +162,10 @@ final class BatchCutoutDiskStoreTests: XCTestCase {
         let state = await store.snapshot()
         XCTAssertEqual(state.items.last?.phase, .staged)
         XCTAssertTrue(state.readyIDs.isEmpty)
+        try await store.recordOutputLimit(item.itemID)
+        let limited = await store.snapshot()
+        XCTAssertEqual(limited.items.last?.phase, .failed)
+        XCTAssertEqual(limited.items.last?.failure, .outputLimit)
     }
 
     private actor Gate {
@@ -201,4 +205,147 @@ final class BatchCutoutDiskStoreTests: XCTestCase {
         let resumed = try await store.publicFiles()
         XCTAssertEqual(resumed.count, 1)
     }
+    func testLiveRecoveryAdoptsCommittedInputWithoutLosingOtherProvider() async throws {
+        let root = try root(); defer { try? FileManager.default.removeItem(at: root) }
+        let provider = root.appendingPathComponent("original.png"); try Self.source.write(to: provider)
+        let store = try makeStore(root, count: 3)
+        let batch = await store.snapshot()
+        let a = Self.input(batch, index: 0), b = Self.input(batch, index: 1), c = Self.input(batch, index: 2)
+        try pair(store.folder.appendingPathComponent(a.itemID.uuidString + ".input"), file: "source.bin", data: Self.source, receipt: a)
+        try await store.reconcileLive(preservingAwaiting: [b.itemID, c.itemID])
+        let recovered = await store.snapshot()
+        XCTAssertEqual(recovered.items.map(\.phase), [.staged,.awaitingSource,.awaitingSource])
+        try await store.stage(source: provider, receipt: b)
+        let reopened = try await reopen(root, id: batch.id)
+        let restored = await reopened.snapshot()
+        XCTAssertEqual(restored.items.map(\.phase), [.staged,.staged,.failed])
+        XCTAssertEqual(restored.items.last?.failure, .providerUnavailable)
+        XCTAssertEqual(try Data(contentsOf: provider), Self.source)
+    }
+
+    func testProviderFailureAdoptsValidOrphanAndPersistsMissingFailure() async throws {
+        let root = try root(); defer { try? FileManager.default.removeItem(at: root) }
+        let store = try makeStore(root, count: 2)
+        let batch = await store.snapshot()
+        let a = Self.input(batch, index: 0), b = Self.input(batch, index: 1)
+        try pair(store.folder.appendingPathComponent(a.itemID.uuidString + ".input"), file: "source.bin", data: Self.source, receipt: a)
+        let recovered = try await store.recordProviderFailure(a.itemID, reason: .providerUnavailable)
+        XCTAssertEqual(recovered, .staged)
+        let failed = try await store.recordProviderFailure(b.itemID, reason: .unsupportedSource)
+        XCTAssertEqual(failed, .failed)
+        let reopened = try await reopen(root, id: batch.id)
+        let state = await reopened.snapshot()
+        XCTAssertEqual(state.items.map(\.phase), [.staged,.failed])
+        XCTAssertEqual(state.items[1].failure, .unsupportedSource)
+    }
+
+    func testDiscoveryAndClearOwnedBatchNeverDeleteProvider() async throws {
+        let root = try root(); defer { try? FileManager.default.removeItem(at: root) }
+        let jobs = root.appendingPathComponent("jobs")
+        XCTAssertEqual(try BatchCutoutDiskStore.discover(root: jobs), [])
+        let provider = root.appendingPathComponent("original.png"); try Self.source.write(to: provider)
+        let store = try makeStore(root, count: 1)
+        let batch = await store.snapshot()
+        XCTAssertEqual(try BatchCutoutDiskStore.discover(root: jobs), [batch.id])
+        try await store.stage(source: provider, receipt: Self.input(batch, index: 0))
+        let unexpected = store.folder.appendingPathComponent("unexpected")
+        try FileManager.default.createSymbolicLink(at: unexpected, withDestinationURL: provider)
+        do { try await store.discardOwnedBatch(); XCTFail("unexpected link accepted") }
+        catch { XCTAssertEqual(error as? BatchCutoutDiskIssue, .unsafePath) }
+        XCTAssertEqual(try Data(contentsOf: provider), Self.source)
+        try FileManager.default.removeItem(at: unexpected)
+        try await store.discardOwnedBatch()
+        XCTAssertEqual(try BatchCutoutDiskStore.discover(root: jobs), [])
+        XCTAssertEqual(try Data(contentsOf: provider), Self.source)
+    }
+
+    func testShareLeaseUniqueOrderedNamesAndAllOrNothingVerification() async throws {
+        let root = try root(); defer { try? FileManager.default.removeItem(at: root) }
+        let provider = root.appendingPathComponent("original.png"); try Self.source.write(to: provider)
+        let store = try makeStore(root, count: 2), shareRoot = root.appendingPathComponent("share")
+        let batch = await store.snapshot()
+        for index in batch.items.indices {
+            let input = Self.input(batch, index: index)
+            try await store.stage(source: provider, receipt: input)
+            try await store.render(input.itemID) { _, destination, input, options, _ in
+                try Self.result.write(to: destination); return Self.receipt(input, options: options)
+            }
+        }
+        var lease: BatchCutoutShareLease? = try await store.prepareShare(ids: Array(batch.items.map(\.id).reversed()), root: shareRoot)
+        let files = try XCTUnwrap(lease?.files)
+        XCTAssertEqual(files.count, 2)
+        XCTAssertEqual(Set(files.map(\.lastPathComponent)).count, 2)
+        XCTAssertTrue(files[0].lastPathComponent.contains(batch.items[0].id.uuidString))
+        XCTAssertTrue(files[1].lastPathComponent.contains(batch.items[1].id.uuidString))
+        XCTAssertTrue(files.allSatisfy { $0.pathExtension == "png" && (try? Data(contentsOf: $0)) == Self.result })
+        do { _ = try await store.prepareShare(ids: batch.items.map(\.id), root: shareRoot); XCTFail("second live lease admitted") }
+        catch { XCTAssertEqual(error as? BatchCutoutDiskIssue, .busy) }
+        do { try await store.discardOwnedBatch(); XCTFail("clear admitted while sharing") }
+        catch { XCTAssertEqual(error as? BatchCutoutDiskIssue, .busy) }
+        lease = nil
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: shareRoot.path).isEmpty)
+        let output = store.folder.appendingPathComponent(batch.items[1].id.uuidString + ".result/result.png")
+        try Data(repeating: 0,count: Self.result.count).write(to: output)
+        do { _ = try await store.prepareShare(ids: batch.items.map(\.id), root: shareRoot); XCTFail("corrupt result shared") }
+        catch { XCTAssertEqual(error as? BatchCutoutDiskIssue, .invalidReceipt) }
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: shareRoot.path).isEmpty)
+        let after = await store.snapshot()
+        XCTAssertEqual(after.items[1].failure, .corruptResult)
+        XCTAssertEqual(try Data(contentsOf: provider), Self.source)
+    }
+
+    func testInterruptedUncommittedCreateDoesNotBlockCommittedBatchDiscovery() async throws {
+        let root = try root(); defer { try? FileManager.default.removeItem(at: root) }
+        let store = try makeStore(root, count: 1), jobs = root.appendingPathComponent("jobs")
+        let committed = await store.snapshot()
+        let journal = try XCTUnwrap(BatchCutoutJournal(count: 2, options: .init(style: .transparentPNG)!))
+        let pending = jobs.appendingPathComponent(journal.id.uuidString + ".pending-create")
+        try FileManager.default.createDirectory(at: pending, withIntermediateDirectories: false)
+        try JSONEncoder().encode(journal).write(to: pending.appendingPathComponent("journal.json"))
+        let oldEmpty = jobs.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: oldEmpty, withIntermediateDirectories: false)
+        let partial = jobs.appendingPathComponent(UUID().uuidString + ".pending-create")
+        try FileManager.default.createDirectory(at: partial, withIntermediateDirectories: false)
+        try Data([0x7b]).write(to: partial.appendingPathComponent("journal.json"))
+        XCTAssertEqual(try BatchCutoutDiskStore.discover(root: jobs), [committed.id])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: pending.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldEmpty.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: partial.path))
+        let unexpected = jobs.appendingPathComponent(UUID().uuidString + ".pending-create")
+        try FileManager.default.createDirectory(at: unexpected, withIntermediateDirectories: false)
+        try Data([1]).write(to: unexpected.appendingPathComponent("unknown"))
+        XCTAssertThrowsError(try BatchCutoutDiskStore.discover(root: jobs))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unexpected.appendingPathComponent("unknown").path))
+    }
+
+    func testRecentAbandonedShareRetainedAndLaterOwnedCleanup() throws {
+        let root = try root(); defer { try? FileManager.default.removeItem(at: root) }
+        let shareRoot = root.appendingPathComponent("share")
+        let prior = shareRoot.appendingPathComponent("share-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: prior, withIntermediateDirectories: true)
+        let file = prior.appendingPathComponent("Angel-Cutout-01-" + UUID().uuidString + ".png")
+        try Self.result.write(to: file)
+        let now = Date()
+        try BatchCutoutDiskStore.clearAbandonedShareLeases(root: shareRoot, now: now)
+        XCTAssertEqual(try Data(contentsOf: file), Self.result)
+        try BatchCutoutDiskStore.clearAbandonedShareLeases(root: shareRoot, now: now.addingTimeInterval(48*3600))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testInterruptedJournalWriteKeepsCommittedJournalAndCleansKnownScratch() async throws {
+        let root = try root(); defer { try? FileManager.default.removeItem(at: root) }
+        let store = try makeStore(root, count: 1)
+        let state = await store.snapshot()
+        let provider = root.appendingPathComponent("source.png"); try Self.source.write(to: provider)
+        let input = Self.input(state, index: 0)
+        try pair(store.folder.appendingPathComponent(input.itemID.uuidString + ".input"), file: "source.bin", data: Self.source, receipt: input)
+        let partial = store.folder.appendingPathComponent("journal.pending-" + UUID().uuidString)
+        try Data([0x7b]).write(to: partial)
+        let restored = try await reopen(root, id: state.id)
+        let recovered = await restored.snapshot()
+        XCTAssertEqual(recovered.items[0].phase, .staged)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: partial.path))
+        XCTAssertEqual(try Data(contentsOf: provider), Self.source)
+    }
+
 }

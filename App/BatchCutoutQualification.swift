@@ -103,6 +103,140 @@ enum BatchCutoutQualification {
         return "BATCH_CUTOUT_VISION_V1: actual local foreground request and decoded valid PNG; source geometry/bytes retained, no synthetic fallback. No annotated ground-truth or physical-device performance claim."
     }
 
+    /// Independent real ImageIO controller witness, using a synthetic matte
+    /// and an intentionally late renderer. Not a Vision model receipt.
+    private actor ControllerGate {
+        private var calls = 0
+        private var continuation: CheckedContinuation<Void, Never>?
+        func arrive() async {
+            calls += 1
+            if calls == 2 { await withCheckedContinuation { continuation = $0 } }
+        }
+        func waitForHold() async throws {
+            let clock = ProcessInfo.processInfo
+            let deadline = clock.systemUptime + 15
+            while continuation == nil {
+                if clock.systemUptime >= deadline { throw Failure(detail: "controller fixture did not enter renderer") }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+        }
+        func release() { continuation?.resume(); continuation = nil }
+        func count() -> Int { calls }
+    }
+
+    static func controllerWitness(in parent: URL) async throws -> String {
+        let root = parent.appendingPathComponent("batch-controller-" + UUID().uuidString, isDirectory: true)
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let roots = BatchCutoutRoots(jobs: root.appendingPathComponent("jobs"),
+                                     provider: root.appendingPathComponent("provider"),
+                                     share: root.appendingPathComponent("share"))
+        let source = root.appendingPathComponent("owned-original.png")
+        try fixture(source, width: 7, height: 5)
+        let original = try BatchCutoutImageVerifier.identity(source)
+        let gate = ControllerGate()
+        let renderer: BatchCutoutDiskStore.Renderer = { source, destination, input, options, budget in
+            let result = try BatchCutoutRenderer.diagnosticRender(source: source, destination: destination,
+                input: input, options: options, byteBudget: budget,
+                mask: matte(width: input.upright.width, height: input.upright.height))
+            // The second complete verified image returns late after pause.
+            // That cancelled attempt must never appear in ready outputs.
+            await gate.arrive()
+            return result
+        }
+        let options = BatchCutoutOptions(style: .transparentPNG)!
+        var allowed = false, firstLoads = 0, secondLoads = 0
+        let first: BatchCutoutController.Provider = {
+            firstLoads += 1
+            return try BatchCutoutProviderLease.copy(source, root: roots.provider)
+        }
+        let second: BatchCutoutController.Provider = {
+            secondLoads += 1
+            // An injected data-protection failure tests the controller's
+            // handling, not a claim about actual locked-device behavior.
+            if secondLoads == 1 { throw NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoPermissionError) }
+            return try BatchCutoutProviderLease.copy(source, root: roots.provider)
+        }
+        do {
+            let controller = BatchCutoutController(roots: roots, mayStartWork: { allowed }, renderer: renderer)
+            controller.restore()
+            try require(!controller.restored && !controller.isBusy && firstLoads == 0, "denied host admitted background work")
+            allowed = true
+            controller.restore()
+            await controller.awaitCurrentWork()
+            try require(controller.restored && controller.canStart, "controller restore did not reach idle")
+            controller.submit(Array(repeating: first, count: 51), options: options)
+            try require(!controller.isBusy && controller.journal == nil && firstLoads == 0, "51-item selection entered provider")
+            controller.submit([first, second], options: options)
+            await controller.awaitCurrentWork()
+            let rendersBeforeResume = await gate.count()
+            try require(controller.pauseReason == .access && !controller.isBusy &&
+                        controller.journal?.items.map(\.phase) == [.staged,.awaitingSource] &&
+                        firstLoads == 1 && secondLoads == 1 && rendersBeforeResume == 0,
+                        "protected provider failure discarded staged input or ran early inference")
+            controller.resume()
+            do {
+                try await gate.waitForHold()
+                try require(controller.isBusy && firstLoads == 1 && secondLoads == 2 && controller.readyCount == 1,
+                            "sources were reloaded or not staged before inference")
+                controller.pause()
+                controller.resume()
+                controller.shareReady()
+                controller.clearConfirmed()
+                try require(controller.isBusy && controller.share == nil,
+                            "another worker admitted while cancelled renderer held slot")
+            } catch {
+                controller.pause(); await gate.release(); await controller.awaitCurrentWork()
+                throw error
+            }
+            await gate.release()
+            await controller.awaitCurrentWork()
+            try require(!controller.isBusy && controller.readyCount == 1 &&
+                        controller.journal?.items.map(\.phase) == [.ready,.staged] &&
+                        controller.pauseReason == .user, "late cancelled renderer published or lost staged input")
+        }
+        // New store instance only after the former controller/work drains.
+        let restored = BatchCutoutController(roots: roots, mayStartWork: { true }, renderer: renderer)
+        restored.restore()
+        await restored.awaitCurrentWork()
+        let rendersAfterRestore = await gate.count()
+        try require(!restored.finished && restored.readyCount == 1 && restored.pauseReason == .user &&
+                    rendersAfterRestore == 2 && restored.canResume, "partial reopen repeated work or lost ready result")
+        restored.shareReady()
+        await restored.awaitCurrentWork()
+        guard let partialFiles = restored.share?.lease.files, let partialID = restored.share?.id else {
+            throw Failure(detail: "partial share lease missing")
+        }
+        try require(partialFiles.count == 1, "partial share included incomplete result")
+        try validatePlain(partialFiles[0], width: 7, height: 5)
+        restored.shareCompleted(UUID())
+        try require(restored.share?.id == partialID, "stale share completion released lease")
+        restored.resume(); restored.clearConfirmed()
+        try require(!restored.isBusy && restored.journal != nil, "resume or clear admitted during live share")
+        restored.shareCompleted(partialID)
+        try require(restored.share == nil, "share completion retained lease")
+        restored.resume()
+        await restored.awaitCurrentWork()
+        let renders = await gate.count()
+        try require(restored.finished && restored.readyCount == 2 && firstLoads == 1 && secondLoads == 2 && renders == 3,
+                    "resume did not reuse staged bytes or render exactly once per completed item")
+        restored.shareReady()
+        await restored.awaitCurrentWork()
+        guard let files = restored.share?.lease.files, let shareID = restored.share?.id else {
+            throw Failure(detail: "verified share lease missing")
+        }
+        try require(files.count == 2 && Set(files.map(\.lastPathComponent)).count == 2,
+                    "shared PNG basenames collided")
+        for file in files { try validatePlain(file, width: 7, height: 5) }
+        restored.shareCompleted(shareID)
+        restored.clearConfirmed()
+        await restored.awaitCurrentWork()
+        try require(restored.journal == nil && (try BatchCutoutImageVerifier.identity(source)) == original,
+                    "clear did not preserve the provider original")
+        return "BATCH_CUTOUT_CONTROLLER_V1: actual native controller/PNG fixture; host denial and 51 rejected before load, injected permission failure preserves staged input, two bounded providers staged, late cancelled second result refused, no second worker before drain, partial reopen ready1/staged1, partial and complete unique verified shared PNGs, clear/resume denied during share, stale completion refused, resume reuses staged sources, 3 attempts/2 completions, original bytes retained. Synthetic matte; OS background grace and physical PhotoKit/Vision accuracy not asserted."
+    }
+
     static func run(in parent: URL) async throws -> String {
         let root = parent.appendingPathComponent("BatchCutout-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
