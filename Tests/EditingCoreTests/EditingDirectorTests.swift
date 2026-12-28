@@ -100,6 +100,52 @@ final class EditingDirectorTests: XCTestCase {
             !(context.start < $0.range.start && $0.range.start < context.end) &&
             !(context.start < $0.range.end && $0.range.end < context.end)
         })
+        XCTAssertEqual(draft.shots.filter { $0.reasons.contains(.eventAnchor) }.count, 1)
+        let excluded = try EditingDirector.plan(evidence: e, mode: .gamingHighlights, budget: .seconds15,
+                                                selection: .init(excluded: [context]))
+        XCTAssertFalse(excluded.shots.contains { $0.range.overlaps(context) })
+        XCTAssertFalse(excluded.shots.contains { $0.reasons.contains(.eventAnchor) })
+        let eventPinned = try EditingDirector.plan(evidence: e, mode: .gamingHighlights, budget: .seconds15,
+                                                   selection: .init(pinned: [context]))
+        XCTAssertTrue(eventPinned.shots.contains { $0.range == context && $0.reasons.contains(.userPinned) })
+        XCTAssertFalse(eventPinned.shots.contains { $0.reasons.contains(.eventAnchor) })
+        let pin = try XCTUnwrap(DirectorRange(start: f.scope.range.end - 7200, end: f.scope.range.end))
+        let pinned = try EditingDirector.plan(evidence: e, mode: .gamingHighlights, budget: .seconds15,
+                                              selection: .init(pinned: [pin]))
+        XCTAssertTrue(pinned.shots.contains { $0.range == pin && $0.reasons.contains(.userPinned) })
+        XCTAssertFalse(pinned.shots.contains { $0.reasons.contains(.eventAnchor) },
+                       "automatic anchor must not override explicit manual capacity")
+        XCTAssertLessThanOrEqual(pinned.durationTicks, pinned.budget.ticks)
+    }
+
+    func testAdjacentEventContextsRemainSeparateAndFitBudget() throws {
+        let adjoining = try (0..<4).map { index in
+            try XCTUnwrap(DirectorRange(start: Int64(index*3000), end: Int64((index+1)*3000)))
+        }
+        let contexts = DirectorEvidence.union(adjoining, mergeTouching: false)
+        XCTAssertEqual(contexts, adjoining)
+        XCTAssertEqual(EditingDirector.selectBudget(durations: contexts.map(\.duration),
+            scores: [0.8,0.7,0.6,0.5], budgetTicks: 9000, requiredIndex: 0).count, 3)
+    }
+
+    func testRequiredEventWinsOverExactFillAndUsesCompatibleFill() {
+        // Five ordinary three-second shots can fill 15s, but preserving
+        // the five-second event + three ordinary shots gives 14s.
+        let durations: [Int64] = [3000, 1800, 1800, 1800, 1800, 1800]
+        let scores: [Double] = [0.8, 0.1, 0.1, 0.1, 0.1, 0.1]
+        let plain = EditingDirector.selectBudget(durations: durations, scores: scores, budgetTicks: 9000)
+        XCTAssertFalse(plain.contains(0))
+        XCTAssertEqual(plain.reduce(0) { $0 + durations[$1] }, 9000)
+        let anchored = EditingDirector.selectBudget(durations: durations, scores: scores, budgetTicks: 9000, requiredIndex: 0)
+        XCTAssertTrue(anchored.contains(0))
+        XCTAssertEqual(anchored.reduce(0) { $0 + durations[$1] }, 8400)
+        let extended = durations + [600]
+        let exact = EditingDirector.selectBudget(durations: extended, scores: scores + [0.1],
+                                                  budgetTicks: 9000, requiredIndex: 0)
+        XCTAssertTrue(exact.contains(0))
+        XCTAssertEqual(exact.reduce(0) { $0 + extended[$1] }, 9000)
+        XCTAssertTrue(EditingDirector.selectBudget(durations: durations, scores: scores,
+                                                    budgetTicks: 2999, requiredIndex: 0).isEmpty)
     }
 
     func testUncorroboratedTextIsNotGameEvent() throws {

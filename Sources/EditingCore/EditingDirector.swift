@@ -12,7 +12,7 @@ public enum DirectorBudget: Int, CaseIterable, Hashable, Sendable {
 
 public enum DirectorReason: String, Equatable, Sendable {
     case corroboratedActivity, observedEventText, sustainedMotion, captionedSpeech
-    case sourceBeat, visualQuality, cutCandidateBoundary, clippedCaption, userPinned
+    case sourceBeat, visualQuality, cutCandidateBoundary, clippedCaption, userPinned, eventAnchor
 }
 
 public struct DirectorShot: Identifiable, Equatable, Sendable {
@@ -163,11 +163,15 @@ public enum EditingDirector {
             HighlightRanker.suggestions(from: samples, duration: e.tape.duration, limit: 64,
                                         requiredEvidence: .eventText) : []
         let motions = MotionRanker.suggestions(from: samples, duration: e.tape.duration)
-        let eventContext = DirectorEvidence.union((highlights + events).compactMap { suggestion -> DirectorRange? in
+        let observedEventRanges = (highlights + events).compactMap { suggestion -> DirectorRange? in
             guard let start = e.scope.tick(suggestion.start, endpoint: true),
                   let end = e.scope.tick(suggestion.end, endpoint: true) else { return nil }
             return DirectorRange(start: start, end: end)
-        })
+        }
+        // Touching half-open events do not overlap and may be separate
+        // editorial choices. Only truly overlapping context is combined.
+        let eventContext = DirectorEvidence.union(observedEventRanges, mergeTouching: false)
+        let eventAlreadyPinned = observedEventRanges.contains { context in pins.contains { $0.contains(context) } }
         try Task.checkCancellation()
         func peak(_ suggestions: [HighlightSuggestion], in r: DirectorRange) -> HighlightSuggestion? {
             suggestions.filter { item in
@@ -264,7 +268,43 @@ public enum EditingDirector {
         // Capacity eligibility precedes the shortlist; a high-rated long
         // shot cannot hide a shorter candidate that fits after manual pins.
         let fitting = diversified.filter { item in item.shot.range.duration <= remaining }
-        let choices: [WeightedShot] = Array(fitting.prefix(maximumChoices - pins.count))
+        let capacity = maximumChoices - pins.count
+        // Gaming must not lose the best corroborated event merely because
+        // unrelated ordinary motion fills the target duration exactly.
+        // Manual pins/exclusions and source bounds already won above;
+        // anchor only a genuinely eligible event that fits the remainder.
+        var anchor: WeightedShot?
+        if mode == .gamingHighlights && capacity > 0 && !eventAlreadyPinned {
+            for item in fitting {
+                let shot = item.shot
+                guard shot.reasons.contains(.corroboratedActivity) ||
+                      shot.reasons.contains(.observedEventText) else { continue }
+                if let prior = anchor {
+                    let event = shot.reasons.contains(.observedEventText)
+                    let priorEvent = prior.shot.reasons.contains(.observedEventText)
+                    if event != priorEvent {
+                        if !event { continue }
+                    } else if shot.score < prior.shot.score ||
+                              (shot.score == prior.shot.score && shot.range.start >= prior.shot.range.start) {
+                        continue
+                    }
+                }
+                anchor = item
+            }
+        }
+        var choices: [WeightedShot] = []
+        if let anchor {
+            let priority = DirectorShot(range: anchor.shot.range, representativeTick: anchor.shot.representativeTick,
+                                        score: anchor.shot.score, reasons: anchor.shot.reasons + [.eventAnchor])
+            choices.append(WeightedShot(shot: priority, utility: anchor.utility))
+        }
+        let anchorRange: DirectorRange? = anchor?.shot.range
+        let freeAfterAnchor = remaining - (anchorRange?.duration ?? 0)
+        for item in fitting where choices.count < capacity {
+            if item.shot.range != anchorRange && item.shot.range.duration <= freeAfterAnchor {
+                choices.append(item)
+            }
+        }
         let shortlist: [DirectorShot] = choices.map { item in item.shot }
         var alternativePool: [DirectorShot] = shortlist
         var seen = Set<DirectorRange>(shortlist.map { shot in shot.range })
@@ -278,7 +318,8 @@ public enum EditingDirector {
         let durations: [Int64] = shortlist.map { shot in shot.range.duration }
         let scores: [Double] = choices.map { item in item.utility / Double(budget.ticks) }
         let selected: [Int] = remaining > 0
-            ? selectBudget(durations: durations, scores: scores, budgetTicks: remaining) : []
+            ? selectBudget(durations: durations, scores: scores, budgetTicks: remaining,
+                           requiredIndex: anchor == nil ? nil : 0) : []
         try Task.checkCancellation()
         let shots = (fixed + selected.map { shortlist[$0] }).sorted { $0.range.start < $1.range.start }
         return DirectorDraft(scope: e.scope, mode: mode, budget: budget, selection: selection,
@@ -289,7 +330,21 @@ public enum EditingDirector {
     /// integer utility finds the maximum feasible fill; if the quality
     /// optimum has equal fill, prefer it. Otherwise choose the rank-ordered
     /// max-fill result, never stretching, duplicating or inventing footage.
-    static func selectBudget(durations: [Int64], scores: [Double], budgetTicks: Int64) -> [Int] {
+    static func selectBudget(durations: [Int64], scores: [Double], budgetTicks: Int64,
+                             requiredIndex: Int? = nil) -> [Int] {
+        guard durations.count == scores.count, durations.count <= maximumChoices,
+              budgetTicks > 0, budgetTicks <= DirectorBudget.seconds60.ticks,
+              durations.allSatisfy({ $0 > 0 }),
+              scores.allSatisfy({ $0.isFinite && (0...1).contains($0) }) else { return [] }
+        if let index = requiredIndex {
+            guard durations.count == scores.count, durations.indices.contains(index),
+                  durations[index] > 0, durations[index] <= budgetTicks else { return [] }
+            let rest = durations.indices.filter { $0 != index }
+            let free = budgetTicks - durations[index]
+            let extra = free > 0 ? selectBudget(durations: rest.map { durations[$0] },
+                                               scores: rest.map { scores[$0] }, budgetTicks: free) : []
+            return ([index] + extra.map { rest[$0] }).sorted()
+        }
         let quality = HighlightDraftPlanner.select(durations: durations, scores: scores, budgetTicks: budgetTicks)
         let filled = HighlightDraftPlanner.select(durations: durations,
             scores: durations.map { Double($0) / 1_000_000 }, budgetTicks: budgetTicks)

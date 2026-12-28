@@ -184,6 +184,7 @@ struct DirectorDraftPanel: View {
         case .visualQuality: return "Measured luma"
         case .cutCandidateBoundary: return "Visual transition"
         case .userPinned: return "Pinned"
+        case .eventAnchor: return "Priority event context"
         }
     }
 
