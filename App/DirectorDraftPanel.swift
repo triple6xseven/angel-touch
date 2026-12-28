@@ -117,8 +117,8 @@ struct DirectorDraftPanel: View {
         }
         .padding(8)
         .onDisappear { session.cancel() }
-        .onChange(of: clip) { _, _ in session.invalidateSource(); selected = nil }
-        .onChange(of: asset) { _, _ in session.invalidateSource(); selected = nil }
+        .onChange(of: clip) { _, _ in session.reconcileSource(asset: asset, clip: clip); selected = nil }
+        .onChange(of: asset) { _, _ in session.reconcileSource(asset: asset, clip: clip); selected = nil }
         .onChange(of: session.revision) { _, _ in
             if session.draft?.shots.contains(where: { $0.range == selected }) != true {
                 selected = session.draft?.shots.first?.range

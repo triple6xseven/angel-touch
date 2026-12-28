@@ -57,6 +57,30 @@ enum DirectorEvidenceScan {
         return result
     }
 
+    /// Captions are editable metadata; changing them does not change the
+    /// immutable video or the audio/visual observations already collected.
+    /// Reproject just the caption channel if the exact file/range remains.
+    static func replacingCaptions(in snapshot: DirectorScanSnapshot, asset: MediaAsset,
+                                  clip: Clip) -> DirectorScanSnapshot? {
+        guard clip == snapshot.sourceClip, asset.id == snapshot.asset.id,
+              asset.filename == snapshot.asset.filename, asset.kind == snapshot.asset.kind,
+              asset.durationTicks == snapshot.asset.durationTicks,
+              current(asset: asset, clip: clip, key: snapshot.sourceKey),
+              let scope = DirectorScope(asset: asset, clip: clip), scope == snapshot.evidence.scope,
+              let evidence = DirectorEvidence(scope: scope, tape: snapshot.evidence.tape,
+                                               captions: asset.captionCues ?? [],
+                                               beats: snapshot.evidence.beats,
+                                               discontinuities: snapshot.evidence.discontinuities,
+                                               quality: snapshot.evidence.quality) else { return nil }
+        var notes = snapshot.notes.filter { $0 != "No stored speech captions; speech remains unknown." }
+        if asset.captionCues?.isEmpty != false { notes.append("No stored speech captions; speech remains unknown.") }
+        return DirectorScanSnapshot(sourceClip: clip, asset: asset, sourceKey: snapshot.sourceKey,
+                                    options: snapshot.options, evidence: evidence,
+                                    audioPasses: snapshot.audioPasses, videoPasses: snapshot.videoPasses,
+                                    ocrPasses: snapshot.ocrPasses, reusedLegacyAudio: snapshot.reusedLegacyAudio,
+                                    notes: notes)
+    }
+
     static func isCurrent(_ snapshot: DirectorScanSnapshot, project: Project) -> Bool {
         guard let clip = project.clips.first(where: { $0.id == snapshot.sourceClip.id }),
               let asset = project.assets.first(where: { $0.id == snapshot.asset.id }),

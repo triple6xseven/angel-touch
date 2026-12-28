@@ -87,6 +87,32 @@ enum DirectorQualification {
                     project.clips == [clip] && project.assets == [asset] &&
                     (try Data(contentsOf: originalURL)) == originalBytes,
                     "editable montage changed source bytes, timing or original project")
+        // Caption metadata can arrive after an audio/visual scan. This
+        // is a synthetic timed cue, not speech-recognition evidence.
+        session.pin(firstShot.range, revision: session.revision)
+        await session.awaitCurrentWork()
+        session.choose(mode: .talkingVideo, budget: .seconds15)
+        await session.awaitCurrentWork()
+        var captioned = asset
+        captioned.captionCues = [CaptionCue(startTicks: start+1200, durationTicks: 1200,
+                                           text: "Synthetic timed caption")]
+        session.reconcileSource(asset: captioned, clip: clip)
+        await session.awaitCurrentWork()
+        guard let captionSnapshot = session.snapshot, let talking = session.draft,
+              let captionRange = DirectorRange(start: start+1200, end: start+2400) else {
+            throw Failure(detail: "caption edit did not produce current proposal")
+        }
+        try require(session.issue == nil && session.scanCount == 1 &&
+                    captionSnapshot.evidence.tape == scan.evidence.tape &&
+                    captionSnapshot.audioPasses == scan.audioPasses &&
+                    captionSnapshot.videoPasses == scan.videoPasses &&
+                    talking.shots.contains { $0.reasons.contains(.captionedSpeech) && $0.range.contains(captionRange) },
+                    "caption-only metadata change repeated media analysis or lost speech interval")
+        var changed = clip
+        changed.sourceStartTicks += 1
+        session.reconcileSource(asset: captioned, clip: changed)
+        try require(session.snapshot == nil && session.draft == nil,
+                    "different trim retained obsolete evidence")
         let cancelled = DirectorDraftSession()
         cancelled.start(asset: asset, clip: clip, options: .init(beats: false, gameEvents: false))
         cancelled.cancel()
@@ -95,7 +121,7 @@ enum DirectorQualification {
                     "pre-start cancellation published obsolete evidence")
         let rows = scan.evidence.tape.samples.count
         let serialized = try JSONEncoder().encode(scan.evidence.tape).count
-        return "DIRECTOR_V1: actual local video/PCM one visual + one audio pass, no OCR; \(rows) tape rows / \(serialized) encoded bytes; dual cue retained, no invented speech, three modes + pin from one scan, exact repeated plan/editable montage, original bytes unchanged, pre-start cancellation. source+first plan \(firstMS)ms; four replans \(replanMS)ms; not physical-device performance."
+        return "DIRECTOR_V1: actual local video/PCM one visual + one audio pass, no OCR; \(rows) tape rows / \(serialized) encoded bytes; dual cue retained, no invented speech, three modes + pin + caption-only reprojection from one scan, changed trim invalidated, exact repeated plan/editable montage, original bytes unchanged, pre-start cancellation. source+first plan \(firstMS)ms; four replans \(replanMS)ms; not physical-device performance."
     }
 }
 #endif

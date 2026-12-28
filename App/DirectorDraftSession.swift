@@ -18,6 +18,7 @@ final class DirectorDraftSession: ObservableObject {
     private var selection = DirectorSelection()
     private var work: Task<Void, Never>?
     private var generation = UUID()
+    private var rebuildAfterDrain = false
 
     var isBusy: Bool { work != nil }
     var canApply: Bool {
@@ -29,9 +30,10 @@ final class DirectorDraftSession: ObservableObject {
     /// user constraints only reads this same completed snapshot.
     func start(asset: MediaAsset, clip: Clip, options: DirectorScanOptions) {
         guard work == nil else { return }
-        if let snapshot, snapshot.sourceClip == clip, snapshot.asset == asset,
-           snapshot.options == options,
-           DirectorEvidenceScan.isCurrent(snapshot, project: Project(assets: [asset], clips: [clip])) {
+        if let prior = snapshot, prior.options == options,
+           let refreshed = DirectorEvidenceScan.replacingCaptions(in: prior, asset: asset, clip: clip) {
+            if prior.asset != asset { draft = nil }
+            snapshot = refreshed
             rebuild()
             return
         }
@@ -78,12 +80,33 @@ final class DirectorDraftSession: ObservableObject {
     }
 
     func cancel() {
+        rebuildAfterDrain = false
         generation = UUID()
         revision = UUID()
         // Keep the worker slot until cancellation drains; do not allow a
         // new scan to overlap a native reader from the old request.
         work?.cancel()
         progress = nil
+    }
+
+    /// Called by the host when the selected asset or clip changes. A
+    /// caption-only change keeps the decoded evidence; file/trim/clip changes
+    /// discard it. No pending task may publish a previous caption plan.
+    func reconcileSource(asset: MediaAsset, clip: Clip) {
+        guard let prior = snapshot,
+              let refreshed = DirectorEvidenceScan.replacingCaptions(in: prior, asset: asset, clip: clip)
+        else { invalidateSource(); return }
+        guard prior.asset != asset else { return }
+        snapshot = refreshed
+        draft = nil // old plan may cut into a newly supplied spoken interval
+        revision = UUID()
+        issue = nil
+        if work != nil {
+            cancel()
+            rebuildAfterDrain = true
+        } else {
+            rebuild()
+        }
     }
 
     func invalidateSource() {
@@ -189,5 +212,9 @@ final class DirectorDraftSession: ObservableObject {
         // No subsequent work is admitted until this task's defer.
         work = nil
         progress = nil
+        if rebuildAfterDrain {
+            rebuildAfterDrain = false
+            rebuild()
+        }
     }
 }
