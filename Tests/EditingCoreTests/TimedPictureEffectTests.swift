@@ -102,6 +102,51 @@ final class TimedPictureEffectTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p)), p)
         XCTAssertEqual(try schema(p), Project.pictureEffectFormatVersion)
     }
+    func testShutterUsesOutputClockAndNeverCrossesCuts() throws {
+        let fx = try XCTUnwrap(TimedPictureEffect(style: .cameraMotionBlur, intensityPercent: 100, envelope: .steady,
+                                                sourceStart: 600, sourceDuration: 1200))
+        let clock = try XCTUnwrap(ClipTimeMap(sourceStart: 600, sourceDuration: 1200, timelineStart: 100,
+                                             timelineDuration: 2400))
+        let mid = try XCTUnwrap(fx.shutter(clock: clock, elapsedTimelineTicks: 1200))
+        XCTAssertEqual(mid.leftTimelineTicks, 1195)
+        XCTAssertEqual(mid.rightTimelineTicks, 1205)
+        XCTAssertEqual(mid.left, TimedPictureEffect.shakePose(seconds: 597.5/600, amount: 1))
+        XCTAssertEqual(mid.right, TimedPictureEffect.shakePose(seconds: 602.5/600, amount: 1))
+        XCTAssertFalse(mid.isStatic)
+        XCTAssertTrue(mid.left.coversCrop && mid.center.coversCrop && mid.right.coversCrop)
+        let start = try XCTUnwrap(fx.shutter(clock: clock, elapsedTimelineTicks: 0))
+        XCTAssertEqual(start.leftTimelineTicks, 0)
+        XCTAssertEqual(start.left, start.center)
+        let end = try XCTUnwrap(fx.shutter(clock: clock, elapsedTimelineTicks: 2399))
+        XCTAssertLessThan(end.rightTimelineTicks, 2400)
+        XCTAssertNil(fx.shutter(clock: clock, elapsedTimelineTicks: 2400))
+        XCTAssertNil(fx.shutter(clock: clock, elapsedTimelineTicks: -0.01))
+        let breathe = try XCTUnwrap(TimedPictureEffect(style: .cameraMotionBlur, intensityPercent: 100, envelope: .breathe,
+                                                       sourceStart: 600, sourceDuration: 1200))
+        XCTAssertNil(breathe.shutter(clock: clock, elapsedTimelineTicks: 0))
+    }
+    func testShutterClampsAtSplitAndRetainsCanonicalSourcePhase() throws {
+        let (p0, clip) = fixture()
+        var p = p0
+        let fx = try XCTUnwrap(TimedPictureEffect(style: .cameraMotionBlur, intensityPercent: 80, envelope: .steady,
+                                                 sourceStart: 600, sourceDuration: 1200))
+        try p.setPictureEffect(clipID: clip.id, effect: fx)
+        let slow = try XCTUnwrap(VelocityPiece(sourceTicks: 600, timelineTicks: 1200))
+        let fast = try XCTUnwrap(VelocityPiece(sourceTicks: 600, timelineTicks: 300))
+        p.clips[0].velocityPlan = try XCTUnwrap(VelocityPlan(pieces: [slow, fast]))
+        let original = try XCTUnwrap(p.clips[0].timeMap)
+        let old = try XCTUnwrap(fx.shutter(clock: original, elapsedTimelineTicks: 1440))
+        let id = try p.split(clipID: clip.id, atTimelineTick: 1400)
+        let right = try XCTUnwrap(p.clips.first { $0.id == id })
+        let map = try XCTUnwrap(right.timeMap)
+        let new = try XCTUnwrap(fx.shutter(clock: map, elapsedTimelineTicks: 240))
+        XCTAssertEqual(old.left, new.left); XCTAssertEqual(old.center, new.center); XCTAssertEqual(old.right, new.right)
+        let atCut = try XCTUnwrap(fx.shutter(clock: map, elapsedTimelineTicks: 0))
+        XCTAssertEqual(atCut.leftTimelineTicks, 0)
+        XCTAssertEqual(atCut.left, atCut.center)
+        XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p)), p)
+    }
+
     func testVersionGateRemovalAndMalformedAnchor() throws {
         let (p0, clip) = fixture()
         var p = p0

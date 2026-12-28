@@ -3825,7 +3825,7 @@ struct EditorView: View {
                             desk.player.pause()
                             timedEffectRequest = ColorGradeRequest(clip: clip, asset: asset)
                         }
-                    }.accessibilityHint("Source-timed glow, RGB split and camera shake with adjustable strength")
+                    }.accessibilityHint("Source-timed glow, RGB split, camera shake and camera blur")
                 }
             }
             tool("Framing", icon: "rectangle.split.1x2") {

@@ -493,7 +493,97 @@ enum DebugColorGradeSmoke {
         try savePair(baseline: first, graded: second, temporaryDirectory: root,
                      baselineURL: documents.appendingPathComponent("ZXC-shake-left.png"),
                      gradedURL: documents.appendingPathComponent("ZXC-shake-right.png"))
-        return "CAMERA_SHAKE_V1: actual decoded MP4 centroid \(a)→\(b), preview \(pa)→\(pb); crop edges covered, black letterbox and source preserved."
+        let sharp = try await frame(decoded, tick: 500)
+        let blurReceipt = try await qualifyCameraMotionBlur(project: project, clip: clip, original: original,
+                                                            bytes: bytes, sharp: sharp, root: root, documents: documents)
+        return "CAMERA_SHAKE_V1: actual decoded MP4 centroid \(a)→\(b), preview \(pa)→\(pb); crop edges covered, black letterbox and source preserved. " + blurReceipt
+    }
+
+    private static func qualifyCameraMotionBlur(project: Project, clip: Clip, original: URL, bytes: Data,
+                                               sharp: CGImage, root: URL, documents: URL) async throws -> String {
+        var blurred = project
+        guard let effect = TimedPictureEffect(style: .cameraMotionBlur, intensityPercent: 100, envelope: .steady,
+                                              sourceStart: 0, sourceDuration: 1800)
+        else { throw Failure(detail: "Invalid camera blur descriptor.") }
+        try blurred.setPictureEffect(clipID: clip.id, effect: effect)
+        let prepared = try await MediaPipeline.prepare(blurred)
+        let item = prepared.makePlayerItem()
+        let preview = AVAssetImageGenerator(asset: item.asset)
+        preview.videoComposition = item.videoComposition
+        setExactTime(preview)
+        let pre = try await frame(preview, tick: 500)
+        let movie = root.appendingPathComponent("camera-blur.mp4")
+        try await MediaPipeline.export(prepared, to: movie)
+        let decoded = try await frame(generator(movie), tick: 500)
+        // The left high-contrast edge of the white square has a large known
+        // shutter displacement at tick 500 (about 5.3 source pixels). Width
+        // of the decoded intermediate-brightness transition is measured in
+        // a central strip; the stationary dark-gray and white interiors
+        // must not change.
+        func profile(_ image: CGImage) throws -> [Double] {
+            let w = 24, h = 8
+            guard let part = image.cropping(to:CGRect(x:132,y:156,width:w,height:h))
+            else { throw Failure(detail: "No blur sample strip.") }
+            var rgb = [UInt8](repeating:0,count:w*h*4)
+            let ok = rgb.withUnsafeMutableBytes { raw -> Bool in
+                guard let context = CGContext(data:raw.baseAddress,width:w,height:h,bitsPerComponent:8,
+                    bytesPerRow:w*4,space:CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo:CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)
+                else { return false }
+                context.draw(part,in:CGRect(x:0,y:0,width:w,height:h));return true
+            }
+            guard ok else { throw Failure(detail: "Cannot decode blur profile.") }
+            var columns = [Double](repeating:0,count:w)
+            for x in 0..<w {
+                for y in 0..<h {
+                    let i = (y*w+x)*4
+                    columns[x] += (Double(rgb[i])+Double(rgb[i+1])+Double(rgb[i+2])) / Double(h*3)
+                }
+            }
+            return columns
+        }
+        let noBlur = try profile(sharp), trail = try profile(decoded), native = try profile(pre)
+        let sharpWidth = noBlur.filter { $0 > 135 && $0 < 235 }.count
+        let blurWidth = trail.filter { $0 > 135 && $0 < 235 }.count
+        let diff = zip(noBlur,trail).map { abs($0.0-$0.1) }.max() ?? 0
+        let parity = zip(trail,native).map { abs($0.0-$0.1) }.max() ?? 0
+        let gray = try pixel(decoded,x: 40,y: 160), graySharp = try pixel(sharp,x: 40,y: 160)
+        let white = try pixel(decoded,x: 160,y: 160), bar = try pixel(decoded,x: 160,y:20)
+        guard blurWidth > sharpWidth, diff >= 15, parity <= 26,
+              gray.distance(to:graySharp) <= 12, white.mean >= 220, bar.maximum <= 10,
+              try Data(contentsOf:original) == bytes
+        else { throw Failure(detail:"Camera blur edge profile sharp \(sharpWidth), blurred \(blurWidth), max delta \(diff), preview error \(parity).") }
+        try savePair(baseline:sharp,graded:decoded,temporaryDirectory:root,
+                     baselineURL:documents.appendingPathComponent("ZXC-blur-sharp.png"),
+                     gradedURL:documents.appendingPathComponent("ZXC-blur-trail.png"))
+
+        // Fixed caption is drawn *after* the native picture graph. A short
+        // actual Bold export at two camera phases must retain stable yellow
+        // glyph pixels and exact CFR; no caption is sampled by the shutter.
+        let audioURL = try DemoFixture.makeAudio()
+        defer { DemoFixture.discardAudio(at:audioURL) }
+        let audio = try await MediaPipeline.importFile(audioURL)
+        defer { try? MediaPipeline.discardUncommittedImport(audio) }
+        var spoken = audio
+        spoken.captionCues = [CaptionCue(startTicks:60,durationTicks:480,text:"FIXED")]
+        var oneSecond = clip
+        oneSecond.sourceDurationTicks = 600
+        oneSecond.pictureEffect = effect
+        let bed = Clip(assetID:audio.id,sourceDurationTicks:600,track:1)
+        let captioned = Project(assets:blurred.assets+[spoken],clips:[oneSecond,bed],canvasWidth:side,canvasHeight:side)
+        guard let plan = try CaptionBurnPlan.make(project:captioned,style:.bold)
+        else { throw Failure(detail:"Blur caption plan unavailable.") }
+        let captionPrepared = try await MediaPipeline.prepare(captioned)
+        let captionMovie = root.appendingPathComponent("blur-caption.mp4")
+        try await MediaPipeline.export(captionPrepared,to:captionMovie,captionPlan:plan)
+        guard try await DebugCaptionBurnSmoke.verifyFrameClock(captionMovie, plan:plan,frameWidth:side,frameHeight:side) == 30
+        else { throw Failure(detail:"Blur caption lost exact frame clock.") }
+        let textFrames = generator(captionMovie)
+        let textA = try yellowCaptionPixels(await frame(textFrames,tick:140))
+        let textB = try yellowCaptionPixels(await frame(textFrames,tick:500))
+        guard textA >= 50, textB >= 50, abs(textA-textB) <= max(12,Int(Double(max(textA,textB))*0.2))
+        else { throw Failure(detail:"Camera blur changed fixed caption glyphs: \(textA)/\(textB).") }
+        return "CAMERA_MOTION_BLUR_V1: decoded edge width \(sharpWidth)→\(blurWidth), max trail delta \(diff), preview parity \(parity); static interiors/bar/source preserved; 30/30 captioned frames with fixed glyph counts \(textA)/\(textB). Camera-authored motion only."
     }
 
     private static func qualifyGradedDip(project: Project, into clipID: UUID,

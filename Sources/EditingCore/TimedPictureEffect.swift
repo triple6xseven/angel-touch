@@ -4,7 +4,7 @@ import Foundation
 /// Source-anchored, non-destructive picture effect. A timing envelope is
 /// independent of the renderer and survives a clip split or speed edit.
 public struct TimedPictureEffect: Codable, Equatable, Sendable {
-    public enum Style: String, Codable, CaseIterable, Hashable, Sendable { case cinematicGlow, rgbSplit, cameraShake }
+    public enum Style: String, Codable, CaseIterable, Hashable, Sendable { case cinematicGlow, rgbSplit, cameraShake, cameraMotionBlur }
     public enum Envelope: String, Codable, CaseIterable, Hashable, Sendable { case steady, breathe }
     public let style: Style
     public let intensityPercent: Int
@@ -82,6 +82,44 @@ public struct TimedPictureEffect: Codable, Equatable, Sendable {
         // view merely to follow the instantaneous displacement.
         let pose = ShakePose(x: x, y: y, zoom: 1 + 0.066 * amount)
         return pose.coversCrop ? pose : nil
+    }
+
+    /// Three deterministic shutter taps across a 180-degree shutter at the
+    /// existing 30 fps output grid. Each tap is evaluated through the same
+    /// canonical source map; no neighboring media frames or second clock.
+    public struct CameraShutter: Equatable, Sendable {
+        public let left: ShakePose
+        public let center: ShakePose
+        public let right: ShakePose
+        public let leftTimelineTicks: Double
+        public let centerTimelineTicks: Double
+        public let rightTimelineTicks: Double
+        public var isStatic: Bool { left == center && right == center }
+    }
+
+    public func shutter(clock: ClipTimeMap, elapsedTimelineTicks: Double) -> CameraShutter? {
+        guard style == .cameraMotionBlur,
+              let centerSample = sample(clock: clock, elapsedTimelineTicks: elapsedTimelineTicks),
+              centerSample.amount > 0,
+              let center = Self.shakePose(seconds: centerSample.sourceSeconds, amount: centerSample.amount)
+        else { return nil }
+        // 30 fps = 20 project ticks/frame. Half-frame exposure interval
+        // places outer taps five ticks from center. A hard cut clamps each
+        // tap to this clip's half-open timeline range, never another clip.
+        let halfExposure = Double(Project.timescale) / 30 / 4
+        let last = max(0, Double(clock.timelineDuration).nextDown)
+        let leftTime = max(0, elapsedTimelineTicks - halfExposure)
+        let rightTime = min(last, elapsedTimelineTicks + halfExposure)
+        func pose(at time: Double) -> ShakePose? {
+            guard let tap = sample(clock: clock, elapsedTimelineTicks: time) else {
+                return Self.shakePose(seconds: 0, amount: 0)
+            }
+            return Self.shakePose(seconds: tap.sourceSeconds, amount: tap.amount)
+        }
+        guard let left = pose(at: leftTime), let right = pose(at: rightTime) else { return nil }
+        return CameraShutter(left: left, center: center, right: right,
+                             leftTimelineTicks: leftTime, centerTimelineTicks: elapsedTimelineTicks,
+                             rightTimelineTicks: rightTime)
     }
 
     /// Bounded displacement in original cropped source pixels. Scale to

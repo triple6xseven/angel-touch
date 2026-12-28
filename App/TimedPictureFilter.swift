@@ -7,7 +7,8 @@ import EditingCore
 /// Crop before effect, bound output to the chosen source: hidden margins and
 /// black letterbox cannot bleed into a glow. No separate texture or frame cache.
 enum TimedPictureFilter {
-    static func apply(_ image: CIImage, effect: TimedPictureEffect, sample: TimedPictureEffect.Sample) throws -> CIImage {
+    static func apply(_ image: CIImage, effect: TimedPictureEffect, sample: TimedPictureEffect.Sample,
+                      shutter: TimedPictureEffect.CameraShutter? = nil) throws -> CIImage {
         let amount = sample.amount
         guard amount.isFinite, (0...1).contains(amount), !image.extent.isEmpty,
               !image.extent.isNull, !image.extent.isInfinite else { throw Issue.invalidEffect }
@@ -20,18 +21,40 @@ enum TimedPictureFilter {
         case .cameraShake:
             guard let pose = TimedPictureEffect.shakePose(seconds: sample.sourceSeconds, amount: amount), pose.coversCrop
             else { throw Issue.invalidEffect }
-            let bounds = image.extent
-            let scale = CGFloat(pose.zoom)
-            // Zoom and translate once inside the cropped source. The pose
-            // proves full crop coverage; clamp is a floating-point boundary
-            // safeguard, not a way to sample outside the original crop.
-            let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
-                tx: bounds.midX * (1 - scale) + CGFloat(pose.x) * bounds.width,
-                ty: bounds.midY * (1 - scale) + CGFloat(pose.y) * bounds.height)
-            let result = image.clampedToExtent().transformed(by: transform).cropped(to: bounds)
-            guard result.extent == bounds else { throw Issue.invalidEffect }
-            return result
+            return try transformCamera(image, pose: pose)
+        case .cameraMotionBlur:
+            guard let shutter else { throw Issue.invalidEffect }
+            let center = try transformCamera(image, pose: shutter.center)
+            guard !shutter.isStatic else { return center }
+            // Three samples of the *same* already-redacted cropped frame,
+            // not an estimated scene motion vector. Two 50/50 dissolves
+            // implement normalized 1/4 + 1/2 + 1/4 linear SDR weights.
+            let left = try transformCamera(image, pose: shutter.left)
+            let right = try transformCamera(image, pose: shutter.right)
+            func half(_ a: CIImage, _ b: CIImage) throws -> CIImage {
+                guard let filter = CIFilter(name: "CIDissolveTransition") else { throw Issue.invalidEffect }
+                filter.setValue(a, forKey: kCIInputImageKey)
+                filter.setValue(b, forKey: "inputTargetImage")
+                filter.setValue(0.5, forKey: "inputTime")
+                guard let output = filter.outputImage?.cropped(to: image.extent) else { throw Issue.invalidEffect }
+                return output
+            }
+            return try half(center, half(left, right))
         }
+    }
+
+    private static func transformCamera(_ image: CIImage, pose: TimedPictureEffect.ShakePose) throws -> CIImage {
+        guard pose.coversCrop else { throw Issue.invalidEffect }
+        let bounds = image.extent
+        let scale = CGFloat(pose.zoom)
+        // Zoom and translate once inside the cropped source. The pose
+        // proves full crop coverage; clamp safeguards floating-point edges.
+        let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+            tx: bounds.midX * (1 - scale) + CGFloat(pose.x) * bounds.width,
+            ty: bounds.midY * (1 - scale) + CGFloat(pose.y) * bounds.height)
+        let result = image.clampedToExtent().transformed(by: transform).cropped(to: bounds)
+        guard result.extent == bounds else { throw Issue.invalidEffect }
+        return result
     }
 
     private static let zero = CIVector(x: 0, y: 0, z: 0, w: 0)
