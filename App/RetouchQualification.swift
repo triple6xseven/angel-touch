@@ -57,7 +57,7 @@ enum RetouchQualification {
         return result
     }
 
-    private static func fixture(defect: Bool) throws -> CGImage {
+    private static func fixture(defect: Bool, secondary: Bool = false) throws -> CGImage {
         let w = 128, h = 101
         var rgba = [UInt8]()
         rgba.reserveCapacity(w * h * 4)
@@ -65,13 +65,26 @@ enum RetouchQualification {
             for x in 0..<w {
                 let t = (x / 2 + y / 2).isMultiple(of: 2) ? 14 : -14
                 var color = x >= 80 ? [22, 25, 30] : [162+t, 116+t, 99+t]
-                if defect && abs(x-40) <= 1 && abs(y-50) <= 1 { color = [248, 15, 225] }
+                if (defect && abs(x-40) <= 1 && abs(y-50) <= 1) || (secondary && x == 49 && y == 48) {
+                    color = [248, 15, 225]
+                }
                 let alpha = y >= 80 ? (x < 15 ? 0 : x < 42 ? 64 : 160) : 255
                 rgba.append(contentsOf: color.map { UInt8(($0 * alpha + 127) / 255) })
                 rgba.append(UInt8(alpha))
             }
         }
         return try makeImage(rgba, width: w, height: h)
+    }
+
+    /// Small disposable native source for the actual asynchronous session
+    /// batch/history test. Two known defects, one possible guarded donor.
+    static func groupFixture() throws -> PickerOwnedFile {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("Retouch-group-" + UUID().uuidString)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        let file = PickerOwnedFile(url: folder.appendingPathComponent("fixture.png"), directory: folder)
+        try PhotoRenderer().writePNG(fixture(defect: true, secondary: true), to: file.url)
+        return file
     }
 
     private static func makeImage(_ rgba: [UInt8], width w: Int, height h: Int) throws -> CGImage {
@@ -197,10 +210,11 @@ enum RetouchQualification {
         try require(pngDelta <= 1 && pngAlpha == 0, "decoded PNG disagrees with same-resolution preview")
         try require(try Data(contentsOf: sourceURL) == originalBytes, "original bytes changed")
         try qualifyMapping()
+        try qualifyStrokeSpacing()
         let light = try qualifyLight(renderer: renderer)
         let scale = try qualifyScale(renderer: renderer, folder: folder)
         let detail = try qualifyDetail(renderer: renderer, folder: folder)
-        return "RETOUCH_V1: blemish error \(originalError)→\(repairedError), automatic \(autoError), texture contrast \(contrast), outside max delta \(outsideDelta), alpha delta \(alphaDelta)/\(stressAlpha), rotation, edge, PNG max delta \(pngDelta), PNG alpha delta \(pngAlpha), original bytes unchanged. | \(light) | \(scale) | \(detail)"
+        return "RETOUCH_V1: blemish error \(originalError)→\(repairedError), automatic \(autoError), texture contrast \(contrast), outside max delta \(outsideDelta), alpha delta \(alphaDelta)/\(stressAlpha), rotation, edge, PNG max delta \(pngDelta), PNG alpha delta \(pngAlpha), original bytes unchanged; STROKE_GEOMETRY_V1 seven source-spaced centers, scale/event density and bounds. | \(light) | \(scale) | \(detail)"
     }
 
     /// Native exposure parity against a known clean target at a different
@@ -513,6 +527,64 @@ enum RetouchQualification {
             throw Failure(detail: "asymmetric crop/scanline orientation")
         }
         try require(top.donor.y * 101 + 4.04 < 18, "sampler read wrong horizontal band")
+    }
+
+    private static func qualifyStrokeSpacing() throws {
+        let size = CGSize(width: 120, height: 80)
+        func normalized(_ x: Double, _ y: Double) -> CGPoint {
+            CGPoint(x: x / size.width, y: y / size.height)
+        }
+        let from = normalized(20.5, 30.5), to = normalized(44.5, 30.5)
+        var sparse = RetouchStroke()
+        sparse.append(from, pixels: size, radius: 0.05)
+        sparse.append(to, pixels: size, radius: 0.05)
+        var dense = RetouchStroke()
+        for x in 20...44 {
+            let p = normalized(Double(x)+0.5, 30.5)
+            dense.append(p, pixels: size, radius: 0.05)
+            dense.append(p, pixels: size, radius: 0.05)
+        }
+        let expected = Array(stride(from: 20.5, through: 44.5, by: 4.0)).map { normalized($0,30.5) }
+        try require(sparse.points == expected && dense.points == expected,
+                    "stroke spacing depends on touch event frequency")
+        let larger = CGSize(width: 480, height: 320)
+        var scaled = RetouchStroke()
+        scaled.append(from, pixels: larger, radius: 0.05)
+        scaled.append(to, pixels: larger, radius: 0.05)
+        try require(scaled.points.count == expected.count &&
+                    zip(scaled.points, expected).allSatisfy {
+                        abs($0.0.x-$0.1.x)*larger.width <= 1 && abs($0.0.y-$0.1.y)*larger.height <= 1
+                    }, "stroke spacing changed with source resolution")
+        var bounded = RetouchStroke()
+        bounded.append(normalized(0.5, 30.5), pixels: size, radius: 0.025)
+        bounded.append(normalized(119.5, 30.5), pixels: size, radius: 0.025)
+        try require(bounded.isFull && bounded.points.count == RetouchStroke.maximum, "stroke cap exceeded")
+        var separated = RetouchStroke()
+        separated.append(from, pixels: size, radius: 0.05)
+        separated.breakSegment()
+        separated.append(to, pixels: size, radius: 0.05)
+        try require(separated.points == [from,to], "stroke bridged uncaptured letterbox")
+        var returned = RetouchStroke()
+        returned.append(from, pixels: size, radius: 0.05)
+        returned.append(to, pixels: size, radius: 0.05)
+        returned.append(from, pixels: size, radius: 0.05)
+        try require(returned.points == expected, "return drag duplicated known stroke targets")
+        // Counterexample: snapping every diagonal input event to pixels
+        // creates a staircase whose integrated length depends on frequency.
+        let diagonalEnd = normalized(44.5, 37.5)
+        var diagonalSparse = RetouchStroke()
+        diagonalSparse.append(from, pixels: size, radius: 0.05)
+        diagonalSparse.append(diagonalEnd, pixels: size, radius: 0.05)
+        var diagonalDense = RetouchStroke()
+        for i in 0...100 {
+            let t = Double(i)/100
+            diagonalDense.append(CGPoint(x: from.x+(diagonalEnd.x-from.x)*t,
+                                         y: from.y+(diagonalEnd.y-from.y)*t), pixels: size, radius: 0.05)
+        }
+        try require(diagonalSparse.points.count == 7 && diagonalDense.points.count == 7 &&
+                    zip(diagonalSparse.points, diagonalDense.points).allSatisfy {
+                        abs($0.0.x-$0.1.x)*size.width <= 1 && abs($0.0.y-$0.1.y)*size.height <= 1
+                    }, "diagonal event density changed source spacing")
     }
 
     private static func qualifyMapping() throws {

@@ -22,6 +22,9 @@ struct PhotoStudio: View {
     @State private var retouchRadius = 0.018
     @State private var retouchSoftness = 0.65
     @State private var retouchMatchLighting = true
+    @State private var selectedRetouch: UUID?
+    @State private var editRetouchRadius = 0.018
+    @State private var editRetouchSoftness = 0.65
     @State private var brush = StudioBrush.select
     @State private var brushSize = 0.085
     @State private var comparing = false
@@ -86,7 +89,13 @@ struct PhotoStudio: View {
         .onChange(of: comparing) { _, _ in updateRevealPreference() }
         .onChange(of: session.recipe) { _, _ in
             if comparing && retouching { endComparison() }
+            synchronizeSelectedSpot()
         }
+        .onChange(of: selectedRetouch) { _, _ in synchronizeSelectedSpot() }
+        .onChange(of: session.busy) { _, value in
+            if value == nil { synchronizeSelectedSpot() }
+        }
+        .onChange(of: retouchMode) { _, mode in if mode != .pan { selectedRetouch = nil } }
         .onChange(of: photoItem) { _, item in
             if let item { session.open(item); photoItem = nil }
         }
@@ -170,7 +179,9 @@ struct PhotoStudio: View {
             Group {
                 if retouching {
                     RetouchStage(session: session, mode: $retouchMode, donor: $retouchDonor,
-                                 zoom: $retouchZoom, pan: $retouchPan, radius: retouchRadius, softness: retouchSoftness, matchLighting: retouchMatchLighting,
+                                 zoom: $retouchZoom, pan: $retouchPan, selection: $selectedRetouch,
+                                 radius: retouchRadius, softness: retouchSoftness,
+                                 selectedRadius: editRetouchRadius, matchLighting: retouchMatchLighting,
                                  comparing: comparing)
                 } else {
                     PhotoStage(session: session, tool: tool, brush: brush, brushSize: brushSize, comparing: comparing)
@@ -197,7 +208,7 @@ struct PhotoStudio: View {
                 Button {
                     endComparison()
                     session.showAllForPicking(false); session.change { $0 = StudioRecipe() }
-                    brush = .select; retouchDonor = nil; retouchMode = .automatic; retouchZoom = 1; retouchPan = .zero
+                    brush = .select; retouchDonor = nil; retouchMode = .automatic; retouchZoom = 1; retouchPan = .zero; selectedRetouch = nil
                 } label: { Image(systemName: "arrow.counterclockwise").frame(minWidth: 44, minHeight: 44) }
                     .disabled(!session.changed).accessibilityLabel("Reset photo edits")
                 if session.readyExport != nil {
@@ -219,6 +230,16 @@ struct PhotoStudio: View {
                                  !comparing && tool == .cutout)
     }
 
+    private func synchronizeSelectedSpot() {
+        guard let id = selectedRetouch else { return }
+        guard let spot = session.recipe.retouches.first(where: { $0.id == id }) else {
+            selectedRetouch = nil
+            return
+        }
+        editRetouchRadius = spot.radius
+        editRetouchSoftness = spot.softness
+    }
+
     private func endComparison() {
         comparing = false
         session.setRetouchComparison(false)
@@ -231,7 +252,9 @@ struct PhotoStudio: View {
                     if retouching {
                         RetouchControls(session: session, mode: $retouchMode, donor: $retouchDonor,
                                         zoom: $retouchZoom, radius: $retouchRadius,
-                                        softness: $retouchSoftness, matchLighting: $retouchMatchLighting, comparing: comparing)
+                                        softness: $retouchSoftness, matchLighting: $retouchMatchLighting,
+                                        selection: $selectedRetouch, selectedRadius: $editRetouchRadius,
+                                        selectedSoftness: $editRetouchSoftness, comparing: comparing)
                     } else {
                         StudioControls(session: session, tool: tool, brush: $brush, brushSize: $brushSize)
                     }
@@ -257,7 +280,7 @@ struct PhotoStudio: View {
             if session.pickingMore { session.showAllForPicking(false) }
             endComparison()
             session.endGesture()
-            if retouching { session.leaveRetouch() }
+            if retouching { session.leaveRetouch(); selectedRetouch = nil }
             if item != .cutout { session.leaveCutout() }
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0)) {
                 retouching = false; tool = item

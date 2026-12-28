@@ -15,6 +15,7 @@ final class StudioSession: ObservableObject {
     @Published private(set) var original: CGImage?
     @Published private(set) var uprightPixels: CGSize = .zero
     @Published private(set) var retouchBefore: CGImage?
+    @Published private(set) var retouchNotice: String?
     @Published private(set) var maskReveal: MaskRevealFrame?
     private var revealGate = MaskRevealGate()
     var revealEnabled: Bool { revealGate.enabled }
@@ -199,6 +200,46 @@ final class StudioSession: ObservableObject {
                                   radius: 0.035, softness: 0.7),
               let c = RetouchSpot(donor: CGPoint(x: 0.6, y: 0.5), target: CGPoint(x: 0.7, y: 0.5),
                                   radius: 0.02, softness: 0.4) else { throw StudioIssue.input }
+        // A grouped brush and individual edits use the actual shared
+        // session history. One undo removes the whole stroke.
+        commitRetouches([a, b, c])
+        try RetouchQualification.require(recipe.retouches == [a,b,c], "group commit")
+        undo(redo: false)
+        try RetouchQualification.require(recipe.retouches.isEmpty, "group undo required more than one step")
+        undo(redo: true)
+        try RetouchQualification.require(recipe.retouches == [a,b,c], "group redo required more than one step")
+        adjustRetouch(id: b.id, radius: 0.045, softness: 0.25)
+        guard let edited = b.adjusting(radius: 0.045, softness: 0.25) else { throw StudioIssue.input }
+        try RetouchQualification.require(recipe.retouches == [a,edited,c], "edit changed spot identity")
+        removeRetouch(id: a.id)
+        try RetouchQualification.require(recipe.retouches == [edited,c], "individual deletion")
+        // The captured ID still refers to B after A deletion shifts indices.
+        adjustRetouch(id: b.id, radius: 0.04, softness: 0.4)
+        guard let editedAgain = edited.adjusting(radius: 0.04, softness: 0.4) else { throw StudioIssue.input }
+        try RetouchQualification.require(recipe.retouches == [editedAgain,c], "stale index edited another spot")
+        undo(redo: false)
+        try RetouchQualification.require(recipe.retouches == [edited,c], "individual edit undo")
+        undo(redo: false)
+        try RetouchQualification.require(recipe.retouches == [a,edited,c], "individual delete undo")
+        undo(redo: false)
+        try RetouchQualification.require(recipe.retouches == [a,b,c], "radius undo")
+        undo(redo: false)
+        try RetouchQualification.require(recipe.retouches.isEmpty && canRedo, "group undo after edits")
+        // Missing identity and empty batch must not consume redo.
+        removeRetouch(id: UUID())
+        adjustRetouch(id: UUID(), radius: 0.03, softness: 0.5)
+        commitRetouches([])
+        try RetouchQualification.require(recipe.retouches.isEmpty && canRedo, "no-op invalidated redo")
+        // Verify a same-valued distinct ID is not accidentally removed.
+        guard let twin = RetouchSpot(donor: a.donor, target: a.target, radius: a.radius,
+                                     softness: a.softness, lightGain: a.lightGain) else { throw StudioIssue.input }
+        commitRetouches([a,twin])
+        removeRetouch(id: twin.id)
+        try RetouchQualification.require(recipe.retouches == [a], "duplicate geometry deletion removed wrong identity")
+        change { $0 = StudioRecipe() }
+        await renderTask?.value
+        back.removeAll()
+        forward.removeAll()
         retouch(a)
         retouch(b)
         undo(redo: false)
@@ -226,9 +267,51 @@ final class StudioSession: ObservableObject {
         back.removeAll()
         forward.removeAll()
         try RetouchQualification.require(!previewFailed && recipe == StudioRecipe(), "session reset failed")
+        // A separate real session runs the actual Auto actor batch on a
+        // small owned two-defect texture fixture without nesting in this
+        // demo's source-opening operation.
+        let race = StudioSession()
+        let groupFile = try RetouchQualification.groupFixture()
+        let (raceImage, racePixels) = try await race.lab.open(url: groupFile.url, owner: groupFile)
+        race.original = raceImage
+        race.preview = raceImage
+        race.uprightPixels = racePixels
+        let targets = [CGPoint(x: 40.5/128, y: 50.5/101), CGPoint(x: 49.5/128, y: 48.5/101)]
+        let radius = 0.06
+        race.autoRetouchBatch(targets: targets, radius: radius, softness: 0.35, matchLighting: true)
+        guard let batch = race.operation else { throw StudioIssue.input }
+        await batch.value
+        await race.renderTask?.value
+        let accepted = race.recipe.retouches
+        try RetouchQualification.require(!accepted.isEmpty && accepted.count <= 2 && !race.previewFailed,
+                                         "actual grouped sampler declined all clean alternatives")
+        for acceptedSpot in accepted {
+            for target in targets {
+                let dx = (acceptedSpot.donor.x-target.x)*racePixels.width
+                let dy = (acceptedSpot.donor.y-target.y)*racePixels.height
+                let separation = CGFloat(acceptedSpot.radius+radius)*min(racePixels.width, racePixels.height)
+                try RetouchQualification.require(hypot(dx,dy)+0.01 >= separation,
+                                                 "actual batch donor overlapped a declared target")
+            }
+        }
+        race.undo(redo: false)
+        try RetouchQualification.require(race.recipe.retouches.isEmpty && race.canRedo, "actual batch undo")
+        race.undo(redo: true)
+        try RetouchQualification.require(race.recipe.retouches == accepted, "actual batch redo")
+        race.undo(redo: false)
+        await race.renderTask?.value
+        try RetouchQualification.require(race.canRedo && race.recipe.retouches.isEmpty, "cancel fixture baseline")
+        race.autoRetouchBatch(targets: targets, radius: radius, softness: 0.35, matchLighting: true)
+        guard let pending = race.operation else { throw StudioIssue.input }
+        race.leaveRetouch()
+        await pending.value
+        try RetouchQualification.require(race.recipe.retouches.isEmpty && race.canRedo, "cancelled batch changed history")
+        race.close()
         let receipt = ["marker": "RETOUCH_HISTORY_V1", "undoRedo": "passed",
                        "originalUnchanged": "true", "pngMaxChannelDelta": String(delta),
-                       "pngAlphaDelta": String(alpha)]
+                       "pngAlphaDelta": String(alpha), "groupUndoCount": "1", "groupRedoCount": "1",
+                       "editDeleteStableID": "true", "staleNoOp": "true", "cancelNoOp": "true",
+                       "actualBatchAccepted": String(accepted.count)]
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("angel-retouch-history.json")
         try JSONEncoder().encode(receipt).write(to: file, options: .atomic)
     }
@@ -265,6 +348,7 @@ final class StudioSession: ObservableObject {
         update(&next)
         next.edit = next.edit.normalized
         guard next != recipe else { return }
+        if next.retouches != recipe.retouches { retouchNotice = nil }
         retouchIntent = UUID()
         if next.subjects != recipe.subjects || next.strokes != recipe.strokes ||
             next.background != recipe.background || next.edit != recipe.edit ||
@@ -308,6 +392,7 @@ final class StudioSession: ObservableObject {
         endGesture()
         maskIntent = UUID()
         retouchIntent = UUID()
+        retouchNotice = nil
         pickingMore = false
         if redo {
             guard let next = forward.popLast() else { return }
@@ -328,43 +413,100 @@ final class StudioSession: ObservableObject {
 
     func leaveRetouch() {
         retouchIntent = UUID()
+        retouchNotice = nil
         if samplingRetouch { operation?.cancel() }
         let lab = lab
         Task { await lab.releaseRetouchDetail() }
     }
 
-    /// A single tap launches a bounded local color/texture search, never a
-    /// whole-photo edit during a drag. A proposed donor is committed once as
-    /// the same explicit immutable spot used by manual mode and PNG.
+    /// Release a tap or a bounded stroke, then resolve donors off the main
+    /// actor. No entire-photo render or inference is done during movement.
     func autoRetouch(target: CGPoint, radius: Double, softness: Double, matchLighting: Bool) {
-        guard operation == nil, !rendering, !previewFailed else { return }
-        guard recipe.retouches.count < RetouchSpot.limit else {
-            issue = RetouchFailure.limit.localizedDescription
-            return
-        }
+        autoRetouchBatch(targets: [target], radius: radius, softness: softness, matchLighting: matchLighting)
+    }
+
+    func autoRetouchBatch(targets: [CGPoint], radius: Double, softness: Double, matchLighting: Bool) {
+        guard operation == nil, !rendering, !previewFailed, !targets.isEmpty else { return }
+        let remaining = RetouchSpot.limit - recipe.retouches.count
+        guard remaining > 0 else { issue = RetouchFailure.limit.localizedDescription; return }
+        let admitted = Array(targets.prefix(min(remaining, RetouchStroke.maximum)))
         let intent = retouchIntent
         let pixels = uprightPixels
         let previousTargets = recipe.retouches.map(RetouchTarget.init)
+        retouchNotice = nil
         samplingRetouch = true
         run("Sampling nearby texture") { [self] in
             defer { samplingRetouch = false }
-            let spot = try await lab.sampleRetouch(target: target, radius: radius,
-                                                   softness: softness, originalPixels: pixels, matchLighting: matchLighting,
-                                                   avoiding: previousTargets)
+            let spots = try await lab.sampleRetouchBatch(targets: admitted, radius: radius, softness: softness,
+                                                          originalPixels: pixels, matchLighting: matchLighting,
+                                                          earlier: previousTargets)
             try Task.checkCancellation()
             guard retouchIntent == intent else { return }
-            guard let spot else { throw RetouchFailure.noSample }
-            retouch(spot)
+            guard !spots.isEmpty else { throw RetouchFailure.noSample }
+            commitRetouches(spots)
+            if spots.count < targets.count {
+                retouchNotice = "\(spots.count) of \(targets.count) spots applied. Use Sample for uncertain texture."
+            }
         }
     }
 
     func retouch(_ spot: RetouchSpot) {
-        guard recipe.retouches.count < RetouchSpot.limit else {
+        retouchNotice = nil
+        commitRetouches([spot])
+    }
+
+    /// One edit/refresh and one Undo entry per brush release.
+    func commitRetouches(_ spots: [RetouchSpot]) {
+        guard !spots.isEmpty else { return }
+        guard spots.count <= RetouchStroke.maximum,
+              recipe.retouches.count + spots.count <= RetouchSpot.limit else {
             issue = RetouchFailure.limit.localizedDescription
             return
         }
+        let identities = Set(spots.map(\.id))
+        guard identities.count == spots.count,
+              recipe.retouches.allSatisfy({ !identities.contains($0.id) }) else { return }
         endGesture()
-        change { $0.retouches.append(spot) }
+        change { $0.retouches.append(contentsOf: spots) }
+    }
+
+    /// Individual adjustment preserves the donor and stable identity. Call
+    /// on slider release, not every finger move, to avoid full-frame work.
+    func adjustRetouch(id: UUID, radius: Double, softness: Double) {
+        guard let index = recipe.retouches.firstIndex(where: { $0.id == id }) else { return }
+        let old = recipe.retouches[index]
+        guard let edited = old.adjusting(radius: radius, softness: softness), edited != old else { return }
+        if old.automatic && radius != old.radius {
+            guard operation == nil, !rendering, !previewFailed else { return }
+            // Changing the size changes the verified donor disk and the
+            // surrounding light estimate. Re-sample; refusal keeps old spot.
+            let intent = retouchIntent
+            let pixels = uprightPixels
+            let others = recipe.retouches.filter { $0.id != id }.map(RetouchTarget.init)
+            samplingRetouch = true
+            run("Resampling adjusted spot") { [self] in
+                defer { samplingRetouch = false }
+                let candidate = try await lab.sampleRetouch(target: old.target, radius: radius, softness: softness,
+                                                             originalPixels: pixels, matchLighting: old.matchesLighting,
+                                                             avoiding: others)
+                try Task.checkCancellation()
+                guard retouchIntent == intent,
+                      let current = recipe.retouches.firstIndex(where: { $0.id == id }),
+                      recipe.retouches[current] == old else { return }
+                guard let candidate, let replacement = old.replacingSample(candidate) else { throw RetouchFailure.noSample }
+                endGesture()
+                change { $0.retouches[current] = replacement }
+            }
+        } else {
+            endGesture()
+            change { $0.retouches[index] = edited }
+        }
+    }
+
+    func removeRetouch(id: UUID) {
+        guard recipe.retouches.contains(where: { $0.id == id }) else { return }
+        endGesture()
+        change { $0.retouches.removeAll { $0.id == id } }
     }
 
     /// Comparison retains crop, quarter turns, look, backdrop and cutout.

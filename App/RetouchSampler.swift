@@ -158,7 +158,8 @@ enum RetouchSampler {
         }),
               let snapped = RetouchSpot.snap(CGPoint(x: donor.point.x / bounds.width, y: donor.point.y / bounds.height),
                                              to: originalPixels) else { return nil }
-        return RetouchSpot(donor: snapped, target: target, radius: radius, softness: softness, lightGain: donor.lightGain)
+        return RetouchSpot(donor: snapped, target: target, radius: radius, softness: softness, lightGain: donor.lightGain,
+                           automatic: true, matchesLighting: matchLighting)
     }
 
     private static func verifyDisk(image: CGImage, center: CGPoint, radius: CGFloat, reference: Color) throws -> Double? {

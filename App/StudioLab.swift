@@ -107,6 +107,29 @@ actor StudioLab {
                                           softness: softness, originalPixels: originalPixels, matchLighting: matchLighting, avoiding: avoiding)
     }
 
+    /// Bounded batch over one owned image. All queued targets are known
+    /// defects before searching the first one; none may be its donor.
+    func sampleRetouchBatch(targets: [CGPoint], radius: Double, softness: Double,
+                            originalPixels: CGSize, matchLighting: Bool,
+                            earlier: [RetouchTarget]) throws -> [RetouchSpot] {
+        guard !targets.isEmpty, targets.count <= RetouchStroke.maximum,
+              earlier.count + targets.count <= RetouchSpot.limit else { throw RetouchFailure.limit }
+        let queued = targets.compactMap { RetouchTarget(point: $0, radius: radius) }
+        guard queued.count == targets.count else { throw RetouchFailure.render }
+        let exclusions = earlier + queued
+        var spots: [RetouchSpot] = []
+        for target in targets {
+            try Task.checkCancellation()
+            if let spot = try sampleRetouch(target: target, radius: radius, softness: softness,
+                                           originalPixels: originalPixels, matchLighting: matchLighting,
+                                           avoiding: exclusions) {
+                spots.append(spot)
+            }
+        }
+        try Task.checkCancellation()
+        return spots
+    }
+
     func releaseRetouchDetail() { retouchDetail = nil }
 
     func thumbnails() throws -> [PhotoLook:CGImage] {

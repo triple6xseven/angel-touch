@@ -12,24 +12,43 @@ struct RetouchSpot: Equatable, Sendable {
     static let radiusRange = 0.003...0.065
     static let softnessRange = 0.05...1.0
 
+    let id: UUID
     let donor: CGPoint
     let target: CGPoint
     let radius: Double
     let softness: Double
     let lightGain: Double // stored exposure multiplier, never recomputed at export
+    let automatic: Bool
+    let matchesLighting: Bool
 
-    init?(donor: CGPoint, target: CGPoint, radius: Double, softness: Double, lightGain: Double = 1) {
+    init?(donor: CGPoint, target: CGPoint, radius: Double, softness: Double, lightGain: Double = 1,
+          id: UUID = UUID(), automatic: Bool = false, matchesLighting: Bool = false) {
         func valid(_ p: CGPoint) -> Bool {
             p.x.isFinite && p.y.isFinite && (0...1).contains(p.x) && (0...1).contains(p.y)
         }
         guard valid(donor), valid(target), donor != target,
               Self.radiusRange.contains(radius), Self.softnessRange.contains(softness),
               RetouchLightMatch.gainRange.contains(lightGain) else { return nil }
+        self.id = id
         self.donor = donor
         self.target = target
         self.radius = radius
         self.softness = softness
         self.lightGain = lightGain
+        self.automatic = automatic
+        self.matchesLighting = matchesLighting
+    }
+
+    func adjusting(radius: Double, softness: Double) -> RetouchSpot? {
+        RetouchSpot(donor: donor, target: target, radius: radius, softness: softness,
+                    lightGain: lightGain, id: id, automatic: automatic, matchesLighting: matchesLighting)
+    }
+
+    func replacingSample(_ proposal: RetouchSpot) -> RetouchSpot? {
+        guard proposal.target == target else { return nil }
+        return RetouchSpot(donor: proposal.donor, target: target, radius: proposal.radius,
+                           softness: proposal.softness, lightGain: proposal.lightGain, id: id,
+                           automatic: proposal.automatic, matchesLighting: proposal.matchesLighting)
     }
 
     /// The last boundary coordinate is assigned to the last actual pixel.
@@ -53,6 +72,13 @@ struct RetouchTarget: Sendable {
     init(_ spot: RetouchSpot) {
         point = spot.target
         radius = spot.radius
+    }
+
+    init?(point: CGPoint, radius: Double) {
+        guard point.x.isFinite, point.y.isFinite, (0...1).contains(point.x), (0...1).contains(point.y),
+              RetouchSpot.radiusRange.contains(radius) else { return nil }
+        self.point = point
+        self.radius = radius
     }
 }
 

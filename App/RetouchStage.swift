@@ -30,13 +30,17 @@ struct RetouchViewport {
     }
 
     /// Reject letterbox/outside taps rather than stamping the nearest edge.
-    func sourcePoint(_ location: CGPoint, edit: PhotoEdit, source: CGSize, pixels: CGSize) -> CGPoint? {
+    func rawSourcePoint(_ location: CGPoint, edit: PhotoEdit, source: CGSize) -> CGPoint? {
         guard !area.isEmpty, viewBounds.contains(location), location.x >= area.minX, location.x <= area.maxX,
               location.y >= area.minY, location.y <= area.maxY,
               let point = edit.sourcePoint(x: (location.x - area.minX) / area.width,
                                            y: (location.y - area.minY) / area.height,
                                            width: Int(source.width), height: Int(source.height)) else { return nil }
-        return RetouchSpot.snap(CGPoint(x: point.x, y: point.y), to: pixels)
+        return CGPoint(x: point.x, y: point.y)
+    }
+
+    func sourcePoint(_ location: CGPoint, edit: PhotoEdit, source: CGSize, pixels: CGSize) -> CGPoint? {
+        rawSourcePoint(location, edit: edit, source: source).flatMap { RetouchSpot.snap($0, to: pixels) }
     }
 
     func displayPoint(_ point: CGPoint, edit: PhotoEdit, source: CGSize) -> CGPoint? {
@@ -67,12 +71,17 @@ struct RetouchStage: View {
     @Binding var donor: CGPoint?
     @Binding var zoom: Double
     @Binding var pan: CGSize
+    @Binding var selection: UUID?
     let radius: Double
     let softness: Double
+    let selectedRadius: Double
     let matchLighting: Bool
     let comparing: Bool
-    @GestureState private var displacement: CGSize = .zero
-    @GestureState private var tip: CGPoint? = nil
+    @State private var displacement: CGSize = .zero
+    @State private var tip: CGPoint?
+    @State private var startPoint: CGPoint?
+    @State private var movedFar = false
+    @State private var trail = RetouchStroke()
 
     var body: some View {
         GeometryReader { proxy in
@@ -92,63 +101,165 @@ struct RetouchStage: View {
                     .frame(width: viewport.area.width, height: viewport.area.height)
                     .position(x: viewport.area.midX, y: viewport.area.midY)
                     if !comparing {
-                        if mode != .automatic, let donor, let point = viewport.displayPoint(donor, edit: session.edit, source: dimensions) {
-                            Circle().strokeBorder(.cyan, style: StrokeStyle(lineWidth: 2, dash: [4, 3]))
-                                .frame(width: max(8, radiusInView * 2), height: max(8, radiusInView * 2))
-                                .overlay { Image(systemName: "plus").font(.caption.bold()).foregroundStyle(.cyan) }
-                                .position(point)
-                        }
-                        if let tip, mode != .pan {
-                            Circle().strokeBorder(.white, lineWidth: 1.5)
-                                .frame(width: max(6, radiusInView * 2), height: max(6, radiusInView * 2))
-                                .position(tip)
-                        }
+                        markers(viewport, dimensions: dimensions, radiusInView: radiusInView,
+                                scale: viewport.area.width / CGFloat(image.width)).allowsHitTesting(false)
+                    }
+                    if trail.isFull {
+                        Text("8 spots · lift to continue")
+                            .font(.caption2.weight(.semibold))
+                            .padding(6).background(.black.opacity(0.7), in: Capsule())
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                            .padding(8).allowsHitTesting(false)
                     }
                 }
                 .frame(width: proxy.size.width, height: proxy.size.height)
                 .clipped()
                 .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                    .updating($displacement) { value, state, _ in
-                        if mode == .pan { state = value.translation }
+                .overlay {
+                    RetouchTouchSurface { event in
+                        interaction(event, viewport: viewport, viewSize: proxy.size,
+                                    imageSize: CGSize(width: image.width, height: image.height),
+                                    dimensions: dimensions)
                     }
-                    .updating($tip) { value, state, _ in
-                        if mode != .pan && !comparing && !session.rendering { state = value.location }
-                    }
-                    .onEnded { value in
-                        if mode == .pan {
-                            pan = RetouchViewport(view: proxy.size,
-                                image: CGSize(width: image.width, height: image.height), zoom: zoom,
-                                requestedPan: CGSize(width: pan.width + value.translation.width,
-                                                     height: pan.height + value.translation.height)).pan
-                            return
-                        }
-                        guard !comparing, session.busy == nil, !session.rendering, !session.previewFailed,
-                              hypot(value.translation.width, value.translation.height) < 9,
-                              let point = viewport.sourcePoint(value.location, edit: session.edit,
-                                                               source: dimensions, pixels: session.uprightPixels)
-                        else { return }
-                        if mode == .automatic {
-                            session.autoRetouch(target: point, radius: radius, softness: softness, matchLighting: matchLighting)
-                        } else if mode == .sample || donor == nil {
-                            donor = point
-                            mode = .spot
-                        } else if let donor,
-                                  let spot = RetouchSpot(donor: donor, target: point, radius: radius, softness: softness) {
-                            session.retouch(spot)
-                        }
-                    })
+                }
+                .onChange(of: mode) { _, _ in clearStroke() }
+                .onChange(of: selection) { _, _ in clearStroke() }
+                .onChange(of: comparing) { _, _ in clearStroke() }
+                .onChange(of: radius) { _, _ in clearStroke() }
+                .onChange(of: softness) { _, _ in clearStroke() }
+                .onChange(of: session.recipe) { _, _ in clearStroke() }
+                .onDisappear { clearStroke() }
                 .onChange(of: zoom) { _, value in
+                    clearStroke()
                     pan = RetouchViewport(view: proxy.size, image: CGSize(width: image.width, height: image.height),
                                           zoom: value, requestedPan: pan).pan
                 }
                 .onChange(of: proxy.size) { _, value in
+                    clearStroke()
                     pan = RetouchViewport(view: value, image: CGSize(width: image.width, height: image.height),
                                           zoom: zoom, requestedPan: pan).pan
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(comparing ? "Before retouch" : "Retouch photo")
-                .accessibilityHint("Tap a blemish in Auto mode, or choose Sample to select clean texture. Pan moves the enlarged view.")
+                .accessibilityHint("Tap or paint in Auto mode. Use Edit Spots to adjust individual spots. Pan moves the enlarged view.")
+            }
+        }
+    }
+
+    private func clearStroke() {
+        trail = RetouchStroke()
+        startPoint = nil
+        movedFar = false
+        tip = nil
+        displacement = .zero
+    }
+
+    @ViewBuilder
+    private func markers(_ viewport: RetouchViewport, dimensions: CGSize, radiusInView: CGFloat, scale: CGFloat) -> some View {
+        if let selection {
+            ForEach(session.recipe.retouches, id: \.id) { spot in
+                if let p = viewport.displayPoint(spot.target, edit: session.edit, source: dimensions) {
+                    let isSelected = spot.id == selection
+                    let diameter = max(8, CGFloat(selectedRadius) * min(dimensions.width, dimensions.height) * scale * 2)
+                    Circle().strokeBorder(isSelected ? Color.cyan : Color.white.opacity(0.65), lineWidth: 1.5)
+                        .frame(width: isSelected ? diameter : 8, height: isSelected ? diameter : 8)
+                        .position(p)
+                }
+            }
+        } else {
+            if mode != .automatic, let donor,
+               let point = viewport.displayPoint(donor, edit: session.edit, source: dimensions) {
+                Circle().strokeBorder(.cyan, style: StrokeStyle(lineWidth: 2, dash: [4, 3]))
+                    .frame(width: max(8, radiusInView * 2), height: max(8, radiusInView * 2))
+                    .overlay { Image(systemName: "plus").font(.caption.bold()).foregroundStyle(.cyan) }
+                    .position(point)
+            }
+            ForEach(Array(trail.points.enumerated()), id: \.offset) { _, point in
+                if let p = viewport.displayPoint(point, edit: session.edit, source: dimensions) {
+                    Circle().strokeBorder(Color.cyan.opacity(0.75), lineWidth: 1)
+                        .frame(width: max(6, radiusInView * 2), height: max(6, radiusInView * 2))
+                        .position(p)
+                }
+            }
+            if let tip, mode != .pan {
+                Circle().strokeBorder(.white, lineWidth: 1.5)
+                    .frame(width: max(6, radiusInView * 2), height: max(6, radiusInView * 2))
+                    .position(tip)
+            }
+        }
+    }
+
+    private func nearestSpot(_ point: CGPoint, viewport: RetouchViewport, dimensions: CGSize) -> UUID? {
+        var best: (id: UUID, distance: CGFloat)?
+        for spot in session.recipe.retouches {
+            guard let p = viewport.displayPoint(spot.target, edit: session.edit, source: dimensions),
+                  viewport.viewBounds.contains(p) else { continue }
+            let distance = hypot(p.x-point.x, p.y-point.y)
+            if distance <= 20 && distance <= (best?.distance ?? .infinity) { best = (spot.id, distance) }
+        }
+        return best?.id
+    }
+
+    private func interaction(_ event: RetouchTouchSurface.Event, viewport: RetouchViewport,
+                             viewSize: CGSize, imageSize: CGSize, dimensions: CGSize) {
+        func collect(_ location: CGPoint) {
+            guard mode == .automatic, selection == nil, !comparing,
+                  session.busy == nil, !session.rendering, !session.previewFailed else { return }
+            if let point = viewport.rawSourcePoint(location, edit: session.edit, source: dimensions) {
+                trail.append(point, pixels: session.uprightPixels, radius: radius)
+            } else {
+                trail.breakSegment()
+            }
+        }
+        switch event {
+        case .cancelled:
+            clearStroke()
+        case .began(let location):
+            clearStroke()
+            startPoint = location
+            if mode != .pan { tip = location; collect(location) }
+        case .moved(let location):
+            guard let startPoint else { return }
+            if hypot(location.x-startPoint.x, location.y-startPoint.y) >= 9 { movedFar = true }
+            if mode == .pan {
+                displacement = CGSize(width: location.x-startPoint.x, height: location.y-startPoint.y)
+            } else {
+                tip = location
+                collect(location)
+            }
+        case .ended(let location):
+            defer { clearStroke() }
+            guard let startPoint else { return }
+            let delta = CGSize(width: location.x-startPoint.x, height: location.y-startPoint.y)
+            if mode == .pan {
+                pan = RetouchViewport(view: viewSize, image: imageSize, zoom: zoom,
+                    requestedPan: CGSize(width: pan.width + delta.width,
+                                         height: pan.height + delta.height)).pan
+                return
+            }
+            guard !comparing, session.busy == nil, !session.rendering, !session.previewFailed else { return }
+            let isTap = !movedFar && hypot(delta.width, delta.height) < 9
+            if selection != nil {
+                if isTap { selection = nearestSpot(location, viewport: viewport, dimensions: dimensions) }
+                return
+            }
+            if mode == .automatic {
+                // Regular Auto taps always repair. Nearest-marker selection
+                // is restricted to explicit Edit Spots mode, so adjacent
+                // tiny blemishes are not swallowed by a 20pt hit tolerance.
+                collect(location)
+                session.autoRetouchBatch(targets: trail.points, radius: radius,
+                                         softness: softness, matchLighting: matchLighting)
+                return
+            }
+            guard isTap, let point = viewport.sourcePoint(location, edit: session.edit,
+                                                           source: dimensions, pixels: session.uprightPixels) else { return }
+            if mode == .sample || donor == nil {
+                donor = point
+                mode = .spot
+            } else if let donor,
+                      let spot = RetouchSpot(donor: donor, target: point, radius: radius, softness: softness) {
+                session.retouch(spot)
             }
         }
     }
@@ -162,7 +273,25 @@ struct RetouchControls: View {
     @Binding var radius: Double
     @Binding var softness: Double
     @Binding var matchLighting: Bool
+    @Binding var selection: UUID?
+    @Binding var selectedRadius: Double
+    @Binding var selectedSoftness: Double
     let comparing: Bool
+    private enum Field: Equatable { case radius, softness }
+    private struct Adjustment {
+        let id: UUID
+        let original: RetouchSpot
+    }
+    @State private var radiusAdjustment: Adjustment?
+    @State private var softnessAdjustment: Adjustment?
+
+    private var selectedIndex: Int? {
+        guard let selection else { return nil }
+        return session.recipe.retouches.firstIndex(where: { $0.id == selection })
+    }
+    private var mutationBlocked: Bool { comparing || session.rendering || session.previewFailed || session.busy != nil }
+    private var editRadius: Binding<Double> { selection == nil ? $radius : $selectedRadius }
+    private var editSoftness: Binding<Double> { selection == nil ? $softness : $selectedSoftness }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -171,29 +300,52 @@ struct RetouchControls: View {
                     Text(LocalizedStringKey(item.rawValue)).tag(item)
                 }
             }.pickerStyle(.segmented)
-            Text(LocalizedStringKey(mode == .pan ? "Drag the enlarged view without changing the crop."
-                 : mode == .automatic ? "Tap a blemish. Nearby matching texture is selected locally; use Sample for tricky edges."
-                 : donor == nil || mode == .sample ? "Tap nearby clean texture to sample it."
-                 : "Tap each blemish to replace it with sampled texture. Choose Sample again to change texture."))
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if let index = selectedIndex {
+                Text("Adjust this spot. Auto checks a new donor when radius changes.")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    Button { moveSelection(by: -1) } label: {
+                        Image(systemName: "chevron.left").frame(width: 44, height: 44)
+                    }.disabled(index == 0).accessibilityLabel("Previous spot")
+                    Text("\(index + 1) / \(session.recipe.retouches.count)")
+                        .font(.caption.monospacedDigit())
+                    Button { moveSelection(by: 1) } label: {
+                        Image(systemName: "chevron.right").frame(width: 44, height: 44)
+                    }.disabled(index + 1 >= session.recipe.retouches.count).accessibilityLabel("Next spot")
+                    Spacer(minLength: 0)
+                    Button { selection = nil } label: {
+                        Image(systemName: "checkmark").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Finish editing spot")
+                }.buttonStyle(.plain)
+            } else {
+                Text(LocalizedStringKey(mode == .pan ? "Drag the enlarged view without changing the crop."
+                     : mode == .automatic ? "Tap or brush up to 8 spots. One stroke, one undo."
+                     : donor == nil || mode == .sample ? "Tap nearby clean texture to sample it."
+                     : "Tap each blemish to replace it with sampled texture. Choose Sample again to change texture."))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let notice = session.retouchNotice {
+                Text(notice).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityLabel(notice)
+            }
             Text("Samples always use the original photo, not replacement backgrounds or prior retouch spots.")
                 .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Text("Radius")
-                Slider(value: $radius, in: RetouchSpot.radiusRange)
+                Slider(value: editRadius, in: RetouchSpot.radiusRange) { finishAdjustment($0, field: .radius) }
                     .accessibilityLabel("Retouch radius")
-                Text(radius, format: .percent.precision(.fractionLength(1)))
+                Text(editRadius.wrappedValue, format: .percent.precision(.fractionLength(1)))
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            }
+            }.disabled(selection != nil && mutationBlocked)
             HStack {
                 Text("Softness")
-                Slider(value: $softness, in: RetouchSpot.softnessRange)
+                Slider(value: editSoftness, in: RetouchSpot.softnessRange) { finishAdjustment($0, field: .softness) }
                     .accessibilityLabel("Retouch softness")
-                Text("\(Int((softness * 100).rounded()))%")
+                Text("\(Int((editSoftness.wrappedValue * 100).rounded()))%")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            }
-            if mode == .automatic {
+            }.disabled(selection != nil && mutationBlocked)
+            if mode == .automatic && selection == nil {
                 Toggle("Match lighting", isOn: $matchLighting)
                     .font(.subheadline)
                     .accessibilityHint("Gently matches the sampled patch exposure when neighboring light is consistent.")
@@ -203,17 +355,74 @@ struct RetouchControls: View {
                 Slider(value: $zoom, in: 1...5).accessibilityLabel("Preview magnification")
                 Button("Fit") { zoom = 1 }.buttonStyle(.bordered)
             }
-            HStack {
+            HStack(spacing: 4) {
                 Text("\(session.recipe.retouches.count) / \(RetouchSpot.limit) spots")
                     .font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Clear spots", systemImage: "xmark.circle") {
-                    session.change { $0.retouches = [] }
-                    donor = nil
-                    mode = .automatic
-                }.disabled(session.recipe.retouches.isEmpty || comparing)
-            }
+                Spacer(minLength: 0)
+                if let selection {
+                    Button {
+                        session.removeRetouch(id: selection)
+                        self.selection = nil
+                    } label: {
+                        Image(systemName: "trash").frame(width: 44, height: 44)
+                    }.disabled(mutationBlocked).accessibilityLabel("Delete selected retouch spot")
+                } else {
+                    Button { selection = session.recipe.retouches.last?.id } label: {
+                        Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44)
+                    }.disabled(session.recipe.retouches.isEmpty || mutationBlocked).accessibilityLabel("Edit retouch spots")
+                    Button {
+                        session.change { $0.retouches = [] }
+                        donor = nil
+                        mode = .automatic
+                    } label: {
+                        Image(systemName: "xmark.circle").frame(width: 44, height: 44)
+                    }.disabled(session.recipe.retouches.isEmpty || mutationBlocked).accessibilityLabel("Clear spots")
+                }
+            }.buttonStyle(.plain)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: selection) { _, _ in clearAdjustments() }
+        .onChange(of: session.recipe) { _, _ in clearAdjustments() }
+        .onDisappear { clearAdjustments() }
+    }
+
+    private func moveSelection(by delta: Int) {
+        guard let current = selectedIndex, session.recipe.retouches.indices.contains(current + delta) else { return }
+        selection = session.recipe.retouches[current + delta].id
+    }
+
+    private func clearAdjustments() {
+        radiusAdjustment = nil
+        softnessAdjustment = nil
+    }
+
+    private func finishAdjustment(_ editing: Bool, field: Field) {
+        if editing {
+            let token: Adjustment?
+            if !mutationBlocked, let selection,
+               let original = session.recipe.retouches.first(where: { $0.id == selection }) {
+                token = Adjustment(id: selection, original: original)
+            } else { token = nil }
+            if field == .radius { radiusAdjustment = token }
+            else { softnessAdjustment = token }
+            return
+        }
+        let token = field == .radius ? radiusAdjustment : softnessAdjustment
+        if field == .radius { radiusAdjustment = nil }
+        else { softnessAdjustment = nil }
+        // A second finger can select/undo another spot while a slider is
+        // down. Never reinterpret that slider's eventual release as the
+        // current selection. Each field has an independent token.
+        guard let token, !mutationBlocked, selection == token.id,
+              session.recipe.retouches.first(where: { $0.id == token.id }) == token.original else {
+            if let selection, let current = session.recipe.retouches.first(where: { $0.id == selection }) {
+                selectedRadius = current.radius
+                selectedSoftness = current.softness
+            }
+            return
+        }
+        session.adjustRetouch(id: token.id,
+                              radius: field == .radius ? selectedRadius : token.original.radius,
+                              softness: field == .softness ? selectedSoftness : token.original.softness)
     }
 }
