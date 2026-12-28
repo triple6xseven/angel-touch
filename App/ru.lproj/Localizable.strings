@@ -664,3 +664,10 @@
 
 "Film grain" = "Плёночное зерно";
 "Animated monochrome film texture that follows source time." = "Анимированная монохромная текстура плёнки, привязанная ко времени исходника.";
+
+"Effect stack" = "Стек эффектов";
+"Add effect" = "Добавить эффект";
+"Move earlier" = "Выше в списке";
+"Move later" = "Ниже в списке";
+"No effects selected. Add an effect, or Apply to clear this clip." = "Нет выбранных эффектов. Добавьте эффект или примените, чтобы очистить клип.";
+"Effects render from top to bottom. Each follows source time through cuts and speed changes. Apply to the selected clip, then play the actual preview." = "Эффекты рендерятся сверху вниз. Каждый следует времени исходника при нарезке и изменении скорости. Примените к выбранному клипу и запустите предпросмотр.";

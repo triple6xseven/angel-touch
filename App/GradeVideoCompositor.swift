@@ -97,13 +97,13 @@ struct GradeCompositionLayer: @unchecked Sendable {
     let privacyMask: PrivacyMask?
     let cleanPlatePatch: CleanPlatePatch?
     let timeMap: ClipTimeMap?
-    let pictureEffect: TimedPictureEffect?
+    let pictureEffects: [TimedPictureEffect]
     fileprivate let vectors: GradeFilter.Vectors?
 
     init(trackID: CMPersistentTrackID, sourceSize: CGSize, sourceCrop: CGRect?,
          transform: CGAffineTransform, grade: ClipColorGrade?, chromaKey: ChromaKeySettings? = nil,
          endTransform: CGAffineTransform? = nil, privacyMask: PrivacyMask? = nil, cleanPlatePatch: CleanPlatePatch? = nil,
-         timeMap: ClipTimeMap? = nil, pictureEffect: TimedPictureEffect? = nil) {
+         timeMap: ClipTimeMap? = nil, pictureEffects: [TimedPictureEffect] = []) {
         self.trackID = trackID
         self.sourceSize = sourceSize
         self.sourceCrop = sourceCrop
@@ -114,7 +114,7 @@ struct GradeCompositionLayer: @unchecked Sendable {
         self.privacyMask = privacyMask
         self.cleanPlatePatch = cleanPlatePatch
         self.timeMap = timeMap
-        self.pictureEffect = pictureEffect
+        self.pictureEffects = pictureEffects
         self.vectors = grade.flatMap { $0.isNeutral ? nil : GradeFilter.Vectors($0) }
     }
 }
@@ -140,7 +140,7 @@ final class GradeVideoInstruction: NSObject, AVVideoCompositionInstructionProtoc
         self.canvasSize = canvasSize
         self.layers = layers
         self.dip = dip
-        self.containsTweening = dip != nil || requiresFrameTicks || layers.contains { $0.endTransform != nil || $0.privacyMask?.isTracked == true || $0.pictureEffect != nil }
+        self.containsTweening = dip != nil || requiresFrameTicks || layers.contains { $0.endTransform != nil || $0.privacyMask?.isTracked == true || !$0.pictureEffects.isEmpty }
         var seen = Set<CMPersistentTrackID>()
         self.requiredSourceTrackIDs = layers.compactMap { layer -> NSValue? in
             guard seen.insert(layer.trackID).inserted else { return nil }
@@ -404,18 +404,19 @@ final class GradeVideoCompositor: NSObject, AVVideoCompositing, @unchecked Senda
                 redacted = try PrivacyFilter.apply(keyed, region: region, style: mask.style)
             } else { redacted = keyed }
             let cropped = redacted.cropped(to: mapping.sourceCrop)
-            let effected: CIImage
-            if let effect = layer.pictureEffect {
+            var effected = cropped
+            if !layer.pictureEffects.isEmpty {
                 guard let clock = layer.timeMap, layer.chromaKey == nil else { throw GradeRenderIssue.invalidInstruction }
                 let elapsed = CMTimeSubtract(request.compositionTime,
                     CMTime(value: clock.timelineStart, timescale: Project.timescale)).seconds
                 guard elapsed.isFinite else { throw GradeRenderIssue.invalidInstruction }
-                if let sample = effect.sample(clock: clock, elapsedTimelineTicks: elapsed * Double(Project.timescale)) {
-                    let shutter = effect.style == .cameraMotionBlur
-                        ? effect.shutter(clock: clock, elapsedTimelineTicks: elapsed * Double(Project.timescale)) : nil
-                    effected = try TimedPictureFilter.apply(cropped, effect: effect, sample: sample, shutter: shutter)
-                } else { effected = cropped }
-            } else { effected = cropped }
+                let tick = elapsed * Double(Project.timescale)
+                for effect in layer.pictureEffects {
+                    guard let sample = effect.sample(clock: clock, elapsedTimelineTicks: tick), sample.amount > 0 else { continue }
+                    let shutter = effect.style == .cameraMotionBlur ? effect.shutter(clock: clock, elapsedTimelineTicks: tick) : nil
+                    effected = try TimedPictureFilter.apply(effected, effect: effect, sample: sample, shutter: shutter)
+                }
+            }
             let placed = effected.transformed(by: mapping.sourceToCanvas)
                 .cropped(to: mapping.destinationClip)
             composed = placed.composited(over: composed)

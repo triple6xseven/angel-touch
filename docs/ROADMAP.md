@@ -612,3 +612,17 @@ Native qualification measures actual decoded texture variation in a flat
 gray patch, different temporal phases, native preview agreement, unchanged
 black bars, white center and original bytes. Physical GPU cost is not
 measured yet; this is procedural film-like texture, not a physical film model.
+
+Ordered Effect Stack: up to three distinct effects, each with its own
+source anchor, strength and curve. Camera Shake and Camera Motion Blur are
+mutually exclusive because the latter already includes motion. The compact
+draft inspector adds/removes/reorders/selects effects; Apply commits one
+undoable project edit. A one-effect project still emits v9, multiple
+effects emit v10, and removal returns to the earlier compatible schema.
+Unknown/dual/noncanonical representation, duplicate style, excessive
+stack length and unsupported sources fail closed. Native composition
+applies the ordered lazy graph to the already cropped/redacted picture
+before placement, with no extra media frame cache. Qualification proves
+actual RGB separation and glow simultaneously in a decoded export against
+a single-effect control and real native preview. Physical GPU cost of
+combinations remains to be qualified.

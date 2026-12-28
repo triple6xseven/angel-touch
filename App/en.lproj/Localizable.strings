@@ -664,3 +664,10 @@
 
 "Film grain" = "Film grain";
 "Animated monochrome film texture that follows source time." = "Animated monochrome film texture that follows source time.";
+
+"Effect stack" = "Effect stack";
+"Add effect" = "Add effect";
+"Move earlier" = "Move earlier";
+"Move later" = "Move later";
+"No effects selected. Add an effect, or Apply to clear this clip." = "No effects selected. Add an effect, or Apply to clear this clip.";
+"Effects render from top to bottom. Each follows source time through cuts and speed changes. Apply to the selected clip, then play the actual preview." = "Effects render from top to bottom. Each follows source time through cuts and speed changes. Apply to the selected clip, then play the actual preview.";

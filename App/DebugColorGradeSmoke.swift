@@ -375,7 +375,52 @@ enum DebugColorGradeSmoke {
         let rgbReceipt = try await qualifyRGBSplit(project: project, clip: clip, source: source, bytes: bytes, root: root, documents: documents)
         let curveReceipt = try await qualifyEffectCurve(project: project, clip: clip, source: source, bytes: bytes, root: root, documents: documents)
         let grainReceipt = try await qualifyFilmGrain(project: project, clip: clip, source: source, bytes: bytes, baseline: start, root: root, documents: documents)
-        return "TIMED_GLOW_V1: actual native preview and MP4 start/half/peak: \(a.description) to \(mid.description) to \(b.description), preview \(c.description); localized colored halo, far SDR colors, black letterbox and original PNG preserved. " + rgbReceipt + " " + curveReceipt + " " + grainReceipt
+        let stackReceipt = try await qualifyEffectStack(project: project, clip: clip, source: source, bytes: bytes, root: root, documents: documents)
+        return "TIMED_GLOW_V1: actual native preview and MP4 start/half/peak: \(a.description) to \(mid.description) to \(b.description), preview \(c.description); localized colored halo, far SDR colors, black letterbox and original PNG preserved. " + rgbReceipt + " " + curveReceipt + " " + grainReceipt + " " + stackReceipt
+    }
+
+    private static func qualifyEffectStack(project: Project, clip: Clip, source: URL, bytes: Data,
+                                           root: URL, documents: URL) async throws -> String {
+        var candidate = project
+        guard let rgb = TimedPictureEffect(style: .rgbSplit, intensityPercent: 100, envelope: .steady,
+                sourceStart: 0, sourceDuration: 1800),
+              let glow = TimedPictureEffect(intensityPercent: 100, envelope: .steady,
+                sourceStart: 0, sourceDuration: 1800)
+        else { throw Failure(detail: "Effect stack descriptor unavailable.") }
+        try candidate.setPictureEffects(clipID: clip.id, effects: [rgb,glow])
+        let roundtrip = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(candidate))
+        guard roundtrip == candidate, roundtrip.clips[0].pictureEffects == [rgb,glow] else {
+            throw Failure(detail: "Effect stack order/roundtrip changed.")
+        }
+        let prepared = try await MediaPipeline.prepare(roundtrip)
+        let item = prepared.makePlayerItem()
+        let preview = AVAssetImageGenerator(asset: item.asset)
+        preview.videoComposition = item.videoComposition
+        setExactTime(preview)
+        let pre = try await frame(preview, tick: 900)
+        let movie = root.appendingPathComponent("effect-stack.mp4")
+        try await MediaPipeline.export(prepared, to: movie)
+        let decoded = try await frame(generator(movie), tick: 900)
+        let singleURL = documents.appendingPathComponent("ZXC-rgb-export.png")
+        guard let imageSource = CGImageSourceCreateWithURL(singleURL as CFURL, nil),
+              let single = CGImageSourceCreateImageAtIndex(imageSource, 0, nil)
+        else { throw Failure(detail: "Single-effect comparison PNG unavailable.") }
+        let left = try pixel(decoded,x:136,y:160), right = try pixel(decoded,x:184,y:160)
+        let off = try pixel(single,x:125,y:160), on = try pixel(decoded,x:125,y:160)
+        let previewHalo = try pixel(pre,x:125,y:160)
+        let bar = try pixel(decoded,x:160,y:20)
+        // The channel-separated fringes must remain, while bloom lights a
+        // black patch outside the displaced white square. A renderer that
+        // only keeps the first/last descriptor cannot pass both witnesses.
+        guard left.b > left.r + 25, left.b > left.g + 25,
+              right.r > right.b + 25, right.r > right.g + 25,
+              on.maximum >= off.maximum + 5, on.distance(to:previewHalo) <= 24,
+              bar.maximum <= 10, try Data(contentsOf:source) == bytes
+        else { throw Failure(detail: "Effect stack fringe/halo witnesses \(left.description)/\(right.description), \(off.description)→\(on.description), preview \(previewHalo.description).") }
+        try savePair(baseline:single,graded:decoded,temporaryDirectory:root,
+                     baselineURL:documents.appendingPathComponent("ZXC-stack-single.png"),
+                     gradedURL:documents.appendingPathComponent("ZXC-stack-combined.png"))
+        return "EFFECT_STACK_V1: actual decoded RGB fringes \(left.description)/\(right.description), halo \(off.description)→\(on.description), preview \(previewHalo.description); source/bar preserved; ordered v10 roundtrip."
     }
 
     private static func qualifyFilmGrain(project: Project, clip: Clip, source: URL, bytes: Data, baseline: CGImage,

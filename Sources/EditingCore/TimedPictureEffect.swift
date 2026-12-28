@@ -6,6 +6,26 @@ import Foundation
 public struct TimedPictureEffect: Codable, Equatable, Sendable {
     public enum Style: String, Codable, CaseIterable, Hashable, Sendable { case cinematicGlow, rgbSplit, cameraShake, cameraMotionBlur, filmGrain }
     public enum Envelope: String, Codable, CaseIterable, Hashable, Sendable { case steady, breathe, custom }
+    public static let maximumStackCount = 3
+
+    /// A bounded ordered, nonduplicated stack. Camera blur already
+    /// includes shake, so applying both would zoom and move twice.
+    public static func acceptsStack(_ effects: [Self]) -> Bool {
+        guard effects.count <= maximumStackCount else { return false }
+        let styles = Set(effects.map(\.style))
+        return styles.count == effects.count &&
+            !(styles.contains(.cameraShake) && styles.contains(.cameraMotionBlur))
+    }
+
+    public static func availableStyles(in effects: [Self]) -> [Style] {
+        let used = Set(effects.map(\.style))
+        return Style.allCases.filter { style in
+            !used.contains(style) &&
+            !(style == .cameraShake && used.contains(.cameraMotionBlur)) &&
+            !(style == .cameraMotionBlur && used.contains(.cameraShake))
+        }
+    }
+
     public static let controlPointCount = 5
     public static let defaultControlPoints = [0, 100, 0, 100, 0]
     /// Fixed source-relative positions: 0%, 25%, 50%, 75%, 100%.
