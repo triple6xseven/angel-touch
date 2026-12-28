@@ -1803,6 +1803,9 @@ struct ShelfTile: View {
 struct EditorView: View {
     @Environment(\.editorPalette) private var palette
     @StateObject private var desk = CutDesk()
+    @StateObject private var fastCrop = FastCropController()
+    @State private var showFastCrop = false
+    @State private var fastCropEditSource: URL?
     @State private var studio: StudioRequest?
     @State private var showHomeWhenClosed = true
     @State private var showSettings = false
@@ -1933,6 +1936,23 @@ struct EditorView: View {
         .background(palette.ground.ignoresSafeArea())
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
+                if let batch = fastCrop.batch, fastCrop.running || fastCrop.saving || !batch.readyIDs.isEmpty {
+                    Button { showFastCrop = true } label: {
+                        HStack(spacing:8) {
+                            Image(systemName: "crop").foregroundStyle(palette.mint)
+                            Text(fastCrop.saving ? "Saving crop copies" : "Fast crop")
+                                .font(.caption.weight(.semibold))
+                            if fastCrop.running {
+                                ProgressView(value: Double(batch.scannedCount), total: Double(batch.items.count))
+                            } else { Spacer(minLength:0) }
+                            Text("\(batch.scannedCount)/\(batch.items.count)")
+                                .font(.caption.monospacedDigit())
+                            Image(systemName:"chevron.right").font(.caption)
+                        }.padding(.horizontal,10).frame(minHeight:36)
+                            .modifier(EditorGlass(radius:10))
+                    }.buttonStyle(.plain).padding(.horizontal,12)
+                        .accessibilityLabel("Open fast crop progress")
+                }
                 if let message = desk.note, desk.busy == nil {
                     EditorNoticeBanner(message: message, dismiss: { desk.note = nil })
                         .id(message).frame(maxWidth: 620)
@@ -1956,6 +1976,7 @@ struct EditorView: View {
             }
 #endif
             await desk.restore()
+            await fastCrop.restore()
 #if DEBUG
             if startupTest.contains("--angel-startup-private") || startupTest.contains("--angel-startup-resume") {
                 let resume = startupTest.contains("--angel-startup-resume")
@@ -2188,7 +2209,10 @@ struct EditorView: View {
         }
         .onDisappear { desk.player.pause() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { desk.refreshBeatGuide(); desk.refreshMovieReceipts() }
+            if phase == .active {
+                desk.refreshBeatGuide(); desk.refreshMovieReceipts()
+                fastCrop.resumeIfForeground()
+            }
         }
         .onChange(of: desk.isProjectOpen) { _, open in
             if !open {
@@ -2268,6 +2292,17 @@ struct EditorView: View {
                     else { await desk.applyFraming(request.clip, layout: layout) }
                 }
             }.preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showFastCrop, onDismiss: {
+            if let url=fastCropEditSource {
+                fastCropEditSource=nil
+                studio=StudioRequest(assetURL:url)
+            }
+        }) {
+            FastCropPanel(queue: fastCrop, editSource: { url in
+                fastCropEditSource=url
+                showFastCrop=false
+            }).presentationDetents([.medium,.large])
         }
         .sheet(item: $sheetVelocity) { clip in
             let epoch = desk.workspaceEpoch
@@ -2879,7 +2914,7 @@ struct EditorView: View {
     private var startHome: some View {
         StudioStart(photos: { importFromHome(photos: true) }, files: { importFromHome(photos: false) },
                     studio: openPhotoStudioFromHome, projects: openProjects,
-                    settings: { showSettings = true })
+                    settings: { showSettings = true }, fastCrop: { showFastCrop = true })
             .disabled(desk.busy != nil)
     }
 

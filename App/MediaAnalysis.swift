@@ -118,6 +118,15 @@ enum MediaAnalysis {
         }
     }
 
+    /// One actual raster for batch detection AND lossless PNG cropping.
+    /// Automatic batch output never silently uses a downscaled proxy.
+    nonisolated static func exactStillBorderCrop(_ url: URL) throws -> (CGImage, SmartCropResult) {
+        let (image, resized) = try uprightImage(url, maxDimension: maximumDimension)
+        guard !resized else { throw MediaAnalysisIssue.cannotDecode }
+        try Task.checkCancellation()
+        return (image, try detect(image))
+    }
+
     /// ImageIO decodes a bounded thumbnail directly and applies EXIF transforms
     /// (rotation AND mirroring). For images <= the limit it retains full native
     /// pixel dimensions, unlike the 1080p-class still proxy used for playback.

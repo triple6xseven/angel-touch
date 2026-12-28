@@ -8,17 +8,12 @@ struct StudioStart: View {
     let studio: () -> Void
     let projects: () -> Void
     let settings: () -> Void
+    let fastCrop: () -> Void
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    if typeSize.isAccessibilitySize {
-                        Label("On device", systemImage: "lock.shield")
-                            .labelStyle(.iconOnly).foregroundStyle(palette.mint)
-                    } else {
-                        Label("On device", systemImage: "lock.shield").foregroundStyle(palette.mint)
-                    }
                     Spacer()
                     Button(action: projects) {
                         if typeSize.isAccessibilitySize {
@@ -49,6 +44,8 @@ struct StudioStart: View {
                        symbol: "video.fill", accent: palette.mint, perform: photos)
                 action("Photo studio", detail: "AI cutout, filters and transparent PNG",
                        symbol: "person.crop.rectangle.stack.fill", accent: palette.lavender, perform: studio)
+                action("Fast Crop Screenshot Borders", detail: "Automatically check up to 50 photos • originals stay intact",
+                       symbol: "crop", accent: palette.mint, perform: fastCrop)
                 Button(action: files) {
                     Label("Import video, photo or audio from Files", systemImage: "folder")
                         .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 48)

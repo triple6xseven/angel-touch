@@ -54,6 +54,7 @@ enum DebugRenderSmoke {
         observations.append(try StudioLab.qualifyBrush())
         observations.append(try PhotoRenderer.smokeTest())
         observations.append(try await StudioJPEG.qualify())
+        observations.append(try await FastCropStore.qualify(in: root))
         let asset = try await MediaPipeline.importFile(source)
         defer { try? MediaPipeline.discardUncommittedImport(asset) }
         let clip = Clip(assetID: asset.id, sourceDurationTicks: asset.durationTicks)

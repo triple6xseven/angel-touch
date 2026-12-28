@@ -173,6 +173,44 @@ dimensions, off-center regions and boundary pixels. Compare predicted crop
 with known fixture truth; track false positives, missed border and runtime
 p50/p95. Keep manual pixel-exact adjustment for uncertain results.
 
+### Fast Crop Screenshot Borders — everyday utility
+
+- Home shortcut, explicit ordered Photos selection of up to 50 images. Use
+  the same native upright-pixel detector as timeline Smart Crop; connect
+  it to standalone Photo Studio too. Never silently downsample an automatic
+  crop, guess a boundary, or generate a duplicate when there is no reliable
+  border. Treat black system UI/home indicators as ambiguous unless a
+  strongly verified screenshot-specific rule and manual review distinguish
+  them from real content. Preserve exact source pixels and dimensions.
+- A single app-owned serial worker stages provider inputs, persists a bounded
+  UUID journal, crops/validates actual PNGs, reports real counts and lets
+  users navigate other tools. Persist already-staged inputs and outputs;
+  resume staged work after restart, require reselection for provider items
+  that were not yet locally copied. 64 MiB per file, 512 MiB input/output
+  total per queue, no source path stored in journal. Explicit pause,
+  resume, per-item review/share/manual editing, and local batch cleanup.
+  A UIKit background assertion may allow a short completion interval;
+  handle expiration, resume on foreground, never promise processing after
+  suspension or termination. Extend this durable job model to import/export
+  and other passive operations, rather than holding an editor-wide lock.
+- Default save creates only verified cropped copies after explicit Save.
+  Original Photos assets remain untouched. Uncertain Photos commit recovery
+  must not automatically repeat writes. Next: optional read/write permission
+  on demand to offer the latest screenshot and up to five recent screenshots,
+  letting the user decline and choose any other photos; do not read recent
+  media on normal application startup.
+- Settings output choice: Keep originals (default), Edit in Photos
+  (nondestructive PHContentEditingOutput with an adjustment record and a
+  recoverable original), and Remove originals after saving verified copies
+  (explicit confirmation, read/write access, revalidate exact selected
+  assets, verify successful output before a separate deletion transaction).
+  Never implement deletion as an automatic fallback for failed saves,
+  ambiguous crops, Live Photos or unsupported assets. These two optional
+  write modes need separate native/device qualification.
+- References: Apple Photos contentEditingOutput and UIKit extending app
+  background execution time; actual behavior is framework/OS constrained.
+
+
 ## Open-source study targets and license gates
 
 Verified public repository links/declared top-level licenses on 2026-12-28.

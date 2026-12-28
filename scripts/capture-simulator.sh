@@ -158,7 +158,9 @@ with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native render smoke test did not pass; see ZXC-smoke-receipt.json")
-print("Native render smoke receipt passed")
+if not any("FAST_CROP_BATCH_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Fast crop real pixel/journal fixture missing")
+print("Native render and fast crop batch smoke receipt passed")
 PY
 highlight="$DATA/Documents/ZXC-highlight-receipt.json"
 # On the standard Intel runner the 112 native OCR samples can each take
