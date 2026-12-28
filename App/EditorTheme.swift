@@ -1,4 +1,5 @@
 import SwiftUI
+import EditingCore
 
 enum EditorTheme: String, CaseIterable {
     case classic, cuteAngel
@@ -117,6 +118,7 @@ struct EditorSettings: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage(EditorTheme.storageKey) private var selected = EditorTheme.classic.rawValue
+    @AppStorage(WorkspaceStartup.resumeKey) private var resumeLastProject = false
     private var palette: EditorPalette { (EditorTheme(rawValue: selected) ?? .classic).palette }
 
     var body: some View {
@@ -129,6 +131,12 @@ struct EditorSettings: View {
                     ForEach(EditorTheme.allCases, id: \.self) { theme in
                         themeRow(theme)
                     }
+                    Text("Privacy & startup").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Toggle("Resume last project on launch", isOn: $resumeLastProject)
+                        .padding(12).background(palette.raised, in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityIdentifier("settings.resumeLastProject")
+                    Text("Off by default. Angel Touch opens Home without showing your saved projects. Enable only if you want to resume automatically.")
+                        .font(.caption).foregroundStyle(.secondary)
                     Label("Native effects · Local editing", systemImage: "lock.shield")
                         .font(.footnote.weight(.medium)).foregroundStyle(.secondary)
                     Text(verbatim: installedBuildLabel)

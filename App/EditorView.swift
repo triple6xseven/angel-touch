@@ -182,11 +182,17 @@ private struct MovieExport: Identifiable {
 @MainActor
 private final class CutDesk: ObservableObject {
     @Published private(set) var project = Project()
-    @Published private(set) var isProjectOpen = true
+    @Published private(set) var isProjectOpen = false
     @Published private(set) var workspaceEpoch = UUID()
     @Published private(set) var drafts: [WorkspaceDraft] = []
     @Published private(set) var backupReceipt: URL?
     private var projectID = WorkspaceProjects.legacyID
+    private let recordsLastProject: Bool
+    init(recordsLastProject: Bool = true) { self.recordsLastProject = recordsLastProject }
+    private func rememberCurrentProject() {
+        if recordsLastProject { WorkspaceStartup.remember(projectID) }
+    }
+
     private var operation: Task<Void, Never>?
     private var scanOperation: Task<Void, Never>?
     private var scanToken: UUID?
@@ -297,6 +303,7 @@ private final class CutDesk: ObservableObject {
             let next = try WorkspaceProjects.read(id)
             try await replace(next, selecting: nil, persist: false)
             projectID = id
+            rememberCurrentProject()
             setHistory(try ProjectHistory(next, capacity: 30))
             workspaceEpoch = UUID()
             isProjectOpen = true
@@ -307,6 +314,7 @@ private final class CutDesk: ObservableObject {
         guard !isProjectOpen, operation == nil else { return }
         await run("Deleting project", allowClosed: true) { [self] in
             try WorkspaceProjects.remove(id)
+            if recordsLastProject { WorkspaceStartup.forget(id) }
             refreshDrafts()
         }
     }
@@ -320,6 +328,7 @@ private final class CutDesk: ObservableObject {
             if persistEmpty { try WorkspaceProjects.save(value, id: id) }
             try await replace(value, selecting: nil, persist: false)
             projectID = id
+            if persistEmpty { rememberCurrentProject() }
             setHistory(try ProjectHistory(value, capacity: 30))
             workspaceEpoch = UUID()
             isProjectOpen = true
@@ -465,7 +474,10 @@ private final class CutDesk: ObservableObject {
             if value.clips.isEmpty { next = nil } else { next = try await MediaPipeline.prepare(value) }
         } else { next = prepared }
         try Task.checkCancellation()
-        if persist { try WorkspaceProjects.save(value, id: projectID) }
+        if persist {
+            try WorkspaceProjects.save(value, id: projectID)
+            rememberCurrentProject()
+        }
         let captionMetadataChanged = value.assets.count != project.assets.count ||
             zip(value.assets, project.assets).contains { $0.0.captionCues != $0.1.captionCues }
         if value != project { exportedSRT = nil }
@@ -510,28 +522,32 @@ private final class CutDesk: ObservableObject {
     func restore() async {
         guard !restored else { return }
         restored = true
-        await run("Opening workspace") { [self] in
-            await Task.detached(priority: .utility) { pruneExpiredMovieExports() }.value
-            let url = try storage()
-            guard FileManager.default.fileExists(atPath: url.path) else {
-                refreshDrafts()
-                if !drafts.isEmpty { isProjectOpen = false }
-                return
+        await Task.detached(priority: .utility) { pruneExpiredMovieExports() }.value
+#if DEBUG
+        // Explicit disposable CI fixture only. Normal Debug and Release
+        // launches exercise the same private-by-default route.
+        if ProcessInfo.processInfo.arguments.contains("--angel-use-demo-workspace") {
+            if (try? WorkspaceProjects.read(WorkspaceProjects.legacyID)) != nil {
+                await openProject(WorkspaceProjects.legacyID)
+            } else if ProcessInfo.processInfo.arguments.contains("--zxc-demo") {
+                projectID = WorkspaceProjects.legacyID
+                isProjectOpen = true
             }
-            do {
-                let value = try JSONDecoder().decode(Project.self, from: Data(contentsOf: url))
-                try await replace(value, selecting: nil, persist: false)
-            } catch is CancellationError { throw CancellationError() }
-            catch {
-                // Preserve the last draft before allowing a new one to overwrite it.
-                let backup = url.deletingPathExtension().appendingPathExtension("recovery.json")
-                isProjectOpen = false
-                if !FileManager.default.fileExists(atPath: backup.path) {
-                    try Data(contentsOf: url).write(to: backup, options: .atomic)
-                }
-                throw error
-            }
+            return
         }
+#endif
+        // In the default path do not list, decode or prepare any saved
+        // project, cover, player item or media. Home is immediately visible.
+        guard let id = WorkspaceStartup.resumeID() else { return }
+        guard let url = try? WorkspaceProjects.url(for: id),
+              let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              info.isRegularFile == true, info.isSymbolicLink == false else {
+            WorkspaceStartup.forget(id)
+            return
+        }
+        // Explicit opt-in; a missing/invalid project stays on Home rather
+        // than selecting some other private draft as a fallback.
+        await openProject(id)
     }
     func undo(_ forwards: Bool) async {
         guard var next = history, forwards ? next.canRedo : next.canUndo else { return }
@@ -1346,7 +1362,7 @@ private final class CutDesk: ObservableObject {
     /// Separate synthetic-only document. Exercise the real read-only lane
     /// and approved commit without touching the displayed demo or its files.
     func debugBackgroundCrop() async throws -> String {
-        let test = CutDesk()
+        let test = CutDesk(recordsLastProject: false)
         test.closeProject()
         await test.newProject(persistEmpty: false)
         guard test.isProjectOpen, test.projectID != WorkspaceProjects.legacyID else { throw DeskError.empty }
@@ -1412,7 +1428,7 @@ private final class CutDesk: ObservableObject {
     }
 
     func debugBackgroundImport() async throws -> String {
-        let test = CutDesk()
+        let test = CutDesk(recordsLastProject: false)
         test.closeProject()
         await test.newProject(persistEmpty: false)
         guard test.isProjectOpen, test.projectID != WorkspaceProjects.legacyID else { throw DeskError.empty }
@@ -1774,7 +1790,7 @@ struct EditorView: View {
     @Environment(\.editorPalette) private var palette
     @StateObject private var desk = CutDesk()
     @State private var studio: StudioRequest?
-    @State private var showHomeWhenClosed = false
+    @State private var showHomeWhenClosed = true
     @State private var showSettings = false
     @State private var pickingFiles = false
     @State private var pickingPhotos = false
@@ -1913,8 +1929,30 @@ struct EditorView: View {
             if let busy = desk.busy, desk.isProjectOpen { busyOverlay(busy) }
         }
         .task {
+#if DEBUG
+            let startupTest = ProcessInfo.processInfo.arguments
+            if startupTest.contains("--angel-startup-private") {
+                UserDefaults.standard.removeObject(forKey: WorkspaceStartup.resumeKey)
+                WorkspaceStartup.remember(WorkspaceProjects.legacyID)
+            } else if startupTest.contains("--angel-startup-resume") {
+                UserDefaults.standard.set(true, forKey: WorkspaceStartup.resumeKey)
+                WorkspaceStartup.remember(WorkspaceProjects.legacyID)
+            }
+#endif
             await desk.restore()
 #if DEBUG
+            if startupTest.contains("--angel-startup-private") || startupTest.contains("--angel-startup-resume") {
+                let resume = startupTest.contains("--angel-startup-resume")
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent(resume ? "angel-startup-resume-ready" : "angel-startup-private-ready")
+                let fixtureExists = (try? WorkspaceProjects.read(WorkspaceProjects.legacyID))?.clips.isEmpty == false
+                let ok = fixtureExists && (resume
+                    ? desk.isProjectOpen && !desk.project.clips.isEmpty && desk.player.currentItem != nil
+                    : !desk.isProjectOpen && desk.project.clips.isEmpty && desk.player.currentItem == nil && desk.drafts.isEmpty && showHomeWhenClosed)
+                // Never leave opt-in enabled after this disposable test.
+                if resume { UserDefaults.standard.removeObject(forKey: WorkspaceStartup.resumeKey) }
+                try? Data((ok ? "ready" : "failed").utf8).write(to: file, options: .atomic)
+            }
+
             await desk.loadDemoIfRequested()
             desk.markEmptyLaunchIfNeeded()
             if ProcessInfo.processInfo.arguments.contains("--angel-projects-demo") {
@@ -2250,8 +2288,9 @@ struct EditorView: View {
             Button(action: openProjects) {
                 Image(systemName: "chevron.left").frame(width: 44, height: 44)
             }.buttonStyle(.plain).accessibilityLabel("Back to Projects")
-            Text("Angel").font(.caption.weight(.heavy)).foregroundStyle(palette.mint)
-                .accessibilityLabel("Angel Touch")
+            Text("Angel Touch").font(.caption.weight(.heavy)).foregroundStyle(palette.mint)
+                .lineLimit(1).minimumScaleFactor(0.75)
+                .accessibilityIdentifier("workspace.brand")
             Menu {
                 importOptions
             } label: {
@@ -2746,9 +2785,6 @@ struct EditorView: View {
                     .tracking(-0.9).foregroundStyle(palette.mint)
                 Text("Touch").font(.title3.weight(.bold)).tracking(-0.5)
             }.accessibilityElement(children: .combine)
-            Label("On-device", systemImage: "lock.shield")
-                .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
-                .accessibilityLabel("Local project. Changes save automatically.")
             }
             Button { showSettings = true } label: {
                 Image(systemName: "gearshape").font(.headline)
@@ -2840,6 +2876,7 @@ struct EditorView: View {
     private func openProjects() {
         showHomeWhenClosed = false
         if desk.isProjectOpen { desk.closeProject() }
+        else { desk.refreshDrafts() }
     }
 
     private var projectsHome: some View {
