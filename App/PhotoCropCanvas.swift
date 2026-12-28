@@ -43,29 +43,7 @@ struct PhotoCropCanvas: View {
                         .scaleEffect(x: edit.mirrored ? -1 : 1, y: 1)
                         .position(x: frame.midX, y: frame.midY)
                     Canvas { context, _ in
-                        var shade = Path(); shade.addRect(frame); shade.addRect(box)
-                        context.fill(shade, with: .color(.black.opacity(0.58)), style: FillStyle(eoFill: true))
-                        var guides = Path()
-                        for n in [CGFloat(1.0 / 3), CGFloat(2.0 / 3)] {
-                            guides.move(to: CGPoint(x: box.minX + n * box.width, y: box.minY))
-                            guides.addLine(to: CGPoint(x: box.minX + n * box.width, y: box.maxY))
-                            guides.move(to: CGPoint(x: box.minX, y: box.minY + n * box.height))
-                            guides.addLine(to: CGPoint(x: box.maxX, y: box.minY + n * box.height))
-                        }
-                        context.stroke(guides, with: .color(.white.opacity(0.5)), lineWidth: 0.75)
-                        context.stroke(Path(box), with: .color(.white), lineWidth: 1.5)
-                        let length = min(19, max(4, min(box.width, box.height) / 3))
-                        for corner in corners {
-                            let p = location(corner, box: box)
-                            let left = corner == .topLeft || corner == .bottomLeft
-                            let top = corner == .topLeft || corner == .topRight
-                            var path = Path()
-                            path.move(to: CGPoint(x: p.x + (left ? length : -length), y: p.y))
-                            path.addLine(to: p)
-                            path.addLine(to: CGPoint(x: p.x, y: p.y + (top ? length : -length)))
-                            context.stroke(path, with: .color(.white),
-                                           style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
-                        }
+                        drawGuides(context: context, frame: frame, box: box)
                     }.allowsHitTesting(false)
                 }
                 .frame(width: proxy.size.width, height: proxy.size.height)
@@ -117,6 +95,46 @@ struct PhotoCropCanvas: View {
         }
         .onChange(of: session.edit) { _, value in
             if let base, value != base { draft = nil; self.base = nil; handle = nil; invalidatedDrag = true }
+        }
+    }
+
+    // Keep the immediate-mode drawing outside the SwiftUI result-builder.
+    // Explicit scalar and shading types also bound overload resolution in Xcode.
+    private func drawGuides(context: GraphicsContext, frame: CGRect, box: CGRect) {
+        var shade = Path()
+        shade.addRect(frame)
+        shade.addRect(box)
+        let dim = GraphicsContext.Shading.color(Color.black.opacity(0.58))
+        let grid = GraphicsContext.Shading.color(Color.white.opacity(0.5))
+        let outline = GraphicsContext.Shading.color(Color.white)
+        context.fill(shade, with: dim, style: FillStyle(eoFill: true))
+
+        var guides = Path()
+        let thirds: [CGFloat] = [1.0 / 3.0, 2.0 / 3.0]
+        for n in thirds {
+            let x = box.minX + n * box.width
+            let y = box.minY + n * box.height
+            guides.move(to: CGPoint(x: x, y: box.minY))
+            guides.addLine(to: CGPoint(x: x, y: box.maxY))
+            guides.move(to: CGPoint(x: box.minX, y: y))
+            guides.addLine(to: CGPoint(x: box.maxX, y: y))
+        }
+        context.stroke(guides, with: grid, lineWidth: 0.75)
+        context.stroke(Path(box), with: outline, lineWidth: 1.5)
+
+        let length: CGFloat = min(19, max(4, min(box.width, box.height) / 3))
+        let stroke = StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round)
+        for corner in corners {
+            let p = location(corner, box: box)
+            let left = corner == .topLeft || corner == .bottomLeft
+            let top = corner == .topLeft || corner == .topRight
+            let dx: CGFloat = left ? length : -length
+            let dy: CGFloat = top ? length : -length
+            var path = Path()
+            path.move(to: CGPoint(x: p.x + dx, y: p.y))
+            path.addLine(to: p)
+            path.addLine(to: CGPoint(x: p.x, y: p.y + dy))
+            context.stroke(path, with: outline, style: stroke)
         }
     }
 
