@@ -45,6 +45,24 @@ final class PhotoRenderer: @unchecked Sendable {
         return image
     }
 
+    /// Full upright source dimensions from Image I/O metadata, without
+    /// decoding a full-size bitmap solely to snap a retouch coordinate.
+    func uprightDimensions(_ url: URL) -> CGSize? {
+        guard url.isFileURL,
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(
+                  source, CGImageSourceGetPrimaryImageIndex(source), nil
+              ) as? [CFString: Any],
+              let w = properties[kCGImagePropertyPixelWidth] as? NSNumber,
+              let h = properties[kCGImagePropertyPixelHeight] as? NSNumber,
+              w.doubleValue.isFinite, h.doubleValue.isFinite,
+              w.doubleValue >= 1, h.doubleValue >= 1 else { return nil }
+        let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        let rotated = (5...8).contains(orientation)
+        return CGSize(width: rotated ? h.doubleValue : w.doubleValue,
+                      height: rotated ? w.doubleValue : h.doubleValue)
+    }
+
     /// Scale the soft Vision matte before any manual corrections. A larger
     /// source can guide the interpolation with its own luminance edges. Keep
     /// the work in the lazy Core Image graph until rendering or brush painting.
@@ -74,7 +92,7 @@ final class PhotoRenderer: @unchecked Sendable {
     /// The optional grayscale mask belongs to the upright, uncropped original.
     /// Reproject it before applying the same orientation and crop to both layers.
     func render(_ image: CGImage, edit: PhotoEdit, mask: CIImage? = nil,
-                backgroundImage: CGImage? = nil) throws -> CGImage {
+                backgroundImage: CGImage? = nil, retouches: [RetouchSpot] = []) throws -> CGImage {
         try Task.checkCancellation()
         var recipe = edit.normalized
         guard max(image.width, image.height) <= 4096,
@@ -83,7 +101,7 @@ final class PhotoRenderer: @unchecked Sendable {
             guard max(backgroundImage.width, backgroundImage.height) <= 4096 else { throw Failure.render }
             recipe.backdrop = .clear
         }
-        let source = CIImage(cgImage: image)
+        let source = try RetouchRenderer.apply(retouches, to: CIImage(cgImage: image))
         let original = framed(source, edit: recipe, rect: rect)
         var result = graded(original, edit: recipe)
         if let mask {
@@ -107,6 +125,18 @@ final class PhotoRenderer: @unchecked Sendable {
             result = result.composited(over: underlay)
         }
         return try rasterize(result, in: original.extent)
+    }
+
+    /// Render small display-only layers from exactly the selected mask and
+    /// the same orientation/crop used by the independent photo render.
+    func maskReveal(_ mask: CIImage, image: CGImage, edit: PhotoEdit) throws -> MaskRevealFrame {
+        try Task.checkCancellation()
+        let recipe = edit.normalized
+        guard let rect = recipe.cropRect(width: image.width, height: image.height) else { throw Failure.mask }
+        let matte = framed(try alignedMask(mask, to: image), edit: recipe, rect: rect)
+        let layers = try MaskReveal.layers(matte)
+        return try MaskRevealFrame(fill: rasterize(layers.fill, in: layers.fill.extent),
+                                   contour: rasterize(layers.contour, in: layers.contour.extent))
     }
 
     /// Render each swatch from the same small, centered square of the photo.
@@ -249,8 +279,11 @@ final class PhotoRenderer: @unchecked Sendable {
         switch edit.backdrop {
         case .clear: background = solid(.clear)
         case .blur:
-            background = original.clampedToExtent()
-                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: short * 0.024])
+            // Match perceived blur on the preview proxy and full-resolution
+            // PNG. At zero bypass the GPU filter entirely.
+            let radius = short * 0.048 * CGFloat(edit.backdropBlur)
+            background = radius == 0 ? original : original.clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
                 .cropped(to: area)
         case .white: background = solid(.white)
         case .charcoal: background = solid(CIColor(red: 0.10, green: 0.11, blue: 0.15))
@@ -357,7 +390,46 @@ extension PhotoRenderer {
         let previews = try renderer.thumbnails(source, size: 64)
         guard previews.count == PhotoLook.allCases.count,
               previews.values.allSatisfy({ $0.width == 64 && $0.height == 64 }) else { throw Failure.render }
-        return "Photo studio: rotated and mirrored mask, 200×200 PNG alpha, overwrite protection, Noir, white and center-cropped photo backgrounds free-corner PNG geometry/orientation and \(previews.count) thumbnails verified."
+        // A controlled high-frequency backdrop and independently known flat
+        // subject. Both actual strength extremes must change ONLY the
+        // intended background, and decoded PNG must preserve the result.
+        let blurArea = CGRect(x: 0, y: 0, width: 240, height: 160)
+        var striped = CIImage(color: .black).cropped(to: blurArea)
+        for x in stride(from: 80, to: 240, by: 8) {
+            striped = CIImage(color: .white).cropped(to: CGRect(x:x,y:0,width:4,height:160))
+                .composited(over: striped)
+        }
+        let subjectRect = CGRect(x: 0, y: 0, width: 80, height: 160)
+        striped = CIImage(color: .red).cropped(to: subjectRect).composited(over: striped)
+        let blurSource = try renderer.rasterize(striped,in:blurArea)
+        let blurMask = CIImage(color: .white).cropped(to: subjectRect)
+            .composited(over: CIImage(color: .black)).cropped(to: blurArea)
+        var blurEdit = PhotoEdit(); blurEdit.backdrop = .blur; blurEdit.backdropBlur = 0
+        let sharp = try renderer.render(blurSource,edit:blurEdit,mask:blurMask)
+        blurEdit.backdropBlur = 0.5
+        let medium = try renderer.render(blurSource,edit:blurEdit,mask:blurMask)
+        blurEdit.backdropBlur = 1
+        let strong = try renderer.render(blurSource,edit:blurEdit,mask:blurMask)
+        func contrast(_ frame: CGImage) -> Int {
+            stride(from: 146, to: 202, by: 8).reduce(0) { total,x in
+                total + abs(Int(rgba(frame,x,80)[0])-Int(rgba(frame,x+4,80)[0]))
+            }
+        }
+        let sharpContrast=contrast(sharp), mediumContrast=contrast(medium), strongContrast=contrast(strong)
+        guard sharpContrast > 1200, mediumContrast < sharpContrast / 2,
+              strongContrast <= mediumContrast + 14, strongContrast < sharpContrast / 4,
+              rgba(sharp,30,80)==rgba(medium,30,80), rgba(medium,30,80)==rgba(strong,30,80)
+        else { throw Failure.render }
+        let blurFile=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".png")
+        defer { try? FileManager.default.removeItem(at:blurFile) }
+        try renderer.writePNG(strong,to:blurFile)
+        let reopenedBlur=try renderer.load(blurFile)
+        guard abs(contrast(reopenedBlur)-strongContrast)<=14, rgba(reopenedBlur,30,80)==rgba(strong,30,80)
+        else { throw Failure.render }
+        let blurProof = "BACKGROUND_BLUR_V1: actual 0/50/100% contrast \(sharpContrast)/\(mediumContrast)/\(strongContrast), foreground and PNG unchanged."
+        let retouch = try RetouchQualification.run(renderer: renderer)
+        let reveal = try RetouchQualification.reveal(renderer: renderer)
+        return "Photo studio: rotated and mirrored mask, 200×200 PNG alpha, overwrite protection, Noir, white and center-cropped photo backgrounds free-corner PNG geometry/orientation and \(previews.count) thumbnails verified. | \(retouch) | \(reveal) | \(blurProof)"
     }
 }
 #endif

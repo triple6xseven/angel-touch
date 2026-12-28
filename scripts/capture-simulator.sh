@@ -160,7 +160,10 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native render smoke test did not pass; see ZXC-smoke-receipt.json")
 if not any("FAST_CROP_BATCH_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Fast crop real pixel/journal fixture missing")
-print("Native render and fast crop batch smoke receipt passed")
+for marker in ("BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "RETOUCH_V1", "MASK_REVEAL_V1"):
+    if not any(marker in observation for observation in receipt.get("observations", [])):
+        sys.exit("Missing required photo integration proof: " + marker)
+print("Native render, retouch, background blur, Photo Studio crop and fast crop batch smoke receipts passed")
 PY
 highlight="$DATA/Documents/ZXC-highlight-receipt.json"
 # On the standard Intel runner the 112 native OCR samples can each take
@@ -264,6 +267,29 @@ for lang in en ru; do
 done
 launch --angel-photo-demo -AppleLanguages "(ru)" -AppleLocale ru_RU
 wait_file "$DATA/tmp/angel-photo-ready" 75
+# Dot B's photo-ready marker follows the actor history checks. Preserve their
+# actual independently produced receipt and fail if any required witness is absent.
+history="$DATA/tmp/angel-retouch-history.json"
+wait_file "$history" 10
+cp "$history" "$OUT/Angel-retouch-history.json"
+python3 - "$OUT/Angel-retouch-history.json" "$OUT/ZXC-smoke-receipt.json" <<'PYRETOUCH'
+import json, sys
+history = json.load(open(sys.argv[1]))
+smoke = json.load(open(sys.argv[2]))
+expected = {"marker":"RETOUCH_HISTORY_V1", "undoRedo":"passed", "originalUnchanged":"true",
+            "pngAlphaDelta":"0", "groupUndoCount":"1", "groupRedoCount":"1",
+            "editDeleteStableID":"true", "staleNoOp":"true", "cancelNoOp":"true"}
+assert all(history.get(key) == value for key, value in expected.items()), history
+assert 0 <= int(history["pngMaxChannelDelta"]) <= 1, history
+assert 1 <= int(history["actualBatchAccepted"]) <= 2, history
+assert "MASK_INFERENCE_V1" in history["maskInference"], history
+assert smoke.get("ok") is True, smoke
+observations = " ".join(smoke.get("observations", []))
+for marker in ("RETOUCH_V1", "LIGHT_MATCH_V1", "RETOUCH_SCALE_V1", "RETOUCH_DETAIL_V1",
+               "MASK_REVEAL_V1", "STROKE_GEOMETRY_V1", "BATCH_CAPACITY_V1", "RETOUCH_PERF_V1"):
+    assert marker in observations, "Missing " + marker
+print("Retouch actor history and native pixel qualification passed")
+PYRETOUCH
 sleep 2
 screenshot "$OUT/06-photo-studio.png"
 folder=$(cat "$DATA/tmp/angel-photo-ready")

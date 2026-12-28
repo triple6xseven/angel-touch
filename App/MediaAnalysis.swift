@@ -108,7 +108,8 @@ enum MediaAnalysis {
         return url
     }
 
-    private nonisolated static func analyzeStill(_ url: URL) throws -> UnitRegion? {
+    /// Same geometric detector used by timeline Smart Crop and Photo Studio.
+    nonisolated static func analyzeStill(_ url: URL) throws -> UnitRegion? {
         try autoreleasepool {
             let (image, resized) = try uprightImage(url, maxDimension: maximumDimension)
             try Task.checkCancellation()

@@ -194,16 +194,26 @@ extension FastCropStore {
     /// permission or actual library mutation is needed for this fixture.
     static func qualify(in root:URL) async throws -> String {
         let local=root.appendingPathComponent("fast-crop-queue",isDirectory:true)
-        func fixture(_ name:String,_ border:Int)throws->URL {
+        func fixture(_ name:String,_ border:Int,dark:Bool=false,ambiguous:Bool=false)throws->URL {
             let path=root.appendingPathComponent(name+".png")
             guard let c=CGContext(data:nil,width:320,height:180,bitsPerComponent:8,bytesPerRow:320*4,
                                   space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
             else { throw Issue.invalid }
-            c.setFillColor(red:0.9,green:0.18,blue:0.15,alpha:1)
+            c.setFillColor(red:dark ? 0.075 : 0.9,green:dark ? 0.09 : 0.18,blue:dark ? 0.11 : 0.15,alpha:1)
             c.fill(CGRect(x:0,y:0,width:320,height:180))
+            if dark {
+                c.setFillColor(red:0.12,green:0.14,blue:0.17,alpha:1)
+                c.fill(CGRect(x:105,y:25,width:120,height:130))
+            }
             if border>0 {
                 c.setFillColor(red:0,green:0,blue:0,alpha:1)
                 c.fill(CGRect(x:0,y:0,width:320,height:border))
+            }
+            if ambiguous {
+                // A mark touches the bottom edge: cannot distinguish UI
+                // indicator from real content. Refuse rather than discard it.
+                c.setFillColor(red:1,green:1,blue:1,alpha:1)
+                c.fill(CGRect(x:140,y:0,width:40,height:3))
             }
             guard let image=c.makeImage(),let writer=CGImageDestinationCreateWithURL(path as CFURL,UTType.png.identifier as CFString,1,nil)
             else { throw Issue.invalid }
@@ -212,20 +222,29 @@ extension FastCropStore {
             return path
         }
         let bottom=try fixture("bottom-edge",13), plain=try fixture("no-edge",0)
+        let dark=try fixture("dark-full-bleed",0,dark:true)
+        let ambiguous=try fixture("ambiguous-edge",13,ambiguous:true)
         let bottomBytes=try Data(contentsOf:bottom), plainBytes=try Data(contentsOf:plain)
+        let darkBytes=try Data(contentsOf:dark), ambiguousBytes=try Data(contentsOf:ambiguous)
         let store=FastCropStore(root:local)
-        let created=try await store.create(count:3)
+        let created=try await store.create(count:5)
         let a=created.items[0].id,b=created.items[1].id
+        let c=created.items[2].id,d=created.items[3].id
         _=try await store.stage(a,source:bottom)
         _=try await store.stage(b,source:plain)
+        _=try await store.stage(c,source:dark)
+        _=try await store.stage(d,source:ambiguous)
         let resumed=FastCropStore(root:local)
-        guard let recovered=try await resumed.restore(),recovered.stagedIDs==[a,b],
-              recovered.items[2].phase == .failed else { throw Issue.invalid }
+        guard let recovered=try await resumed.restore(),recovered.stagedIDs==[a,b,c,d],
+              recovered.items[4].phase == .failed else { throw Issue.invalid }
         let cropped=try await resumed.process(a)
         guard cropped.items[0].crop==PixelRect(x:0,y:0,width:320,height:167) else { throw Issue.invalid }
-        let finished=try await resumed.process(b)
+        _=try await resumed.process(b)
+        _=try await resumed.process(c)
+        let finished=try await resumed.process(d)
         let files=try await resumed.publicFiles()
-        guard finished.items[1].phase == .noBorder,files.count==1,let file=files[a],
+        guard finished.items[1].phase == .noBorder,finished.items[2].phase == .noBorder,
+              finished.items[3].phase == .noBorder,files.count==1,let file=files[a],
               let imageSource=CGImageSourceCreateWithURL(file as CFURL,nil),
               let image=CGImageSourceCreateImageAtIndex(imageSource,0,nil),image.width==320,image.height==167,
               let pixel=image.cropping(to:CGRect(x:160,y:166,width:1,height:1)),
@@ -234,15 +253,17 @@ extension FastCropStore {
         else { throw Issue.invalid }
         ctx.draw(pixel,in:CGRect(x:0,y:0,width:1,height:1))
         guard let rgb=ctx.data?.assumingMemoryBound(to:UInt8.self),rgb[0]>180,rgb[1]<100,rgb[2]<100,
-              try Data(contentsOf:bottom)==bottomBytes,try Data(contentsOf:plain)==plainBytes else { throw Issue.invalid }
+              try Data(contentsOf:bottom)==bottomBytes,try Data(contentsOf:plain)==plainBytes,
+              try Data(contentsOf:dark)==darkBytes,try Data(contentsOf:ambiguous)==ambiguousBytes else { throw Issue.invalid }
         // Simulate process loss immediately before/after Photos change completion.
         _=try await resumed.prepareSave()
         let afterCrash=FastCropStore(root:local)
         guard let journal=try await afterCrash.restore(),journal.items[0].phase == .saveUnknown,
               journal.readyIDs.isEmpty else { throw Issue.invalid }
         try await afterCrash.clear()
-        guard try Data(contentsOf:bottom)==bottomBytes,try Data(contentsOf:plain)==plainBytes else { throw Issue.invalid }
-        return "FAST_CROP_BATCH_V1: actual 320×180 bottom-only 13px black border → 320×167 PNG, final retained red row, no-border image unchanged/no output, durable staged input resume, interrupted save never repeated, source bytes unchanged."
+        guard try Data(contentsOf:bottom)==bottomBytes,try Data(contentsOf:plain)==plainBytes,
+              try Data(contentsOf:dark)==darkBytes,try Data(contentsOf:ambiguous)==ambiguousBytes else { throw Issue.invalid }
+        return "FAST_CROP_BATCH_V1: actual 320×180 bottom-only 13px black border → 320×167 PNG, final retained red row, no-border/dark full-bleed/ambiguous edge unchanged with no extra output, durable staged input resume, interrupted save never repeated, source bytes unchanged."
     }
 }
 #endif

@@ -91,3 +91,15 @@ final class SmartCropTests: XCTestCase {
         XCTAssertEqual(SmartCrop.consensus([]).reason,.invalidInput)
     }
 }
+
+
+extension SmartCropTests {
+    func testBottomOnlyScreenshotBorderDownToOnePixel() {
+        for depth in [1,2,7] {
+            let pixels=image(32,24) { _,y in y >= 24-depth ? black : content }
+            let result=SmartCrop.detect(rgba:pixels,width:32,height:24)
+            XCTAssertEqual(result.rect,PixelRect(x:0,y:0,width:32,height:24-depth))
+            XCTAssertTrue(result.didCrop)
+        }
+    }
+}

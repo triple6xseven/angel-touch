@@ -564,3 +564,13 @@
 "No reliable border" = "No reliable border";
 "Needs review" = "Needs review";
 "Check Photos" = "Check Photos";
+"Blur strength" = "Blur strength";
+"Choose different subject" = "Choose different subject";
+"Cancel subject selection" = "Cancel subject selection";
+"Tap the subject to keep. Existing mask is unchanged until the new selection succeeds." = "Tap the subject to keep. Existing mask is unchanged until the new selection succeeds.";
+"TAP TO REPLACE" = "TAP TO REPLACE";
+
+"Smart border crop" = "Smart border crop";
+"Apply detected borders" = "Apply detected borders";
+"Dismiss crop suggestion" = "Dismiss crop suggestion";
+"No reliable border found. Your current crop is unchanged." = "No reliable border found. Your current crop is unchanged.";

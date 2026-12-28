@@ -564,3 +564,13 @@
 "No reliable border" = "Надёжные границы не найдены";
 "Needs review" = "Нужно проверить";
 "Check Photos" = "Проверьте Фото";
+"Blur strength" = "Сила размытия";
+"Choose different subject" = "Выбрать другой объект";
+"Cancel subject selection" = "Отмена выбора объекта";
+"Tap the subject to keep. Existing mask is unchanged until the new selection succeeds." = "Коснитесь объекта, который хотите оставить. Текущая маска не изменится, пока новый выбор не подтверждён.";
+"TAP TO REPLACE" = "ВЫБЕРИТЕ ОБЪЕКТ";
+
+"Smart border crop" = "Умная обрезка полей";
+"Apply detected borders" = "Применить найденные границы";
+"Dismiss crop suggestion" = "Отклонить предложение обрезки";
+"No reliable border found. Your current crop is unchanged." = "Надёжные границы не найдены. Текущее кадрирование не изменено.";

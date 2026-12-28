@@ -66,6 +66,26 @@ enum DebugRenderSmoke {
             throw Failure(message: "Smart Crop did not preserve the synthetic 8-pixel bounds.")
         }
         observations.append("Smart Crop: retained 304 × 164 content from 320 × 180.")
+        // The standalone Photo Studio uses the same detector, but renders
+        // through its own upright crop recipe rather than the video timeline.
+        let photoLab = StudioLab()
+        let bytesBeforePhotoCrop = try Data(contentsOf: source)
+        let (studioSource, _) = try await photoLab.open(url: source, owner: nil)
+        guard studioSource.width == 320, studioSource.height == 180,
+              let suggestion = try await photoLab.detectPhotoBorders(), suggestion == detected else {
+            throw Failure(message: "Photo Studio did not share the verified border detection.")
+        }
+        var photoRecipe = StudioRecipe()
+        photoRecipe.edit.setUprightFreeCrop(suggestion)
+        let photoTrimmed = try await photoLab.display(photoRecipe)
+        guard photoTrimmed.width == 304, photoTrimmed.height == 164,
+              isRed(try pixel(photoTrimmed, x: 25, y: 30)),
+              isGreen(try pixel(photoTrimmed, x: 280, y: 30)),
+              try Data(contentsOf: source) == bytesBeforePhotoCrop else {
+            throw Failure(message: "Standalone photo border crop dimensions, colors or original bytes failed.")
+        }
+        observations.append("PHOTO_STUDIO_SMART_CROP_V1: actual Photo Studio shared detection and 304 × 164 rendered crop; red/green content and original preserved.")
+
         guard let left = UnitRegion(x: 0.025, y: 8.0/180, width: 0.475, height: 164.0/180),
               let right = UnitRegion(x: 0.5, y: 8.0/180, width: 0.475, height: 164.0/180),
               let leftOnly = ClipVisualLayout(primary: left),

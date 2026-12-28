@@ -201,7 +201,8 @@ p50/p95. Keep manual pixel-exact adjustment for uncertain results.
   media on normal application startup.
 - Settings output choice: Keep originals (default), Edit in Photos
   (nondestructive PHContentEditingOutput with an adjustment record and a
-  recoverable original), and Remove originals after saving verified copies
+  recoverable original; Photos stores a rendered JPEG with adjustment data,
+  not a lossless PNG-in-place), and Remove originals after saving verified copies
   (explicit confirmation, read/write access, revalidate exact selected
   assets, verify successful output before a separate deletion transaction).
   Never implement deletion as an automatic fallback for failed saves,
