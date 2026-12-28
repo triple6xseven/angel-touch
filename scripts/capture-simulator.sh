@@ -357,6 +357,9 @@ launch --angel-speed-smoke
 speed="$DATA/tmp/angel-speed-receipt.json"
 wait_file "$speed" 180
 cp "$speed" "$OUT/Angel-speed-receipt.json"
+for fixture in Angel-velocity-half.mp4 Angel-velocity-unity.mp4; do
+  if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
+done
 python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
 import json, sys
 with open(sys.argv[1]) as file:

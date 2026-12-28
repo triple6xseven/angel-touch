@@ -152,19 +152,36 @@ enum DebugSpeedSmoke {
         let control = Project(assets: [captioned, audio], clips: [picture, sound], canvasWidth: 320, canvasHeight: 180)
         let controlPrepared = try await MediaPipeline.prepare(control)
         let controlMovie = root.appendingPathComponent("velocity-control.mp4")
+        guard let neutralMix = controlPrepared.makePlayerItem().audioMix,
+              neutralMix.inputParameters.count == 1 else {
+            throw Failure(detail: "Variable-rate unity audio did not use an explicit native mix.")
+        }
         try await MediaPipeline.export(controlPrepared, to: controlMovie)
+        // These are synthetic fixtures, never operator media. Keep both
+        // encoded outputs in the disposable simulator for failure analysis.
+        for (source, name) in [(varMovie, "Angel-velocity-half.mp4"),
+                               (controlMovie, "Angel-velocity-unity.mp4")] {
+            let proof = fm.temporaryDirectory.appendingPathComponent(name)
+            if fm.fileExists(atPath: proof.path) { try fm.removeItem(at: proof) }
+            try fm.copyItem(at: source, to: proof)
+        }
         let controlQuiet = try await DebugAudioMixSmoke.rms(controlMovie, start: 1.4)
         let controlLoud = try await DebugAudioMixSmoke.rms(controlMovie, start: 2.35)
         let quietRatio = varQuiet / controlQuiet, loudRatio = varLoud / controlLoud
-        guard controlQuiet > 0.01, controlLoud > 0.01,
+        // Include the actual middle (2x) piece, not only the first and final.
+        let varMiddle = try await DebugAudioMixSmoke.rms(varMovie, start: 2)
+        let controlMiddle = try await DebugAudioMixSmoke.rms(controlMovie, start: 2)
+        let middleRatio = varMiddle / controlMiddle
+        guard controlQuiet > 0.01, controlMiddle > 0.01, controlLoud > 0.01,
+              (0.35...0.65).contains(middleRatio),
               (0.35...0.65).contains(quietRatio), (0.35...0.65).contains(loudRatio),
               abs(varDuration - 2.75) < 0.08,
               try await varAsset.loadTracks(withMediaType: .audio).count == 1,
               varAbsent - varPresent > 1200, abs(varPreview - varPresent) < 650,
               varQuiet > 0.004, varLoud > varQuiet * 1.8,
               try Data(contentsOf: vOriginal) == vBytes, try Data(contentsOf: aOriginal) == aBytes
-        else { throw Failure(detail: "Variable-rate native MP4 parity, duration, audio or original bytes failed; gain ratios \(quietRatio), \(loudRatio).") }
-        let curveProof = " | VELOCITY_V1: actual single-clip three-rate MP4 2.75s, source caption 1200→1650, preview/decoded visual step, gain and A/V source energy step, v8 roundtrip and unchanged original; RMS \(varQuiet)→\(varLoud), 50% gain/control ratios \(quietRatio), \(loudRatio)."
+        else { throw Failure(detail: "Variable-rate native MP4 parity, duration, audio or original bytes failed; gain ratios \(quietRatio), \(middleRatio), \(loudRatio); mixed RMS \(varQuiet), \(varMiddle), \(varLoud); unity RMS \(controlQuiet), \(controlMiddle), \(controlLoud); duration \(varDuration).") }
+        let curveProof = " | VELOCITY_V1: actual single-clip three-rate MP4 2.75s, source caption 1200→1650, preview/decoded visual step, gain and A/V source energy step, v8 roundtrip and unchanged original; RMS \(varQuiet)→\(varLoud), 50% gain/control ratios \(quietRatio), \(middleRatio), \(loudRatio)."
         return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No pitch or optical-flow guarantee." + curveProof
     }
 }
