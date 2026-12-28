@@ -38,6 +38,8 @@ enum DebugHighlightSmoke {
                 notes.append(try await DebugGameEventSmoke.run())
                 stage("beat guide")
                 notes.append(try await DebugBeatSmoke.run())
+                stage("Director soundtrack decoded export")
+                notes.append(try await DirectorExportQualification.run())
                 stage("editor workspace")
                 notes.append(try await DebugWorkspaceSmoke.run())
                 stage("caption burn fixture")

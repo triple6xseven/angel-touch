@@ -95,7 +95,7 @@ public enum EditingDirector {
     /// A shared partition avoids reusing footage. Protect actual caption
     /// intervals and uncertain visual discontinuity brackets. Choose only
     /// measured nearest beats (earlier on ties), never extrapolate a grid.
-    private static func segments(_ e: DirectorEvidence, eventContext: [DirectorRange]) -> [DirectorRange] {
+    private static func segments(_ e: DirectorEvidence, eventContext: [DirectorRange], nominal: Int64) -> [DirectorRange] {
         let scope = e.scope.range
         // A corroborated highlight already has deliberate lead-in and
         // follow-through. A fixed rhythmic boundary must not amputate its
@@ -137,7 +137,8 @@ public enum EditingDirector {
     }
 
     public static func plan(evidence e: DirectorEvidence, mode: DirectorMode,
-                            budget: DirectorBudget, selection: DirectorSelection = .init()) throws -> DirectorDraft {
+                            budget: DirectorBudget, selection: DirectorSelection = .init(),
+                            pacing: DirectorPacing? = nil) throws -> DirectorDraft {
         try Task.checkCancellation()
         let pins = selection.pinned.sorted { $0.start == $1.start ? $0.end < $1.end : $0.start < $1.start }
         let protection = e.speech + e.discontinuities
@@ -179,7 +180,7 @@ public enum EditingDirector {
             }.max { $0.score < $1.score }
         }
         var eligible: [DirectorShot] = []
-        for r in segments(e, eventContext: eventContext) {
+        for r in segments(e, eventContext: eventContext, nominal: pacing?.preferredShotTicks ?? nominal) {
             try Task.checkCancellation()
             guard r.duration >= minimum, r.duration <= budget.ticks,
                   !pins.contains(where: r.overlaps), !selection.excluded.contains(where: r.overlaps)

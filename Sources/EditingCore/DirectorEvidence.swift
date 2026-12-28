@@ -31,7 +31,8 @@ public struct DirectorScope: Equatable, Hashable, Sendable {
     public init?(asset: MediaAsset, clip: Clip) {
         let (end, overflow) = clip.sourceStartTicks.addingReportingOverflow(clip.sourceDurationTicks)
         guard asset.id == clip.assetID, asset.kind == .video, clip.track == 0,
-              !clip.reversed, clip.playbackSpeed == nil, !overflow, end <= asset.durationTicks,
+              !clip.reversed, clip.playbackSpeed == nil, clip.velocityPlan == nil,
+              !overflow, end <= asset.durationTicks,
               let range = DirectorRange(start: clip.sourceStartTicks, end: end),
               range.duration <= Int64(Project.timescale) * 900 else { return nil }
         self.assetID = asset.id
