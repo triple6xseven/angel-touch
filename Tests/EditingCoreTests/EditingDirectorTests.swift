@@ -119,13 +119,20 @@ final class EditingDirectorTests: XCTestCase {
     }
 
     func testAdjacentEventContextsRemainSeparateAndFitBudget() throws {
-        let adjoining = try (0..<4).map { index in
-            try XCTUnwrap(DirectorRange(start: Int64(index*3000), end: Int64((index+1)*3000)))
+        var adjoining: [DirectorRange] = []
+        for index in 0..<4 {
+            let start: Int64 = Int64(index) * 3000
+            let end: Int64 = start + 3000
+            let range: DirectorRange = try XCTUnwrap(DirectorRange(start: start, end: end))
+            adjoining.append(range)
         }
-        let contexts = DirectorEvidence.union(adjoining, mergeTouching: false)
+        let contexts: [DirectorRange] = DirectorEvidence.union(adjoining, mergeTouching: false)
         XCTAssertEqual(contexts, adjoining)
-        XCTAssertEqual(EditingDirector.selectBudget(durations: contexts.map(\.duration),
-            scores: [0.8,0.7,0.6,0.5], budgetTicks: 9000, requiredIndex: 0).count, 3)
+        let durations: [Int64] = contexts.map { range in range.duration }
+        let scores: [Double] = [0.8, 0.7, 0.6, 0.5]
+        let selected: [Int] = EditingDirector.selectBudget(durations: durations, scores: scores,
+                                                            budgetTicks: 9000, requiredIndex: 0)
+        XCTAssertEqual(selected.count, 3)
     }
 
     func testRequiredEventWinsOverExactFillAndUsesCompatibleFill() {
@@ -152,10 +159,15 @@ final class EditingDirectorTests: XCTestCase {
         // 64 deterministic fixture families, each checked against every
         // subset of six intervals. This oracle does not call either planner.
         for fixture in 0..<64 {
-            let durations: [Int64] = (0..<6).map { i in
-                Int64(1 + ((fixture >> i) + i * 3) % 7)
+            var durations: [Int64] = []
+            var scores: [Double] = []
+            for i in 0..<6 {
+                let seed: Int = (fixture >> i) + i * 3
+                let duration: Int64 = Int64(1 + seed % 7)
+                let scoreSeed: Int = (fixture + i * 17) % 99 + 1
+                durations.append(duration)
+                scores.append(Double(scoreSeed) / 100.0)
             }
-            let scores: [Double] = (0..<6).map { i in Double((fixture + i * 17) % 99 + 1) / 100 }
             let budget = Int64(1 + fixture % 20)
             let required = fixture % 6
             var best: Int64 = 0
