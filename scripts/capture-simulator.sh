@@ -223,9 +223,11 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native color grade smoke did not pass; see ZXC-color-grade-receipt.json")
 if not any("TIMED_GLOW_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Timed glow native receipt missing")
-print("Native color grade and timed glow smoke receipt passed")
+if not any("RGB_SPLIT_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("RGB split native receipt missing")
+print("Native color grade, timed glow and RGB split receipts passed")
 PYGRADE
-for name in ZXC-grade-baseline.png ZXC-grade-result.png ZXC-effect-start.png ZXC-effect-peak.png; do
+for name in ZXC-grade-baseline.png ZXC-grade-result.png ZXC-effect-start.png ZXC-effect-peak.png ZXC-rgb-preview.png ZXC-rgb-export.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   image_size=$(stat -f '%z' "$actual")

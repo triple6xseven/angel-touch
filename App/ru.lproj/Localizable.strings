@@ -637,3 +637,10 @@
 "Remove video effect before applying green screen" = "Уберите видеоэффект перед хромакеем";
 "Source-timed cinematic glow with adjustable strength" = "Свечение с регулируемой силой, привязанное ко времени исходника";
 "The native picture effect could not render." = "Не удалось отрисовать видеоэффект.";
+
+"RGB split" = "Разделение RGB";
+"Subtle chromatic separation or a strong digital glitch." = "Лёгкое цветовое смещение или выраженный цифровой глитч.";
+"Effect" = "Эффект";
+"Glow" = "Свечение";
+"Effect strength" = "Сила эффекта";
+"Source-timed glow and RGB split with adjustable strength" = "Свечение и разделение RGB с регулируемой силой, привязанные ко времени исходника";

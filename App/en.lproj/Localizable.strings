@@ -637,3 +637,10 @@
 "Remove video effect before applying green screen" = "Remove video effect before applying green screen";
 "Source-timed cinematic glow with adjustable strength" = "Source-timed cinematic glow with adjustable strength";
 "The native picture effect could not render." = "The native picture effect could not render.";
+
+"RGB split" = "RGB split";
+"Subtle chromatic separation or a strong digital glitch." = "Subtle chromatic separation or a strong digital glitch.";
+"Effect" = "Effect";
+"Glow" = "Glow";
+"Effect strength" = "Effect strength";
+"Source-timed glow and RGB split with adjustable strength" = "Source-timed glow and RGB split with adjustable strength";

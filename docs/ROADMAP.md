@@ -544,7 +544,7 @@ The next workspace candidate still requires its own qualification.
 
 ### Timed picture effect foundation (candidate)
 
-The first effect is Cinematic Glow (real Core Image bloom), with adjustable
+The first effect is Cinematic Glow (highlight-selective Core Image Gaussian bloom), with adjustable
 strength and a steady or smooth attack/release envelope. The canonical
 source clock, not a second per-frame clock, drives the envelope through cuts
 and velocity. Schema v9 is emitted only for an effect-bearing project;
@@ -554,7 +554,16 @@ and other layers stay untouched. The initial effect is not combinable with
 chroma-key transparency: explicitly remove it before using green screen.
 The Frame tools and configurable Quick Pocket reach the same compact panel.
 No new GPU context or texture cache. Android/desktop/server runtimes are
-not added. Native qualification requires actual decoded start/peak MP4
+not added. Native qualification requires actual decoded start/half/peak MP4
 frames, pre-encode preview agreement and unchanged source bytes, and saves
 the real comparison PNGs. More timed styles, keyframes and motion-dependent
 sampling are subsequent work; physical-device performance is not measured.
+
+RGB Split extends the same timed-effect descriptor and v9 project without a
+second timeline. Three Core Image channel planes sample the cropped source:
+red and blue displace in opposite directions while green stays centered.
+The displacement scales with the source short edge, capped at 24 pixels;
+sampling clamps at crop boundaries. Native proof checks actual red/blue
+fringes, stationary white center, black bars, and preview/encoded MP4
+agreement. The shared panel can switch styles without losing the source
+clock. This is chromatic separation, not a reconstruction of motion blur.

@@ -4,7 +4,7 @@ import Foundation
 /// Source-anchored, non-destructive picture effect. A timing envelope is
 /// independent of the renderer and survives a clip split or speed edit.
 public struct TimedPictureEffect: Codable, Equatable, Sendable {
-    public enum Style: String, Codable, CaseIterable, Hashable, Sendable { case cinematicGlow }
+    public enum Style: String, Codable, CaseIterable, Hashable, Sendable { case cinematicGlow, rgbSplit }
     public enum Envelope: String, Codable, CaseIterable, Hashable, Sendable { case steady, breathe }
     public let style: Style
     public let intensityPercent: Int
@@ -40,6 +40,13 @@ public struct TimedPictureEffect: Codable, Equatable, Sendable {
             let x = min(1, max(0, min(p, 1 - p) / 0.2))
             return strength * x * x * (3 - 2 * x)
         }
+    }
+
+    /// Bounded displacement in original cropped source pixels. Scale to
+    /// small media without making 4K footage require wider work buffers.
+    public static func rgbOffset(shortEdge: Double, amount: Double) -> Double? {
+        guard shortEdge.isFinite, shortEdge > 0, amount.isFinite, (0...1).contains(amount) else { return nil }
+        return min(24, shortEdge * 0.04) * amount
     }
 
     private enum CodingKeys: String, CodingKey { case style, intensityPercent, envelope, sourceStart, sourceDuration }

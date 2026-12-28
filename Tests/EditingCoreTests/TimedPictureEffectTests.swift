@@ -43,6 +43,25 @@ final class TimedPictureEffectTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p)), p)
         XCTAssertEqual(try schema(p), Project.pictureEffectFormatVersion)
     }
+    func testRGBSplitOffsetBoundedAndSameSourceEnvelope() throws {
+        XCTAssertEqual(try XCTUnwrap(TimedPictureEffect.rgbOffset(shortEdge: 192, amount: 1)), 7.68, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(TimedPictureEffect.rgbOffset(shortEdge: 4096, amount: 1)), 24, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(TimedPictureEffect.rgbOffset(shortEdge: 1080, amount: 0.5)), 12, accuracy: 1e-12)
+        XCTAssertEqual(TimedPictureEffect.rgbOffset(shortEdge: 320, amount: 0), 0)
+        XCTAssertNil(TimedPictureEffect.rgbOffset(shortEdge: 0, amount: 1))
+        XCTAssertNil(TimedPictureEffect.rgbOffset(shortEdge: .infinity, amount: 1))
+        XCTAssertNil(TimedPictureEffect.rgbOffset(shortEdge: 320, amount: .nan))
+        XCTAssertNil(TimedPictureEffect.rgbOffset(shortEdge: 320, amount: 1.01))
+        let (p0, clip) = fixture()
+        var p = p0
+        let split = try XCTUnwrap(TimedPictureEffect(style: .rgbSplit, intensityPercent: 70, envelope: .breathe,
+                                                    sourceStart: 600, sourceDuration: 1200))
+        try p.setPictureEffect(clipID: clip.id, effect: split)
+        XCTAssertEqual(try schema(p), Project.pictureEffectFormatVersion)
+        XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p)), p)
+        let clock = try XCTUnwrap(clip.timeMap)
+        XCTAssertEqual(split.amount(clock: clock, elapsedTimelineTicks: 120), 0.35, accuracy: 1e-12)
+    }
     func testVersionGateRemovalAndMalformedAnchor() throws {
         let (p0, clip) = fixture()
         var p = p0

@@ -8,11 +8,13 @@ struct TimedPicturePanel: View {
     @Environment(\.dismiss) private var dismiss
     let request: ColorGradeRequest
     let apply: (TimedPictureEffect?) -> Void
+    @State private var style: TimedPictureEffect.Style
     @State private var intensity: Double
     @State private var envelope: TimedPictureEffect.Envelope
 
     init(request: ColorGradeRequest, apply: @escaping (TimedPictureEffect?) -> Void) {
         self.request = request; self.apply = apply
+        _style = State(initialValue: request.clip.pictureEffect?.style ?? .cinematicGlow)
         _intensity = State(initialValue: Double(request.clip.pictureEffect?.intensityPercent ?? 55))
         _envelope = State(initialValue: request.clip.pictureEffect?.envelope ?? .steady)
     }
@@ -25,11 +27,17 @@ struct TimedPicturePanel: View {
                         Image(systemName: "sparkles").font(.title2.weight(.semibold))
                             .foregroundStyle(palette.mint)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Cinematic glow").font(.headline)
-                            Text("Soft highlight bloom, rendered in the actual video.").font(.caption).foregroundStyle(.secondary)
+                            Text(style == .cinematicGlow ? "Cinematic glow" : "RGB split").font(.headline)
+                            Text(style == .cinematicGlow ? "Soft highlight bloom, rendered in the actual video." :
+                                 "Subtle chromatic separation or a strong digital glitch.")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 0)
                     }
+                    Picker("Effect", selection: $style) {
+                        Text("Glow").tag(TimedPictureEffect.Style.cinematicGlow)
+                        Text("RGB split").tag(TimedPictureEffect.Style.rgbSplit)
+                    }.pickerStyle(.segmented)
                     Picker("Envelope", selection: $envelope) {
                         Text("Steady").tag(TimedPictureEffect.Envelope.steady)
                         Text("Breathe").tag(TimedPictureEffect.Envelope.breathe)
@@ -37,7 +45,7 @@ struct TimedPicturePanel: View {
                     HStack {
                         Text("Strength").font(.subheadline.weight(.semibold))
                         Slider(value: $intensity, in: 1...100, step: 1)
-                            .accessibilityLabel("Glow strength")
+                            .accessibilityLabel("Effect strength")
                         Text("\(Int(intensity))%").font(.caption.monospacedDigit()).frame(minWidth: 42, alignment: .trailing)
                     }
                     // Diagram of the real envelope, not a purported preview.
@@ -75,7 +83,7 @@ struct TimedPicturePanel: View {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Apply") {
-                            guard let effect = TimedPictureEffect(intensityPercent: Int(intensity), envelope: envelope,
+                            guard let effect = TimedPictureEffect(style: style, intensityPercent: Int(intensity), envelope: envelope,
                                 sourceStart: request.clip.sourceStartTicks, sourceDuration: request.clip.sourceDurationTicks)
                             else { return }
                             apply(effect); dismiss()
