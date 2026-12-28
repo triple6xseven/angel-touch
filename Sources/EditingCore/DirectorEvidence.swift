@@ -82,12 +82,19 @@ public struct DirectorCoverage: Equatable, Sendable {
     public let unknown: [DirectorRange]
 }
 
+public enum DirectorSpeechOrigin: String, Equatable, Sendable {
+    case unknown, storedCaptions, finalLocalSegments
+}
+
 public struct DirectorEvidence: Equatable, Sendable {
-    public static let version = 1
+    public static let version = 2
     public let scope: DirectorScope
     public let tape: EvidenceTape
     public let speech: [DirectorRange]
     public let clippedSpeech: [DirectorRange]
+    public let speechOrigin: DirectorSpeechOrigin
+    public let rawSpeech: DirectorSpeechEvidence?
+    public let confirmedSpeechBinding: DirectorSpeechCaptionBinding?
     public let beats: [Int64]
     public let discontinuities: [DirectorRange]
     public let quality: [DirectorVisualSample]
@@ -95,16 +102,16 @@ public struct DirectorEvidence: Equatable, Sendable {
 
     /// Use the same immutable scalar tape as the established rankers.
     /// No source decode, ranker call, fabricated speech/beat, or persistence.
-    public init?(scope: DirectorScope, tape: EvidenceTape, captions: [CaptionCue],
-                 beats: [Int64] = [], discontinuities: [DirectorRange] = [],
+    public init?(scope: DirectorScope, tape: EvidenceTape, captions: [CaptionCue]?,
+                 rawSpeech: DirectorSpeechEvidence? = nil, confirmedSpeechBinding: DirectorSpeechCaptionBinding? = nil, beats: [Int64] = [], discontinuities: [DirectorRange] = [],
                  quality: [DirectorVisualSample] = []) {
         guard tape.duration == Double(scope.range.duration) / Double(Project.timescale),
-              captions.count <= CaptionCue.maximumCountPerAsset, beats.count <= 15_000,
+              (captions?.count ?? 0) <= CaptionCue.maximumCountPerAsset, beats.count <= 15_000,
               discontinuities.count <= 3600, quality.count <= 3600,
               beats.allSatisfy(scope.range.contains), discontinuities.allSatisfy(scope.range.contains),
               quality.allSatisfy({ scope.range.contains($0.tick) }) else { return nil }
         var spoken: [DirectorRange] = [], partial: [DirectorRange] = []
-        for cue in captions {
+        for cue in captions ?? [] {
             let (end, overflow) = cue.startTicks.addingReportingOverflow(cue.durationTicks)
             guard !overflow, let initial = DirectorRange(start: cue.startTicks, end: end),
                   !cue.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
@@ -112,6 +119,16 @@ public struct DirectorEvidence: Equatable, Sendable {
                 spoken.append(clipped)
                 if clipped != initial { partial.append(clipped) }
             }
+        }
+        // User captions always own the display metadata. Only an exact,
+        // trusted same-session application can preserve the raw timing as
+        // additional protection; page seams must not split that utterance.
+        let bound = confirmedSpeechBinding?.matching(scope: scope, captions: captions)
+        let admitted = captions == nil ? rawSpeech : bound
+        if let admitted {
+            guard admitted.scope == scope else { return nil }
+            spoken += admitted.segments.map(\.range)
+            partial += admitted.segments.filter(\.truncatedAtCaptureEnd).map(\.range)
         }
         let speech = Self.union(spoken, mergeTouching: false)
         let beats = Array(Set(beats)).sorted()
@@ -151,6 +168,9 @@ public struct DirectorEvidence: Equatable, Sendable {
         self.tape = tape
         self.speech = speech
         self.clippedSpeech = Self.union(partial, mergeTouching: false)
+        self.speechOrigin = captions != nil ? .storedCaptions : admitted != nil ? .finalLocalSegments : .unknown
+        self.rawSpeech = admitted
+        self.confirmedSpeechBinding = bound == nil ? nil : confirmedSpeechBinding
         self.beats = beats
         self.discontinuities = cuts
         self.quality = quality

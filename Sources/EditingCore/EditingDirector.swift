@@ -11,8 +11,8 @@ public enum DirectorBudget: Int, CaseIterable, Hashable, Sendable {
 }
 
 public enum DirectorReason: String, Equatable, Sendable {
-    case corroboratedActivity, observedEventText, sustainedMotion, captionedSpeech
-    case sourceBeat, visualQuality, cutCandidateBoundary, clippedCaption, userPinned, eventAnchor
+    case corroboratedActivity, observedEventText, sustainedMotion, captionedSpeech, observedSpeechSegment
+    case sourceBeat, visualQuality, cutCandidateBoundary, clippedCaption, clippedSpeechSegment, userPinned, eventAnchor
 }
 
 public struct DirectorShot: Identifiable, Equatable, Sendable {
@@ -209,8 +209,11 @@ public enum EditingDirector {
             case .talkingVideo:
                 if speech > 0 {
                     score = 0.3 + 0.7 * Double(speech) / Double(r.duration)
-                    reasons = [.captionedSpeech]
-                    if e.clippedSpeech.contains(where: r.overlaps) { reasons.append(.clippedCaption) }
+                    let fromRecognizer = e.speechOrigin == .finalLocalSegments
+                    reasons = [fromRecognizer ? .observedSpeechSegment : .captionedSpeech]
+                    if e.clippedSpeech.contains(where: r.overlaps) {
+                        reasons.append(fromRecognizer ? .clippedSpeechSegment : .clippedCaption)
+                    }
                     if let first = e.speech.compactMap(r.intersection).first {
                         representative = first.start + first.duration / 2
                     }

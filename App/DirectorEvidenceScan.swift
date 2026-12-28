@@ -17,6 +17,7 @@ struct DirectorScanSnapshot: Sendable {
     let audioPasses: Int
     let videoPasses: Int
     let ocrPasses: Int
+    let speechPasses: Int // explicitly completed local recognition jobs
     let reusedLegacyAudio: Bool
     let notes: [String]
 }
@@ -61,24 +62,61 @@ enum DirectorEvidenceScan {
     /// immutable video or the audio/visual observations already collected.
     /// Reproject just the caption channel if the exact file/range remains.
     static func replacingCaptions(in snapshot: DirectorScanSnapshot, asset: MediaAsset,
-                                  clip: Clip) -> DirectorScanSnapshot? {
+                                  clip: Clip, confirmedBinding: DirectorSpeechCaptionBinding? = nil) -> DirectorScanSnapshot? {
+        let raw = asset.captionCues == nil && snapshot.asset.captionCues == nil ? snapshot.evidence.rawSpeech : nil
+        return reproject(snapshot, asset: asset, clip: clip, raw: raw,
+                         speechPasses: snapshot.speechPasses,
+                         confirmedBinding: confirmedBinding ?? snapshot.evidence.confirmedSpeechBinding)
+    }
+
+    /// The caller explicitly requests a separate local speech extraction and
+    /// recognition job. It reuses the already collected visual/PCM evidence,
+    /// never mutates the selected asset or uploads the audio. Stored captions
+    /// (even an explicitly empty list) are not eligible for replacement.
+    static func recognizingSpeech(in snapshot: DirectorScanSnapshot, asset: MediaAsset,
+                                  clip: Clip, localeIdentifier: String) async throws -> DirectorScanSnapshot {
+        try Task.checkCancellation()
+        guard asset == snapshot.asset, clip == snapshot.sourceClip,
+              asset.captionCues == nil,
+              current(asset: asset, clip: clip, key: snapshot.sourceKey) else { throw DirectorScanIssue.changed }
+        let raw = try await SpeechTranscriber.transcribeDirector(asset: asset, clip: clip,
+                                                                localeIdentifier: localeIdentifier)
+        try Task.checkCancellation()
+        guard let result = reproject(snapshot, asset: asset, clip: clip, raw: raw,
+                                     speechPasses: snapshot.speechPasses + 1) else { throw DirectorScanIssue.changed }
+        return result
+    }
+
+    private static let noSpeechNote = "No stored speech captions; speech remains unknown."
+    private static let localSpeechNote = "Local final recognition segments protect their reported boundaries; gaps and precise word timing remain uncertain."
+    private static let emptySpeechNote = "Local recognition returned no usable segments; speech remains unknown."
+    private static let boundSpeechNote = "Stored captions kept; matching local segment timing still protects phrase continuity."
+
+    private static func reproject(_ snapshot: DirectorScanSnapshot, asset: MediaAsset,
+                                  clip: Clip, raw: DirectorSpeechEvidence?, speechPasses: Int,
+                                  confirmedBinding: DirectorSpeechCaptionBinding? = nil) -> DirectorScanSnapshot? {
         guard clip == snapshot.sourceClip, asset.id == snapshot.asset.id,
               asset.filename == snapshot.asset.filename, asset.kind == snapshot.asset.kind,
               asset.durationTicks == snapshot.asset.durationTicks,
               current(asset: asset, clip: clip, key: snapshot.sourceKey),
               let scope = DirectorScope(asset: asset, clip: clip), scope == snapshot.evidence.scope,
               let evidence = DirectorEvidence(scope: scope, tape: snapshot.evidence.tape,
-                                               captions: asset.captionCues ?? [],
+                                               captions: asset.captionCues, rawSpeech: raw,
+                                               confirmedSpeechBinding: confirmedBinding,
                                                beats: snapshot.evidence.beats,
                                                discontinuities: snapshot.evidence.discontinuities,
                                                quality: snapshot.evidence.quality) else { return nil }
-        var notes = snapshot.notes.filter { $0 != "No stored speech captions; speech remains unknown." }
-        if asset.captionCues?.isEmpty != false { notes.append("No stored speech captions; speech remains unknown.") }
+        var notes = snapshot.notes.filter { ![noSpeechNote, localSpeechNote, emptySpeechNote, boundSpeechNote].contains($0) }
+        if evidence.confirmedSpeechBinding != nil {
+            notes.append(boundSpeechNote)
+        } else if let result = evidence.rawSpeech {
+            notes.append(result.segments.isEmpty ? emptySpeechNote : localSpeechNote)
+        } else if asset.captionCues?.isEmpty != false { notes.append(noSpeechNote) }
         return DirectorScanSnapshot(sourceClip: clip, asset: asset, sourceKey: snapshot.sourceKey,
                                     options: snapshot.options, evidence: evidence,
                                     audioPasses: snapshot.audioPasses, videoPasses: snapshot.videoPasses,
-                                    ocrPasses: snapshot.ocrPasses, reusedLegacyAudio: snapshot.reusedLegacyAudio,
-                                    notes: notes)
+                                    ocrPasses: snapshot.ocrPasses, speechPasses: speechPasses,
+                                    reusedLegacyAudio: snapshot.reusedLegacyAudio, notes: notes)
     }
 
     static func isCurrent(_ snapshot: DirectorScanSnapshot, project: Project) -> Bool {
@@ -181,12 +219,12 @@ enum DirectorEvidenceScan {
             guard let before = scope.tick(marker.before), let after = scope.tick(marker.after) else { return nil }
             return DirectorRange(start: before, end: after)
         }
-        guard let evidence = DirectorEvidence(scope: scope, tape: tape, captions: asset.captionCues ?? [],
+        guard let evidence = DirectorEvidence(scope: scope, tape: tape, captions: asset.captionCues,
                                                beats: beatTicks, discontinuities: boundaries, quality: quality)
         else { throw DirectorScanIssue.invalid }
         try verify()
         return DirectorScanSnapshot(sourceClip: clip, asset: asset, sourceKey: key, options: options,
                                     evidence: evidence, audioPasses: audioPasses, videoPasses: 1,
-                                    ocrPasses: ocrPasses, reusedLegacyAudio: reusedAudio, notes: notes)
+                                    ocrPasses: ocrPasses, speechPasses: 0, reusedLegacyAudio: reusedAudio, notes: notes)
     }
 }

@@ -34,6 +34,9 @@ enum DebugHighlightSmoke {
             do {
                 stage("highlight evidence")
                 try await qualify(notes: &notes)
+                stage("Director speech control")
+                notes.append(try await SpeechTranscriber.qualifyControlFlow())
+                notes.append(try await DirectorSpeechQualification.runIfRequested())
                 stage("game event OCR")
                 notes.append(try await DebugGameEventSmoke.run())
                 stage("beat guide")
