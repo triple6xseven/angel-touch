@@ -88,7 +88,7 @@ xcrun simctl bootstatus "$DEVICE" -b
 xcrun simctl install "$DEVICE" "$APP"
 xcrun simctl status_bar "$DEVICE" override --time '9:41' --dataNetwork wifi \
   --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 \
-  --batteryState unplugged --batteryLevel 100 || true
+  --batteryState discharging --batteryLevel 100 || true
 launch() {
   local result
   result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" "$@"); echo "$result"
@@ -103,6 +103,10 @@ wait_file() {
   for ((i=0; i<seconds; i++)); do
     assert_alive
     [[ -s "$f" ]] && return 0
+    if (( i > 0 && i % 60 == 0 )) && [[ "${f##*/}" == "ZXC-highlight-receipt.json" && -s "$DATA/tmp/zxc-smoke-stage" ]]; then
+      printf 'Native highlight suite still running (%ss): ' "$i"
+      cat "$DATA/tmp/zxc-smoke-stage"; printf '\n'
+    fi
     sleep 1
   done
   echo "No readiness/receipt file after ${seconds}s: ${f##*/}" >&2
@@ -152,7 +156,11 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
 print("Native render smoke receipt passed")
 PY
 highlight="$DATA/Documents/ZXC-highlight-receipt.json"
-wait_file "$highlight" 420
+# On the standard Intel runner the 112 native OCR samples can each take
+# several seconds. The former 420s budget expired while Vision was still
+# decoding frames (Builds 101/103). Keep all assertions; allow a bounded
+# 20-minute receipt window and report the current synthetic test stage.
+wait_file "$highlight" 1200
 cp "$highlight" "$OUT/ZXC-highlight-receipt.json"
 python3 - "$OUT/ZXC-highlight-receipt.json" <<'PYTEST'
 import json, sys

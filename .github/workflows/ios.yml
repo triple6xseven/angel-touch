@@ -16,7 +16,9 @@ jobs:
   ios-native:
     # Standard public Intel runner; keep the same arm64 IPA and Simulator gates.
     runs-on: macos-26-intel
-    timeout-minutes: 45
+    # Intel software Vision and cold Simulator boot are variable. Keep every
+    # native assertion mandatory while allowing the bounded OCR suite to finish.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
