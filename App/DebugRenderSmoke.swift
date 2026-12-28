@@ -58,6 +58,7 @@ enum DebugRenderSmoke {
         observations.append(try await FastCropPhotosEditor.qualify(source:source,in:root))
         observations.append(try await BatchCutoutQualification.run(in: root))
         observations.append(try await BatchCutoutQualification.actualVisionIfRequested(in: root))
+        observations.append(try await BatchCutoutQualification.controllerWitness(in: root))
         let asset = try await MediaPipeline.importFile(source)
         defer { try? MediaPipeline.discardUncommittedImport(asset) }
         let clip = Clip(assetID: asset.id, sourceDurationTicks: asset.durationTicks)
