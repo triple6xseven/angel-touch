@@ -19,6 +19,23 @@ struct TimedPicturePanel: View {
         _envelope = State(initialValue: request.clip.pictureEffect?.envelope ?? .steady)
     }
 
+    private var styleTitle: LocalizedStringKey {
+        switch style {
+        case .cinematicGlow: "Cinematic glow"
+        case .rgbSplit: "RGB split"
+        case .cameraShake: "Camera shake"
+        case .cameraMotionBlur: "Camera motion blur"
+        }
+    }
+    private var styleDetail: LocalizedStringKey {
+        switch style {
+        case .cinematicGlow: "Soft highlight bloom, rendered in the actual video."
+        case .rgbSplit: "Subtle chromatic separation or a strong digital glitch."
+        case .cameraShake: "Source-timed movement with a small automatic zoom to cover the edges."
+        case .cameraMotionBlur: "Motion from the editor camera, sampled through a short shutter. Does not detect moving objects."
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -27,9 +44,8 @@ struct TimedPicturePanel: View {
                         Image(systemName: "sparkles").font(.title2.weight(.semibold))
                             .foregroundStyle(palette.mint)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(style == .cinematicGlow ? "Cinematic glow" : "RGB split").font(.headline)
-                            Text(style == .cinematicGlow ? "Soft highlight bloom, rendered in the actual video." :
-                                 "Subtle chromatic separation or a strong digital glitch.")
+                            Text(styleTitle).font(.headline)
+                            Text(styleDetail)
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 0)
@@ -37,6 +53,8 @@ struct TimedPicturePanel: View {
                     Picker("Effect", selection: $style) {
                         Text("Glow").tag(TimedPictureEffect.Style.cinematicGlow)
                         Text("RGB split").tag(TimedPictureEffect.Style.rgbSplit)
+                        Text("Shake").tag(TimedPictureEffect.Style.cameraShake)
+                        Text("Blur").tag(TimedPictureEffect.Style.cameraMotionBlur)
                     }.pickerStyle(.segmented)
                     Picker("Envelope", selection: $envelope) {
                         Text("Steady").tag(TimedPictureEffect.Envelope.steady)
@@ -68,6 +86,10 @@ struct TimedPicturePanel: View {
                     }.frame(height: 32).padding(10)
                         .background(palette.raised, in: RoundedRectangle(cornerRadius: 10))
                         .accessibilityHidden(true)
+                    if style == .cameraShake || style == .cameraMotionBlur {
+                        Text("At full strength the camera zooms up to 1.066×, reducing the visible source span by about 6.2%.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     Text("The effect follows source time through cuts and speed changes. Apply to the selected clip, then play the actual preview.")
                         .font(.caption).foregroundStyle(.secondary)
                     if request.clip.pictureEffect != nil {
