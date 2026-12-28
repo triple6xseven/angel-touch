@@ -392,16 +392,25 @@ screenshot "$OUT/12-appearance-settings.png"
 assert_alive
 
 # Actual compact phone landscape, with both inspector modes and no duplicate player.
+# Preserve raw pixels: some Simulator runtimes return landscapeRight content
+# as a portrait display raster (observed Build104). Only normalize after
+# the current app instance records the actual UIKit scene orientation.
+capture_landscape() {
+  local marker="$1" path="$2" raw="${2%.png}-raw.png"
+  wait_file "$marker" 90
+  screenshot "$raw"
+  python3 "$(dirname "$0")/normalize_landscape_capture.py" "$marker" "$raw" "$path"
+  cp "$marker" "${path%.png}-scene.txt"
+  assert_alive
+}
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-landscape-ready"
 launch --angel-landscape-demo
-wait_file "$DATA/tmp/angel-landscape-ready" 90
-screenshot "$OUT/13-landscape-timeline.png"
-assert_alive
+capture_landscape "$DATA/tmp/angel-landscape-ready" "$OUT/13-landscape-timeline.png"
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-landscape-tools-ready"
 launch --angel-landscape-tools-demo
-wait_file "$DATA/tmp/angel-landscape-tools-ready" 90
-screenshot "$OUT/14-landscape-tools.png"
-assert_alive
+capture_landscape "$DATA/tmp/angel-landscape-tools-ready" "$OUT/14-landscape-tools.png"
 python3 - "$OUT/13-landscape-timeline.png" "$OUT/14-landscape-tools.png" <<'PYLAND'
 import hashlib, struct, sys
 hashes = []

@@ -1960,8 +1960,21 @@ struct EditorView: View {
                     if area.size.width > area.size.height, area.size.width >= 500, count > 0,
                        matching, !landscapeFocusPreview,
                        LandscapeWorkspaceLayout(containerWidth: Double(area.size.width), previewFraction: landscapeSplit) != nil {
-                        let marker = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-                        try? Data("\(area.size.width)x\(area.size.height)".utf8).write(to: marker, options: .atomic)
+                        // Wait for the UIKit scene orientation as well as the
+                        // SwiftUI layout. simctl may save landscape content in
+                        // the physical display's portrait raster.
+                        for _ in 0..<20 {
+                            guard !Task.isCancelled else { return }
+                            if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                                .first(where: { $0.activationState == .foregroundActive }),
+                               scene.interfaceOrientation == .landscapeRight {
+                                let marker = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+                                try? Data("landscapeRight \(area.size.width)x\(area.size.height)".utf8)
+                                    .write(to: marker, options: .atomic)
+                                break
+                            }
+                            try? await Task.sleep(nanoseconds: 100_000_000)
+                        }
                     }
                 }
             }
