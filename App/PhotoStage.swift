@@ -88,7 +88,7 @@ struct PhotoStage: View {
             Image(decorative: image, scale: 1).resizable()
                 .frame(width: size.width * factor, height: size.height * factor)
                 .offset(x: (size.width / 2 - tip.x) * factor, y: (size.height / 2 - tip.y) * factor)
-            Circle().stroke(brush == .erase ? Color.pink : EditorPalette.mint, lineWidth: 2)
+            Circle().stroke(brush == .erase ? Color.pink : EditorPalette.classic.mint, lineWidth: 2)
                 .frame(width: diameter * factor, height: diameter * factor)
             Circle().fill(.white).frame(width: 3, height: 3)
         }
@@ -105,7 +105,7 @@ struct PhotoStage: View {
             var path = Path()
             path.move(to: first)
             for point in trail.dropFirst() { path.addLine(to: point) }
-            let color = brush == .erase ? Color.pink : EditorPalette.mint
+            let color = brush == .erase ? Color.pink : EditorPalette.classic.mint
             context.stroke(path, with: .color(color.opacity(0.65)),
                            style: StrokeStyle(lineWidth: diameter, lineCap: .round, lineJoin: .round))
             let rect = CGRect(x: last.x - diameter/2, y: last.y - diameter/2, width: diameter, height: diameter)

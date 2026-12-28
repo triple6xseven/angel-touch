@@ -504,3 +504,34 @@
 "Verifying beat markers" = "Verifying beat markers";
 "Finish or cancel the source scan before rendering a full movie." = "Finish or cancel the source scan before rendering a full movie.";
 "Dismiss scan notice" = "Dismiss scan notice";
+
+"Home" = "Home";
+"Delete project?" = "Delete project?";
+"Delete project" = "Delete project";
+"Delete project: %@" = "Delete project: %@";
+"Delete “%@”? Your original media and other projects will stay intact." = "Delete “%@”? Your original media and other projects will stay intact.";
+"Saved projects: %lld" = "Saved projects: %lld";
+"Local drafts · Automatically saved" = "Local drafts · Automatically saved";
+"Deleting project" = "Deleting project";
+
+"Settings" = "Settings";
+"Appearance" = "Appearance";
+"Cute Angel" = "Cute Angel";
+"A personal look for Angel Touch. Your exported media stays the same." = "A personal look for Angel Touch. Your exported media stays the same.";
+"Native effects · Local editing" = "Native effects · Local editing";
+"Your projects stay on this device" = "Your projects stay on this device";
+
+"Workspace update" = "Workspace update";
+"Show less" = "Show less";
+"Show details" = "Show details";
+"Dismiss notification" = "Dismiss notification";
+
+"Workspace menu" = "Workspace menu";
+"Workspace" = "Workspace";
+"Workspace panel" = "Workspace panel";
+"Tools" = "Tools";
+"Resize preview and editor panels" = "Resize preview and editor panels";
+"Restore workspace" = "Restore workspace";
+"Swap panels" = "Swap panels";
+"Reset layout" = "Reset layout";
+"Pause playback" = "Pause playback";

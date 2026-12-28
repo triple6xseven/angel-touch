@@ -28,6 +28,7 @@ private extension MotionPreset {
 }
 
 struct MotionMenu: View {
+    @Environment(\.editorPalette) private var palette
     let clip: Clip
     let photoCount: Int
     let apply: (MotionPreset?) -> Void
@@ -60,7 +61,7 @@ struct MotionMenu: View {
             }
         } label: {
             ShelfTile(title: current?.title ?? "Motion", icon: current?.icon ?? "arrow.up.left.and.down.right",
-                      accent: current == nil ? EditorPalette.lavender : EditorPalette.mint)
+                      accent: current == nil ? palette.lavender : palette.mint)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Motion")
@@ -78,13 +79,14 @@ struct MotionMenu: View {
 }
 
 struct CloseGapsTile: View {
+    @Environment(\.editorPalette) private var palette
     let close: () -> Void
     @State private var confirming = false
 
     var body: some View {
         Button { confirming = true } label: {
             ShelfTile(title: "Close gaps", icon: "arrow.right.and.line.vertical.and.arrow.left",
-                      accent: EditorPalette.mint)
+                      accent: palette.mint)
         }.buttonStyle(.plain)
         .confirmationDialog("Close gaps on this track?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Close gaps", action: close)

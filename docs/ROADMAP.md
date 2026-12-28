@@ -311,3 +311,91 @@ execution after iOS suspends the app.
   and AdMob remain separate future business options, not added SDKs.
   Next major editing engine stages stay variable Velocity, Beat Sync, timed
   effects, word-level captions, 3D/parallax and the editable AI director.
+
+
+### Settings, portable glass and project navigation (0.3.7 candidate)
+
+- A visible Home button returns from the project library without opening an
+  unrelated draft. Start imports create a fresh document only on the first
+  successful edit; cancellation does not publish an empty project.
+- A visible per-draft delete action requires explicit confirmation. Remove
+  only the selected validated project document and its title; preserve
+  shared source media, other drafts, and existing exports. Native test
+  compares source/document bytes, removes unreadable documents, and rejects links.
+- Settings persist Classic or Cute Angel appearance locally. An original
+  integer-grid wing sprite replaces the icon-like illustration on the home
+  screen. Immutable environment palette is UI-only, including timeline,
+  projects, photo and auxiliary controls. Existing project and media encoding
+  are unchanged. Test real simulator screenshots and preference relaunch.
+- Own iOS 18+ glass: one native material for backdrop blur plus custom
+  optical tint, directional sheen, asymmetric rim and a small depth shadow.
+  Same code path on iOS 18 and later, opaque accessibility fallback, no
+  render-loop shader or content resampling. Does not claim physically
+  accurate refraction; physical XS Max frame timing remains to be measured.
+
+- Replace the blocking Editor Notice alert with a compact nonmodal workspace
+  banner: animated arrival, accessible full details, intentional dismissal and
+  no fabricated ETA. Keep destructive decisions and export choices explicit.
+  The banner participates in layout instead of covering edit controls.
+
+### P0 — Landscape-first personal editing workspace (owner direction, Dec 28)
+
+Landscape on iPhone is a first-class editing mode, not a rotated portrait
+layout. It has priority over decorative additions and new isolated tools.
+The goal is the control and flexibility of an iPad/PC editor within a free,
+native iPhone application, with the speed and comfort of direct touch.
+
+1. Responsive docked preview, timeline and inspector; independently scrolling
+   content, thumb-reachable transport and a compact workspace/pause menu
+   (Home, Projects, Settings, layout controls, resume without losing the edit).
+   The user can resize the split, rearrange or collapse panels, temporarily
+   maximize preview or timeline, and reset the layout. Store the arrangement
+   locally; on rotation or narrow widths clamp panels and preserve the edit.
+2. Detachable in-app inspector windows, movable with a dedicated drag handle,
+   snap-to-edge and restore-to-dock; bound position and size to safe areas
+   and ensure that playback and timeline gestures remain available. This is
+   an app-owned workspace, not a claim of unsupported iPhone OS multitasking.
+   Use one playback/session graph, not duplicated AVPlayers or rendered video.
+3. Passive analysis, indexing, media loading and suitable exports should use
+   bounded cancellable background work from immutable snapshots; commit only
+   verified results through a serialized edit transaction. Keep a compact
+   task list with real progress, result review and useful notification.
+   Continue editing while read-only work runs; measure memory/CPU/latency
+   and handle app suspension explicitly. Keep exclusive native render lock
+   where concurrent decoder pressure would corrupt or exhaust the device.
+4. Acceptance: iPhone XS Max 896×414 logical landscape with safe area, 414×896
+   portrait, 320×568 narrow, simulator and actual owner touch testing;
+   no hidden controls, overlapping windows or inaccessible 44pt drag targets;
+   repeated resize/dock/restore, rotation during drag, app relaunch persistence,
+   accessibility/reduced-motion/reduced-transparency and correct output.
+   Profile frame pacing and CPU/RAM on physical phone before claiming gains.
+
+### P1 — Visible media intelligence and targeted Retouch
+
+- Cutout: visualize the real Vision-generated segmentation result, progressive
+  mask reveal with edge highlight/sweep and source-to-result comparison.
+  Animation must represent the available result; during unknown-total
+  inference show an honest indeterminate stage, not a fake pixel scan or ETA.
+  Local, cancellable, respect Reduce Motion; preserve precise manual brush
+  edits/Undo, avoid gratuitous canvas animation during editing.
+- Retouch: source-anchored spot healing/blemish correction on photos, adjustable
+  radius/falloff, before/after, grouped undo and shared preview/export.
+  Begin with a local bounded neighborhood or sampled clean patch; retain skin
+  texture and unrelated pixels, reject ambiguous/large replacements rather
+  than blur the face. Native decoded PNG quality/geometry tests, memory bound,
+  no invasive model or remote service required.
+
+#### First docked layout increment (owner screenshot feedback)
+
+Physical XS Max screenshots showed the same vertical scroll moving both the
+landscape video and its transport while clipping the tool shelf; the tall
+brand/export header also occupied scarce vertical space. The candidate
+introduces a compact 44pt command bar (minimal Angel wordmark, Add, canvas,
+undo/redo, focus and workspace menu with Export), adjustable/swap-able docked
+preview and inspector, independent scrolling, and one-tap Timeline/Tools
+tabs with a vertically wrapping action grid. Layout fraction, side and tab
+are local preferences, with clamp/reset and maximize preview. The exact
+geometry is covered by pure Swift tests; real native landscape screenshots
+are required for both modes. Detachable floating inspectors and more flexible
+layouts remain subsequent work; physical finger gestures and latency are
+not yet measured.

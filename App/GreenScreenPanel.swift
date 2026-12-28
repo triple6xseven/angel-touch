@@ -31,6 +31,7 @@ private actor GreenScreenSample {
 }
 
 struct GreenScreenPanel: View {
+    @Environment(\.editorPalette) private var palette
     private struct SampleKey: Equatable { let ready: Bool; let settings: ChromaKeySettings? }
     let request: GreenScreenRequest
     let apply: (ChromaKeySettings?) -> Void
@@ -69,7 +70,7 @@ struct GreenScreenPanel: View {
                     Text("Remove a green backdrop").font(.title2.weight(.semibold))
                     Text("Green areas reveal the picture underneath. The original, sound, crop and timeline remain intact.")
                         .font(.subheadline).foregroundStyle(.secondary)
-                    Toggle("Green screen", isOn: $enabled).tint(EditorPalette.mint)
+                    Toggle("Green screen", isOn: $enabled).tint(palette.mint)
                     VStack(alignment: .leading, spacing: 7) {
                         if typeSize.isAccessibilitySize {
                             tile("Original", image: original)
@@ -93,7 +94,7 @@ struct GreenScreenPanel: View {
                     }.disabled(!enabled).opacity(enabled ? 1 : 0.45)
                 }.padding(16).frame(maxWidth: 700).frame(maxWidth: .infinity)
             }
-            .background(EditorPalette.ground)
+            .background(palette.ground)
             .navigationTitle("Green screen").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -125,7 +126,7 @@ struct GreenScreenPanel: View {
     private func slider(_ label: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack { Text(label); Spacer(); Text("\(Int(value.wrappedValue))%").monospacedDigit().foregroundStyle(.secondary) }
-            Slider(value: value, in: range, step: 1).tint(EditorPalette.mint).accessibilityLabel(label)
+            Slider(value: value, in: range, step: 1).tint(palette.mint).accessibilityLabel(label)
         }.font(.subheadline).padding(.vertical, 4)
     }
 

@@ -7,6 +7,7 @@ import EditingCore
 /// edit model. Moving the playhead or picking a clip delegates to CutDesk.
 @MainActor
 struct TimelineWorkspace: View {
+    @Environment(\.editorPalette) private var palette
     let project: Project
     let selectedID: UUID?
     let player: AVPlayer
@@ -66,9 +67,9 @@ struct TimelineWorkspace: View {
                     }
                 }
                 .frame(height: rulerHeight + CGFloat(tracks.count) * (laneHeight + rowSpacing))
-                .background(EditorPalette.ground, in: RoundedRectangle(cornerRadius: 10))
+                .background(palette.ground, in: RoundedRectangle(cornerRadius: 10))
                 .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(EditorPalette.hairline) }
+                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(palette.hairline) }
                 Text("Tap the ruler to seek. Select clip includes narrow segments.")
                     .font(.caption2).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -107,7 +108,7 @@ struct TimelineWorkspace: View {
             .disabled(zoom >= maximumZoom).accessibilityLabel("Zoom in")
         }
         .buttonStyle(.plain)
-        .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 8))
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: 8))
         .fixedSize(horizontal: true, vertical: false)
     }
 
@@ -131,7 +132,7 @@ struct TimelineWorkspace: View {
             Label("Select clip", systemImage: "list.bullet.rectangle")
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 10).frame(minHeight: 44)
-                .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 8))
+                .background(palette.raised, in: RoundedRectangle(cornerRadius: 8))
         }
         .disabled(seekPending)
         .accessibilityHint("Includes every clip, even those too narrow to tap in the timeline")
@@ -181,7 +182,7 @@ struct TimelineWorkspace: View {
                 let kinds = Set(lane.clips.compactMap { byID[$0.assetID]?.kind.rawValue })
                 VStack(spacing: 4) {
                     Image(systemName: kinds == ["audio"] ? "waveform" : kinds == ["image"] ? "photo" : "rectangle.stack")
-                        .foregroundStyle(kinds == ["audio"] ? EditorPalette.lavender : EditorPalette.mint)
+                        .foregroundStyle(kinds == ["audio"] ? palette.lavender : palette.mint)
                     Text("T\(lane.track)").font(.caption2.monospacedDigit().weight(.medium))
                         .lineLimit(1).minimumScaleFactor(0.5)
                     Text(kinds == ["audio"] ? "Audio" : kinds == ["image"] ? "Still" : kinds == ["video"] ? "Video" : "Mixed")
@@ -193,8 +194,8 @@ struct TimelineWorkspace: View {
             }
         }
         .font(.caption)
-        .background(EditorPalette.panel)
-        .overlay(alignment: .trailing) { Rectangle().fill(EditorPalette.hairline).frame(width: 1) }
+        .background(palette.panel)
+        .overlay(alignment: .trailing) { Rectangle().fill(palette.hairline).frame(width: 1) }
     }
 
     private func strip(_ viewport: TimelineViewport, tracks: [TimelineLane]) -> some View {
@@ -261,7 +262,7 @@ struct TimelineWorkspace: View {
 
     private func ruler(_ viewport: TimelineViewport, lower: Double, upper: Double) -> some View {
         ZStack(alignment: .topLeading) {
-            EditorPalette.panel
+            palette.panel
             TimelineRulerCanvas(viewport: viewport, lower: lower, upper: upper)
                 .frame(width: CGFloat(max(0, upper - lower)), height: rulerHeight)
                 .offset(x: CGFloat(lower))
@@ -297,14 +298,14 @@ struct TimelineWorkspace: View {
                          visibleIDs: Set<UUID>, thumbnailIDs: Set<UUID>, byID: [UUID: MediaAsset]) -> some View {
         let gaps = laneGaps(lane, duration: viewport.durationTicks)
         return ZStack(alignment: .topLeading) {
-            EditorPalette.ground.opacity(0.94)
+            palette.ground.opacity(0.94)
             ForEach(gaps) { gap in
                 let left = max(lower, viewport.x(forTick: gap.start))
                 let right = min(upper, viewport.x(forTick: gap.end))
                 if right > left {
                     ZStack {
                         RoundedRectangle(cornerRadius: 5)
-                            .strokeBorder(EditorPalette.hairline, style: StrokeStyle(lineWidth: 1, dash: [3, 5]))
+                            .strokeBorder(palette.hairline, style: StrokeStyle(lineWidth: 1, dash: [3, 5]))
                         if right - left >= 48 {
                             Text("GAP").font(.caption2.monospaced()).tracking(1).foregroundStyle(Color.secondary.opacity(0.7))
                                 .lineLimit(1).minimumScaleFactor(0.5)
@@ -333,7 +334,7 @@ struct TimelineWorkspace: View {
     @ViewBuilder
     private func clipBlock(_ clip: Clip, asset: MediaAsset?, width: CGFloat, thumbnail: Bool) -> some View {
         let selected = clip.id == selectedID
-        let accent = asset?.kind == .audio ? EditorPalette.lavender : EditorPalette.mint
+        let accent = asset?.kind == .audio ? palette.lavender : palette.mint
         let block = TimelineClipBlock(clip: clip, asset: asset, selected: selected, accent: accent,
                                       width: width, height: laneHeight, thumbnail: thumbnail)
         if width >= 44 {
@@ -412,6 +413,7 @@ private func workspaceTime(_ ticks: Int64, details: Bool = false) -> String {
 }
 
 private struct TimelineRulerCanvas: View {
+    @Environment(\.editorPalette) private var palette
     let viewport: TimelineViewport
     let lower: Double
     let upper: Double
@@ -430,7 +432,7 @@ private struct TimelineRulerCanvas: View {
                     .foregroundColor(.secondary)
                 context.draw(text, at: CGPoint(x: x + 3, y: 5), anchor: .topLeading)
             }
-            context.stroke(rule, with: .color(EditorPalette.hairline), lineWidth: 1)
+            context.stroke(rule, with: .color(palette.hairline), lineWidth: 1)
         }
         .accessibilityHidden(true)
     }

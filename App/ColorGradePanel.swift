@@ -52,6 +52,7 @@ private actor GradeSampleRenderer {
 }
 
 struct ColorGradePanel: View {
+    @Environment(\.editorPalette) private var palette
     private struct SampleKey: Equatable {
         let ready: Bool
         let grade: ClipColorGrade?
@@ -162,7 +163,7 @@ struct ColorGradePanel: View {
                     Text("This is an editable grade, not a change to the original file. The editor preview and MP4 renderer apply it after you tap Apply.")
                         .font(.caption).foregroundStyle(.secondary)
                 }.padding(16).frame(maxWidth: 700).frame(maxWidth: .infinity)
-            }.background(EditorPalette.ground)
+            }.background(palette.ground)
                 .navigationTitle("Color grade").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -188,7 +189,7 @@ struct ColorGradePanel: View {
                 .foregroundStyle(.secondary)
             if let draft {
                 Text("Draft · " + summary(draft)).font(.caption.monospacedDigit().weight(.medium))
-                    .foregroundStyle(canApply ? EditorPalette.mint : .secondary)
+                    .foregroundStyle(canApply ? palette.mint : .secondary)
             }
         }
     }
@@ -213,7 +214,7 @@ struct ColorGradePanel: View {
             }
             Text("One upright source frame before framing and captions; the preview uses the same color filter on a small image, not a new video render.")
                 .font(.caption).foregroundStyle(.secondary)
-        }.padding(11).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 13))
+        }.padding(11).background(palette.panel, in: RoundedRectangle(cornerRadius: 13))
     }
 
     private var currentTile: some View {
@@ -226,7 +227,7 @@ struct ColorGradePanel: View {
         let isCurrent = sampledGrade == draft
         return sampleTile(title: "Draft", image: isCurrent ? draftImage : nil,
                           message: isCurrent ? (draftError ?? "Draft sample unavailable") : "Updating draft sample",
-                          busy: !isCurrent || renderingSample, accent: EditorPalette.mint)
+                          busy: !isCurrent || renderingSample, accent: palette.mint)
     }
 
     private func sampleTile(title: String, image: CGImage?, message: String,
@@ -240,7 +241,7 @@ struct ColorGradePanel: View {
                         .accessibilityLabel(title + " color sample")
                 } else {
                     VStack(spacing: 6) {
-                        if busy { ProgressView().tint(EditorPalette.mint) }
+                        if busy { ProgressView().tint(palette.mint) }
                         Text(message).font(.caption2).foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                     }.padding(8)
@@ -257,18 +258,18 @@ struct ColorGradePanel: View {
                     let active = draft == preset.grade
                     Button { setDraft(preset.grade) } label: {
                         Text(preset.title).font(.subheadline.weight(.medium))
-                            .foregroundStyle(active ? EditorPalette.mint : .primary)
+                            .foregroundStyle(active ? palette.mint : .primary)
                             .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(active ? EditorPalette.mint.opacity(0.14) : EditorPalette.raised,
+                            .background(active ? palette.mint.opacity(0.14) : palette.raised,
                                         in: RoundedRectangle(cornerRadius: 9))
                             .overlay { RoundedRectangle(cornerRadius: 9)
-                                .strokeBorder(active ? EditorPalette.mint : EditorPalette.hairline) }
+                                .strokeBorder(active ? palette.mint : palette.hairline) }
                     }.buttonStyle(.plain)
                         .accessibilityAddTraits(active ? .isSelected : [])
                         .accessibilityHint(summary(preset.grade))
                 }
             }
-        }.padding(11).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 13))
+        }.padding(11).background(palette.panel, in: RoundedRectangle(cornerRadius: 13))
     }
 
     private var controlsPanel: some View {
@@ -278,7 +279,7 @@ struct ColorGradePanel: View {
             adjustment("Contrast", value: $contrast, range: 50...150, valueLabel: "\(contrast)%")
             adjustment("Saturation", value: $saturation, range: 0...200, valueLabel: "\(saturation)%")
             adjustment("Warmth", value: $warmth, range: -50...50, valueLabel: warmthLabel(warmth))
-        }.padding(11).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 13))
+        }.padding(11).background(palette.panel, in: RoundedRectangle(cornerRadius: 13))
     }
 
     private func adjustment(_ title: String, value: Binding<Int>, range: ClosedRange<Int>,
@@ -288,7 +289,7 @@ struct ColorGradePanel: View {
                 Text(title).font(.subheadline.weight(.medium))
                 Spacer(minLength: 4)
                 Text(valueLabel).font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(EditorPalette.mint)
+                    .foregroundStyle(palette.mint)
             }
             Slider(value: Binding(get: { Double(value.wrappedValue) }, set: { v in
                 guard v.isFinite else { return }

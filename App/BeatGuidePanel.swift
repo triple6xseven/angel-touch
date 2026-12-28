@@ -4,6 +4,7 @@ import EditingCore
 /// Read-only rhythm markers and explicit navigation/edit actions. The project
 /// controller owns source validation and all timeline mutation.
 struct BeatGuidePanel: View {
+    @Environment(\.editorPalette) private var palette
     let guide: BeatGuide
     let observationCount: Int
     let sourceName: String
@@ -26,7 +27,7 @@ struct BeatGuidePanel: View {
             HStack(spacing: 8) {
                 Label("Beat guide", systemImage: "metronome")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(EditorPalette.mint)
+                    .foregroundStyle(palette.mint)
                 Spacer(minLength: 4)
                 Button("Clear", action: clear).font(.caption.weight(.medium))
                     .frame(minHeight: 44)
@@ -54,7 +55,7 @@ struct BeatGuidePanel: View {
                 Label("Split on beat", systemImage: "scissors")
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 44)
-            }.buttonStyle(.borderedProminent).tint(EditorPalette.mint)
+            }.buttonStyle(.borderedProminent).tint(palette.mint)
                 .foregroundStyle(.black)
                 .disabled(selected == nil || waitingForSeek)
                 .accessibilityHint("Split the selected clip only at a marker within 200 milliseconds.")
@@ -68,8 +69,8 @@ struct BeatGuidePanel: View {
                 Text("Cut target · Lane \(selected.track). The source stays separate. Split on beat requires a marker within 200 ms.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-        }.padding(11).background(EditorPalette.ground, in: RoundedRectangle(cornerRadius: 12))
-            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(EditorPalette.hairline) }
+        }.padding(11).background(palette.ground, in: RoundedRectangle(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.hairline) }
     }
 
     /// One path, at most 320 coalesced columns; marks are actual project
@@ -95,9 +96,9 @@ struct BeatGuidePanel: View {
                 bars.move(to: CGPoint(x: x, y: 3))
                 bars.addLine(to: CGPoint(x: x, y: size.height - 3))
             }
-            context.stroke(bars, with: .color(EditorPalette.mint), lineWidth: 1)
+            context.stroke(bars, with: .color(palette.mint), lineWidth: 1)
         }.frame(height: 17)
-            .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 4))
+            .background(palette.raised, in: RoundedRectangle(cornerRadius: 4))
             .allowsHitTesting(false)
             .accessibilityLabel("Read-only rhythm strip for the source clip")
             .accessibilityValue("\(guide.timelineTicks.count) measured markers")
@@ -108,7 +109,7 @@ struct BeatGuidePanel: View {
             Label(title, systemImage: icon)
                 .font(.subheadline.weight(.medium))
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 9))
+                .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
         }.buttonStyle(.plain)
         .accessibilityHint("Pause and move to the \(title.lowercased()) beat marker")
     }

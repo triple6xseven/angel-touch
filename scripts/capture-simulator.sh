@@ -349,3 +349,60 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
 print("Native playback speed smoke receipt passed")
 PYSPEED
 assert_alive
+
+# Actual native settings and project navigation screens, with the same custom
+# glass path on iOS 18+; verify the appearance survives a fresh process.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-theme-demo --angel-projects-demo
+wait_file "$DATA/tmp/angel-projects-ready" 120
+nav="$DATA/tmp/angel-project-navigation-receipt.json"
+wait_file "$nav" 120
+cp "$nav" "$OUT/Angel-project-navigation-receipt.json"
+python3 - "$OUT/Angel-project-navigation-receipt.json" <<'PYNAV'
+import json, sys
+receipt = json.load(open(sys.argv[1]))
+if receipt.get("ok") is not True:
+    sys.exit("Workspace navigation smoke failed: " + repr(receipt))
+PYNAV
+[[ "$(cat "$DATA/tmp/angel-projects-ready")" == ready ]]
+sleep 2
+screenshot "$OUT/10-cute-projects.png"
+assert_alive
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-home-demo
+wait_file "$DATA/tmp/angel-home-ready" 60
+[[ "$(cat "$DATA/tmp/angel-home-ready")" == ready ]]
+sleep 2
+screenshot "$OUT/11-cute-home.png"
+assert_alive
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-settings-demo
+wait_file "$DATA/tmp/angel-settings-ready" 60
+[[ "$(cat "$DATA/tmp/angel-settings-ready")" == ready ]]
+sleep 2
+screenshot "$OUT/12-appearance-settings.png"
+assert_alive
+
+# Actual compact phone landscape, with both inspector modes and no duplicate player.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-landscape-demo
+wait_file "$DATA/tmp/angel-landscape-ready" 90
+screenshot "$OUT/13-landscape-timeline.png"
+assert_alive
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-landscape-tools-demo
+wait_file "$DATA/tmp/angel-landscape-tools-ready" 90
+screenshot "$OUT/14-landscape-tools.png"
+assert_alive
+python3 - "$OUT/13-landscape-timeline.png" "$OUT/14-landscape-tools.png" <<'PYLAND'
+import hashlib, struct, sys
+hashes = []
+for path in sys.argv[1:]:
+    with open(path, "rb") as f:
+        data = f.read()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    w, h = struct.unpack(">II", data[16:24])
+    assert w > h, (path, w, h)
+    hashes.append(hashlib.sha256(data).digest())
+assert hashes[0] != hashes[1], "Timeline and tools captures are identical"
+PYLAND

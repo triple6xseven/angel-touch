@@ -89,6 +89,7 @@ private struct RegionEdges: Equatable {
 }
 
 struct RegionEditor: View {
+    @Environment(\.editorPalette) private var palette
     private enum Mode: Hashable { case single, dual }
     private enum Focus: Hashable { case primary, webcam }
     let clip: Clip
@@ -120,7 +121,7 @@ struct RegionEditor: View {
         _fraction = State(initialValue: max(0.01, min(0.99, layout?.cameraFraction ?? 0.30)))
     }
 
-    private var activeAccent: Color { focus == .primary ? EditorPalette.mint : EditorPalette.lavender }
+    private var activeAccent: Color { focus == .primary ? EditorPalette.classic.mint : EditorPalette.classic.lavender }
     private var valid: Bool {
         guard primary.region != nil else { return false }
         return mode == .single || webcam.region != nil
@@ -218,7 +219,7 @@ struct RegionEditor: View {
                         .buttonStyle(.bordered)
                 }.padding(16).frame(maxWidth: 760).frame(maxWidth: .infinity)
             }
-            .background(EditorPalette.ground)
+            .background(palette.ground)
             .navigationTitle("Framing")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -272,10 +273,10 @@ struct RegionEditor: View {
                     ZStack(alignment: .topLeading) {
                         Image(decorative: image, scale: 1).resizable().frame(width: w, height: h)
                         boundary(primary, in: CGSize(width: w, height: h),
-                                 accent: EditorPalette.mint, selected: focus == .primary)
+                                 accent: EditorPalette.classic.mint, selected: focus == .primary)
                         if mode == .dual {
                             boundary(webcam, in: CGSize(width: w, height: h),
-                                     accent: EditorPalette.lavender, selected: focus == .webcam)
+                                     accent: EditorPalette.classic.lavender, selected: focus == .webcam)
                         }
                     }.frame(width: w, height: h).clipped()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -290,8 +291,8 @@ struct RegionEditor: View {
             }.frame(height: 185).background(.black, in: RoundedRectangle(cornerRadius: 9))
             if mode == .dual {
                 HStack(spacing: 12) {
-                    Label("Gameplay source", systemImage: "square").foregroundStyle(EditorPalette.mint)
-                    Label("Webcam source", systemImage: "square").foregroundStyle(EditorPalette.lavender)
+                    Label("Gameplay source", systemImage: "square").foregroundStyle(EditorPalette.classic.mint)
+                    Label("Webcam source", systemImage: "square").foregroundStyle(EditorPalette.classic.lavender)
                 }.font(.caption2.weight(.semibold))
             }
             if let size = sourceSize {
@@ -304,7 +305,7 @@ struct RegionEditor: View {
             }
             Text("Move the source edges below. The next editor preview shows the rendered result.")
                 .font(.caption).foregroundStyle(.secondary)
-        }.padding(12).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 14))
+        }.padding(12).background(palette.panel, in: RoundedRectangle(cornerRadius: 14))
     }
 
     private func boundary(_ edges: RegionEdges, in size: CGSize, accent: Color, selected: Bool) -> some View {
@@ -362,7 +363,7 @@ struct RegionEditor: View {
                         .accessibilityLabel("Increase selected edge by one source pixel")
                 }.buttonStyle(.bordered).frame(minHeight: 44)
             }
-        }.padding(12).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 14))
+        }.padding(12).background(palette.panel, in: RoundedRectangle(cornerRadius: 14))
     }
 
     private var outputPanel: some View {
@@ -371,23 +372,23 @@ struct RegionEditor: View {
             HStack(alignment: .center, spacing: 14) {
                 GeometryReader { proxy in
                     VStack(spacing: 0) {
-                        Rectangle().fill(EditorPalette.lavender.opacity(0.25))
+                        Rectangle().fill(EditorPalette.classic.lavender.opacity(0.25))
                             .overlay { Text("CAM").font(.caption2.bold()).lineLimit(1).minimumScaleFactor(0.5) }
                             .frame(height: proxy.size.height * fraction)
-                        Rectangle().fill(EditorPalette.mint.opacity(0.18))
+                        Rectangle().fill(EditorPalette.classic.mint.opacity(0.18))
                             .overlay { Text("GAME").font(.caption2.bold()).lineLimit(1).minimumScaleFactor(0.5) }
                             .frame(height: proxy.size.height * (1 - fraction))
-                    }.clipped().overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(EditorPalette.hairline) }
+                    }.clipped().overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(palette.hairline) }
                 }.frame(width: 68, height: 120).clipShape(RoundedRectangle(cornerRadius: 5))
                     .accessibilityLabel("Output schematic, webcam at top, gameplay at bottom")
                 VStack(alignment: .leading) {
                     Text("Webcam height · " + percent(fraction)).font(.subheadline.monospacedDigit())
-                    Slider(value: $fraction, in: 0.01...0.99).tint(EditorPalette.lavender)
+                    Slider(value: $fraction, in: 0.01...0.99).tint(palette.lavender)
                         .accessibilityLabel("Webcam output height")
                     Text("Both zones use the same source time; audio plays once. New MultiView edits switch the project canvas to 9:16.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-        }.padding(12).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 14))
+        }.padding(12).background(palette.panel, in: RoundedRectangle(cornerRadius: 14))
     }
 }

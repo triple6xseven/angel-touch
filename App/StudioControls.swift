@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 import EditingCore
 
 struct StudioControls: View {
+    @Environment(\.editorPalette) private var palette
     @ObservedObject var session: StudioSession
     let tool: StudioTool
     @Binding var brush: StudioBrush
@@ -45,8 +46,8 @@ struct StudioControls: View {
                         Button { session.select(nil) } label: {
                             Label(LocalizedStringKey(session.recipe.hasMask ? "All subjects" : "Remove background"), systemImage: "sparkles")
                                 .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 44)
-                                .foregroundStyle(EditorPalette.ground)
-                                .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 12))
+                                .foregroundStyle(palette.ground)
+                                .background(palette.mint, in: RoundedRectangle(cornerRadius: 12))
                         }.buttonStyle(.plain)
                         if let points = session.recipe.subjects, !points.isEmpty {
                             Button("Add", systemImage: "plus") { session.showAllForPicking(true) }
@@ -62,7 +63,7 @@ struct StudioControls: View {
                     Text("Brush").font(.subheadline.weight(.medium))
                     Slider(value: $brushSize, in: 0.008...0.28)
                         .accessibilityLabel("Brush size")
-                    Circle().fill(brush == .erase ? Color.pink : EditorPalette.mint)
+                    Circle().fill(brush == .erase ? Color.pink : EditorPalette.classic.mint)
                         .frame(width: 4 + brushSize * 95, height: 4 + brushSize * 95)
                         .frame(width: 34)
                 }
@@ -89,10 +90,10 @@ struct StudioControls: View {
                     VStack(spacing: 4) {
                         Image(systemName: "photo.badge.plus")
                             .frame(width: 42, height: 42)
-                            .background(EditorPalette.raised, in: Circle())
+                            .background(palette.raised, in: Circle())
                             .overlay {
                                 if session.recipe.background != nil {
-                                    Circle().strokeBorder(EditorPalette.mint, lineWidth: 2)
+                                    Circle().strokeBorder(palette.mint, lineWidth: 2)
                                 }
                             }
                         Text("Background photo").font(.caption2.weight(.medium))
@@ -110,7 +111,7 @@ struct StudioControls: View {
                                 .overlay { Circle().strokeBorder(.white.opacity(0.22)) }
                                 .padding(3).overlay {
                                     if active {
-                                        Circle().strokeBorder(EditorPalette.mint, lineWidth: 2)
+                                        Circle().strokeBorder(palette.mint, lineWidth: 2)
                                     }
                                 }
                             Text(name).font(.caption2.weight(.medium))
@@ -160,13 +161,13 @@ struct StudioControls: View {
                                 Group {
                                     if let thumb = session.thumbnails[look] {
                                         Image(decorative: thumb, scale: 1).resizable()
-                                    } else { EditorPalette.raised }
+                                    } else { palette.raised }
                                 }
                                 .frame(width: 76, height: 76)
                                 .clipShape(RoundedRectangle(cornerRadius: 13))
                                 .overlay {
                                     if session.edit.look == look {
-                                        RoundedRectangle(cornerRadius: 13).strokeBorder(EditorPalette.mint, lineWidth: 3)
+                                        RoundedRectangle(cornerRadius: 13).strokeBorder(palette.mint, lineWidth: 3)
                                     }
                                 }
                                 Text(LocalizedStringKey(look.title)).font(.caption.weight(.medium))

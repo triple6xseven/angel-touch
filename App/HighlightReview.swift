@@ -258,6 +258,7 @@ private struct ReviewDraft {
 }
 
 struct HighlightReview: View {
+    @Environment(\.editorPalette) private var palette
     let request: HighlightReviewRequest
     let add: (HighlightReviewRequest, [UUID]) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -381,7 +382,7 @@ struct HighlightReview: View {
                     }
                 }.padding(16).frame(maxWidth: 760).frame(maxWidth: .infinity)
             }
-            .background(EditorPalette.ground)
+            .background(palette.ground)
             .disabled(exporting)
             .safeAreaInset(edge: .bottom) { reviewControls }
             .navigationTitle(reviewTitle)
@@ -416,7 +417,7 @@ struct HighlightReview: View {
                     Label(request.cacheHit ? "Reused sound/motion evidence" : "Fresh sound/motion scan",
                           systemImage: request.cacheHit ? "archivebox" : "waveform.path")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(EditorPalette.mint)
+                        .foregroundStyle(palette.mint)
                     Label("Fresh on-device text scan", systemImage: "text.viewfinder")
                         .font(.caption.weight(.semibold))
                     Text("\(count) total observations").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -426,7 +427,7 @@ struct HighlightReview: View {
                     Label(request.cacheHit ? "Reused local evidence" : "Fresh local scan",
                           systemImage: request.cacheHit ? "archivebox" : "waveform.path")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(EditorPalette.mint)
+                        .foregroundStyle(palette.mint)
                     Spacer(minLength: 4)
                     Text("\(count) observations").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
@@ -488,7 +489,7 @@ struct HighlightReview: View {
                 .disabled(request.original.sourceDurationTicks <= pinDurationTicks)
                 .accessibilityLabel("Pinned shot source start")
                 .accessibilityValue(timestamp(request.original.sourceStartTicks + pinOffsetTicks))
-                .tint(EditorPalette.mint)
+                .tint(palette.mint)
             HStack {
                 Button("−0.1 s") { setPinOffset(max(0, pinOffsetTicks - Int64(Project.timescale) / 10)) }
                     .disabled(pinOffsetTicks == 0)
@@ -507,7 +508,7 @@ struct HighlightReview: View {
                 } label: {
                     Label(pinnedRequest == nil ? "Pin and preview" : "Update pin", systemImage: "pin")
                         .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
-                }.buttonStyle(.borderedProminent).tint(EditorPalette.mint).foregroundStyle(.black)
+                }.buttonStyle(.borderedProminent).tint(palette.mint).foregroundStyle(.black)
                 if pinnedRequest != nil {
                     Button("Remove pin") {
                         let budget = draft?.budgetSeconds ?? 15
@@ -520,10 +521,10 @@ struct HighlightReview: View {
             }
             if let pin = pinnedRequest?.candidates.first(where: { $0.isPinned }) {
                 Text("Pinned: " + range(pin) + " · overlapping detections excluded from this draft.")
-                    .font(.caption).foregroundStyle(EditorPalette.mint)
+                    .font(.caption).foregroundStyle(palette.mint)
             }
             if let pinNotice { Text(pinNotice).font(.caption).foregroundStyle(.secondary) }
-        }.padding(12).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 11))
+        }.padding(12).background(palette.panel, in: RoundedRectangle(cornerRadius: 11))
     }
 
     private func setPinOffset(_ tick: Int64) {
@@ -567,14 +568,14 @@ struct HighlightReview: View {
             if let draft {
                 Text("\(draft.ids.count) " + (draft.ids.count == 1 ? "whole moment" : "whole moments") +
                      " · " + draftDuration(draft.durationTicks))
-                    .font(.subheadline.monospacedDigit().weight(.semibold)).foregroundStyle(EditorPalette.mint)
+                    .font(.subheadline.monospacedDigit().weight(.semibold)).foregroundStyle(palette.mint)
                 Text("Included moments are marked below. Export the draft or append it to your project; no moment is cut to fit the limit.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text(draftNotice ?? "Choose a maximum duration to propose a shorter edit from complete ranked moments. Review before exporting.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-        }.padding(12).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 11))
+        }.padding(12).background(palette.panel, in: RoundedRectangle(cornerRadius: 11))
     }
 
     private var pacingSummary: some View {
@@ -588,14 +589,14 @@ struct HighlightReview: View {
                 Text("Quiet gaps omitted").font(.caption).foregroundStyle(.secondary)
                 Text(timestamp(omittedTicks)).font(.title3.monospacedDigit().weight(.semibold))
             }
-        }.padding(12).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 11))
+        }.padding(12).background(palette.panel, in: RoundedRectangle(cornerRadius: 11))
     }
 
     private var reviewControls: some View {
         VStack(spacing: 8) {
             if exporting {
                 HStack(spacing: 10) {
-                    ProgressView().tint(EditorPalette.mint)
+                    ProgressView().tint(palette.mint)
                     Text(cancelRequested ? "Canceling export…" :
                          exportingCaptionStyle == nil ? "Rendering clean MP4…" : "Rendering captioned MP4…")
                         .font(.subheadline.weight(.semibold))
@@ -614,7 +615,7 @@ struct HighlightReview: View {
                         ShareLink(item: url) {
                             Label("Share or save MP4", systemImage: "square.and.arrow.up")
                                 .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
-                        }.buttonStyle(.borderedProminent).tint(EditorPalette.mint).foregroundStyle(.black)
+                        }.buttonStyle(.borderedProminent).tint(palette.mint).foregroundStyle(.black)
                     }
                 }
                 Menu {
@@ -634,11 +635,11 @@ struct HighlightReview: View {
                 } label: {
                     Label(exportedURL == nil ? "Export selected montage" : "Export another montage", systemImage: "square.and.arrow.up")
                         .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
-                }.buttonStyle(.borderedProminent).tint(EditorPalette.mint).foregroundStyle(.black)
+                }.buttonStyle(.borderedProminent).tint(palette.mint).foregroundStyle(.black)
                     .disabled(activeRequest.candidates.isEmpty)
                 appendControls
             }
-        }.padding(.horizontal, 16).padding(.vertical, 8).background(EditorPalette.panel)
+        }.padding(.horizontal, 16).padding(.vertical, 8).background(palette.panel)
     }
 
     @ViewBuilder private func montageExportEntry(ids: [UUID], name: String, title: String, icon: String) -> some View {
@@ -724,7 +725,7 @@ struct HighlightReview: View {
                 Toggle("Preview Classic captions", isOn: $showPreviewCaptions)
                     .font(.caption.weight(.medium))
             }
-        }.padding(12).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 14))
+        }.padding(12).background(palette.panel, in: RoundedRectangle(cornerRadius: 14))
     }
 
     private func candidateRow(_ candidate: ReviewCandidate, rank: Int) -> some View {
@@ -735,9 +736,9 @@ struct HighlightReview: View {
         } label: {
             HStack(spacing: 12) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 9).fill(active ? EditorPalette.mint.opacity(0.20) : EditorPalette.raised)
+                    RoundedRectangle(cornerRadius: 9).fill(active ? palette.mint.opacity(0.20) : palette.raised)
                     Image(systemName: active ? "play.circle.fill" : "play.circle")
-                        .font(.title2).foregroundStyle(EditorPalette.mint)
+                        .font(.title2).foregroundStyle(palette.mint)
                 }.frame(width: 44, height: 48)
                 VStack(alignment: .leading, spacing: 4) {
                     Text((candidate.isPinned ? "Pinned shot" : (pacing ? "Segment " : "Moment ") + "\(rank)") + " · " + range(candidate))
@@ -746,7 +747,7 @@ struct HighlightReview: View {
                         .font(.caption).foregroundStyle(.secondary)
                     if draft?.ids.contains(candidate.id) == true {
                         Label("In draft", systemImage: "checkmark.circle.fill")
-                            .font(.caption2.weight(.semibold)).foregroundStyle(EditorPalette.mint)
+                            .font(.caption2.weight(.semibold)).foregroundStyle(palette.mint)
                     }
                 }
                 Spacer(minLength: 4)
@@ -754,8 +755,8 @@ struct HighlightReview: View {
                     Text(pacing || candidate.isPinned ? timestamp(candidate.durationTicks) : score).font(.headline.monospacedDigit())
                     Text(pacing || candidate.isPinned ? "Duration" : "Rank score").font(.caption2).foregroundStyle(.secondary)
                 }
-            }.padding(9).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 11))
-                .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(active ? EditorPalette.mint : EditorPalette.hairline) }
+            }.padding(9).background(palette.panel, in: RoundedRectangle(cornerRadius: 11))
+                .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(active ? palette.mint : palette.hairline) }
         }.buttonStyle(.plain)
         .accessibilityAddTraits(active ? .isSelected : [])
     }

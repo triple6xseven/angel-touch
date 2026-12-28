@@ -15,6 +15,7 @@ private actor CleanPlatePreview {
 }
 
 struct CleanPlatePanel: View {
+    @Environment(\.editorPalette) private var palette
     private struct Key: Equatable { let target: Int64; let reference: Int64; let region: UnitRegion }
     let request: PrivacyMaskRequest
     let apply: (CleanPlate?) -> Void
@@ -69,7 +70,7 @@ struct CleanPlatePanel: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                     Text("Target frame").font(.caption.weight(.semibold))
                     targetPreview
-                    Toggle("Show repaired preview", isOn: $showRepair).tint(EditorPalette.mint)
+                    Toggle("Show repaired preview", isOn: $showRepair).tint(palette.mint)
                     Slider(value: $targetOffset, in: 0...1).accessibilityLabel("Target clip time")
                     Text("Target: \(Double(targetTick) / Double(Project.timescale), specifier: "%.2f")s")
                         .font(.caption.monospacedDigit())
@@ -136,7 +137,7 @@ struct CleanPlatePanel: View {
                 GeometryReader { proxy in
                     let size = proxy.size
                     Image(decorative: image, scale: 1).resizable().frame(width: size.width, height: size.height)
-                    Rectangle().strokeBorder(EditorPalette.mint, style: StrokeStyle(lineWidth: 2, dash: [6, 3]))
+                    Rectangle().strokeBorder(palette.mint, style: StrokeStyle(lineWidth: 2, dash: [6, 3]))
                         .frame(width: CGFloat(region.width) * size.width, height: CGFloat(region.height) * size.height)
                         .position(x: (CGFloat(region.x) + CGFloat(region.width)/2) * size.width,
                                   y: (CGFloat(region.y) + CGFloat(region.height)/2) * size.height)
@@ -177,7 +178,7 @@ struct CleanPlatePanel: View {
     private func control(_ title: String, value: Binding<Double>, bounds: ClosedRange<Double>) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack { Text(LocalizedStringKey(title)); Spacer(); Text("\(Int(value.wrappedValue * 100))%").monospacedDigit() }
-            Slider(value: value, in: bounds, step: 0.01).tint(EditorPalette.mint).accessibilityLabel(title)
+            Slider(value: value, in: bounds, step: 0.01).tint(palette.mint).accessibilityLabel(title)
                 .onChange(of: value.wrappedValue) { _, _ in
                     x = max(0, min(x, 1 - width)); y = max(0, min(y, 1 - height))
                 }

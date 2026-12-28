@@ -59,14 +59,6 @@ struct PickedPhoto: Transferable {
     }
 }
 
-enum EditorPalette {
-    static let ground = Color(red: 0.045, green: 0.054, blue: 0.073)
-    static let panel = Color(red: 0.085, green: 0.100, blue: 0.129)
-    static let raised = Color(red: 0.125, green: 0.145, blue: 0.179)
-    static let mint = Color(red: 0.46, green: 0.93, blue: 0.79)
-    static let lavender = Color(red: 0.75, green: 0.70, blue: 0.98)
-    static let hairline = Color.white.opacity(0.13)
-}
 
 private func timeLabel(_ seconds: Double) -> String {
     guard seconds.isFinite, seconds >= 0, seconds < Double(Int.max / 100) else { return "--:--" }
@@ -307,13 +299,21 @@ private final class CutDesk: ObservableObject {
         }
     }
 
-    func newProject() async {
+    func deleteProject(_ id: String) async {
+        guard !isProjectOpen, operation == nil else { return }
+        await run("Deleting project", allowClosed: true) { [self] in
+            try WorkspaceProjects.remove(id)
+            refreshDrafts()
+        }
+    }
+
+    func newProject(persistEmpty: Bool = true) async {
         guard !isProjectOpen, operation == nil else { return }
         await run("Creating project", allowClosed: true) { [self] in
             let id = UUID().uuidString
             let value = Project()
             try Task.checkCancellation()
-            try WorkspaceProjects.save(value, id: id)
+            if persistEmpty { try WorkspaceProjects.save(value, id: id) }
             try await replace(value, selecting: nil, persist: false)
             projectID = id
             setHistory(try ProjectHistory(value, capacity: 30))
@@ -1466,6 +1466,7 @@ private enum ToolGroup: String, CaseIterable {
 }
 
 struct ShelfTile: View {
+    @Environment(\.editorPalette) private var palette
     let title: String
     let icon: String
     var accent: Color = .white
@@ -1478,14 +1479,17 @@ struct ShelfTile: View {
                 .fixedSize(horizontal: false, vertical: true)
         }.padding(.horizontal, 4).padding(.vertical, 7)
             .frame(maxWidth: .infinity, minHeight: 55)
-            .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 9))
+            .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
             .contentShape(RoundedRectangle(cornerRadius: 9))
     }
 }
 
 struct EditorView: View {
+    @Environment(\.editorPalette) private var palette
     @StateObject private var desk = CutDesk()
     @State private var studio: StudioRequest?
+    @State private var showHomeWhenClosed = false
+    @State private var showSettings = false
     @State private var pickingFiles = false
     @State private var pickingPhotos = false
     @State private var pickerEpoch: UUID?
@@ -1506,6 +1510,10 @@ struct EditorView: View {
     @State private var toolGroup: ToolGroup = .edit
     @State private var compactToolsOpen = false
     @State private var largePortraitPreview = false
+    @AppStorage("angel.workspace.landscapeSplit.v1") private var landscapeSplit = 0.45
+    @AppStorage("angel.workspace.previewOnRight.v1") private var previewOnRight = false
+    @AppStorage("angel.workspace.inspectorTab.v1") private var landscapeInspectorTab = "timeline"
+    @State private var landscapeFocusPreview = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -1528,6 +1536,8 @@ struct EditorView: View {
     var body: some View {
         GeometryReader { proxy in
             let wide = proxy.size.width >= 700 && !typeSize.isAccessibilitySize
+            let phoneLandscape = proxy.size.width >= 560 && proxy.size.width > proxy.size.height &&
+                proxy.size.height < 500 && !typeSize.isAccessibilitySize
             // The contextual shelf stays within thumb reach on a regular
             // portrait phone. Allow it to flow in the scroll view in a short
             // landscape window or with large accessibility fonts.
@@ -1542,16 +1552,22 @@ struct EditorView: View {
                 ? min(170, max(125, proxy.size.height * 0.19)) : standardHeight
             let wideHeight = min(420, max(135, proxy.size.height - 155))
             if !desk.isProjectOpen {
-                projectsHome
+                if showHomeWhenClosed {
+                    startHome
+                } else {
+                    projectsHome
+                }
             } else if count == 0 && !desk.canUndo && !desk.canRedo {
-                StudioStart(photos: openPhotos, files: openFiles,
-                            studio: { studio = StudioRequest() }, projects: { desk.closeProject() })
-                    .disabled(desk.busy != nil)
+                startHome
             } else {
             VStack(spacing: 0) {
-                header
+                if phoneLandscape { compactLandscapeHeader }
+                else { header }
                 scanStrip
-                Rectangle().fill(EditorPalette.hairline).frame(height: 1)
+                Rectangle().fill(palette.hairline).frame(height: 1)
+                if phoneLandscape {
+                    landscapeWorkspace.padding(.horizontal, 6).padding(.vertical, 4)
+                } else {
                 ScrollView {
                     if wide {
                         HStack(alignment: .top, spacing: 14) {
@@ -1576,16 +1592,27 @@ struct EditorView: View {
                     }
                 }
                 .scrollIndicators(.hidden)
-                if pinned {
-                    Rectangle().fill(EditorPalette.hairline).frame(height: 1)
+                }
+                if pinned && !phoneLandscape {
+                    Rectangle().fill(palette.hairline).frame(height: 1)
                     toolShelf(collapsible: multiLaneCompact).padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 5)
-                        .background(EditorPalette.ground)
+                        .background(palette.ground)
                 }
             }
             .disabled(desk.busy != nil)
             }
         }
-        .background(EditorPalette.ground.ignoresSafeArea())
+        .background(palette.ground.ignoresSafeArea())
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                if let message = desk.note, desk.busy == nil {
+                    EditorNoticeBanner(message: message, dismiss: { desk.note = nil })
+                        .id(message).frame(maxWidth: 620)
+                        .padding(.horizontal, 12).padding(.vertical, 4)
+                        .transition(reduceMotion ? .identity : .move(edge: .top).combined(with: .opacity))
+                }
+            }.animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: desk.note)
+        }
         .overlay {
             if let busy = desk.busy, desk.isProjectOpen { busyOverlay(busy) }
         }
@@ -1594,6 +1621,44 @@ struct EditorView: View {
 #if DEBUG
             await desk.loadDemoIfRequested()
             desk.markEmptyLaunchIfNeeded()
+            if ProcessInfo.processInfo.arguments.contains("--angel-projects-demo") {
+                openProjects()
+                let marker = FileManager.default.temporaryDirectory.appendingPathComponent("angel-projects-ready")
+                let receiptPath = FileManager.default.temporaryDirectory.appendingPathComponent("angel-project-navigation-receipt.json")
+                let receipt: DebugHighlightSmoke.Receipt
+                do { receipt = .init(ok: true, observations: [try await debugProjectNavigation()]) }
+                catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
+                if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
+                let ok = receipt.ok && !desk.isProjectOpen && !showHomeWhenClosed && !desk.drafts.isEmpty &&
+                    palette.theme == .cuteAngel &&
+                    UserDefaults.standard.string(forKey: EditorTheme.storageKey) == EditorTheme.cuteAngel.rawValue
+                try? Data((ok ? "ready" : "failed").utf8).write(to: marker, options: .atomic)
+            }
+            if ProcessInfo.processInfo.arguments.contains("--angel-home-demo") {
+                openProjects()
+                returnHomeFromProjects()
+                let marker = FileManager.default.temporaryDirectory.appendingPathComponent("angel-home-ready")
+                let ok = !desk.isProjectOpen && showHomeWhenClosed && palette.theme == .cuteAngel &&
+                    UserDefaults.standard.string(forKey: EditorTheme.storageKey) == EditorTheme.cuteAngel.rawValue
+                try? Data((ok ? "ready" : "failed").utf8).write(to: marker, options: .atomic)
+            }
+            if ProcessInfo.processInfo.arguments.contains("--angel-landscape-demo") ||
+                ProcessInfo.processInfo.arguments.contains("--angel-landscape-tools-demo") {
+                landscapeInspectorTab = ProcessInfo.processInfo.arguments.contains("--angel-landscape-tools-demo") ? "tools" : "timeline"
+                if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+                    scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { error in
+                        let diagnostic = FileManager.default.temporaryDirectory.appendingPathComponent("angel-landscape-error")
+                        try? Data(error.localizedDescription.utf8).write(to: diagnostic, options: .atomic)
+                    }
+                }
+            }
+            if ProcessInfo.processInfo.arguments.contains("--angel-settings-demo") {
+                showSettings = true
+                let marker = FileManager.default.temporaryDirectory.appendingPathComponent("angel-settings-ready")
+                let ok = showSettings && palette.theme == .cuteAngel &&
+                    UserDefaults.standard.string(forKey: EditorTheme.storageKey) == EditorTheme.cuteAngel.rawValue
+                try? Data((ok ? "ready" : "failed").utf8).write(to: marker, options: .atomic)
+            }
             if ProcessInfo.processInfo.arguments.contains("--angel-scan-ui-smoke") {
                 let receiptPath = FileManager.default.temporaryDirectory.appendingPathComponent("angel-scan-ui-receipt.json")
                 let receipt: DebugHighlightSmoke.Receipt
@@ -1741,6 +1806,9 @@ struct EditorView: View {
                 await desk.importPhotos(items)
             }
         }
+        .sheet(isPresented: $showSettings) {
+            EditorSettings()
+        }
         .fullScreenCover(item: $studio) { request in
             PhotoStudio(request: request, addToTimeline: studioAppender)
         }
@@ -1811,15 +1879,152 @@ struct EditorView: View {
                 }
             }.preferredColorScheme(.dark)
         }
-        .alert("Editor notice", isPresented: Binding(get: { desk.note != nil }, set: { if !$0 { desk.note = nil } })) {
-            Button("OK") { desk.note = nil }
-        } message: { Text(NSLocalizedString(desk.note ?? "", comment: "")) }
+
     }
 
     private var studioAppender: ((URL) async throws -> Void)? {
         guard desk.isProjectOpen else { return nil }
         let epoch = desk.workspaceEpoch
         return { url in try await desk.importStudioPhoto(url, epoch: epoch) }
+    }
+
+    private var compactLandscapeHeader: some View {
+        HStack(spacing: 5) {
+            Button(action: openProjects) {
+                Image(systemName: "chevron.left").frame(width: 44, height: 44)
+            }.buttonStyle(.plain).accessibilityLabel("Back to Projects")
+            Text("Angel").font(.caption.weight(.heavy)).foregroundStyle(palette.mint)
+                .accessibilityLabel("Angel Touch")
+            Menu {
+                importOptions
+            } label: {
+                Image(systemName: "plus").font(.headline)
+                    .frame(width: 44, height: 44).foregroundStyle(palette.mint)
+            }.buttonStyle(.plain).accessibilityLabel("Add media from Photos, Files or Photo studio")
+            canvasMenu
+            Spacer(minLength: 0)
+            historyButtons
+            Button {
+                landscapeFocusPreview.toggle()
+            } label: {
+                Image(systemName: landscapeFocusPreview ? "rectangle.split.2x1" : "arrow.up.left.and.arrow.down.right")
+                    .frame(width: 44, height: 44)
+            }.buttonStyle(.plain).accessibilityLabel(landscapeFocusPreview ? "Restore workspace" : "Enlarge preview")
+            compactWorkspaceMenu
+        }.padding(.horizontal, 6).padding(.vertical, 1)
+            .background(palette.ground)
+    }
+
+    private var compactWorkspaceMenu: some View {
+        Menu {
+            Button("Pause playback", systemImage: "pause.fill") { desk.player.pause() }
+            Button("Home", systemImage: "house") { openProjects(); returnHomeFromProjects() }
+            Button("Projects", systemImage: "square.stack", action: openProjects)
+            Button("Settings", systemImage: "gearshape") { showSettings = true }
+            Section("Workspace") {
+                Button("Swap panels", systemImage: "arrow.left.arrow.right") { previewOnRight.toggle() }
+                Button("Reset layout", systemImage: "rectangle.split.2x1") {
+                    landscapeSplit = 0.45; previewOnRight = false
+                    landscapeFocusPreview = false; landscapeInspectorTab = "timeline"
+                }
+            }
+            Menu("Export", systemImage: "square.and.arrow.up") { exportCommands }.disabled(count == 0)
+        } label: {
+            Image(systemName: "ellipsis.circle").font(.title2)
+                .frame(width: 44, height: 44)
+                .foregroundStyle(readyExportLabel == nil ? Color.primary : palette.mint)
+        }.buttonStyle(.plain).accessibilityLabel("Workspace menu")
+    }
+
+    private var landscapeWorkspace: some View {
+        GeometryReader { area in
+            Group {
+                if landscapeFocusPreview {
+                    landscapePreview(available: area.size)
+                } else {
+                    LandscapeDock(fraction: $landscapeSplit, previewOnRight: previewOnRight) { size in
+                        landscapePreview(available: size)
+                    } inspector: {
+                        landscapeInspector
+                    }
+                }
+            }
+#if DEBUG
+            .task(id: "\(area.size.width)x\(area.size.height)-\(landscapeInspectorTab)-\(count)-\(desk.selectedID?.uuidString ?? "none")-\(landscapeFocusPreview)") {
+                if ProcessInfo.processInfo.arguments.contains("--angel-landscape-demo") ||
+                    ProcessInfo.processInfo.arguments.contains("--angel-landscape-tools-demo") {
+                    let toolsRequested = ProcessInfo.processInfo.arguments.contains("--angel-landscape-tools-demo")
+                    let name = toolsRequested ? "angel-landscape-tools-ready" : "angel-landscape-ready"
+                    let matching = toolsRequested ? (landscapeInspectorTab == "tools" && desk.selection != nil)
+                                                   : landscapeInspectorTab == "timeline"
+                    if area.size.width > area.size.height, area.size.width >= 500, count > 0,
+                       matching, !landscapeFocusPreview,
+                       LandscapeWorkspaceLayout(containerWidth: Double(area.size.width), previewFraction: landscapeSplit) != nil {
+                        let marker = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+                        try? Data("\(area.size.width)x\(area.size.height)".utf8).write(to: marker, options: .atomic)
+                    }
+                }
+            }
+#endif
+        }
+    }
+
+    private func landscapePreview(available: CGSize) -> some View {
+        // The global command bar owns Add/Canvas. Keep playback and scrubbing
+        // inside this independent pane; never scroll them away with the timeline.
+        ScrollView {
+            previewWorkspace(height: max(72, available.height - 100),
+                             compactTransport: true, showControls: false, showCaptionControls: false)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private var effectiveLandscapeTab: String {
+        desk.selection != nil && landscapeInspectorTab == "tools" ? "tools" : "timeline"
+    }
+
+    private var landscapeInspector: some View {
+        VStack(spacing: 5) {
+            HStack(spacing: 5) {
+                landscapeTab("Timeline", icon: "film.stack", value: "timeline")
+                landscapeTab("Tools", icon: "slider.horizontal.3", value: "tools")
+            }
+            ScrollView {
+                if effectiveLandscapeTab == "tools" {
+                    toolShelf(landscapeGrid: true)
+                    if !desk.captionTimeline.isEmpty { captionControls }
+                } else {
+                    timelineCard
+                    if desk.selection != nil {
+                        Button {
+                            landscapeInspectorTab = "tools"
+                        } label: {
+                            Label("Tools", systemImage: "slider.horizontal.3")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .modifier(EditorGlass(radius: 12))
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }.scrollIndicators(.visible)
+        }
+    }
+
+    private func landscapeTab(_ title: LocalizedStringKey, icon: String, value: String) -> some View {
+        let active = effectiveLandscapeTab == value
+        return Button {
+            landscapeInspectorTab = value
+        } label: {
+            Label(title, systemImage: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(active ? palette.mint : Color.secondary)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(active ? palette.mint.opacity(0.13) : palette.panel,
+                            in: RoundedRectangle(cornerRadius: 9))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityAddTraits(active ? .isSelected : [])
+            .disabled(value == "tools" && desk.selection == nil)
     }
 
     private var header: some View {
@@ -1845,7 +2050,7 @@ struct EditorView: View {
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(EditorPalette.ground)
+        .background(palette.ground)
     }
 
     @ViewBuilder private var scanStrip: some View {
@@ -1887,26 +2092,119 @@ struct EditorView: View {
 
     private var brand: some View {
         HStack(spacing: 8) {
-            Button { desk.closeProject() } label: {
-                Image(systemName: "chevron.left").font(.headline.weight(.semibold))
-                    .frame(width: 44, height: 44)
+            Button { openProjects() } label: {
+                Label("Projects", systemImage: "chevron.left")
+                    .font(.caption.weight(.semibold))
+                    .frame(minHeight: 44)
             }.buttonStyle(.plain).accessibilityLabel("Back to Projects")
             VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text("Angel").font(.title3.monospaced().weight(.heavy))
-                    .tracking(-0.9).foregroundStyle(EditorPalette.mint)
+                    .tracking(-0.9).foregroundStyle(palette.mint)
                 Text("Touch").font(.title3.weight(.bold)).tracking(-0.5)
             }.accessibilityElement(children: .combine)
             Label("On-device", systemImage: "lock.shield")
                 .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
                 .accessibilityLabel("Local project. Changes save automatically.")
             }
+            Button { showSettings = true } label: {
+                Image(systemName: "gearshape").font(.headline)
+                    .frame(width: 44, height: 44)
+            }.buttonStyle(.plain).accessibilityLabel("Settings")
         }
+    }
+
+    private var startHome: some View {
+        StudioStart(photos: { importFromHome(photos: true) }, files: { importFromHome(photos: false) },
+                    studio: openPhotoStudioFromHome, projects: openProjects,
+                    settings: { showSettings = true })
+            .disabled(desk.busy != nil)
+    }
+
+    private func openPhotoStudioFromHome() {
+        if desk.isProjectOpen {
+            studio = StudioRequest()
+        } else {
+            Task {
+                // Both paths to Home expose the same optional add-to-timeline
+                // feature; don't publish an empty draft just by opening the studio.
+                await desk.newProject(persistEmpty: false)
+                guard desk.isProjectOpen else { return }
+                showHomeWhenClosed = false
+                studio = StudioRequest()
+            }
+        }
+    }
+
+    private func returnHomeFromProjects() {
+        guard !desk.isProjectOpen, desk.busy == nil else { return }
+        showHomeWhenClosed = true
+    }
+
+#if DEBUG
+    @MainActor
+    private func debugProjectNavigation() async throws -> String {
+        // Only called by the fresh CI Simulator using its generated sample project.
+        guard !desk.isProjectOpen, let legacy = desk.drafts.first(where: { $0.id == WorkspaceProjects.legacyID })
+        else { throw CocoaError(.fileReadCorruptFile) }
+        let document = try WorkspaceProjects.url(for: legacy.id)
+        let bytes = try Data(contentsOf: document)
+        let original = try WorkspaceProjects.read(legacy.id)
+        let baseline = Set(desk.drafts.map(\.id))
+        returnHomeFromProjects()
+        guard showHomeWhenClosed else { throw CocoaError(.fileReadCorruptFile) }
+        await desk.newProject(persistEmpty: false)
+        guard desk.isProjectOpen, desk.project.clips.isEmpty,
+              Set(try WorkspaceProjects.list().map(\.id)) == baseline else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        openProjects()
+        guard !desk.isProjectOpen, Set(desk.drafts.map(\.id)) == baseline else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        await desk.openProject(legacy.id)
+        guard desk.isProjectOpen, desk.project == original else { throw CocoaError(.fileReadCorruptFile) }
+        openProjects()
+        await desk.newProject()
+        guard desk.isProjectOpen else { throw CocoaError(.fileReadCorruptFile) }
+        openProjects()
+        let created = Set(desk.drafts.map(\.id)).subtracting(baseline)
+        guard created.count == 1, let id = created.first else { throw CocoaError(.fileReadCorruptFile) }
+        let createdDocument = try WorkspaceProjects.url(for: id)
+        await desk.deleteProject(id)
+        guard !desk.isProjectOpen, Set(desk.drafts.map(\.id)) == baseline,
+              !FileManager.default.fileExists(atPath: createdDocument.path),
+              try Data(contentsOf: document) == bytes else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return "Native workspace route: Home, ephemeral import cancellation, reopen legacy, explicit draft create/delete; original saved bytes unchanged."
+    }
+#endif
+
+    private func importFromHome(photos: Bool) {
+        if desk.isProjectOpen {
+            if photos { openPhotos() } else { openFiles() }
+        } else {
+            Task {
+                await desk.newProject(persistEmpty: false)
+                guard desk.isProjectOpen else { return }
+                showHomeWhenClosed = false
+                if photos { openPhotos() } else { openFiles() }
+            }
+        }
+    }
+
+    private func openProjects() {
+        showHomeWhenClosed = false
+        if desk.isProjectOpen { desk.closeProject() }
     }
 
     private var projectsHome: some View {
         ProjectLibrary(drafts: desk.drafts, busy: desk.busy,
                        newProject: { Task { await desk.newProject() } },
+                       home: returnHomeFromProjects,
+                       settings: { showSettings = true },
+                       delete: { id in Task { await desk.deleteProject(id) } },
                        open: { id in Task { await desk.openProject(id) } },
                        studio: { studio = StudioRequest() },
                        refresh: { desk.refreshDrafts() },
@@ -1930,32 +2228,36 @@ struct EditorView: View {
             .modifier(EditorGlass(radius: 11))
     }
 
+    @ViewBuilder private var exportCommands: some View {
+        if !desk.movieExports.isEmpty || !desk.quickExports.isEmpty {
+            Section("Ready to share") {
+                ForEach(desk.movieExports.reversed()) { movie in
+                    ShareLink(item: movie.url) { Label("Share " + movie.name, systemImage: "square.and.arrow.up") }
+                }
+                ForEach(desk.quickExports.reversed()) { output in
+                    ShareLink(item: output.url) { Label(output.kind.name + " · " + output.detail, systemImage: output.kind.icon) }
+                }
+            }
+        }
+        Section("Video") {
+            Button { Task { await desk.exportMovie() } } label: { Label("Clean MP4", systemImage: "film") }
+            if !desk.captionTimeline.isEmpty {
+                Button { Task { await desk.exportMovie(captionStyle: captionStyle) } } label: {
+                    Label("With captions · " + captionStyle.rawValue.capitalized, systemImage: "captions.bubble")
+                }
+            }
+        }
+        Section("Quick outputs") {
+            Button { Task { await desk.exportQuick(.audio) } } label: { Label("Timeline audio · M4A", systemImage: "waveform") }
+                .disabled(!desk.project.clips.contains { desk.asset($0)?.kind != .image })
+            Button { Task { await desk.exportQuick(.frame) } } label: { Label("Clean frame · PNG (up to 1920 px)", systemImage: "photo") }
+                .disabled(desk.seekPending || !desk.project.clips.contains { desk.asset($0)?.kind != .audio })
+        }
+    }
+
     private var exportAction: some View {
         Menu {
-            if !desk.movieExports.isEmpty || !desk.quickExports.isEmpty {
-                Section("Ready to share") {
-                    ForEach(desk.movieExports.reversed()) { movie in
-                        ShareLink(item: movie.url) { Label("Share " + movie.name, systemImage: "square.and.arrow.up") }
-                    }
-                    ForEach(desk.quickExports.reversed()) { output in
-                        ShareLink(item: output.url) { Label(output.kind.name + " · " + output.detail, systemImage: output.kind.icon) }
-                    }
-                }
-            }
-            Section("Video") {
-                Button { Task { await desk.exportMovie() } } label: { Label("Clean MP4", systemImage: "film") }
-                if !desk.captionTimeline.isEmpty {
-                    Button { Task { await desk.exportMovie(captionStyle: captionStyle) } } label: {
-                        Label("With captions · " + captionStyle.rawValue.capitalized, systemImage: "captions.bubble")
-                    }
-                }
-            }
-            Section("Quick outputs") {
-                Button { Task { await desk.exportQuick(.audio) } } label: { Label("Timeline audio · M4A", systemImage: "waveform") }
-                    .disabled(!desk.project.clips.contains { desk.asset($0)?.kind != .image })
-                Button { Task { await desk.exportQuick(.frame) } } label: { Label("Clean frame · PNG (up to 1920 px)", systemImage: "photo") }
-                    .disabled(desk.seekPending || !desk.project.clips.contains { desk.asset($0)?.kind != .audio })
-            }
+            exportCommands
         } label: {
             exportLabel("Export", detail: readyExportLabel, menu: true)
         }.buttonStyle(.plain)
@@ -1976,28 +2278,30 @@ struct EditorView: View {
             }
             Image(systemName: menu ? "chevron.down" : (title == "Share" ? "square.and.arrow.up" : "arrow.up.right"))
                 .font(.caption.weight(.bold))
-        }.foregroundStyle(EditorPalette.ground)
+        }.foregroundStyle(palette.ground)
             .padding(.horizontal, 11).frame(minHeight: 44)
-            .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 11))
+            .background(palette.mint, in: RoundedRectangle(cornerRadius: 11))
             .contentShape(RoundedRectangle(cornerRadius: 11))
     }
 
-    private func previewWorkspace(height: CGFloat, compactTransport: Bool, canResizePreview: Bool = false) -> some View {
+    private func previewWorkspace(height: CGFloat, compactTransport: Bool, canResizePreview: Bool = false,
+                                  showControls: Bool = true, showCaptionControls: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+            if showControls {
             HStack {
                 Menu {
                     importOptions
                 } label: {
                     Label("Add", systemImage: "plus").font(.subheadline.bold()).lineLimit(1)
                         .padding(.horizontal, 11).frame(minHeight: 44)
-                        .foregroundStyle(EditorPalette.mint)
-                        .background(EditorPalette.mint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                        .foregroundStyle(palette.mint)
+                        .background(palette.mint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                 }.buttonStyle(.plain).accessibilityLabel("Add media from Photos, Files or Photo studio")
                 Button {
                     desk.player.pause()
                     studio = StudioRequest()
                 } label: {
-                    Image(systemName: "camera.filters").foregroundStyle(EditorPalette.lavender)
+                    Image(systemName: "camera.filters").foregroundStyle(palette.lavender)
                         .frame(width: 44, height: 44)
                 }.buttonStyle(.plain).accessibilityLabel("Open photo studio")
                 Spacer(minLength: 4)
@@ -2009,11 +2313,12 @@ struct EditorView: View {
                         Image(systemName: largePortraitPreview ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                             .font(.subheadline.weight(.semibold))
                             .frame(width: 44, height: 44)
-                            .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 9))
+                            .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
                     }.buttonStyle(.plain)
                         .accessibilityLabel(largePortraitPreview ? "Compact preview" : "Enlarge preview")
                 }
                 canvasMenu
+            }
             }
             ZStack {
                 Color.black
@@ -2028,18 +2333,18 @@ struct EditorView: View {
                 }
             }.frame(height: height)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(EditorPalette.hairline) }
+                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.hairline) }
 
             if count > 0 {
                 EditorTransport(player: desk.player, durationTicks: desk.length,
                                 seekPending: desk.seekPending, compact: compactTransport,
                                 seek: { seekTimeline($0) })
             }
-            if !desk.captionTimeline.isEmpty { captionControls }
+            if showCaptionControls && !desk.captionTimeline.isEmpty { captionControls }
         }
         .padding(9)
-        .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(EditorPalette.hairline) }
+        .background(palette.panel, in: RoundedRectangle(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.hairline) }
     }
 
     private var canvasMenu: some View {
@@ -2073,21 +2378,21 @@ struct EditorView: View {
                     .font(.caption.monospacedDigit().weight(.medium))
                 Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
             }.padding(.horizontal, 9).frame(minHeight: 44)
-                .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 9))
+                .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
         }.buttonStyle(.plain).accessibilityLabel("Canvas size")
     }
 
     private var emptyPreview: some View {
         ZStack {
-            LinearGradient(colors: [EditorPalette.raised, EditorPalette.ground],
+            LinearGradient(colors: [palette.raised, palette.ground],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             ViewThatFits(in: .vertical) {
                 VStack(spacing: 9) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 16).strokeBorder(EditorPalette.mint.opacity(0.45))
+                        RoundedRectangle(cornerRadius: 16).strokeBorder(palette.mint.opacity(0.45))
                             .frame(width: 48, height: 48)
                         Image(systemName: "film").font(.system(size: 22, weight: .light))
-                            .foregroundStyle(EditorPalette.mint)
+                            .foregroundStyle(palette.mint)
                     }.accessibilityHidden(true)
                     Text("Your next cut").font(.title2.weight(.bold))
                     Text("Start with a video, photo or audio file.")
@@ -2129,8 +2434,8 @@ struct EditorView: View {
             Label("Import media", systemImage: "plus")
                 .font(.subheadline.weight(.bold)).frame(minHeight: 44)
                 .padding(.horizontal, 18)
-                .foregroundStyle(EditorPalette.ground)
-                .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 11))
+                .foregroundStyle(palette.ground)
+                .background(palette.mint, in: RoundedRectangle(cornerRadius: 11))
         }.buttonStyle(.plain)
     }
 
@@ -2152,7 +2457,7 @@ struct EditorView: View {
             }.font(.caption.weight(.semibold))
                 .frame(minHeight: 44)
                 .padding(.horizontal, 9)
-                .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 8))
+                .background(palette.raised, in: RoundedRectangle(cornerRadius: 8))
         }.buttonStyle(.plain)
             .accessibilityLabel("Caption style")
             .accessibilityValue(captionStyle.rawValue.capitalized)
@@ -2180,7 +2485,7 @@ struct EditorView: View {
             if !desk.movieExports.isEmpty {
                 let ready = desk.movieExports.map(\.name).joined(separator: "  ·  ")
                 Text("Ready: \(ready)")
-                    .font(.caption2.weight(.medium)).foregroundStyle(EditorPalette.mint)
+                    .font(.caption2.weight(.medium)).foregroundStyle(palette.mint)
             }
         }.padding(.horizontal, 7)
     }
@@ -2238,8 +2543,8 @@ struct EditorView: View {
                 Text(notice).font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-        }.padding(11).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 16))
-            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(EditorPalette.hairline) }
+        }.padding(11).background(palette.panel, in: RoundedRectangle(cornerRadius: 16))
+            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.hairline) }
     }
 
     private func startAnalysis(_ profile: EditingProfile) {
@@ -2278,7 +2583,7 @@ struct EditorView: View {
                 Button("Ukrainian · Українська") { startCaptions("uk-UA") }
             }
         } label: {
-            ShelfTile(title: "Auto captions", icon: "captions.bubble", accent: EditorPalette.mint)
+            ShelfTile(title: "Auto captions", icon: "captions.bubble", accent: palette.mint)
         }.buttonStyle(.plain)
             .accessibilityHint("Choose speech language for on-device captions, up to 60 seconds")
     }
@@ -2307,17 +2612,17 @@ struct EditorView: View {
                 Image(systemName: group.icon).font(.caption)
                 Text(LocalizedStringKey(group.rawValue)).font(.subheadline.weight(.semibold))
                     .lineLimit(1).minimumScaleFactor(0.75)
-            }.foregroundStyle(active ? EditorPalette.mint : Color.secondary)
+            }.foregroundStyle(active ? palette.mint : Color.secondary)
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .background(active ? EditorPalette.mint.opacity(0.14) : EditorPalette.ground,
+                .background(active ? palette.mint.opacity(0.14) : palette.ground,
                             in: RoundedRectangle(cornerRadius: 9))
                 .contentShape(RoundedRectangle(cornerRadius: 9))
         }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    @ViewBuilder private var groupRail: some View {
-        if typeSize.isAccessibilitySize {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), spacing: 5)], spacing: 5) {
+    @ViewBuilder private func groupRail(landscapeGrid: Bool = false) -> some View {
+        if typeSize.isAccessibilitySize || landscapeGrid {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 118 : 94), spacing: 5)], spacing: 5) {
                 ForEach(availableGroups, id: \.self) { groupButton($0) }
             }
         } else {
@@ -2341,12 +2646,12 @@ struct EditorView: View {
                      count: typeSize.isAccessibilitySize ? min(2, count) : count)
     }
 
-    private func toolShelf(collapsible: Bool = false) -> some View {
+    private func toolShelf(collapsible: Bool = false, landscapeGrid: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             if let clip = desk.selection, let asset = desk.asset(clip) {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Text("SELECTED").font(.caption2.monospaced().weight(.bold))
-                        .foregroundStyle(EditorPalette.mint)
+                        .foregroundStyle(palette.mint)
                     Text(asset.filename).font(.caption.weight(.medium)).lineLimit(1)
                     Spacer(minLength: 3)
                     Text(timeLabel(Double(clip.timelineDurationTicks) / scale))
@@ -2360,9 +2665,13 @@ struct EditorView: View {
                             .accessibilityLabel(compactToolsOpen ? "Collapse editing tools" : "Expand editing tools")
                     }
                 }
-                groupRail
+                groupRail(landscapeGrid: landscapeGrid)
                 if !collapsible || compactToolsOpen {
-                    if !typeSize.isAccessibilitySize && (shownGroup == .frame || shownGroup == .edit) {
+                    if landscapeGrid {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 106), spacing: 6)], spacing: 6) {
+                            tools(for: shownGroup, clip: clip)
+                        }
+                    } else if !typeSize.isAccessibilitySize && (shownGroup == .frame || shownGroup == .edit) {
                         ScrollView(.horizontal, showsIndicators: true) {
                             HStack(spacing: 6) { tools(for: shownGroup, clip: clip) }
                         }
@@ -2385,14 +2694,14 @@ struct EditorView: View {
                         let repairStatus = clip.cleanPlate == nil ? nil : "Background repair applied"
                         let status = [framingStatus, gradeStatus, keyStatus, privacyStatus, repairStatus].compactMap { $0 }.joined(separator: " · ")
                         if !status.isEmpty {
-                            Text(status).font(.caption2).foregroundStyle(EditorPalette.mint)
+                            Text(status).font(.caption2).foregroundStyle(palette.mint)
                         }
                     }
                 }
             }
         }.padding(9)
-            .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 15))
-            .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(EditorPalette.hairline) }
+            .background(palette.panel, in: RoundedRectangle(cornerRadius: 15))
+            .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(palette.hairline) }
     }
 
     private func tool(_ title: String, icon: String, accent: Color = .white,
@@ -2426,7 +2735,7 @@ struct EditorView: View {
                         }.disabled(speed.duration(forSourceTicks: clip.sourceDurationTicks) == nil)
                     }
                 } label: {
-                    ShelfTile(title: "Speed " + (clip.playbackSpeed?.label ?? "1×"), icon: "speedometer", accent: EditorPalette.mint)
+                    ShelfTile(title: "Speed " + (clip.playbackSpeed?.label ?? "1×"), icon: "speedometer", accent: palette.mint)
                         .frame(minWidth: typeSize.isAccessibilitySize ? nil : 100)
                 }.buttonStyle(.plain)
                     .accessibilityHint("Change playback speed and move later clips on this lane. Undo restores changes.")
@@ -2440,7 +2749,7 @@ struct EditorView: View {
                     Task { await desk.rippleRemove() }
                 } label: { Label("Delete and close gap", systemImage: "scissors") }
             } label: {
-                ShelfTile(title: "Arrange", icon: "arrow.left.arrow.right", accent: EditorPalette.mint)
+                ShelfTile(title: "Arrange", icon: "arrow.left.arrow.right", accent: palette.mint)
                     .frame(minWidth: typeSize.isAccessibilitySize ? nil : 100)
             }.buttonStyle(.plain)
                 .accessibilityHint("Reorder or ripple-delete the selected clip on this lane. Undo restores changes.")
@@ -2454,7 +2763,7 @@ struct EditorView: View {
             if desk.asset(clip)?.kind != .audio && clip.track == 0 {
                 let applied = desk.project.transitions.contains { $0.toClipID == clip.id }
                 tool(applied ? "Remove fade" : "Fade through black", icon: "circle.lefthalf.filled",
-                     accent: applied ? EditorPalette.mint : EditorPalette.lavender) {
+                     accent: applied ? palette.mint : palette.lavender) {
                     Task { await desk.toggleDip() }
                 }.accessibilityHint("Picture-only transition at the incoming cut; duration and sound stay unchanged")
             }
@@ -2464,7 +2773,7 @@ struct EditorView: View {
         case .frame:
             if !clip.reversed {
                 let photo = desk.asset(clip)?.kind == .image
-                tool(photo ? "Edit photo" : "Edit source frame", icon: "camera.filters", accent: EditorPalette.mint) {
+                tool(photo ? "Edit photo" : "Edit source frame", icon: "camera.filters", accent: palette.mint) {
                     studio = desk.studioRequest(for: clip)
                 }.disabled(!photo && desk.seekPending)
                 MotionMenu(clip: clip, photoCount: desk.project.unanimatedPhotoCount(on: clip.track),
@@ -2472,23 +2781,23 @@ struct EditorView: View {
                            animate: { pattern in Task { await desk.animatePhotos(clip, pattern: pattern) } })
                     .frame(minWidth: typeSize.isAccessibilitySize ? nil : 100)
             }
-            tool("Smart crop", icon: "crop", accent: EditorPalette.mint) { Task { await desk.smartCrop() } }
+            tool("Smart crop", icon: "crop", accent: palette.mint) { Task { await desk.smartCrop() } }
             if !clip.reversed {
                 if desk.asset(clip)?.kind == .video {
-                    tool("Background repair", icon: "eraser", accent: clip.cleanPlate == nil ? EditorPalette.lavender : EditorPalette.mint) {
+                    tool("Background repair", icon: "eraser", accent: clip.cleanPlate == nil ? palette.lavender : palette.mint) {
                         if let asset = desk.asset(clip) {
                             desk.player.pause()
                             cleanPlateRequest = PrivacyMaskRequest(clip: clip, asset: asset)
                         }
                     }.accessibilityHint("Replace a static background region from a real clean source frame")
                 }
-                tool("Privacy mask", icon: "eye.slash", accent: clip.privacyMask == nil ? EditorPalette.lavender : EditorPalette.mint) {
+                tool("Privacy mask", icon: "eye.slash", accent: clip.privacyMask == nil ? palette.lavender : palette.mint) {
                     if let asset = desk.asset(clip), asset.kind != .audio {
                         desk.player.pause()
                         privacyMaskRequest = PrivacyMaskRequest(clip: clip, asset: asset)
                     }
                 }.accessibilityHint("Blur, pixelate or cover a selected region; optionally track it locally")
-                tool("Green screen", icon: "person.crop.rectangle", accent: clip.chromaKey != nil ? EditorPalette.mint : EditorPalette.lavender) {
+                tool("Green screen", icon: "person.crop.rectangle", accent: clip.chromaKey != nil ? palette.mint : palette.lavender) {
                     if let asset = desk.asset(clip), asset.kind != .audio {
                         desk.player.pause()
                         greenScreenRequest = GreenScreenRequest(clip: clip, asset: asset)
@@ -2498,7 +2807,7 @@ struct EditorView: View {
                     Task { await desk.moveToOverlay() }
                 }.disabled(desk.seekPending).accessibilityHint("Move selected picture to a free overlay lane at the paused playhead without duplicating sound")
                 tool("Color grade", icon: "circle.lefthalf.filled",
-                     accent: clip.colorGrade?.isNeutral == false ? EditorPalette.mint : EditorPalette.lavender) {
+                     accent: clip.colorGrade?.isNeutral == false ? palette.mint : palette.lavender) {
                     if let asset = desk.asset(clip), asset.kind != .audio {
                         desk.player.pause()
                         colorGradeRequest = ColorGradeRequest(clip: clip, asset: asset)
@@ -2516,27 +2825,27 @@ struct EditorView: View {
                 }
             }
         case .ai:
-            tool("Motion picks", icon: "film.stack", accent: EditorPalette.mint) {
+            tool("Motion picks", icon: "film.stack", accent: palette.mint) {
                 startAnalysis(.motionPicks)
             }.accessibilityHint("Find active shots without requiring sound; create a reviewable fifteen second draft")
-            tool("Highlights", icon: "sparkle.magnifyingglass", accent: EditorPalette.mint) {
+            tool("Highlights", icon: "sparkle.magnifyingglass", accent: palette.mint) {
                 startAnalysis(.highlights)
             }.accessibilityHint("Review potential moments from sound and motion")
-            tool("Quiet gaps", icon: "waveform.path", accent: EditorPalette.lavender) {
+            tool("Quiet gaps", icon: "waveform.path", accent: palette.lavender) {
                 startAnalysis(.removeSilence)
             }.accessibilityHint("Review a shorter montage without deleting original media or clips")
-            tool("Game events", icon: "text.viewfinder", accent: EditorPalette.mint) {
+            tool("Game events", icon: "text.viewfinder", accent: palette.mint) {
                 startAnalysis(.gameEvents)
             }.accessibilityHint("New event text plus sound or motion; review candidates first")
         case .audio:
-            tool("Mix", icon: "slider.horizontal.3", accent: EditorPalette.mint) {
+            tool("Mix", icon: "slider.horizontal.3", accent: palette.mint) {
                 if let asset = desk.asset(clip), asset.kind != .image, !clip.reversed {
                     desk.player.pause()
                     audioMixRequest = AudioMixRequest(clip: clip, asset: asset)
                 }
             }.accessibilityHint("Set volume, mute and clip-relative fades. Changes apply after review.")
             captionMenu
-            tool("Find beats", icon: "metronome", accent: EditorPalette.lavender) { startBeatScan() }
+            tool("Find beats", icon: "metronome", accent: palette.lavender) { startBeatScan() }
                 .accessibilityHint("Create a non-destructive local beat guide from the selected video or audio")
         }
     }
@@ -2546,34 +2855,15 @@ struct EditorView: View {
             Color.black.opacity(0.32).ignoresSafeArea()
             VStack(spacing: 11) {
                 HStack(spacing: 10) {
-                    ProgressView().tint(EditorPalette.mint)
+                    ProgressView().tint(palette.mint)
                     Text(LocalizedStringKey(busy)).font(.headline.weight(.semibold))
                 }.accessibilityElement(children: .combine)
-                if desk.scanningHighlights {
-                    Text(desk.activeScanProfile == .gameEvents
-                         ? "Checking sound, motion and new on-screen event text locally. Text is scanned fresh each time."
-                         : desk.activeScanProfile == .motionPicks
-                         ? "Scanning visible movement only. No sound or event-text analysis."
-                         : "Analyzing the selected video on this device.")
-                        .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Button("Cancel scan") { highlightTask?.cancel() }.frame(minHeight: 44)
-                } else if desk.scanningBeats {
-                    Text("Measuring rhythm from local audio. No media is uploaded.")
-                        .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Button("Cancel beat scan") { beatTask?.cancel() }.frame(minHeight: 44)
-                } else if desk.transcribingCaptions {
-                    Text("Recognizing speech locally. No media is uploaded.")
-                        .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Button("Cancel captions") { captionTask?.cancel() }.frame(minHeight: 44)
-                }
-                if !desk.scanningHighlights && !desk.scanningBeats && !desk.transcribingCaptions {
-                    Button("Cancel") { desk.cancelOperation() }.frame(minHeight: 44)
-                }
-                Button("Cancel & go to Projects") { desk.closeProject() }
+                Button("Cancel") { desk.cancelOperation() }.frame(minHeight: 44)
+                Button("Cancel & go to Projects") { openProjects() }
                     .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
             }.padding(20).frame(maxWidth: 300)
-                .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 18))
-                .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(EditorPalette.hairline) }
+                .background(palette.panel, in: RoundedRectangle(cornerRadius: 18))
+                .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(palette.hairline) }
                 .padding(20)
         }
     }

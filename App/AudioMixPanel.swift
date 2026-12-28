@@ -10,6 +10,7 @@ struct AudioMixRequest: Identifiable {
 /// The graph is the actual gain envelope, not a decoded audio waveform.
 /// A trimmed/split clip can display a middle portion of its original ramp.
 private struct GainCurve: View {
+    @Environment(\.editorPalette) private var palette
     let title: String
     let clip: Clip
     let envelope: ClipAudioEnvelope?
@@ -64,7 +65,7 @@ private struct GainCurve: View {
                         grid.move(to: CGPoint(x: 0, y: y))
                         grid.addLine(to: CGPoint(x: size.width, y: y))
                     }
-                    context.stroke(grid, with: .color(EditorPalette.hairline), lineWidth: 1)
+                    context.stroke(grid, with: .color(palette.hairline), lineWidth: 1)
                     var curve = Path()
                     curve.move(to: point(first))
                     for sample in data.dropFirst() { curve.addLine(to: point(sample)) }
@@ -81,7 +82,7 @@ private struct GainCurve: View {
                     }
                 }.frame(height: 75)
                     .padding(.horizontal, 3)
-                    .background(EditorPalette.ground, in: RoundedRectangle(cornerRadius: 8))
+                    .background(palette.ground, in: RoundedRectangle(cornerRadius: 8))
                     .accessibilityLabel("Gain curve over the selected source clip")
                     .accessibilityValue(accessibilityCurve)
             }.frame(height: 75)
@@ -90,7 +91,7 @@ private struct GainCurve: View {
                 Spacer()
                 Text("Clip end")
             }.font(.caption2).foregroundStyle(.secondary)
-        }.padding(11).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 12))
+        }.padding(11).background(palette.panel, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var accessibilityCurve: String {
@@ -105,6 +106,7 @@ private struct GainCurve: View {
 }
 
 struct AudioMixPanel: View {
+    @Environment(\.editorPalette) private var palette
     private enum Fade: Equatable { case fadeIn, fadeOut }
     let request: AudioMixRequest
     let apply: (Int, Int64, Int64) -> Void
@@ -221,7 +223,7 @@ struct AudioMixPanel: View {
                     if inherited { inheritedCurve }
                     if let envelope = draftEnvelope {
                         GainCurve(title: inherited || edited ? "Draft volume envelope" : "Current volume envelope",
-                                  clip: clip, envelope: envelope, accent: EditorPalette.mint)
+                                  clip: clip, envelope: envelope, accent: palette.mint)
                     } else {
                         Text("The proposed gain envelope is invalid. No changes can be applied.")
                             .font(.caption).foregroundStyle(.secondary)
@@ -236,7 +238,7 @@ struct AudioMixPanel: View {
                     Text("The curves show gain, not recorded sound. Playback and MP4 export use the new mix after Apply; moving these controls does not change live audio.")
                         .font(.caption).foregroundStyle(.secondary)
                 }.padding(16).frame(maxWidth: 680).frame(maxWidth: .infinity)
-            }.background(EditorPalette.ground)
+            }.background(palette.ground)
                 .navigationTitle("Audio mix").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -265,7 +267,7 @@ struct AudioMixPanel: View {
     private var inheritedCurve: some View {
         VStack(alignment: .leading, spacing: 8) {
             GainCurve(title: "Current inherited envelope", clip: clip,
-                      envelope: clip.audioEnvelope, accent: EditorPalette.lavender)
+                      envelope: clip.audioEnvelope, accent: palette.lavender)
             Label("This clip preserves a gain envelope anchored to a different source interval. The draft uses any remaining ramp spans as starting values. Applying a mix here reanchors fades to the selected clip's own boundaries. Cancel keeps the current envelope.", systemImage: "info.circle")
                 .font(.caption).foregroundStyle(.secondary)
             Button("Use clip-relative fades") { edited = true }
@@ -280,7 +282,7 @@ struct AudioMixPanel: View {
                 Text("Base volume").font(.headline)
                 Spacer(minLength: 6)
                 Text("\(gainPercent)%").font(.title3.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(EditorPalette.mint)
+                    .foregroundStyle(palette.mint)
             }
             HStack(spacing: 9) {
                 Image(systemName: gainPercent == 0 ? "speaker.slash" : "speaker.wave.2")
@@ -297,18 +299,18 @@ struct AudioMixPanel: View {
                 }.font(.caption.weight(.semibold)).frame(minHeight: 44)
                     .buttonStyle(.bordered)
             }
-        }.padding(12).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 12))
+        }.padding(12).background(palette.panel, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var fadesControl: some View {
         VStack(alignment: .leading, spacing: 7) {
             Text("Clip-relative fades").font(.headline)
             fadeRow(.fadeIn, title: "Fade in")
-            Rectangle().fill(EditorPalette.hairline).frame(height: 1)
+            Rectangle().fill(palette.hairline).frame(height: 1)
             fadeRow(.fadeOut, title: "Fade out")
             Text("Both fades share the selected clip length. Shorten one to lengthen the other. The ± controls change duration in 0.1 s steps.")
                 .font(.caption).foregroundStyle(.secondary)
-        }.padding(12).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 12))
+        }.padding(12).background(palette.panel, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func fadeRow(_ side: Fade, title: String) -> some View {
