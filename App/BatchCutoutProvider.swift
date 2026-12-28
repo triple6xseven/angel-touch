@@ -3,6 +3,7 @@
 import CoreTransferable
 import UniformTypeIdentifiers
 import PhotosUI
+import SwiftUI
 import EditingCore
 
 /// Dedicated temporary paths; no user names or photo identifiers persist.
