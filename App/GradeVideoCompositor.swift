@@ -410,8 +410,11 @@ final class GradeVideoCompositor: NSObject, AVVideoCompositing, @unchecked Senda
                 let elapsed = CMTimeSubtract(request.compositionTime,
                     CMTime(value: clock.timelineStart, timescale: Project.timescale)).seconds
                 guard elapsed.isFinite else { throw GradeRenderIssue.invalidInstruction }
-                let amount = effect.amount(clock: clock, elapsedTimelineTicks: elapsed * Double(Project.timescale))
-                effected = try TimedPictureFilter.apply(cropped, effect: effect, amount: amount)
+                if let sample = effect.sample(clock: clock, elapsedTimelineTicks: elapsed * Double(Project.timescale)) {
+                    let shutter = effect.style == .cameraMotionBlur
+                        ? effect.shutter(clock: clock, elapsedTimelineTicks: elapsed * Double(Project.timescale)) : nil
+                    effected = try TimedPictureFilter.apply(cropped, effect: effect, sample: sample, shutter: shutter)
+                } else { effected = cropped }
             } else { effected = cropped }
             let placed = effected.transformed(by: mapping.sourceToCanvas)
                 .cropped(to: mapping.destinationClip)
