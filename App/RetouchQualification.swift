@@ -186,7 +186,7 @@ enum RetouchQualification {
         try renderer.writePNG(rotated, to: exportURL)
         let decoded = try renderer.load(exportURL, maxPixelSize: 4096)
         let pngDelta = try delta(rotated, decoded)
-        let pngAlpha = try alphaDelta(rotated, decoded)
+        let pngAlpha = try Self.alphaDelta(rotated, decoded)
         try require(pngDelta <= 1 && pngAlpha == 0, "decoded PNG disagrees with same-resolution preview")
         try require(try Data(contentsOf: sourceURL) == originalBytes, "original bytes changed")
         try qualifyMapping()
