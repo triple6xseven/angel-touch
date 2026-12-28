@@ -140,7 +140,8 @@ fi
 # Keep screenshots even if native render tests are unsupported or fail. The
 # simulator job is still red unless an independently produced receipt says ok.
 receipt="$DATA/Documents/ZXC-smoke-receipt.json"
-wait_file "$receipt" 120
+# Studio pixel checks, extended stills and both motion render paths add native exports.
+wait_file "$receipt" 240
 cp "$receipt" "$OUT/ZXC-smoke-receipt.json"
 python3 - "$OUT/ZXC-smoke-receipt.json" <<'PY'
 import json, sys
@@ -239,3 +240,22 @@ for name in ZXC-key-before.png ZXC-key-after.png; do
 done
 assert_alive
 printf '%s\n' "Captured native editor plus decoded caption, color and green screen MP4 proof; app alive."
+
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+# Reopen the generated arcade movie in the actual photo editor. The marker
+# follows frame decode, effect swatches, grouped undo/redo and PNG export.
+for lang in en ru; do
+  plutil -lint "$APP/$lang.lproj/Localizable.strings" "$APP/$lang.lproj/InfoPlist.strings"
+done
+launch --angel-photo-demo -AppleLanguages "(ru)" -AppleLocale ru_RU
+wait_file "$DATA/tmp/angel-photo-ready" 75
+sleep 2
+screenshot "$OUT/06-photo-studio.png"
+folder=$(cat "$DATA/tmp/angel-photo-ready")
+[[ "$folder" =~ ^Angel-Photo-[a-fA-F0-9-]{36}$ ]]
+photo="$DATA/tmp/$folder/Angel-Photo.png"
+[[ -s "$photo" ]]
+file -b "$photo" | grep -q '^PNG image data,'
+cp "$photo" "$OUT/07-studio-export.png"
+assert_alive
+printf '%s\n' "Captured the editor, audio mix and photo studio plus decoded MP4 and exported PNG."

@@ -50,7 +50,7 @@ private struct PickedMovie: Transferable {
     }
 }
 
-private struct PickedPhoto: Transferable {
+struct PickedPhoto: Transferable {
     let file: PickerOwnedFile
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType: .image) { received in
@@ -79,7 +79,7 @@ private struct SectionLine: View {
     let detail: String
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(title).font(.headline.weight(.semibold))
+            Text(LocalizedStringKey(title)).font(.headline.weight(.semibold))
             Spacer(minLength: 4)
             Text(detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
@@ -134,8 +134,9 @@ private func pruneExpiredMovieExports() {
         let movies = name.hasPrefix("ZXC-Movie-")
         let montages = name.hasPrefix("ZXC-Montage-")
         let quick = name.hasPrefix("Angel-Quick-")
-        guard movies || montages || quick else { continue }
-        let prefix = movies ? "ZXC-Movie-" : (montages ? "ZXC-Montage-" : "Angel-Quick-")
+        let photo = name.hasPrefix("Angel-Photo-")
+        guard movies || montages || quick || photo else { continue }
+        let prefix = movies ? "ZXC-Movie-" : (montages ? "ZXC-Montage-" : (photo ? "Angel-Photo-" : "Angel-Quick-"))
         guard UUID(uuidString: String(name.dropFirst(prefix.count))) != nil,
               folder.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath().path == root.path,
               folder.standardizedFileURL.resolvingSymlinksInPath().deletingLastPathComponent().path == root.path,
@@ -146,7 +147,7 @@ private func pruneExpiredMovieExports() {
                             includingPropertiesForKeys: Array(childProperties),
                             options: [])
         else { continue }
-        let knownNames: Set<String> = movies
+        let knownNames: Set<String> = photo ? ["Angel-Photo.png", "Angel-Photo.jpg"] : movies
             ? ["ZXC-Clean.mp4", "ZXC-Captioned.mp4", "Angel-Clean.mp4", "Angel-Captioned.mp4"]
             : (montages ? ["ZXC-Montage.mp4", "ZXC-Montage-Clean.mp4", "ZXC-Montage-Captioned.mp4"]
                         : ["Angel-Timeline.m4a", "Angel-Frame.png"])
@@ -230,7 +231,7 @@ private final class CutDesk: ObservableObject {
     func asset(_ clip: Clip) -> MediaAsset? { project.assets.first { $0.id == clip.assetID } }
     private func storage() throws -> URL { try WorkspaceProjects.url(for: projectID) }
 
-    private func refreshDrafts() {
+    func refreshDrafts() {
         do { drafts = try WorkspaceProjects.list() }
         catch { note = "Projects could not be listed: " + error.localizedDescription }
     }
@@ -536,6 +537,21 @@ private final class CutDesk: ObservableObject {
         try await append(urls) { try await MediaPipeline.importFile($0) }
     }
     func importFiles(_ urls: [URL]) async { await run("Importing media") { [self] in try await append(urls) } }
+
+    /// Keep the photo editor alive until the media copy, preview composition
+    /// and project save all succeed. A failed import can be retried or shared.
+    func importStudioPhoto(_ url: URL, epoch: UUID) async throws {
+        guard isProjectOpen, workspaceEpoch == epoch, operation == nil else { throw DeskError.selectionChanged }
+        var outcome: Result<Void, Error> = .failure(CancellationError())
+        await run("Adding photo") { [self] in
+            do {
+                try await append([url])
+                outcome = .success(())
+            } catch { outcome = .failure(error) }
+        }
+        try outcome.get()
+    }
+
     func importPhotos(_ items: [PhotosPickerItem]) async {
         await run("Importing from Photos") { [self] in
             try await append(items) { item in
@@ -686,10 +702,58 @@ private final class CutDesk: ObservableObject {
             try await commit(value, selecting: clip.id)
         }
     }
+    func closeGaps(_ clip: Clip) async {
+        await run("Closing gaps") { [self] in
+            guard selection == clip else { throw DeskError.selectionChanged }
+            var value = project
+            try value.closeGaps(on: clip.track)
+            try await commit(value, selecting: clip.id)
+        }
+    }
+
+    func animatePhotos(_ clip: Clip, pattern: SlideshowMotion) async {
+        await run("Animate photos") { [self] in
+            guard selection == clip else { throw DeskError.selectionChanged }
+            var value = project
+            let first = try value.animatePhotos(on: clip.track, pattern: pattern)
+            try await commit(value, selecting: first ?? clip.id)
+        }
+    }
+
+    func applyMotion(_ clip: Clip, preset: MotionPreset?) async {
+        await run("Applying motion") { [self] in
+            guard selection == clip else { throw DeskError.selectionChanged }
+            var value = project
+            try value.setMotion(clipID: clip.id, preset: preset)
+            try await commit(value, selecting: clip.id)
+            seek(to: clip.timelineStartTicks)
+        }
+    }
+
+    func studioRequest(for clip: Clip) -> StudioRequest? {
+        guard let medium = asset(clip), selection == clip, medium.kind != .audio, !clip.reversed else { return nil }
+        player.pause()
+        do {
+            let url = try MediaPipeline.mediaURL(for: medium)
+            if medium.kind == .image { return StudioRequest(assetURL: url) }
+            guard !seekPending, let tick = playheadTick(), tick >= clip.timelineStartTicks,
+                  tick < clip.timelineStartTicks + clip.sourceDurationTicks else {
+                note = "Move the playhead inside the selected video to edit a source frame."
+                return nil
+            }
+            let offset = tick - clip.timelineStartTicks
+            return StudioRequest(assetURL: url, frameTime: Double(clip.sourceStartTicks + offset) / Double(Project.timescale))
+        } catch { note = error.localizedDescription; return nil }
+    }
+
     private func frameEdit(clip: Clip, layout: ClipVisualLayout?, switchToPortrait: Bool) async throws {
         guard selection == clip, let medium = asset(clip), medium.kind != .audio,
               let index = project.clips.firstIndex(where: { $0.id == clip.id })
         else { throw DeskError.selectionChanged }
+        if layout?.webcam != nil, clip.motion != nil {
+            note = "Choose None in Motion before switching to MultiView."
+            return
+        }
         var value = project
         value.clips[index].visualLayout = layout
         // Switching canvas and framing is one undoable edit, not two.
@@ -1192,7 +1256,7 @@ private enum ToolGroup: String, CaseIterable {
     }
 }
 
-private struct ShelfTile: View {
+struct ShelfTile: View {
     let title: String
     let icon: String
     var accent: Color = .white
@@ -1200,7 +1264,7 @@ private struct ShelfTile: View {
         VStack(spacing: 5) {
             Image(systemName: icon).font(.system(size: 17, weight: .medium))
                 .foregroundStyle(accent)
-            Text(title).font(.caption.weight(.medium))
+            Text(LocalizedStringKey(title)).font(.caption.weight(.medium))
                 .multilineTextAlignment(.center).foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
         }.padding(.horizontal, 4).padding(.vertical, 7)
@@ -1212,6 +1276,7 @@ private struct ShelfTile: View {
 
 struct EditorView: View {
     @StateObject private var desk = CutDesk()
+    @State private var studio: StudioRequest?
     @State private var pickingFiles = false
     @State private var pickingPhotos = false
     @State private var pickerEpoch: UUID?
@@ -1267,11 +1332,13 @@ struct EditorView: View {
             let wideHeight = min(420, max(135, proxy.size.height - 155))
             if !desk.isProjectOpen {
                 projectsHome
+            } else if count == 0 && !desk.canUndo && !desk.canRedo {
+                StudioStart(photos: openPhotos, files: openFiles,
+                            studio: { studio = StudioRequest() }, projects: { desk.closeProject() })
+                    .disabled(desk.busy != nil)
             } else {
             VStack(spacing: 0) {
                 header
-                HStack(spacing: 7) { fileButton; photosButton }
-                    .padding(.horizontal, 12).padding(.bottom, 5)
                 Rectangle().fill(EditorPalette.hairline).frame(height: 1)
                 ScrollView {
                     if wide {
@@ -1315,6 +1382,11 @@ struct EditorView: View {
 #if DEBUG
             await desk.loadDemoIfRequested()
             desk.markEmptyLaunchIfNeeded()
+            if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo"),
+               let asset = desk.project.assets.first(where: { $0.kind == .video && $0.filename.hasPrefix("Synthetic-Arcade-") }),
+               let url = try? MediaPipeline.mediaURL(for: asset) {
+                studio = StudioRequest(assetURL: url, frameTime: 1.5)
+            }
             if ProcessInfo.processInfo.arguments.contains("--zxc-smoke") {
                 await DebugRenderSmoke.run()
             }
@@ -1429,6 +1501,9 @@ struct EditorView: View {
                 await desk.importPhotos(items)
             }
         }
+        .fullScreenCover(item: $studio) { request in
+            PhotoStudio(request: request, addToTimeline: studioAppender)
+        }
         .sheet(item: $trimming) { clip in
             let epoch = desk.workspaceEpoch
             TrimPanel(clip: clip, assetDuration: desk.asset(clip)?.durationTicks ?? clip.sourceStartTicks + clip.sourceDurationTicks) { start, end, ripple in
@@ -1480,7 +1555,13 @@ struct EditorView: View {
         }
         .alert("Editor notice", isPresented: Binding(get: { desk.note != nil }, set: { if !$0 { desk.note = nil } })) {
             Button("OK") { desk.note = nil }
-        } message: { Text(desk.note ?? "") }
+        } message: { Text(NSLocalizedString(desk.note ?? "", comment: "")) }
+    }
+
+    private var studioAppender: ((URL) async throws -> Void)? {
+        guard desk.isProjectOpen else { return nil }
+        let epoch = desk.workspaceEpoch
+        return { url in try await desk.importStudioPhoto(url, epoch: epoch) }
     }
 
     private var header: some View {
@@ -1529,65 +1610,11 @@ struct EditorView: View {
     }
 
     private var projectsHome: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                VStack(alignment: .leading) {
-                    Text("Angel Touch").font(.largeTitle.weight(.heavy))
-                    Text("PROJECTS · " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""))
-                        .font(.caption.monospaced().weight(.medium))
-                        .foregroundStyle(EditorPalette.mint)
-                }
-                Spacer()
-                Button { Task { await desk.newProject() } } label: {
-                    Label("New", systemImage: "plus").font(.headline)
-                        .padding(.horizontal, 14).frame(minHeight: 44)
-                        .foregroundStyle(EditorPalette.ground)
-                        .background(EditorPalette.mint, in: RoundedRectangle(cornerRadius: 12))
-                }.buttonStyle(.plain).disabled(desk.busy != nil)
-            }
-            if let busy = desk.busy {
-                HStack { ProgressView(); Text(busy + " · finishing safely").font(.caption) }
-            }
-            if let releases = URL(string: "https://github.com/triple6xseven/angel-touch/releases/latest") {
-                Link(destination: releases) {
-                    Label("Check updates", systemImage: "arrow.down.app")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(EditorPalette.mint)
-                        .frame(minHeight: 44)
-                }.accessibilityHint("Open verified release downloads; installation requires your Apple signature")
-            }
-
-            if desk.drafts.isEmpty {
-                ContentUnavailableView("No saved projects", systemImage: "film.stack",
-                                       description: Text("Create a new project to start editing your media."))
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 10) {
-                        ForEach(desk.drafts) { draft in
-                            Button { Task { await desk.openProject(draft.id) } } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "film.stack")
-                                        .font(.title2).foregroundStyle(EditorPalette.lavender)
-                                        .frame(width: 48, height: 48)
-                                        .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 8))
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(draft.title).font(.headline).lineLimit(1)
-                                        Text(draft.clipCount.map { "\($0) clips" } ?? "Recovery required")
-                                            .font(.caption).foregroundStyle(.secondary)
-                                        Text(draft.modified.formatted(date: .abbreviated, time: .shortened))
-                                            .font(.caption2).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
-                                }.padding(12)
-                                    .background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 12))
-                            }.buttonStyle(.plain).disabled(desk.busy != nil)
-                        }
-                    }
-                }
-            }
-            Spacer(minLength: 0)
-        }.padding(16).frame(maxWidth: 700).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        ProjectLibrary(drafts: desk.drafts, busy: desk.busy,
+                       newProject: { Task { await desk.newProject() } },
+                       open: { id in Task { await desk.openProject(id) } },
+                       studio: { studio = StudioRequest() },
+                       refresh: { desk.refreshDrafts() })
     }
 
     private var historyButtons: some View {
@@ -1644,8 +1671,8 @@ struct EditorView: View {
     private func exportLabel(_ title: String, detail: String? = nil, menu: Bool = false) -> some View {
         HStack(spacing: 5) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.subheadline.weight(.bold)).fixedSize()
-                if let detail { Text(detail).font(.caption2.weight(.semibold)).fixedSize() }
+                Text(LocalizedStringKey(title)).font(.subheadline.weight(.bold)).fixedSize()
+                if let detail { Text(LocalizedStringKey(detail)).font(.caption2.weight(.semibold)).fixedSize() }
             }
             Image(systemName: menu ? "chevron.down" : (title == "Share" ? "square.and.arrow.up" : "arrow.up.right"))
                 .font(.caption.weight(.bold))
@@ -1658,9 +1685,21 @@ struct EditorView: View {
     private func previewWorkspace(height: CGFloat, compactTransport: Bool, canResizePreview: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("PREVIEW", systemImage: "rectangle.on.rectangle")
-                    .font(.caption2.monospaced().weight(.semibold))
-                    .tracking(0.7).foregroundStyle(.secondary)
+                Menu {
+                    importOptions
+                } label: {
+                    Label("Add", systemImage: "plus").font(.subheadline.bold()).lineLimit(1)
+                        .padding(.horizontal, 11).frame(minHeight: 44)
+                        .foregroundStyle(EditorPalette.mint)
+                        .background(EditorPalette.mint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                }.buttonStyle(.plain).accessibilityLabel("Add media from Photos, Files or Photo studio")
+                Button {
+                    desk.player.pause()
+                    studio = StudioRequest()
+                } label: {
+                    Image(systemName: "camera.filters").foregroundStyle(EditorPalette.lavender)
+                        .frame(width: 44, height: 44)
+                }.buttonStyle(.plain).accessibilityLabel("Open photo studio")
                 Spacer(minLength: 4)
                 if canResizePreview {
                     Button {
@@ -1774,10 +1813,18 @@ struct EditorView: View {
         pickingPhotos = true
     }
 
+    @ViewBuilder private var importOptions: some View {
+        Button("Photos & video", systemImage: "photo.on.rectangle") { openPhotos() }
+        Button("Files", systemImage: "folder") { openFiles() }
+        Button("Photo studio", systemImage: "camera.filters") {
+            desk.player.pause()
+            studio = StudioRequest()
+        }
+    }
+
     private var emptyImportAction: some View {
         Menu {
-            Button("Photos & video", systemImage: "photo.on.rectangle") { openPhotos() }
-            Button("Files", systemImage: "folder") { openFiles() }
+            importOptions
         } label: {
             Label("Import media", systemImage: "plus")
                 .font(.subheadline.weight(.bold)).frame(minHeight: 44)
@@ -1831,7 +1878,8 @@ struct EditorView: View {
                 srtAction
             }
             if !desk.movieExports.isEmpty {
-                Text("Ready: " + desk.movieExports.map(\.name).joined(separator: "  ·  "))
+                let ready = desk.movieExports.map(\.name).joined(separator: "  ·  ")
+                Text("Ready: \(ready)")
                     .font(.caption2.weight(.medium)).foregroundStyle(EditorPalette.mint)
             }
         }.padding(.horizontal, 7)
@@ -1863,8 +1911,7 @@ struct EditorView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Timeline").font(.headline.weight(.semibold))
                 Spacer(minLength: 4)
-                Text("\(count) " + (count == 1 ? "clip" : "clips") + " · " +
-                     timeLabel(Double(desk.length) / scale))
+                (Text("Clips · \(count)") + Text(" · " + timeLabel(Double(desk.length) / scale)))
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             if count > 0 {
@@ -1893,24 +1940,6 @@ struct EditorView: View {
             }
         }.padding(11).background(EditorPalette.panel, in: RoundedRectangle(cornerRadius: 16))
             .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(EditorPalette.hairline) }
-    }
-
-    private func importLabel(_ title: String, icon: String) -> some View {
-        Label(title, systemImage: icon).font(.caption.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(EditorPalette.raised, in: RoundedRectangle(cornerRadius: 9))
-            .contentShape(RoundedRectangle(cornerRadius: 9))
-    }
-
-    private var fileButton: some View {
-        Button { openFiles() } label: { importLabel("Add files", icon: "folder.badge.plus") }
-            .buttonStyle(.plain).accessibilityHint("Import video, stills or audio")
-    }
-
-    private var photosButton: some View {
-        Button { openPhotos() } label: {
-            importLabel("Photos & video", icon: "photo.on.rectangle")
-        }.buttonStyle(.plain).accessibilityHint("Import photos and videos from your library")
     }
 
     private func startAnalysis(_ profile: EditingProfile) {
@@ -1973,7 +2002,8 @@ struct EditorView: View {
         return Button { chooseGroup(group) } label: {
             HStack(spacing: 5) {
                 Image(systemName: group.icon).font(.caption)
-                Text(group.rawValue).font(.subheadline.weight(.semibold))
+                Text(LocalizedStringKey(group.rawValue)).font(.subheadline.weight(.semibold))
+                    .lineLimit(1).minimumScaleFactor(0.75)
             }.foregroundStyle(active ? EditorPalette.mint : Color.secondary)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(active ? EditorPalette.mint.opacity(0.14) : EditorPalette.ground,
@@ -2029,7 +2059,7 @@ struct EditorView: View {
                 }
                 groupRail
                 if !collapsible || compactToolsOpen {
-                    if shownGroup == .edit && desk.asset(clip)?.kind != .audio && clip.track == 0 && !typeSize.isAccessibilitySize {
+                    if !typeSize.isAccessibilitySize && (shownGroup == .frame || shownGroup == .edit) {
                         ScrollView(.horizontal, showsIndicators: true) {
                             HStack(spacing: 6) { tools(for: shownGroup, clip: clip) }
                         }
@@ -2064,7 +2094,7 @@ struct EditorView: View {
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
             ShelfTile(title: title, icon: icon, accent: accent)
-                .frame(minWidth: typeSize.isAccessibilitySize ? nil : 100)
+                .frame(minWidth: typeSize.isAccessibilitySize || ![ToolGroup.edit, .frame].contains(shownGroup) ? nil : 100)
         }.buttonStyle(.plain)
     }
 
@@ -2096,6 +2126,10 @@ struct EditorView: View {
             tool("Split here", icon: "scissors") { Task { await desk.split() } }
                 .disabled(desk.seekPending).opacity(desk.seekPending ? 0.5 : 1)
             tool("Duplicate", icon: "plus.square.on.square") { Task { await desk.duplicate() } }
+            if desk.project.containsGaps(on: clip.track) {
+                CloseGapsTile { Task { await desk.closeGaps(clip) } }
+                    .frame(minWidth: typeSize.isAccessibilitySize ? nil : 100)
+            }
             if desk.asset(clip)?.kind != .audio && clip.track == 0 {
                 let applied = desk.project.transitions.contains { $0.toClipID == clip.id }
                 tool(applied ? "Remove fade" : "Fade through black", icon: "circle.lefthalf.filled",
@@ -2107,6 +2141,16 @@ struct EditorView: View {
                 Task { await desk.remove() }
             }.accessibilityHint("Remove selected clip; Undo restores it")
         case .frame:
+            if !clip.reversed {
+                let photo = desk.asset(clip)?.kind == .image
+                tool(photo ? "Edit photo" : "Edit source frame", icon: "camera.filters", accent: EditorPalette.mint) {
+                    studio = desk.studioRequest(for: clip)
+                }.disabled(!photo && desk.seekPending)
+                MotionMenu(clip: clip, photoCount: desk.project.unanimatedPhotoCount(on: clip.track),
+                           apply: { preset in Task { await desk.applyMotion(clip, preset: preset) } },
+                           animate: { pattern in Task { await desk.animatePhotos(clip, pattern: pattern) } })
+                    .frame(minWidth: typeSize.isAccessibilitySize ? nil : 100)
+            }
             tool("Smart crop", icon: "crop", accent: EditorPalette.mint) { Task { await desk.smartCrop() } }
             if !clip.reversed {
                 tool("Green screen", icon: "person.crop.rectangle", accent: clip.chromaKey != nil ? EditorPalette.mint : EditorPalette.lavender) {
@@ -2168,7 +2212,7 @@ struct EditorView: View {
             VStack(spacing: 11) {
                 HStack(spacing: 10) {
                     ProgressView().tint(EditorPalette.mint)
-                    Text(busy).font(.headline.weight(.semibold))
+                    Text(LocalizedStringKey(busy)).font(.headline.weight(.semibold))
                 }.accessibilityElement(children: .combine)
                 if desk.scanningHighlights {
                     Text(desk.activeScanProfile == .gameEvents

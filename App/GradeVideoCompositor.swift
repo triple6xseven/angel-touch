@@ -91,16 +91,19 @@ struct GradeCompositionLayer: @unchecked Sendable {
     let sourceSize: CGSize
     let sourceCrop: CGRect?
     let transform: CGAffineTransform
+    let endTransform: CGAffineTransform?
     let grade: ClipColorGrade?
     let chromaKey: ChromaKeySettings?
     fileprivate let vectors: GradeFilter.Vectors?
 
     init(trackID: CMPersistentTrackID, sourceSize: CGSize, sourceCrop: CGRect?,
-         transform: CGAffineTransform, grade: ClipColorGrade?, chromaKey: ChromaKeySettings? = nil) {
+         transform: CGAffineTransform, grade: ClipColorGrade?, chromaKey: ChromaKeySettings? = nil,
+         endTransform: CGAffineTransform? = nil) {
         self.trackID = trackID
         self.sourceSize = sourceSize
         self.sourceCrop = sourceCrop
         self.transform = transform
+        self.endTransform = endTransform == transform ? nil : endTransform
         self.grade = grade
         self.chromaKey = chromaKey
         self.vectors = grade.flatMap { $0.isNeutral ? nil : GradeFilter.Vectors($0) }
@@ -128,7 +131,7 @@ final class GradeVideoInstruction: NSObject, AVVideoCompositionInstructionProtoc
         self.canvasSize = canvasSize
         self.layers = layers
         self.dip = dip
-        self.containsTweening = dip != nil || requiresFrameTicks
+        self.containsTweening = dip != nil || requiresFrameTicks || layers.contains { $0.endTransform != nil }
         var seen = Set<CMPersistentTrackID>()
         self.requiredSourceTrackIDs = layers.compactMap { layer -> NSValue? in
             guard seen.insert(layer.trackID).inserted else { return nil }
@@ -163,6 +166,10 @@ final class GradeVideoInstruction: NSObject, AVVideoCompositionInstructionProtoc
                 // the CI graph. This is a pixel budget, not an assertion
                 // about decoder/GPU process memory on the device.
                 guard sourcePixels <= 32 * 1024 * 1024 else { throw GradeRenderIssue.frameBudget }
+                if let end = layer.endTransform {
+                    _ = try GradeFrameGeometry.mapping(sourceSize: layer.sourceSize,
+                        canvasSize: canvasSize, rawCrop: layer.sourceCrop, rawToCanvas: end)
+                }
                 return try GradeFrameGeometry.mapping(sourceSize: layer.sourceSize,
                     canvasSize: canvasSize, rawCrop: layer.sourceCrop, rawToCanvas: layer.transform)
             }
@@ -173,6 +180,24 @@ final class GradeVideoInstruction: NSObject, AVVideoCompositionInstructionProtoc
     /// Check the immutable prepared geometry before committing the edit.
     /// A frame request repeats the same Result check for defense in depth.
     func validate() throws { _ = try mappings.get() }
+
+    fileprivate func mapping(at time: CMTime, index: Int, staticMapping: GradeFrameMapping) throws -> GradeFrameMapping {
+        let layer = layers[index]
+        guard let end = layer.endTransform else { return staticMapping }
+        let progress = CMTimeSubtract(time, timeRange.start).seconds / timeRange.duration.seconds
+        guard progress.isFinite else { throw GradeRenderIssue.invalidInstruction }
+        let fraction = CGFloat(max(0, min(1, progress)))
+        func lerp(_ first: CGFloat, _ last: CGFloat) -> CGFloat { first + (last - first) * fraction }
+        let start = layer.transform
+        // Every motion knot is a positive uniform scale plus translation
+        // concatenated onto the same source transform. Interpolation matches
+        // the native AVFoundation ramp, including cuts from other lanes.
+        let transform = CGAffineTransform(a: lerp(start.a, end.a), b: lerp(start.b, end.b),
+                                          c: lerp(start.c, end.c), d: lerp(start.d, end.d),
+                                          tx: lerp(start.tx, end.tx), ty: lerp(start.ty, end.ty))
+        return try GradeFrameGeometry.mapping(sourceSize: layer.sourceSize, canvasSize: canvasSize,
+                                               rawCrop: layer.sourceCrop, rawToCanvas: transform)
+    }
 }
 
 // AVFoundation's Swift import tightened dictionary values to Sendable in
@@ -341,7 +366,7 @@ final class GradeVideoCompositor: NSObject, AVVideoCompositing, @unchecked Senda
         for index in instruction.layers.indices.reversed() {
             guard isCurrent(ticket) else { throw CancellationError() }
             let layer = instruction.layers[index]
-            let mapping = mappings[index]
+            let mapping = try instruction.mapping(at: request.compositionTime, index: index, staticMapping: mappings[index])
             guard let sourceBuffer = request.sourceFrame(byTrackID: layer.trackID)
             else { throw GradeRenderIssue.missingSource }
             guard CVPixelBufferGetPixelFormatType(sourceBuffer) == kCVPixelFormatType_32BGRA,
