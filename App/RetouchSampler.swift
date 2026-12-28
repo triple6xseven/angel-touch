@@ -125,7 +125,7 @@ enum RetouchSampler {
         try Task.checkCancellation()
         guard target.x.isFinite, target.y.isFinite, (0...1).contains(target.x),
               (0...1).contains(target.y), RetouchSpot.radiusRange.contains(radius),
-              RetouchSpot.softnessRange.contains(softness), avoiding.count <= RetouchSpot.limit,
+              RetouchSpot.softnessRange.contains(softness), avoiding.count <= RetouchSpot.limit + RetouchStroke.maximum - 1,
               image.width > 0, image.height > 0 else { return nil }
         let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         guard let proxy = RetouchSpot.snap(target, to: bounds.size) else { return nil }
@@ -223,7 +223,7 @@ enum RetouchSampler {
                                matchLighting: Bool, avoiding: [Disk],
                                verify: ((CGPoint, Color) throws -> Double?)?) throws -> Match? {
         guard radius.isFinite, radius >= 1, bounds.contains(target),
-              avoiding.count <= RetouchSpot.limit,
+              avoiding.count <= RetouchSpot.limit + RetouchStroke.maximum - 1,
               avoiding.allSatisfy({ $0.center.x.isFinite && $0.center.y.isFinite &&
                   $0.radius.isFinite && $0.radius >= 1 }),
               grid.color(at: target) != nil else { return nil }

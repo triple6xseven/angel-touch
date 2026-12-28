@@ -55,7 +55,7 @@ actor StudioLab {
     private var ownedFile: PickerOwnedFile?
     private var sourceURL: URL?
     private var sourceGeneration = UUID()
-    private var vision: MagneticCutout?
+    private var vision = MaskInference<MagneticCutout>()
     private var lastSelection: [CGPoint]?
     private var lastMask: CIImage?
     private var correctedMask: (subjects: [CGPoint]?, strokes: [MaskStroke], mask: CIImage)?
@@ -75,7 +75,10 @@ actor StudioLab {
         try Task.checkCancellation()
         // Cache identity belongs to this source, never to the session alone.
         sourceGeneration = UUID()
-        vision = nil; lastSelection = nil; lastMask = nil
+        let previousVision = vision
+        vision = MaskInference<MagneticCutout>()
+        Task { await previousVision.retire() }
+        lastSelection = nil; lastMask = nil
         correctedMask = nil; backgroundPreview = nil; retouchDetail = nil
         ownedFile = owner
         sourceURL = url
@@ -111,23 +114,19 @@ actor StudioLab {
     /// defects before searching the first one; none may be its donor.
     func sampleRetouchBatch(targets: [CGPoint], radius: Double, softness: Double,
                             originalPixels: CGSize, matchLighting: Bool,
-                            earlier: [RetouchTarget]) throws -> [RetouchSpot] {
+                            earlier: [RetouchTarget]) throws -> RetouchBatchOutcome {
         guard !targets.isEmpty, targets.count <= RetouchStroke.maximum,
-              earlier.count + targets.count <= RetouchSpot.limit else { throw RetouchFailure.limit }
+              earlier.count < RetouchSpot.limit else { throw RetouchFailure.limit }
         let queued = targets.compactMap { RetouchTarget(point: $0, radius: radius) }
         guard queued.count == targets.count else { throw RetouchFailure.render }
+        // Even points skipped because of capacity are known defects, so
+        // keep all eight queued targets out of every donor disk.
         let exclusions = earlier + queued
-        var spots: [RetouchSpot] = []
-        for target in targets {
-            try Task.checkCancellation()
-            if let spot = try sampleRetouch(target: target, radius: radius, softness: softness,
-                                           originalPixels: originalPixels, matchLighting: matchLighting,
-                                           avoiding: exclusions) {
-                spots.append(spot)
-            }
+        return try RetouchBatchOutcome.evaluate(targets: targets, capacity: RetouchSpot.limit - earlier.count) { target in
+            try sampleRetouch(target: target, radius: radius, softness: softness,
+                              originalPixels: originalPixels, matchLighting: matchLighting,
+                              avoiding: exclusions)
         }
-        try Task.checkCancellation()
-        return spots
     }
 
     func releaseRetouchDetail() { retouchDetail = nil }
@@ -142,15 +141,11 @@ actor StudioLab {
         if points == lastSelection, let lastMask { return lastMask }
         guard let preview else { throw StudioIssue.input }
         let generation = sourceGeneration
-        if vision == nil {
-            let detected = try await MagneticCutout(image: preview)
-            try Task.checkCancellation()
-            guard sourceGeneration == generation else { throw CancellationError() }
-            // Another reentrant request may already have completed inference.
-            if vision == nil { vision = detected }
-        }
-        guard let vision else { throw StudioIssue.mask }
-        let mask = try await vision.mask(at: points)
+        let sourceInference = vision
+        let detector = try await sourceInference.value { try await MagneticCutout(image: preview) }
+        try Task.checkCancellation()
+        guard sourceGeneration == generation else { throw CancellationError() }
+        let mask = try await detector.mask(at: points)
         try Task.checkCancellation()
         guard sourceGeneration == generation else { throw CancellationError() }
         lastMask = mask

@@ -50,3 +50,41 @@ struct RetouchStroke: Equatable {
         lastInput = target
     }
 }
+
+/// A bounded brush can hit the recipe capacity before every point has been
+/// evaluated. Untried points are not evidence of an ambiguous donor.
+struct RetouchBatchOutcome: Sendable {
+    let spots: [RetouchSpot]
+    let uncertain: Int
+    let skippedCapacity: Int
+    let remaining: Int
+
+    static func evaluate(targets: [CGPoint], capacity: Int,
+                         sample: (CGPoint) throws -> RetouchSpot?) throws -> Self {
+        guard !targets.isEmpty, targets.count <= RetouchStroke.maximum,
+              (0...RetouchSpot.limit).contains(capacity) else { throw RetouchFailure.limit }
+        var spots: [RetouchSpot] = []
+        var uncertain = 0
+        for target in targets {
+            try Task.checkCancellation()
+            guard spots.count < capacity else { break }
+            if let spot = try sample(target) { spots.append(spot) }
+            else { uncertain += 1 }
+        }
+        try Task.checkCancellation()
+        return Self(spots: spots, uncertain: uncertain,
+                    skippedCapacity: targets.count - spots.count - uncertain,
+                    remaining: capacity - spots.count)
+    }
+
+    var notice: String? {
+        guard uncertain > 0 || skippedCapacity > 0 else { return nil }
+        let total = spots.count + uncertain + skippedCapacity
+        var message = "\(spots.count) of \(total) spots applied."
+        if uncertain > 0 { message += " \(uncertain) uncertain." }
+        if skippedCapacity > 0 { message += " \(skippedCapacity) skipped: 48-spot limit." }
+        if remaining == 0 { message += " Undo or delete a spot to continue." }
+        else if uncertain > 0 { message += " Use Sample for uncertain texture." }
+        return message
+    }
+}

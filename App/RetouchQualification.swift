@@ -214,7 +214,7 @@ enum RetouchQualification {
         let light = try qualifyLight(renderer: renderer)
         let scale = try qualifyScale(renderer: renderer, folder: folder)
         let detail = try qualifyDetail(renderer: renderer, folder: folder)
-        return "RETOUCH_V1: blemish error \(originalError)→\(repairedError), automatic \(autoError), texture contrast \(contrast), outside max delta \(outsideDelta), alpha delta \(alphaDelta)/\(stressAlpha), rotation, edge, PNG max delta \(pngDelta), PNG alpha delta \(pngAlpha), original bytes unchanged; STROKE_GEOMETRY_V1 seven source-spaced centers, scale/event density and bounds. | \(light) | \(scale) | \(detail)"
+        return "RETOUCH_V1: blemish error \(originalError)→\(repairedError), automatic \(autoError), texture contrast \(contrast), outside max delta \(outsideDelta), alpha delta \(alphaDelta)/\(stressAlpha), rotation, edge, PNG max delta \(pngDelta), PNG alpha delta \(pngAlpha), original bytes unchanged; STROKE_GEOMETRY_V1 seven source-spaced centers, scale/event density and bounds; BATCH_CAPACITY_V1 refusal versus capacity skips, retry and Sample eligibility. | \(light) | \(scale) | \(detail)"
     }
 
     /// Native exposure parity against a known clean target at a different
@@ -470,6 +470,23 @@ enum RetouchQualification {
             try require(hypot(guarded.point.x-earlier.center.x, guarded.point.y-earlier.center.y) >= 12.12,
                         "Auto copied an already-declared nearby defect")
         }
+        // 47 saved spots + eight queued targets is the maximum exclusion
+        // set even though only one of those targets can fit in the recipe.
+        let distant = RetouchSampler.Disk(center: CGPoint(x: 120.5, y: 95.5), radius: 1)
+        let maximum = RetouchSpot.limit + RetouchStroke.maximum - 1
+        let fullSet = Array(repeating: distant, count: maximum)
+        let admitted = try RetouchSampler.chooseMatch(grid: nearGrid, bounds: nearBounds,
+                                                       target: current, radius: 6.06, avoiding: fullSet)
+        try require(admitted?.point == unguarded.point, "55 exclusions incorrectly refused a clean donor")
+        let blocked = Array(fullSet.dropLast()) + [earlier]
+        if let guarded = try RetouchSampler.chooseMatch(grid: nearGrid, bounds: nearBounds,
+                                                        target: current, radius: 6.06, avoiding: blocked) {
+            try require(hypot(guarded.point.x-earlier.center.x, guarded.point.y-earlier.center.y) >= 12.12,
+                        "capacity-skipped target was sampled as donor")
+        }
+        try require(try RetouchSampler.chooseMatch(grid: nearGrid, bounds: nearBounds,
+                                                  target: current, radius: 6.06, avoiding: fullSet + [distant]) == nil,
+                    "exclusion bound exceeded")
         let clear = RetouchSampler.Grid(rgba: [UInt8](repeating: 0, count: rgba.count),
                                          width: w, height: h, region: bounds)
         try require(try RetouchSampler.choose(grid: clear, bounds: bounds, target: point, radius: 4) == nil,
@@ -585,6 +602,39 @@ enum RetouchQualification {
                     zip(diagonalSparse.points, diagonalDense.points).allSatisfy {
                         abs($0.0.x-$0.1.x)*size.width <= 1 && abs($0.0.y-$0.1.y)*size.height <= 1
                     }, "diagonal event density changed source spacing")
+        // At 47/48 points, only one more accepted donor fits; skipped
+        // targets have not been evaluated and are not uncertain texture.
+        let queue = bounded.points
+        func candidate(_ target: CGPoint) -> RetouchSpot? {
+            RetouchSpot(donor: CGPoint(x: 0.5, y: 0.8), target: target, radius: 0.025, softness: 0.5)
+        }
+        var calls = 0
+        let full = try RetouchBatchOutcome.evaluate(targets: queue, capacity: 1) { target in
+            calls += 1
+            return candidate(target)
+        }
+        try require(calls == 1 && full.spots.count == 1 && full.uncertain == 0 &&
+                    full.skippedCapacity == 7 && full.remaining == 0 &&
+                    full.notice?.contains("7 skipped: 48-spot limit") == true &&
+                    full.notice?.contains("Use Sample") == false,
+                    "capacity skip mislabeled as uncertain texture")
+        calls = 0
+        let retry = try RetouchBatchOutcome.evaluate(targets: queue, capacity: 1) { target in
+            calls += 1
+            return calls == 1 ? nil : candidate(target)
+        }
+        try require(calls == 2 && retry.spots.first?.target == queue[1] && retry.uncertain == 1 &&
+                    retry.skippedCapacity == 6 && retry.notice?.contains("Use Sample") == false,
+                    "refused point consumed capacity or suggested impossible Sample")
+        calls = 0
+        let partial = try RetouchBatchOutcome.evaluate(targets: queue, capacity: 8) { target in
+            calls += 1
+            return calls == 1 ? nil : candidate(target)
+        }
+        try require(calls == 8 && partial.spots.count == 7 && partial.uncertain == 1 &&
+                    partial.skippedCapacity == 0 && partial.remaining == 1 &&
+                    partial.notice?.contains("Use Sample") == true,
+                    "actual uncertain texture did not offer manual Sample")
     }
 
     private static func qualifyMapping() throws {

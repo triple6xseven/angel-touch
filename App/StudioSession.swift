@@ -307,11 +307,12 @@ final class StudioSession: ObservableObject {
         await pending.value
         try RetouchQualification.require(race.recipe.retouches.isEmpty && race.canRedo, "cancelled batch changed history")
         race.close()
+        let inference = try await MaskInferenceQualification.run()
         let receipt = ["marker": "RETOUCH_HISTORY_V1", "undoRedo": "passed",
                        "originalUnchanged": "true", "pngMaxChannelDelta": String(delta),
                        "pngAlphaDelta": String(alpha), "groupUndoCount": "1", "groupRedoCount": "1",
                        "editDeleteStableID": "true", "staleNoOp": "true", "cancelNoOp": "true",
-                       "actualBatchAccepted": String(accepted.count)]
+                       "actualBatchAccepted": String(accepted.count), "maskInference": inference]
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("angel-retouch-history.json")
         try JSONEncoder().encode(receipt).write(to: file, options: .atomic)
     }
@@ -429,7 +430,7 @@ final class StudioSession: ObservableObject {
         guard operation == nil, !rendering, !previewFailed, !targets.isEmpty else { return }
         let remaining = RetouchSpot.limit - recipe.retouches.count
         guard remaining > 0 else { issue = RetouchFailure.limit.localizedDescription; return }
-        let admitted = Array(targets.prefix(min(remaining, RetouchStroke.maximum)))
+        guard targets.count <= RetouchStroke.maximum else { issue = RetouchFailure.limit.localizedDescription; return }
         let intent = retouchIntent
         let pixels = uprightPixels
         let previousTargets = recipe.retouches.map(RetouchTarget.init)
@@ -437,16 +438,14 @@ final class StudioSession: ObservableObject {
         samplingRetouch = true
         run("Sampling nearby texture") { [self] in
             defer { samplingRetouch = false }
-            let spots = try await lab.sampleRetouchBatch(targets: admitted, radius: radius, softness: softness,
+            let outcome = try await lab.sampleRetouchBatch(targets: targets, radius: radius, softness: softness,
                                                           originalPixels: pixels, matchLighting: matchLighting,
                                                           earlier: previousTargets)
             try Task.checkCancellation()
             guard retouchIntent == intent else { return }
-            guard !spots.isEmpty else { throw RetouchFailure.noSample }
-            commitRetouches(spots)
-            if spots.count < targets.count {
-                retouchNotice = "\(spots.count) of \(targets.count) spots applied. Use Sample for uncertain texture."
-            }
+            guard !outcome.spots.isEmpty else { throw RetouchFailure.noSample }
+            commitRetouches(outcome.spots)
+            retouchNotice = outcome.notice
         }
     }
 
