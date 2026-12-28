@@ -306,13 +306,28 @@ final class StudioSession: ObservableObject {
         race.leaveRetouch()
         await pending.value
         try RetouchQualification.require(race.recipe.retouches.isEmpty && race.canRedo, "cancelled batch changed history")
+        // Undo is live while sampling. Changing the recipe must also
+        // request cancellation immediately, not merely discard a late
+        // result after all queued donor searches have finished.
+        race.undo(redo: true)
+        await race.renderTask?.value
+        try RetouchQualification.require(race.recipe.retouches == accepted, "undo cancel baseline")
+        race.autoRetouchBatch(targets: targets, radius: radius, softness: 0.35, matchLighting: true)
+        guard let superseded = race.operation else { throw StudioIssue.input }
+        race.undo(redo: false)
+        try RetouchQualification.require(superseded.isCancelled, "Undo did not cancel obsolete donor worker")
+        await superseded.value
+        await race.renderTask?.value
+        try RetouchQualification.require(race.recipe.retouches.isEmpty && race.canRedo,
+                                         "Undo during Auto changed history after cancellation")
         race.close()
         let inference = try await MaskInferenceQualification.run()
         let receipt = ["marker": "RETOUCH_HISTORY_V1", "undoRedo": "passed",
                        "originalUnchanged": "true", "pngMaxChannelDelta": String(delta),
                        "pngAlphaDelta": String(alpha), "groupUndoCount": "1", "groupRedoCount": "1",
                        "editDeleteStableID": "true", "staleNoOp": "true", "cancelNoOp": "true",
-                       "actualBatchAccepted": String(accepted.count), "maskInference": inference]
+                       "actualBatchAccepted": String(accepted.count), "maskInference": inference,
+                       "undoCancelsSampling": "true"]
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("angel-retouch-history.json")
         try JSONEncoder().encode(receipt).write(to: file, options: .atomic)
     }
@@ -393,6 +408,10 @@ final class StudioSession: ObservableObject {
         endGesture()
         maskIntent = UUID()
         retouchIntent = UUID()
+        // The outstanding donor search belongs to the superseded recipe.
+        // Do not wait for up to eight obsolete samples before accepting a
+        // new edit. The worker checks cancellation between candidates/rows.
+        if samplingRetouch { operation?.cancel() }
         retouchNotice = nil
         pickingMore = false
         if redo {

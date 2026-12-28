@@ -66,6 +66,7 @@ struct RetouchViewport {
 }
 
 struct RetouchStage: View {
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var session: StudioSession
     @Binding var mode: RetouchMode
     @Binding var donor: CGPoint?
@@ -82,6 +83,10 @@ struct RetouchStage: View {
     @State private var startPoint: CGPoint?
     @State private var movedFar = false
     @State private var trail = RetouchStroke()
+
+    private var mutationBlocked: Bool {
+        scenePhase != .active || comparing || session.busy != nil || session.rendering || session.previewFailed
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -127,6 +132,10 @@ struct RetouchStage: View {
                 .onChange(of: comparing) { _, _ in clearStroke() }
                 .onChange(of: radius) { _, _ in clearStroke() }
                 .onChange(of: softness) { _, _ in clearStroke() }
+                .onChange(of: matchLighting) { _, _ in clearStroke() }
+                .onChange(of: mutationBlocked) { _, blocked in
+                    if blocked && mode != .pan { clearStroke() }
+                }
                 .onChange(of: session.recipe) { _, _ in clearStroke() }
                 .onDisappear { clearStroke() }
                 .onChange(of: zoom) { _, value in
@@ -203,8 +212,7 @@ struct RetouchStage: View {
     private func interaction(_ event: RetouchTouchSurface.Event, viewport: RetouchViewport,
                              viewSize: CGSize, imageSize: CGSize, dimensions: CGSize) {
         func collect(_ location: CGPoint) {
-            guard mode == .automatic, selection == nil, !comparing,
-                  session.busy == nil, !session.rendering, !session.previewFailed else { return }
+            guard mode == .automatic, selection == nil, !mutationBlocked else { return }
             if let point = viewport.rawSourcePoint(location, edit: session.edit, source: dimensions) {
                 trail.append(point, pixels: session.uprightPixels, radius: radius)
             } else {
@@ -216,10 +224,14 @@ struct RetouchStage: View {
             clearStroke()
         case .began(let location):
             clearStroke()
+            // A touch begun while the prior sample/export/render is still
+            // busy must not turn into a repair when it later becomes idle.
+            guard mode == .pan || !mutationBlocked else { return }
             startPoint = location
             if mode != .pan { tip = location; collect(location) }
         case .moved(let location):
             guard let startPoint else { return }
+            guard mode == .pan || !mutationBlocked else { clearStroke(); return }
             if hypot(location.x-startPoint.x, location.y-startPoint.y) >= 9 { movedFar = true }
             if mode == .pan {
                 displacement = CGSize(width: location.x-startPoint.x, height: location.y-startPoint.y)
@@ -237,7 +249,7 @@ struct RetouchStage: View {
                                          height: pan.height + delta.height)).pan
                 return
             }
-            guard !comparing, session.busy == nil, !session.rendering, !session.previewFailed else { return }
+            guard !mutationBlocked else { return }
             let isTap = !movedFar && hypot(delta.width, delta.height) < 9
             if selection != nil {
                 if isTap { selection = nearestSpot(location, viewport: viewport, dimensions: dimensions) }
@@ -383,6 +395,12 @@ struct RetouchControls: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .onChange(of: selection) { _, _ in clearAdjustments() }
         .onChange(of: session.recipe) { _, _ in clearAdjustments() }
+        .onChange(of: mutationBlocked) { _, blocked in
+            if blocked {
+                clearAdjustments()
+                restoreSelectedDraft()
+            }
+        }
         .onDisappear { clearAdjustments() }
     }
 
@@ -394,6 +412,13 @@ struct RetouchControls: View {
     private func clearAdjustments() {
         radiusAdjustment = nil
         softnessAdjustment = nil
+    }
+
+    private func restoreSelectedDraft() {
+        if let selection, let current = session.recipe.retouches.first(where: { $0.id == selection }) {
+            selectedRadius = current.radius
+            selectedSoftness = current.softness
+        }
     }
 
     private func finishAdjustment(_ editing: Bool, field: Field) {
@@ -415,10 +440,7 @@ struct RetouchControls: View {
         // current selection. Each field has an independent token.
         guard let token, !mutationBlocked, selection == token.id,
               session.recipe.retouches.first(where: { $0.id == token.id }) == token.original else {
-            if let selection, let current = session.recipe.retouches.first(where: { $0.id == selection }) {
-                selectedRadius = current.radius
-                selectedSoftness = current.softness
-            }
+            restoreSelectedDraft()
             return
         }
         session.adjustRetouch(id: token.id,

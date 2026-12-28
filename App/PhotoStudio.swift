@@ -207,6 +207,7 @@ struct PhotoStudio: View {
                 Spacer()
                 Button {
                     endComparison()
+                    if retouching { session.leaveRetouch() }
                     session.showAllForPicking(false); session.change { $0 = StudioRecipe() }
                     brush = .select; retouchDonor = nil; retouchMode = .automatic; retouchZoom = 1; retouchPan = .zero; selectedRetouch = nil
                 } label: { Image(systemName: "arrow.counterclockwise").frame(minWidth: 44, minHeight: 44) }
