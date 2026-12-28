@@ -589,3 +589,50 @@ renderer, intermediate frame cache, or optical-flow model. Other picture
 layers and caption overlays are not smeared. Camera motion introduces up
 to 1.066× zoom (about 6.2% less visible source span); edge coverage is
 qualified, not unchanged framing. True per-object motion remains separate.
+
+Custom source curves extend the same descriptor with five bounded strength
+controls at 0/25/50/75/100% of the original effect interval. Smoothstep
+interpolation is monotone within each segment and cannot overshoot. The
+inspector plots the exact evaluator used in preview/export. Reopening an
+effect after a split preserves its original source anchor unless the user
+explicitly reanchors to the selected clip. Older steady/breathe descriptors
+decode without curve data; malformed custom values fail closed. Native proof
+decodes two unequal glow peaks separated by a dark trough, compares the
+actual preview, and checks original media and letterbox. Arbitrary-position
+keyframes and beat-locked output-time curves remain later work.
+
+Film Grain reuses the timed picture graph and custom strength curve. One
+immutable bounded 256×256 RGBA texture (256 KiB) uses deterministic
+monochrome values around linear gray. Source-time phase translation at
+24 Hz is stable across preview/export and cuts; lazy affine tiling and
+linear-SDR soft-light blending preserve black/white endpoints, with zero
+strength bypassing the graph. The effect never samples outside the selected
+redacted crop and does not create per-frame noise buffers or a new context.
+Native qualification measures actual decoded texture variation in a flat
+gray patch, different temporal phases, native preview agreement, unchanged
+black bars, white center and original bytes. Physical GPU cost is not
+measured yet; this is procedural film-like texture, not a physical film model.
+
+Ordered Effect Stack: up to three distinct effects, each with its own
+source anchor, strength and curve. Camera Shake and Camera Motion Blur are
+mutually exclusive because the latter already includes motion. The compact
+draft inspector adds/removes/reorders/selects effects; Apply commits one
+undoable project edit. A one-effect project still emits v9, multiple
+effects emit v10, and removal returns to the earlier schema number.
+A lower schema number alone does not guarantee old-reader compatibility.
+Unknown/dual/noncanonical representation, duplicate style, excessive
+stack length and unsupported sources fail closed. Native composition
+applies the ordered lazy graph to the already cropped/redacted picture
+before placement, with no extra media frame cache. Qualification proves
+actual RGB separation and glow simultaneously in a decoded export against
+a single-effect control and real native preview. Physical GPU cost of
+combinations remains to be qualified.
+
+
+Cross-version portable-manifest qualification: the exact Build 134 source
+tree accepted plain v1 and legacy RGB v9 manifests, restored independent asset
+IDs, and refused Shake v9, Film Grain v9, custom-curve v9 and stacked v10.
+The effect-stack candidate accepted all six, retained effect descriptors
+through independent asset remapping, and all input manifest bytes remained
+unchanged. This is a core decoder test, not a physical downgrade/install
+test. Back up important drafts before applying newer effects.
