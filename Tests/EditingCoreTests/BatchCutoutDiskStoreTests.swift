@@ -52,12 +52,14 @@ final class BatchCutoutDiskStoreTests: XCTestCase {
         for index in batch.items.indices {
             let input = Self.input(batch, index: index)
             try await store.stage(source: provider, receipt: input)
-            try await store.render(input.itemID) { source, destination, input, options, budget in
+            let published = try await store.render(input.itemID) { source, destination, input, options, budget in
                 guard try Data(contentsOf: source) == Self.source else { throw BatchCutoutDiskIssue.invalidReceipt }
                 guard budget >= Int64(Self.result.count) else { throw BatchCutoutDiskIssue.quotaExceeded }
                 try Self.result.write(to: destination)
                 return Self.receipt(input, options: options)
             }
+            XCTAssertEqual(published.receipt.input, input)
+            XCTAssertEqual(try Data(contentsOf: published.url), Self.result)
         }
         let reopened = try await reopen(root, id: batch.id)
         let files = try await reopened.publicFiles(), state = await reopened.snapshot()
@@ -122,6 +124,21 @@ final class BatchCutoutDiskStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: provider), Self.source)
     }
 
+    func testLiveCatalogNeverMarksAnAwaitingPickerProviderAsLost() async throws {
+        let root = try root(); defer { try? FileManager.default.removeItem(at: root) }
+        let provider = root.appendingPathComponent("original.png"); try Self.source.write(to: provider)
+        let store = try makeStore(root, count: 2)
+        let initial = await store.snapshot()
+        let first = Self.input(initial, index: 0), second = Self.input(initial, index: 1)
+        try await store.stage(source: provider, receipt: first)
+        _ = try await store.publicFiles()
+        let queried = await store.snapshot()
+        XCTAssertEqual(queried.items[1].phase, .awaitingSource)
+        XCTAssertNil(queried.items[1].failure)
+        try await store.stage(source: provider, receipt: second)
+        let staged = await store.snapshot()
+        XCTAssertEqual(staged.items.map(\.phase), [.staged, .staged])
+    }
     func testPhysicalOrphanBytesCountAgainstOutputQuotaBeforeRunningRenderer() async throws {
         let root = try root(); defer { try? FileManager.default.removeItem(at: root) }
         let provider = root.appendingPathComponent("original.png"); try Self.source.write(to: provider)

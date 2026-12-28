@@ -17,6 +17,15 @@ public enum BatchCutoutDiskIssue: Error, Equatable, Sendable {
     case busy, invalidJournal, unsafePath, invalidReceipt, existingDirectory, missingPayload, quotaExceeded
 }
 
+/// A just-committed result for incremental app progress. Its payload was
+/// independently verified before atomic publication. Revalidate at explicit
+/// export/share or after reopening; do not re-decode all previous results
+/// merely to update a progress counter.
+public struct BatchCutoutVerifiedResult: Equatable, Sendable {
+    public let receipt: BatchCutoutResultReceipt
+    public let url: URL
+}
+
 public struct BatchCutoutRenderFailure: Error, Sendable {
     public let reason: BatchCutoutJournal.Failure
     public init(_ reason: BatchCutoutJournal.Failure) { self.reason = reason }
@@ -113,7 +122,8 @@ public actor BatchCutoutDiskStore {
     /// remains occupied, so no second item can enter across actor reentrancy.
     /// Cancellation before publication is retryable; after a valid atomic
     /// directory rename, the completed result wins and can be restored.
-    public func render(_ itemID: UUID, using renderer: Renderer) async throws {
+    @discardableResult
+    public func render(_ itemID: UUID, using renderer: Renderer) async throws -> BatchCutoutVerifiedResult {
         guard active == nil else { throw BatchCutoutDiskIssue.busy }
         try Task.checkCancellation()
         let sourceDir = directory(itemID, input: true)
@@ -149,6 +159,7 @@ public actor BatchCutoutDiskStore {
             // No cancellation check between rename and journal commit. If the
             // process dies here, restore adopts the verified directory once.
             try save(candidate)
+            return BatchCutoutVerifiedResult(receipt: receipt, url: final.appendingPathComponent(Self.pngName))
         } catch {
             if !published {
                 var failed = journal
@@ -210,10 +221,26 @@ public actor BatchCutoutDiskStore {
         if candidate != journal { try save(candidate) }
     }
 
+    /// Explicit export/share revalidation. A live provider handle can still
+    /// exist for an awaiting item; do NOT run restoration (which treats lost
+    /// provider handles as failed) just because the user views ready files.
     public func publicFiles() throws -> [UUID: URL] {
         guard active == nil else { throw BatchCutoutDiskIssue.busy }
-        try reconcile()
-        return Dictionary(uniqueKeysWithValues: journal.readyIDs.map { ($0, directory($0, input: false).appendingPathComponent(Self.pngName)) })
+        var candidate = journal
+        var files: [UUID: URL] = [:]
+        for item in journal.items where item.phase == .ready {
+            try Task.checkCancellation()
+            let input = try checkedInput(at: directory(item.id, input: true))
+            let folder = directory(item.id, input: false)
+            let result = try checkedResult(at: folder)
+            if let input, let result, input == item.input, result == item.result, result.input == input {
+                files[item.id] = folder.appendingPathComponent(Self.pngName)
+            } else {
+                _ = candidate.invalidateReady(item.id)
+            }
+        }
+        if candidate != journal { try save(candidate) }
+        return files
     }
 
     /// Count all physically named payloads, including verified or unverified
