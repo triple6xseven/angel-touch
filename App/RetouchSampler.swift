@@ -9,6 +9,8 @@ import Foundation
 /// the final patch still comes from pristine source pixels in RetouchRenderer.
 enum RetouchSampler {
     private static let maximumSide = 128
+    private static let maximumDiskSide = 540
+    private static let maximumVerifiedCandidates = 3
     private static let directions = 16
     private static let distances: [CGFloat] = [2.2, 3.2]
 
@@ -17,6 +19,17 @@ enum RetouchSampler {
         let g: Int
         let b: Int
         let a: Int
+
+        static func rgba(_ bytes: [UInt8], index i: Int) -> Color? {
+            let a = Int(bytes[i+3])
+            guard a >= 32 else { return nil }
+            func unpremultiply(_ value: UInt8) -> Int { min(255, (Int(value) * 255 + a / 2) / a) }
+            return Color(r: unpremultiply(bytes[i]), g: unpremultiply(bytes[i+1]),
+                         b: unpremultiply(bytes[i+2]), a: a)
+        }
+
+        var luma: Double { RetouchLightMatch.luminance(r: r, g: g, b: b) }
+        var peak: Double { RetouchLightMatch.linear(max(r, max(g, b))) }
 
         func difference(_ rhs: Color) -> Double {
             Double(abs(r-rhs.r) + abs(g-rhs.g) + abs(b-rhs.b)) / 3 +
@@ -39,14 +52,50 @@ enum RetouchSampler {
             let x = min(width - 1, Int((point.x - region.minX) * CGFloat(width) / region.width))
             let y = min(height - 1, Int((point.y - region.minY) * CGFloat(height) / region.height))
             guard x >= 0, y >= 0 else { return nil }
-            let i = (y * width + x) * 4
-            let a = Int(rgba[i+3])
-            // No invisible pixel color or transparent replacement background
-            // is considered a valid donor.
-            guard a >= 32 else { return nil }
-            func unpremultiply(_ value: UInt8) -> Int { min(255, (Int(value) * 255 + a / 2) / a) }
-            return Color(r: unpremultiply(rgba[i]), g: unpremultiply(rgba[i+1]),
-                         b: unpremultiply(rgba[i+2]), a: a)
+            return Color.rgba(rgba, index: (y * width + x) * 4)
+        }
+        /// Scan all actual cells in the candidate disk, not just sparse probes.
+        /// Three contiguous severe outliers horizontally or vertically reject
+        /// a stripe; isolated pores/highlights do not reject the whole donor.
+        /// The observed peak includes even isolated highlights for light gain.
+        fileprivate func assessDisk(center: CGPoint, radius: CGFloat, reference: Color) throws -> Double? {
+            guard width > 0, height > 0,
+                  width <= RetouchSampler.maximumDiskSide, height <= RetouchSampler.maximumDiskSide,
+                  rgba.count == width * height * 4, radius.isFinite, radius >= 1,
+                  center.x.isFinite, center.y.isFinite, !region.isEmpty, !region.isInfinite, !region.isNull,
+                  region.width.isFinite, region.height.isFinite else { return nil }
+            let stepX = region.width / CGFloat(width), stepY = region.height / CGFloat(height)
+            let x0 = max(0, Int(floor((center.x-radius-region.minX)/stepX)))
+            let x1 = min(width-1, Int(floor((center.x+radius-region.minX)/stepX)))
+            let y0 = max(0, Int(floor((center.y-radius-region.minY)/stepY)))
+            let y1 = min(height-1, Int(floor((center.y+radius-region.minY)/stepY)))
+            guard x0 <= x1, y0 <= y1 else { return nil }
+            var vertical = [Int](repeating: 0, count: x1-x0+1)
+            var peak = 0.0, count = 0
+            let r2 = radius * radius
+            for y in y0...y1 {
+                try Task.checkCancellation()
+                var horizontal = 0
+                for x in x0...x1 {
+                    let dx = region.minX + (CGFloat(x)+0.5)*stepX - center.x
+                    let dy = region.minY + (CGFloat(y)+0.5)*stepY - center.y
+                    let column = x-x0
+                    guard dx*dx + dy*dy <= r2 else {
+                        horizontal = 0; vertical[column] = 0
+                        continue
+                    }
+                    count += 1
+                    let c = Color.rgba(rgba, index: (y*width+x)*4)
+                    if let c { peak = max(peak, c.peak) }
+                    if c.map({ $0.difference(reference) > 90 }) ?? true {
+                        horizontal += 1; vertical[column] += 1
+                        if horizontal >= 3 || vertical[column] >= 3 { return nil }
+                    } else {
+                        horizontal = 0; vertical[column] = 0
+                    }
+                }
+            }
+            return count > 0 ? peak : nil
         }
     }
 
@@ -65,12 +114,13 @@ enum RetouchSampler {
         return success ? bytes : nil
     }
 
-    /// Compute one local search region in upright proxy pixels and decode only
+    /// Compute one local search region in upright source-decode pixels and read only
     /// that rectangle; comparison is at most 128 × 128 × 4 bytes, no full-frame
-    /// color readback. A larger original is already represented by the 1600px
-    /// Studio proxy, but the selected donor is stored in original coordinates.
+    /// color readback for ranking. For committed Auto taps the lab supplies
+    /// the export-resolution decode when available; at most three finalist
+    /// disks are checked at actual pixels, with a bounded per-disk bitmap.
     static func suggest(image: CGImage, target: CGPoint, radius: Double, softness: Double,
-                        originalPixels: CGSize) throws -> RetouchSpot? {
+                        originalPixels: CGSize, matchLighting: Bool = true) throws -> RetouchSpot? {
         try Task.checkCancellation()
         guard target.x.isFinite, target.y.isFinite, (0...1).contains(target.x),
               (0...1).contains(target.y), RetouchSpot.radiusRange.contains(radius),
@@ -94,17 +144,68 @@ enum RetouchSampler {
         guard let bytes = rasterize(patch, width: w, height: h) else { return nil }
         try Task.checkCancellation()
         let grid = Grid(rgba: bytes, width: w, height: h, region: region)
-        guard let donor = try choose(grid: grid, bounds: bounds, target: point, radius: r),
-              let snapped = RetouchSpot.snap(CGPoint(x: donor.x / bounds.width, y: donor.y / bounds.height),
+        guard let donor = try search(grid: grid, bounds: bounds, target: point, radius: r,
+                                     matchLighting: matchLighting, verify: { center, reference in
+            try verifyDisk(image: image, center: center, radius: r, reference: reference)
+        }),
+              let snapped = RetouchSpot.snap(CGPoint(x: donor.point.x / bounds.width, y: donor.point.y / bounds.height),
                                              to: originalPixels) else { return nil }
-        return RetouchSpot(donor: snapped, target: target, radius: radius, softness: softness)
+        return RetouchSpot(donor: snapped, target: target, radius: radius, softness: softness, lightGain: donor.lightGain)
     }
+
+    private static func verifyDisk(image: CGImage, center: CGPoint, radius: CGFloat, reference: Color) throws -> Double? {
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let rect = CGRect(x: center.x-radius, y: center.y-radius,
+                          width: 2*radius, height: 2*radius).integral.intersection(bounds)
+        guard !rect.isEmpty, !rect.isNull, !rect.isInfinite,
+              rect.width.isFinite, rect.height.isFinite else { return nil }
+        let w = Int(rect.width), h = Int(rect.height)
+        guard w > 0, h > 0, w <= maximumDiskSide, h <= maximumDiskSide,
+              let patch = image.cropping(to: rect),
+              let bytes = rasterize(patch, width: w, height: h) else { return nil }
+        return try Grid(rgba: bytes, width: w, height: h, region: rect)
+            .assessDisk(center: center, radius: radius, reference: reference)
+    }
+
+#if DEBUG
+    static func qualifiesDisk(image: CGImage, center: CGPoint, radius: CGFloat,
+                              referenceRGB: [UInt8]) throws -> Bool {
+        guard referenceRGB.count == 4 else { return false }
+        let reference = Color(r: Int(referenceRGB[0]), g: Int(referenceRGB[1]),
+                              b: Int(referenceRGB[2]), a: Int(referenceRGB[3]))
+        return try verifyDisk(image: image, center: center, radius: radius, reference: reference) != nil
+    }
+#endif
 
     /// Candidate order is fixed, independent of timing or prior spot results.
     /// The paired directional and dense interior comparison rejects observed
     /// poor matches. Thin features between samples can still be missed: this
     /// is a heuristic, with manual Sample as the fallback.
     static func choose(grid: Grid, bounds: CGRect, target: CGPoint, radius: CGFloat) throws -> CGPoint? {
+        try chooseMatch(grid: grid, bounds: bounds, target: target, radius: radius, matchLighting: false)?.point
+    }
+
+    struct Match {
+        let point: CGPoint
+        let lightGain: Double
+    }
+
+    static func chooseMatch(grid: Grid, bounds: CGRect, target: CGPoint, radius: CGFloat,
+                            matchLighting: Bool = true) throws -> Match? {
+        try search(grid: grid, bounds: bounds, target: target, radius: radius,
+                   matchLighting: matchLighting, verify: nil)
+    }
+
+    private struct Candidate {
+        let point: CGPoint
+        let score: Double
+        let ordinal: Int
+        let ratios: [Double]
+        let coarsePeak: Double
+    }
+
+    private static func search(grid: Grid, bounds: CGRect, target: CGPoint, radius: CGFloat,
+                               matchLighting: Bool, verify: ((CGPoint, Color) throws -> Double?)?) throws -> Match? {
         guard radius.isFinite, radius >= 1, bounds.contains(target),
               grid.color(at: target) != nil else { return nil }
         let unit: [CGPoint] = (0..<directions).map {
@@ -138,7 +239,7 @@ enum RetouchSampler {
                 }
             }
         }
-        var best: (point: CGPoint, score: Double)?
+        var candidates: [Candidate] = []
         for length in distances {
             for d in unit {
                 try Task.checkCancellation()
@@ -149,12 +250,17 @@ enum RetouchSampler {
                       p.x - radius >= bounds.minX, p.x + radius < bounds.maxX,
                       p.y - radius >= bounds.minY, p.y + radius < bounds.maxY else { continue }
                 var ringError = 0.0, worstRingError = 0.0, paired = 0
+                var ratios: [Double] = []
                 for sample in ring {
                     if let color = grid.color(at: offset(p, sample.direction, sample.distance)) {
                         let error = color.difference(sample.color)
                         ringError += error
                         worstRingError = max(worstRingError, error)
                         paired += 1
+                        if matchLighting, let ratio = RetouchLightMatch.ratio(target: sample.color.luma,
+                            donor: color.luma, targetAlpha: sample.color.a, donorAlpha: color.a) {
+                            ratios.append(ratio)
+                        }
                     }
                 }
                 // Do not discard an inconvenient minority at a dark edge or
@@ -172,13 +278,30 @@ enum RetouchSampler {
                 let textureError = errors.reduce(0, +) / Double(inner.count)
                 guard textureError <= 55, (errors.max() ?? 0) <= 90 else { continue }
                 let score = boundaryError + textureError * 0.35 + Double(length - 2.2)
-                if let existing = best {
-                    if score < existing.score { best = (p, score) }
-                } else {
-                    best = (p, score)
-                }
+                candidates.append(Candidate(point: p, score: score, ordinal: candidates.count,
+                                            ratios: ratios, coarsePeak: inner.map(\.peak).max() ?? 1))
             }
         }
-        return best?.point
+        // Stable ordering, then verify only a few candidates at real pixel
+        // resolution. A failed disk does not silently become the fallback.
+        candidates.sort { $0.score == $1.score ? $0.ordinal < $1.ordinal : $0.score < $1.score }
+        for candidate in candidates.prefix(maximumVerifiedCandidates) {
+            try Task.checkCancellation()
+            let peak: Double?
+            if let verify {
+                peak = try verify(candidate.point, reference)
+            } else {
+                peak = try grid.assessDisk(center: candidate.point, radius: radius, reference: reference)
+            }
+            guard let peak else { continue }
+            // Tone matching cannot make a candidate admissible or change
+            // the chosen donor; it only adjusts a qualifying patch.
+            let lightGain = matchLighting ? RetouchLightMatch.gain(
+                ratios: candidate.ratios, sampleCount: ring.count,
+                donorPeak: max(peak, candidate.coarsePeak)
+            ) : 1
+            return Match(point: candidate.point, lightGain: lightGain)
+        }
+        return nil
     }
 }

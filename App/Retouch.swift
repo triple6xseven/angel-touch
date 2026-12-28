@@ -16,17 +16,20 @@ struct RetouchSpot: Equatable, Sendable {
     let target: CGPoint
     let radius: Double
     let softness: Double
+    let lightGain: Double // stored exposure multiplier, never recomputed at export
 
-    init?(donor: CGPoint, target: CGPoint, radius: Double, softness: Double) {
+    init?(donor: CGPoint, target: CGPoint, radius: Double, softness: Double, lightGain: Double = 1) {
         func valid(_ p: CGPoint) -> Bool {
             p.x.isFinite && p.y.isFinite && (0...1).contains(p.x) && (0...1).contains(p.y)
         }
         guard valid(donor), valid(target), donor != target,
-              Self.radiusRange.contains(radius), Self.softnessRange.contains(softness) else { return nil }
+              Self.radiusRange.contains(radius), Self.softnessRange.contains(softness),
+              RetouchLightMatch.gainRange.contains(lightGain) else { return nil }
         self.donor = donor
         self.target = target
         self.radius = radius
         self.softness = softness
+        self.lightGain = lightGain
     }
 
     /// The last boundary coordinate is assigned to the last actual pixel.
@@ -79,7 +82,14 @@ enum RetouchRenderer {
                                           y: (target.y - donor.y).rounded())
             // The unclamped source outside the donor frame is transparent;
             // it cannot invent edge texture or paint into transparent targets.
-            let sampled = source.transformed(by: delta).cropped(to: roi)
+            var sampled = source.transformed(by: delta).cropped(to: roi)
+            if spot.lightGain != 1 {
+                // CIExposureAdjust multiplies linear RGB by 2^EV; it leaves
+                // alpha and the texture pattern intact, before feathering.
+                sampled = sampled.applyingFilter("CIExposureAdjust", parameters: [
+                    kCIInputEVKey: log2(spot.lightGain)
+                ]).cropped(to: roi)
+            }
             let radial = CIFilter.radialGradient()
             radial.center = target
             radial.radius0 = Float(max(0, radius - max(0.5, radius * CGFloat(spot.softness))))

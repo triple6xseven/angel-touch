@@ -70,7 +70,7 @@ final class StudioSession: ObservableObject {
 
     func close() {
         maskIntent = UUID()
-        retouchIntent = UUID()
+        leaveRetouch()
         cancelOperation()
         renderTask?.cancel()
         setRetouchComparison(false)
@@ -194,7 +194,7 @@ final class StudioSession: ObservableObject {
     private func qualifyRetouchHistory(url: URL) async throws {
         let bytes = try Data(contentsOf: url)
         guard let a = RetouchSpot(donor: CGPoint(x: 0.3, y: 0.4), target: CGPoint(x: 0.5, y: 0.4),
-                                  radius: 0.025, softness: 0.6),
+                                  radius: 0.025, softness: 0.6, lightGain: 1.1),
               let b = RetouchSpot(donor: CGPoint(x: 0.4, y: 0.6), target: CGPoint(x: 0.6, y: 0.6),
                                   radius: 0.035, softness: 0.7),
               let c = RetouchSpot(donor: CGPoint(x: 0.6, y: 0.5), target: CGPoint(x: 0.7, y: 0.5),
@@ -329,12 +329,14 @@ final class StudioSession: ObservableObject {
     func leaveRetouch() {
         retouchIntent = UUID()
         if samplingRetouch { operation?.cancel() }
+        let lab = lab
+        Task { await lab.releaseRetouchDetail() }
     }
 
     /// A single tap launches a bounded local color/texture search, never a
     /// whole-photo edit during a drag. A proposed donor is committed once as
     /// the same explicit immutable spot used by manual mode and PNG.
-    func autoRetouch(target: CGPoint, radius: Double, softness: Double) {
+    func autoRetouch(target: CGPoint, radius: Double, softness: Double, matchLighting: Bool) {
         guard operation == nil, !rendering, !previewFailed else { return }
         guard recipe.retouches.count < RetouchSpot.limit else {
             issue = RetouchFailure.limit.localizedDescription
@@ -346,7 +348,7 @@ final class StudioSession: ObservableObject {
         run("Sampling nearby texture") { [self] in
             defer { samplingRetouch = false }
             let spot = try await lab.sampleRetouch(target: target, radius: radius,
-                                                   softness: softness, originalPixels: pixels)
+                                                   softness: softness, originalPixels: pixels, matchLighting: matchLighting)
             try Task.checkCancellation()
             guard retouchIntent == intent else { return }
             guard let spot else { throw RetouchFailure.noSample }

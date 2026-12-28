@@ -49,6 +49,9 @@ struct StudioResult: Identifiable {
 actor StudioLab {
     private let renderer = PhotoRenderer()
     private var preview: CGImage?
+    // One bounded export-resolution decode is admitted on demand for Auto.
+    // Released on leaving Retouch or a source change; history stores no image.
+    private var retouchDetail: CGImage?
     private var ownedFile: PickerOwnedFile?
     private var sourceURL: URL?
     private var sourceGeneration = UUID()
@@ -73,7 +76,7 @@ actor StudioLab {
         // Cache identity belongs to this source, never to the session alone.
         sourceGeneration = UUID()
         vision = nil; lastSelection = nil; lastMask = nil
-        correctedMask = nil; backgroundPreview = nil
+        correctedMask = nil; backgroundPreview = nil; retouchDetail = nil
         ownedFile = owner
         sourceURL = url
         preview = input
@@ -82,11 +85,29 @@ actor StudioLab {
     }
 
     func sampleRetouch(target: CGPoint, radius: Double, softness: Double,
-                       originalPixels: CGSize) throws -> RetouchSpot? {
-        guard let preview else { throw StudioIssue.input }
-        return try RetouchSampler.suggest(image: preview, target: target, radius: radius,
-                                          softness: softness, originalPixels: originalPixels)
+                       originalPixels: CGSize, matchLighting: Bool) throws -> RetouchSpot? {
+        guard let preview, let sourceURL else { throw StudioIssue.input }
+        let image: CGImage
+        let previewSide = max(preview.width, preview.height)
+        // If metadata is absent, a capped proxy could conceal a larger
+        // source. Verify the export-resolution decode in that case too.
+        if previewSide >= 1600 || max(originalPixels.width, originalPixels.height) > CGFloat(previewSide) {
+            if let retouchDetail {
+                image = retouchDetail
+            } else {
+                let detail = try renderer.load(sourceURL, maxPixelSize: 4096)
+                try Task.checkCancellation()
+                retouchDetail = detail
+                image = detail
+            }
+        } else {
+            image = preview
+        }
+        return try RetouchSampler.suggest(image: image, target: target, radius: radius,
+                                          softness: softness, originalPixels: originalPixels, matchLighting: matchLighting)
     }
+
+    func releaseRetouchDetail() { retouchDetail = nil }
 
     func thumbnails() throws -> [PhotoLook:CGImage] {
         guard let preview else { throw StudioIssue.input }
@@ -130,7 +151,11 @@ actor StudioLab {
         try Task.checkCancellation()
         guard sourceGeneration == generation else { throw CancellationError() }
         let realSelection = mask
-        let image = export ? try renderer.load(sourceURL, maxPixelSize: 4096) : preview
+        let image: CGImage
+        if export {
+            if let retouchDetail { image = retouchDetail }
+            else { image = try renderer.load(sourceURL, maxPixelSize: 4096) }
+        } else { image = preview }
         if !recipe.strokes.isEmpty {
             if !export, let correctedMask, recipe.subjects == correctedMask.subjects,
                recipe.strokes == correctedMask.strokes {

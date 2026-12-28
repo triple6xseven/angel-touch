@@ -167,7 +167,14 @@ enum RetouchQualification {
         // an opaque donor on partially transparent/fully transparent targets.
         let stress = try [spot(54, 50, 74, 50), spot(0, 0, 0, 40),
                           spot(20, 50, 24, 86), spot(20, 50, 5, 86)]
-        let stressed = try renderer.render(source, edit: PhotoEdit(), retouches: stress)
+        let stressWithLight: [RetouchSpot] = try stress.map { item in
+            guard let adjusted = RetouchSpot(donor: item.donor, target: item.target, radius: item.radius,
+                                             softness: item.softness, lightGain: 1.12) else {
+                throw Failure(detail: "alpha light spot")
+            }
+            return adjusted
+        }
+        let stressed = try renderer.render(source, edit: PhotoEdit(), retouches: stressWithLight)
         let c = bytes(stressed)
         let stressAlpha = stride(from: 3, to: a.count, by: 4).map { abs(Int(a[$0]) - Int(c[$0])) }.max() ?? 0
         try require(stressAlpha == 0, "clipped/transparent spot altered source alpha")
@@ -190,7 +197,220 @@ enum RetouchQualification {
         try require(pngDelta <= 1 && pngAlpha == 0, "decoded PNG disagrees with same-resolution preview")
         try require(try Data(contentsOf: sourceURL) == originalBytes, "original bytes changed")
         try qualifyMapping()
-        return "RETOUCH_V1: blemish error \(originalError)→\(repairedError), automatic \(autoError), texture contrast \(contrast), outside max delta \(outsideDelta), alpha delta \(alphaDelta)/\(stressAlpha), rotation, edge, PNG max delta \(pngDelta), PNG alpha delta \(pngAlpha), original bytes unchanged."
+        let light = try qualifyLight(renderer: renderer)
+        let scale = try qualifyScale(renderer: renderer, folder: folder)
+        let detail = try qualifyDetail(renderer: renderer, folder: folder)
+        return "RETOUCH_V1: blemish error \(originalError)→\(repairedError), automatic \(autoError), texture contrast \(contrast), outside max delta \(outsideDelta), alpha delta \(alphaDelta)/\(stressAlpha), rotation, edge, PNG max delta \(pngDelta), PNG alpha delta \(pngAlpha), original bytes unchanged. | \(light) | \(scale) | \(detail)"
+    }
+
+    /// Native exposure parity against a known clean target at a different
+    /// light level. A clone-only implementation fails the improvement check.
+    private static func qualifyLight(renderer: PhotoRenderer) throws -> String {
+        let correct = 1.12
+        let ratios = [Double](repeating: correct, count: 15) + [0.55]
+        let gain = RetouchLightMatch.gain(ratios: ratios, sampleCount: 16, donorPeak: 0.55)
+        try require(abs(gain-correct) < 0.0001, "robust exposure ratio biased by outlier")
+        let ambiguous = [Double](repeating: 0.8, count: 8) + [Double](repeating: 1.25, count: 8)
+        try require(RetouchLightMatch.gain(ratios: ambiguous, sampleCount: 16, donorPeak: 0.5) == 1,
+                    "ambiguous illumination was changed")
+        let clipped = RetouchLightMatch.gain(ratios: [Double](repeating: 1.18, count: 16),
+                                             sampleCount: 16, donorPeak: 0.97)
+        try require(clipped >= 1 && clipped * 0.97 <= 0.98, "highlight headroom exceeded")
+        try require(RetouchLightMatch.ratio(target: 0.2, donor: 0.1, targetAlpha: 64, donorAlpha: 255) == nil,
+                    "unreliable transparent exposure used")
+        try require(RetouchLightMatch.gain(ratios: [Double](repeating: 1.1, count: 8),
+                                          sampleCount: 16, donorPeak: 0.5) == 1, "small sample accepted")
+
+        func brighter(_ value: Int) -> UInt8 {
+            let v = min(1, correct * RetouchLightMatch.linear(value))
+            let encoded = v <= 0.0031308 ? 12.92*v : 1.055*pow(v, 1/2.4)-0.055
+            return UInt8((encoded*255).rounded())
+        }
+        // The only viable donor is a separate, slightly darker patch. The
+        // lighting toggle must not alter donor selection, only stored gain.
+        let w = 100, h = 100
+        var pairedGrid = [UInt8]()
+        for y in 0..<h {
+            for x in 0..<w {
+                let t = hypot(Double(x)-40, Double(y)-50)
+                let d = hypot(Double(x)-66, Double(y)-50)
+                let color: [UInt8] = t <= 12.2 ? [brighter(130), brighter(96), brighter(80), 255] :
+                    d <= 12.2 ? [130, 96, 80, 255] : [0, 0, 0, 0]
+                pairedGrid.append(contentsOf: color)
+            }
+        }
+        let bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        let grid = RetouchSampler.Grid(rgba: pairedGrid, width: w, height: h, region: bounds)
+        let target = CGPoint(x: 40.5, y: 50.5)
+        guard let enabled = try RetouchSampler.chooseMatch(grid: grid, bounds: bounds, target: target, radius: 8),
+              let disabled = try RetouchSampler.chooseMatch(grid: grid, bounds: bounds, target: target, radius: 8,
+                                                            matchLighting: false) else {
+            throw Failure(detail: "controlled lighting donor not found")
+        }
+        try require(enabled.point == disabled.point && disabled.lightGain == 1 && enabled.lightGain > 1.05 &&
+                    enabled.lightGain <= 1.18, "optional tone matching changed donor or did not match light")
+        var highlights = pairedGrid
+        let hotPixels: [(Int, UInt8)] = [(65, 248), (67, 252)]
+        for (x, level) in hotPixels {
+            let i = (50*w+x)*4
+            highlights[i] = level; highlights[i+1] = level; highlights[i+2] = level
+        }
+        let hotGrid = RetouchSampler.Grid(rgba: highlights, width: w, height: h, region: bounds)
+        guard let hot = try RetouchSampler.chooseMatch(grid: hotGrid, bounds: bounds, target: target, radius: 8) else {
+            throw Failure(detail: "isolated highlight donor unexpectedly refused")
+        }
+        try require(hot.point == enabled.point && hot.lightGain == 1,
+                    "sparse sampler missed donor highlight headroom")
+
+
+        func lightImage(defect: Bool) throws -> CGImage {
+            var rgba = [UInt8]()
+            for y in 0..<101 {
+                for x in 0..<128 {
+                    let t = (x/2+y/2).isMultiple(of: 2) ? 10 : -10
+                    let rgb = [130+t, 96+t, 80+t]
+                    let lit = rgb.map { x >= 32 ? brighter($0) : UInt8($0) }
+                    if defect && abs(x-40) <= 1 && abs(y-50) <= 1 {
+                        rgba.append(contentsOf: [248, 15, 225, 255])
+                    } else {
+                        rgba.append(contentsOf: lit)
+                        rgba.append(255)
+                    }
+                }
+            }
+            return try makeImage(rgba, width: 128, height: 101)
+        }
+        let source = try lightImage(defect: true)
+        let truth = try renderer.render(lightImage(defect: false), edit: PhotoEdit())
+        guard let raw = RetouchSpot(donor: center(20, 50), target: center(40, 50), radius: 0.06, softness: 0.35),
+              let matched = RetouchSpot(donor: raw.donor, target: raw.target, radius: raw.radius,
+                                        softness: raw.softness, lightGain: gain)
+        else { throw Failure(detail: "light fixture spots") }
+        let before = try renderer.render(source, edit: PhotoEdit(), retouches: [raw])
+        let after = try renderer.render(source, edit: PhotoEdit(), retouches: [matched])
+        func centerError(_ image: CGImage) -> Int {
+            var sum = 0
+            for y in 49...51 {
+                for x in 39...41 {
+                    sum += zip(pixel(image, x, y).prefix(3), pixel(truth, x, y).prefix(3))
+                        .map { abs(Int($0.0)-Int($0.1)) }.reduce(0,+)
+                }
+            }
+            return sum
+        }
+        let rawError = centerError(before), corrected = centerError(after)
+        try require(rawError > 30 && corrected * 2 < rawError, "light match did not improve local mixed-exposure patch")
+        try require(try Self.alphaDelta(before, after) == 0, "light match altered alpha")
+        let outsideBefore = pixel(before, 74, 50), outsideAfter = pixel(after, 74, 50)
+        try require(outsideBefore == outsideAfter, "light match touched outside patch")
+        return "LIGHT_MATCH_V1: center error \(rawError)→\(corrected), bounded gain \(gain), equal alpha, unchanged outside, same donor with toggle."
+    }
+
+    /// The same edit evaluated on the preview proxy and the larger export.
+    /// The witness is location/color parity, not a byte-equality claim between
+    /// resolutions. Only a synthetic two-color source is decoded.
+    private static func qualifyScale(renderer: PhotoRenderer, folder: URL) throws -> String {
+        let bounds = CGRect(x: 0, y: 0, width: 1800, height: 900)
+        let red = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 900, height: 900))
+        guard let cg = context.createCGImage(red.composited(over: CIImage(color: .blue)), from: bounds,
+                                            format: .RGBA8, colorSpace: colorSpace) else {
+            throw Failure(detail: "large synthetic fixture")
+        }
+        let url = folder.appendingPathComponent("large-source.png")
+        try renderer.writePNG(cg, to: url)
+        let proxy = try renderer.load(url, maxPixelSize: 1600)
+        let full = try renderer.load(url, maxPixelSize: 4096)
+        try require(renderer.uprightDimensions(url) == CGSize(width: 1800, height: 900) &&
+                    proxy.width == 1600 && proxy.height == 800 && full.width == 1800 && full.height == 900,
+                    "large input resolution contract")
+        guard let spot = RetouchSpot(donor: CGPoint(x: 0.25, y: 0.5), target: CGPoint(x: 0.75, y: 0.5),
+                                     radius: 0.03, softness: 0.5) else { throw Failure(detail: "large spot") }
+        for image in [proxy, full] {
+            let result = try renderer.render(image, edit: PhotoEdit(), retouches: [spot])
+            let target = pixel(result, result.width*3/4, result.height/2)
+            let outside = pixel(result, result.width*9/10, result.height/2)
+            try require(target[0] > 230 && target[2] < 20 && outside[2] > 230 && outside[0] < 20,
+                        "normalized spot moved between proxy and export")
+        }
+        return "RETOUCH_SCALE_V1: 1600×800 preview and 1800×900 export-resolution render target/outside color witnesses matched."
+    }
+
+    /// Full-size synthetic source: a 1px stripe can be attenuated by a
+    /// 1600px proxy. Verify it directly at export pixels before Auto commits.
+    /// No requirement that Auto guesses: a clean manual donor is the fallback.
+    private static func qualifyDetail(renderer: PhotoRenderer, folder: URL) throws -> String {
+        let w = 4032, h = 3024
+        let bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        let skin = CIImage(color: CIColor(red: 0.65, green: 0.46, blue: 0.39, alpha: 1))
+        func topRect(_ x: Int, _ y: Int, _ width: Int, _ height: Int) -> CGRect {
+            CGRect(x: x, y: h-y-height, width: width, height: height)
+        }
+        var image = CIImage(color: CIColor(red: 1, green: 0, blue: 1, alpha: 1))
+            .cropped(to: topRect(2013, 1509, 8, 8)).composited(over: skin)
+        let stripes = [2082, 2085]
+        for x in stripes {
+            image = CIImage(color: .black).cropped(to: topRect(x, 1508, 1, 12)).composited(over: image)
+        }
+        let input = folder.appendingPathComponent("detail-source.png")
+        let output = folder.appendingPathComponent("detail-result.png")
+        // Discard the temporary generated full-resolution CGImage immediately
+        // after encoding; the native witness loads its actual upright PNG.
+        try autoreleasepool {
+            guard let cg = context.createCGImage(image, from: bounds, format: .RGBA8, colorSpace: colorSpace) else {
+                throw Failure(detail: "4032px fixture creation failed")
+            }
+            try renderer.writePNG(cg, to: input)
+        }
+        let original = try Data(contentsOf: input)
+        let full = try renderer.load(input, maxPixelSize: 4096)
+        try require(full.width == w && full.height == h, "detail fixture unexpectedly resized")
+        let radius: Double = 0.008
+        let pixels = radius * Double(h)
+        let reference = pixel(full, 1940, 1512)
+        let dirty = CGPoint(x: 2070.5, y: 1512.5)
+        let clean = CGPoint(x: 1940.5, y: 1512.5)
+        try require(!(try RetouchSampler.qualifiesDisk(image: full, center: dirty,
+                                                        radius: CGFloat(pixels), referenceRGB: reference)),
+                    "full-resolution stripe was not rejected")
+        try require(try RetouchSampler.qualifiesDisk(image: full, center: clean,
+                                                     radius: CGFloat(pixels), referenceRGB: reference),
+                    "clean detail disk was refused")
+        let target = CGPoint(x: 2016.5 / Double(w), y: 1512.5 / Double(h))
+        let automatic = try RetouchSampler.suggest(image: full, target: target, radius: radius, softness: 0.45,
+                                                    originalPixels: CGSize(width: w, height: h))
+        guard let manual = RetouchSpot(donor: CGPoint(x: clean.x / CGFloat(w), y: clean.y / CGFloat(h)),
+                                       target: target, radius: radius, softness: 0.45) else {
+            throw Failure(detail: "clean manual donor")
+        }
+        // Independent positive control on the same full-resolution source.
+        let manualPixel = try autoreleasepool {
+            let control = try renderer.render(full, edit: PhotoEdit(), retouches: [manual])
+            return pixel(control, 2016, 1512)
+        }
+        try require(zip(manualPixel, reference).allSatisfy { abs(Int($0.0)-Int($0.1)) <= 2 },
+                    "known clean manual donor did not repair detail fixture")
+        let chosen = automatic ?? manual
+        if let automatic {
+            let donor = CGPoint(x: automatic.donor.x * CGFloat(w), y: automatic.donor.y * CGFloat(h))
+            try require(try RetouchSampler.qualifiesDisk(image: full, center: donor,
+                                                         radius: CGFloat(pixels), referenceRGB: reference),
+                        "automatic donor included fine stripe")
+        }
+        try autoreleasepool {
+            let result = try renderer.render(full, edit: PhotoEdit(), retouches: [chosen])
+            try renderer.writePNG(result, to: output)
+        }
+        let decoded = try renderer.load(output, maxPixelSize: 4096)
+        let repaired = pixel(decoded, 2016, 1512)
+        let shiftedStripe = pixel(decoded, 2028, 1512)
+        try require(decoded.width == w && decoded.height == h &&
+                    zip(repaired, manualPixel).allSatisfy { abs(Int($0.0)-Int($0.1)) <= 2 } &&
+                    zip(shiftedStripe, reference).allSatisfy { abs(Int($0.0)-Int($0.1)) <= 2 },
+                    "decoded large PNG did not preserve clean patch")
+        let sourceUnchanged = try Data(contentsOf: input) == original
+        try require(pixel(decoded, stripes[0], 1512) == pixel(full, stripes[0], 1512) &&
+                    sourceUnchanged, "detail repair changed outside stripe or original")
+        return "RETOUCH_DETAIL_V1: 4032×3024 PNG, thin two-phase donor stripe rejected, \(automatic == nil ? "manual fallback" : "Auto clean donor") verified, clean target/outside stripe retained."
     }
 
     private static func qualifySamplerGrid() throws {

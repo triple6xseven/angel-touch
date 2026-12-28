@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import PhotosUI
 import UniformTypeIdentifiers
 import EditingCore
@@ -20,6 +21,7 @@ struct PhotoStudio: View {
     @State private var retouchPan: CGSize = .zero
     @State private var retouchRadius = 0.018
     @State private var retouchSoftness = 0.65
+    @State private var retouchMatchLighting = true
     @State private var brush = StudioBrush.select
     @State private var brushSize = 0.085
     @State private var comparing = false
@@ -72,7 +74,13 @@ struct PhotoStudio: View {
         }
         .onDisappear { session.close() }
         .onChange(of: reduceMotion) { _, _ in updateRevealPreference() }
-        .onChange(of: scenePhase) { _, _ in updateRevealPreference() }
+        .onChange(of: scenePhase) { _, phase in
+            updateRevealPreference()
+            if phase != .active { session.leaveRetouch() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            session.leaveRetouch()
+        }
         .onChange(of: tool) { _, _ in updateRevealPreference() }
         .onChange(of: retouching) { _, _ in updateRevealPreference() }
         .onChange(of: comparing) { _, _ in updateRevealPreference() }
@@ -162,7 +170,7 @@ struct PhotoStudio: View {
             Group {
                 if retouching {
                     RetouchStage(session: session, mode: $retouchMode, donor: $retouchDonor,
-                                 zoom: $retouchZoom, pan: $retouchPan, radius: retouchRadius, softness: retouchSoftness,
+                                 zoom: $retouchZoom, pan: $retouchPan, radius: retouchRadius, softness: retouchSoftness, matchLighting: retouchMatchLighting,
                                  comparing: comparing)
                 } else {
                     PhotoStage(session: session, tool: tool, brush: brush, brushSize: brushSize, comparing: comparing)
@@ -223,7 +231,7 @@ struct PhotoStudio: View {
                     if retouching {
                         RetouchControls(session: session, mode: $retouchMode, donor: $retouchDonor,
                                         zoom: $retouchZoom, radius: $retouchRadius,
-                                        softness: $retouchSoftness, comparing: comparing)
+                                        softness: $retouchSoftness, matchLighting: $retouchMatchLighting, comparing: comparing)
                     } else {
                         StudioControls(session: session, tool: tool, brush: $brush, brushSize: $brushSize)
                     }

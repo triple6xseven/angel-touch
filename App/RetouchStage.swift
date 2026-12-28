@@ -69,6 +69,7 @@ struct RetouchStage: View {
     @Binding var pan: CGSize
     let radius: Double
     let softness: Double
+    let matchLighting: Bool
     let comparing: Bool
     @GestureState private var displacement: CGSize = .zero
     @GestureState private var tip: CGPoint? = nil
@@ -128,7 +129,7 @@ struct RetouchStage: View {
                                                                source: dimensions, pixels: session.uprightPixels)
                         else { return }
                         if mode == .automatic {
-                            session.autoRetouch(target: point, radius: radius, softness: softness)
+                            session.autoRetouch(target: point, radius: radius, softness: softness, matchLighting: matchLighting)
                         } else if mode == .sample || donor == nil {
                             donor = point
                             mode = .spot
@@ -160,6 +161,7 @@ struct RetouchControls: View {
     @Binding var zoom: Double
     @Binding var radius: Double
     @Binding var softness: Double
+    @Binding var matchLighting: Bool
     let comparing: Bool
 
     var body: some View {
@@ -190,6 +192,11 @@ struct RetouchControls: View {
                     .accessibilityLabel("Retouch softness")
                 Text("\(Int((softness * 100).rounded()))%")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            if mode == .automatic {
+                Toggle("Match lighting", isOn: $matchLighting)
+                    .font(.subheadline)
+                    .accessibilityHint("Gently matches the sampled patch exposure when neighboring light is consistent.")
             }
             HStack {
                 Text("View")
