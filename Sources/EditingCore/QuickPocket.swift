@@ -22,6 +22,14 @@ public struct QuickPocket: Equatable, Sendable {
         if let index = tools.firstIndex(of: tool) { tools.remove(at: index) }
         else if tools.count < Self.capacity { tools.append(tool) }
     }
+    /// Reorder a pinned tool to the target's original position. Hidden or
+    /// temporarily unavailable tools remain pinned; only this preference changes.
+    public mutating func move(_ tool: QuickTool, to target: QuickTool) {
+        guard tool != target, let from = tools.firstIndex(of: tool),
+              let destination = tools.firstIndex(of: target) else { return }
+        tools.remove(at: from)
+        tools.insert(tool, at: destination)
+    }
     public mutating func move(_ tool: QuickTool, by offset: Int) {
         guard let current = tools.firstIndex(of: tool), offset == -1 || offset == 1,
               tools.indices.contains(current + offset) else { return }

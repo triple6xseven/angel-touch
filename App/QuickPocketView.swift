@@ -49,22 +49,54 @@ struct QuickPocketView: View {
     let awaitingSeek: Bool
     let invoke: (QuickTool) -> Void
     let allTools: () -> Void
+    @State private var reordering = false
     private var pocket: QuickPocket { QuickPocket(stored: stored == "__default__" ? nil : stored) }
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 4) {
-                directRail
-                configure
-                catalog
-            }.frame(minWidth: 270)
-            HStack(spacing: 4) {
-                compactMenu
-                Spacer(minLength: 0)
-                configure
-                catalog
+        Group {
+            if reordering {
+                VStack(spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text("Drag favorites").font(.caption.weight(.semibold))
+                        Spacer(minLength: 0)
+                        reorderButton
+                    }
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 4)], spacing: 4) {
+                            ForEach(pocket.tools, id: \.self) { item in
+                                reorderTile(item)
+                            }
+                        }
+                    }.frame(maxHeight: 140).scrollIndicators(.visible)
+                }
+            } else {
+                HStack(spacing: 2) {
+                    directRail
+                    reorderButton
+                    configure
+                    catalog
+                }
             }
         }
         .padding(3).modifier(EditorGlass(radius: 11))
+#if DEBUG
+        .onAppear {
+            if ProcessInfo.processInfo.arguments.contains("--angel-pocket-reorder-demo") { reordering = true }
+        }
+#endif
+    }
+
+    private var reorderButton: some View {
+        Button {
+            reordering.toggle()
+        } label: {
+            Image(systemName: reordering ? "checkmark.circle.fill" : "arrow.left.arrow.right")
+                .font(.subheadline.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .foregroundStyle(palette.mint)
+        }.buttonStyle(.plain)
+            .accessibilityLabel(reordering ? "Finish reordering favorites" : "Reorder favorites")
+            .accessibilityIdentifier("workspace.quick.reorder")
+            .disabled(pocket.tools.count < 2 && !reordering)
     }
 
     private var visibleTools: [QuickTool] { pocket.tools.filter { available.contains($0) } }
@@ -77,18 +109,10 @@ struct QuickPocketView: View {
         ScrollView(.horizontal) {
             HStack(spacing: 4) {
                 ForEach(visibleTools, id: \.self) { item in
-                    Button { invoke(item) } label: {
-                        VStack(spacing: 2) {
-                            Image(systemName: item.symbol).font(.system(size: 16, weight: .semibold))
-                            Text(LocalizedStringKey(displayName(item)))
-                                .font(.caption2.weight(.medium)).lineLimit(1)
-                        }.frame(minWidth: 56, minHeight: 44)
-                            .foregroundStyle(palette.mint)
-                            .padding(.horizontal, 4)
-                            .background(palette.raised, in: RoundedRectangle(cornerRadius: 8))
-                    }.buttonStyle(.plain)
-                     .accessibilityIdentifier("workspace.quick." + item.rawValue)
-                     .disabled(item == .split && awaitingSeek)
+                    Button { invoke(item) } label: { toolTile(item, editing: false) }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("workspace.quick." + item.rawValue)
+                        .disabled(item == .split && awaitingSeek)
                 }
                 if visibleTools.isEmpty {
                     Text("Pin tools here").font(.caption2).foregroundStyle(.secondary)
@@ -98,21 +122,39 @@ struct QuickPocketView: View {
         }.scrollIndicators(.hidden)
     }
 
-    private var compactMenu: some View {
-        Menu {
-            ForEach(visibleTools, id: \.self) { item in
-                Button { invoke(item) } label: {
-                    Label(LocalizedStringKey(displayName(item)), systemImage: item.symbol)
-                }.disabled(item == .split && awaitingSeek)
+    private func toolTile(_ item: QuickTool, editing: Bool) -> some View {
+        VStack(spacing: 2) {
+            Image(systemName: editing ? "line.3.horizontal" : item.symbol)
+                .font(.system(size: 16, weight: .semibold))
+            Text(LocalizedStringKey(displayName(item)))
+                .font(.caption2.weight(.medium)).lineLimit(1)
+        }.frame(minWidth: 56, minHeight: 44)
+            .foregroundStyle(available.contains(item) ? palette.mint : Color.secondary)
+            .padding(.horizontal, 4)
+            .background(palette.raised, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func reorderTile(_ item: QuickTool) -> some View {
+        toolTile(item, editing: true)
+            .draggable(item.rawValue)
+            .dropDestination(for: String.self) { values, _ in
+                guard reordering, values.count == 1, let raw = values.first,
+                      let source = QuickTool(rawValue: raw), source != item else { return false }
+                var next = pocket
+                next.move(source, to: item)
+                guard next != pocket else { return false }
+                stored = next.stored
+                return true
             }
-            if visibleTools.isEmpty { Text("Use the star to pin tools") }
-        } label: {
-            Label("Pocket", systemImage: "star")
-                .font(.caption.weight(.semibold))
-                .frame(minHeight: 44).padding(.horizontal, 7)
-                .foregroundStyle(palette.mint)
-        }.buttonStyle(.plain).accessibilityLabel("Quick pocket")
-         .accessibilityIdentifier("workspace.quick.compact")
+            .accessibilityLabel(LocalizedStringKey(item.title))
+            .accessibilityHint("Drag to another favorite to reorder")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: move(item, by: 1)
+                case .decrement: move(item, by: -1)
+                @unknown default: break
+                }
+            }
     }
 
     private var configure: some View {
@@ -124,16 +166,6 @@ struct QuickPocketView: View {
                     } label: {
                         Label(LocalizedStringKey(item.title), systemImage: pocket.tools.contains(item) ? "checkmark" : item.symbol)
                     }.disabled(!pocket.tools.contains(item) && pocket.tools.count >= QuickPocket.capacity)
-                }
-            }
-            Section("Reorder favorites") {
-                ForEach(pocket.tools, id: \.self) { item in
-                    Menu(item.title) {
-                        Button("Move left", systemImage: "arrow.left") { move(item, by: -1) }
-                            .disabled(pocket.tools.first == item)
-                        Button("Move right", systemImage: "arrow.right") { move(item, by: 1) }
-                            .disabled(pocket.tools.last == item)
-                    }
                 }
             }
             Button("Restore defaults", systemImage: "arrow.counterclockwise") { stored = "__default__" }

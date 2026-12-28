@@ -1927,6 +1927,9 @@ struct EditorView: View {
     @AppStorage("angel.workspace.inspectorTab.v1") private var landscapeInspectorTab = "timeline"
     @State private var landscapeFocusPreview = false
     @AppStorage("angel.workspace.floatingTools.v1") private var floatingTools = false
+    @AppStorage("angel.workspace.magneticDock.v1") private var magneticDock = true
+    @State private var floatingWindowMode: FloatingWindowMode = .normal
+    @State private var toolsDockedBesideTimeline = false
     @AppStorage("angel.workspace.floatingX.v1") private var floatingX = 0.65
     @AppStorage("angel.workspace.floatingY.v1") private var floatingY = 0.0
     @AppStorage("angel.workspace.floatingWidth.v1") private var floatingWidth = 0.46
@@ -1979,8 +1982,7 @@ struct EditorView: View {
                 startHome
             } else {
             VStack(spacing: 0) {
-                if phoneLandscape { compactLandscapeHeader }
-                else { header }
+                if !phoneLandscape { header }
                 scanStrip(compact: phoneLandscape)
                 Rectangle().fill(palette.hairline).frame(height: 1)
                 if phoneLandscape {
@@ -2128,7 +2130,11 @@ struct EditorView: View {
                 ProcessInfo.processInfo.arguments.contains("--angel-quick-pocket-demo") ||
                 ProcessInfo.processInfo.arguments.contains("--angel-quick-pocket-restored-demo") ||
                 ProcessInfo.processInfo.arguments.contains("--angel-quick-photo-demo") ||
-                ProcessInfo.processInfo.arguments.contains("--angel-velocity-editor-demo") {
+                ProcessInfo.processInfo.arguments.contains("--angel-velocity-editor-demo") ||
+                ProcessInfo.processInfo.arguments.contains("--angel-window-min-demo") ||
+                ProcessInfo.processInfo.arguments.contains("--angel-window-max-demo") ||
+                ProcessInfo.processInfo.arguments.contains("--angel-window-dock-demo") ||
+                ProcessInfo.processInfo.arguments.contains("--angel-pocket-reorder-demo") {
                 let arguments = ProcessInfo.processInfo.arguments
                 if arguments.contains("--angel-floating-demo") {
                     floatingTools = true
@@ -2137,12 +2143,22 @@ struct EditorView: View {
                     floatingTools = false
                 }
                 landscapeInspectorTab = arguments.contains("--angel-landscape-tools-demo") ? "tools" : "timeline"
+                if arguments.contains("--angel-window-min-demo") || arguments.contains("--angel-window-max-demo") ||
+                    arguments.contains("--angel-window-dock-demo") || arguments.contains("--angel-pocket-reorder-demo") {
+                    if desk.selection == nil, let clip = desk.project.clips.first { desk.choose(clip) }
+                }
+                if arguments.contains("--angel-window-min-demo") || arguments.contains("--angel-window-max-demo") {
+                    floatTools()
+                    floatingWindowMode = arguments.contains("--angel-window-min-demo") ? .minimized : .maximized
+                } else if arguments.contains("--angel-window-dock-demo") {
+                    dockFloatingTools()
+                }
                 if arguments.contains("--angel-quick-pocket-demo") || arguments.contains("--angel-quick-pocket-restored-demo"),
                    let clip = desk.project.clips.first(where: { desk.asset($0)?.kind == .video && !$0.reversed }),
                    let asset = desk.asset(clip) {
                     if arguments.contains("--angel-quick-pocket-demo") {
                         var configured = QuickPocket(stored: nil)
-                        configured.move(.audioMix, by: -1)
+                        configured.move(.audioMix, to: .colorGrade)
                         quickPocketStored = configured.stored
                         let request = AudioMixRequest(clip: clip, asset: asset)
                         desk.choose(clip)
@@ -2495,32 +2511,42 @@ struct EditorView: View {
         return { url in try await desk.importStudioPhoto(url, epoch: epoch) }
     }
 
-    private var compactLandscapeHeader: some View {
-        HStack(spacing: 5) {
-            Button(action: openProjects) {
-                Image(systemName: "chevron.left").frame(width: 44, height: 44)
-            }.buttonStyle(.plain).accessibilityLabel("Back to Projects")
-            Text("Angel Touch").font(.caption.weight(.heavy)).foregroundStyle(palette.mint)
-                .lineLimit(1).minimumScaleFactor(0.75)
-                .accessibilityIdentifier("workspace.brand")
-            Menu {
-                importOptions
-            } label: {
-                Image(systemName: "plus").font(.headline)
-                    .frame(width: 44, height: 44).foregroundStyle(palette.mint)
-            }.buttonStyle(.plain).accessibilityLabel("Add media from Photos, Files or Photo studio")
-            canvasMenu
-            Spacer(minLength: 0)
-            historyButtons
-            Button {
-                landscapeFocusPreview.toggle()
-            } label: {
-                Image(systemName: landscapeFocusPreview ? "rectangle.split.2x1" : "arrow.up.left.and.arrow.down.right")
-                    .frame(width: 44, height: 44)
-            }.buttonStyle(.plain).accessibilityLabel(landscapeFocusPreview ? "Restore workspace" : "Enlarge preview")
-            compactWorkspaceMenu
-        }.padding(.horizontal, 6).padding(.vertical, 1)
-            .background(palette.ground)
+    /// Keep all controls in the safe-area inspector. Use the trailing edge
+    /// on a wide landscape; the compact row is only a narrow/short fallback.
+    private func landscapeCommandRail(vertical: Bool) -> some View {
+        Group {
+            if vertical {
+                VStack(spacing: 2) {
+                    landscapeProjectsButton
+                    landscapeImportButton
+                    Spacer(minLength: 0)
+                    VStack(spacing: 0) { undoButton; redoButton }
+                        .modifier(EditorGlass(radius: 9))
+                    compactWorkspaceMenu
+                }.frame(width: 44)
+            } else {
+                HStack(spacing: 0) {
+                    landscapeProjectsButton
+                    landscapeImportButton
+                    Spacer(minLength: 0)
+                    historyButtons
+                    compactWorkspaceMenu
+                }
+            }
+        }.accessibilityIdentifier("workspace.landscape.commands")
+    }
+
+    private var landscapeProjectsButton: some View {
+        Button(action: openProjects) {
+            Image(systemName: "chevron.left").frame(width: 44, height: 44)
+        }.buttonStyle(.plain).accessibilityLabel("Back to Projects")
+    }
+
+    private var landscapeImportButton: some View {
+        Menu { importOptions } label: {
+            Image(systemName: "plus").font(.headline)
+                .frame(width: 44, height: 44).foregroundStyle(palette.mint)
+        }.buttonStyle(.plain).accessibilityLabel("Add media from Photos, Files or Photo studio")
     }
 
     private var compactWorkspaceMenu: some View {
@@ -2529,7 +2555,10 @@ struct EditorView: View {
             Button("Home", systemImage: "house") { openProjects(); returnHomeFromProjects() }
             Button("Projects", systemImage: "square.stack", action: openProjects)
             Button("Settings", systemImage: "gearshape") { showSettings = true }
-            Section("Workspace") {
+            Section("Angel Touch workspace") {
+                canvasMenu
+                Button(landscapeFocusPreview ? "Restore workspace" : "Enlarge preview",
+                       systemImage: "arrow.up.left.and.arrow.down.right") { landscapeFocusPreview.toggle() }
                 Button("Swap panels", systemImage: "arrow.left.arrow.right") { previewOnRight.toggle() }
                 Button(floatingTools ? "Dock tools" : "Float tools", systemImage: "rectangle.split.2x1") {
                     if floatingTools { dockFloatingTools() } else { floatTools() }
@@ -2537,7 +2566,7 @@ struct EditorView: View {
                 Button("Reset layout", systemImage: "rectangle.split.2x1") {
                     landscapeSplit = 0.45; previewOnRight = false
                     landscapeFocusPreview = false; landscapeInspectorTab = "timeline"
-                    floatingTools = false
+                    floatingTools = false; floatingWindowMode = .normal; toolsDockedBesideTimeline = false
                     floatingX = 0.65; floatingY = 0; floatingWidth = 0.46; floatingHeight = 0.72
                 }
             }
@@ -2561,6 +2590,12 @@ struct EditorView: View {
             ZStack {
                 if landscapeFocusPreview {
                     landscapePreview(available: area.size)
+                        .overlay(alignment: .topTrailing) {
+                            Button { landscapeFocusPreview = false } label: {
+                                Image(systemName: "rectangle.split.2x1").frame(width: 44, height: 44)
+                                    .modifier(EditorGlass(radius: 9))
+                            }.buttonStyle(.plain).accessibilityLabel("Restore workspace")
+                        }
                 } else {
                     LandscapeDock(fraction: $landscapeSplit, previewOnRight: previewOnRight) { size in
                         landscapePreview(available: size)
@@ -2569,7 +2604,13 @@ struct EditorView: View {
                     }
                 }
                 if let floating {
-                    FloatingInspector(base: floating, commit: { saveFloatingLayout($0, previous: floating) }, dock: dockFloatingTools) {
+                    let split = LandscapeWorkspaceLayout(containerWidth: Double(area.size.width),
+                                                         previewFraction: landscapeSplit)
+                    let divider = split.map { previewOnRight ? $0.inspectorWidth : $0.previewWidth + LandscapeWorkspaceLayout.dividerWidth }
+                    FloatingInspector(base: floating, commit: { saveFloatingLayout($0, previous: floating) },
+                                      dock: dockFloatingTools, close: closeFloatingTools,
+                                      divider: divider, inspectorOnRight: !previewOnRight,
+                                      mode: $floatingWindowMode, magnet: $magneticDock) {
                         toolShelf(landscapeGrid: true)
                         if !desk.captionTimeline.isEmpty { captionControls }
                     }
@@ -2577,8 +2618,22 @@ struct EditorView: View {
                 }
             }
 #if DEBUG
-            .task(id: "\(area.size.width)x\(area.size.height)-\(landscapeInspectorTab)-\(count)-\(desk.selectedID?.uuidString ?? "none")-\(landscapeFocusPreview)-\(floatingTools)-\(floatingX)-\(floatingY)-\(floatingWidth)-\(floatingHeight)-\(quickPocketStored)-\(inlineAudioMix?.id.uuidString ?? "none")-\(inlineDurationPhoto?.id.uuidString ?? "none")-\(inlineVelocity?.id.uuidString ?? "none")") {
+            .task(id: "\(area.size.width)x\(area.size.height)-\(landscapeInspectorTab)-\(count)-\(desk.selectedID?.uuidString ?? "none")-\(landscapeFocusPreview)-\(floatingTools)-\(floatingWindowMode)-\(toolsDockedBesideTimeline)-\(floatingX)-\(floatingY)-\(floatingWidth)-\(floatingHeight)-\(quickPocketStored)-\(inlineAudioMix?.id.uuidString ?? "none")-\(inlineDurationPhoto?.id.uuidString ?? "none")-\(inlineVelocity?.id.uuidString ?? "none")") {
                 let args = ProcessInfo.processInfo.arguments
+                if count > 0, desk.selection != nil {
+                    if args.contains("--angel-window-min-demo"), floating != nil, floatingWindowMode == .minimized {
+                        await markLandscapeReady("angel-window-min-ready", size: area.size)
+                    }
+                    if args.contains("--angel-window-max-demo"), floating != nil, floatingWindowMode == .maximized {
+                        await markLandscapeReady("angel-window-max-ready", size: area.size)
+                    }
+                    if args.contains("--angel-window-dock-demo"), floating == nil, toolsDockedBesideTimeline {
+                        await markLandscapeReady("angel-window-dock-ready", size: area.size)
+                    }
+                    if args.contains("--angel-pocket-reorder-demo"), !floatingTools {
+                        await markLandscapeReady("angel-pocket-reorder-ready", size: area.size)
+                    }
+                }
                 if let floating, count > 0, desk.selection != nil,
                    args.contains("--angel-floating-demo") || args.contains("--angel-floating-restored-demo") {
                     let restored = args.contains("--angel-floating-restored-demo")
@@ -2680,15 +2735,73 @@ struct EditorView: View {
     private func floatTools() {
         guard desk.selection != nil else { return }
         floatingTools = true; landscapeFocusPreview = false
+        floatingWindowMode = .normal; toolsDockedBesideTimeline = false
         landscapeInspectorTab = "tools"
     }
 
     private func dockFloatingTools() {
         floatingTools = false; landscapeFocusPreview = false
+        floatingWindowMode = .normal; toolsDockedBesideTimeline = true
         landscapeInspectorTab = "tools"
     }
 
+    private func closeFloatingTools() {
+        floatingTools = false; floatingWindowMode = .normal
+        toolsDockedBesideTimeline = false; landscapeInspectorTab = "timeline"
+    }
+
+    private var dockedToolPair: some View {
+        GeometryReader { area in
+            if area.size.width >= 480 {
+                HStack(spacing: 4) {
+                    ScrollView { timelineCard(compact: true) }
+                        .frame(maxWidth: .infinity)
+                    Rectangle().fill(palette.hairline).frame(width: 1)
+                    ScrollView {
+                        toolShelf(landscapeGrid: true)
+                        if !desk.captionTimeline.isEmpty { captionControls }
+                    }
+                        .frame(maxWidth: .infinity)
+                }
+            } else if area.size.height >= 150 {
+                VStack(spacing: 4) {
+                    ScrollView { timelineCard(compact: true) }
+                        .frame(height: max(72, area.size.height * 0.48))
+                    Rectangle().fill(palette.hairline).frame(height: 1)
+                    ScrollView {
+                        toolShelf(landscapeGrid: true)
+                        if !desk.captionTimeline.isEmpty { captionControls }
+                    }
+                }
+            } else {
+                // In a transient short window (e.g. active progress bar), use
+                // the existing tab instead of creating two unusable panes.
+                ScrollView {
+                        toolShelf(landscapeGrid: true)
+                        if !desk.captionTimeline.isEmpty { captionControls }
+                    }
+            }
+        }.accessibilityIdentifier("workspace.docked.tools")
+    }
+
     private func landscapeInspector(toolsFloating: Bool, canFloat: Bool) -> some View {
+        GeometryReader { area in
+            if LandscapeWorkspaceLayout.usesTrailingCommands(width: Double(area.size.width),
+                                                               height: Double(area.size.height)) {
+                HStack(spacing: 4) {
+                    landscapeInspectorContent(toolsFloating: toolsFloating, canFloat: canFloat)
+                    landscapeCommandRail(vertical: true)
+                }
+            } else {
+                VStack(spacing: 5) {
+                    landscapeCommandRail(vertical: false)
+                    landscapeInspectorContent(toolsFloating: toolsFloating, canFloat: canFloat)
+                }
+            }
+        }
+    }
+
+    private func landscapeInspectorContent(toolsFloating: Bool, canFloat: Bool) -> some View {
         VStack(spacing: 5) {
             HStack(spacing: 5) {
                 landscapeTab("Timeline", icon: "film.stack", value: "timeline", forceActive: toolsFloating)
@@ -2713,9 +2826,13 @@ struct EditorView: View {
                     }
                 }
             }
-            ScrollViewReader { reader in
-                ScrollView {
-                    if let clip = inlineVelocity, desk.selection == clip, let plan = velocityPlan(for: clip) {
+            if toolsDockedBesideTimeline && !toolsFloating && desk.selection != nil &&
+                inlineVelocity == nil && inlineDurationPhoto == nil && inlineAudioMix == nil {
+                dockedToolPair
+            } else {
+                ScrollViewReader { reader in
+                    ScrollView {
+                        if let clip = inlineVelocity, desk.selection == clip, let plan = velocityPlan(for: clip) {
                         let epoch = desk.workspaceEpoch
                         VelocityEditorPanel(plan: plan, cancel: { inlineVelocity = nil }, apply: { value in
                             inlineVelocity = nil
@@ -2747,6 +2864,7 @@ struct EditorView: View {
                     if value != nil { reader.scrollTo("quick-control", anchor: .top) }
                 }
             }
+            }
             if let clip = desk.selection, let asset = desk.asset(clip) {
                 QuickPocketView(stored: $quickPocketStored,
                                 available: availableQuickTools(clip: clip, asset: asset),
@@ -2755,7 +2873,7 @@ struct EditorView: View {
                                 invoke: { quickTool($0, clip: clip, asset: asset) },
                                 allTools: {
                                     if toolsFloating { dockFloatingTools() }
-                                    else { landscapeInspectorTab = "tools" }
+                                    else { toolsDockedBesideTimeline = false; landscapeInspectorTab = "tools" }
                                 })
             }
         }
@@ -2800,7 +2918,7 @@ struct EditorView: View {
             inlineVelocity = nil
             inlineAudioMix = AudioMixRequest(clip: clip, asset: asset)
             landscapeInspectorTab = "timeline"
-            floatingTools = false
+            floatingTools = false; toolsDockedBesideTimeline = false
         case .beats: startBeatScan()
         case .highlights: startAnalysis(.highlights)
         case .gameEvents: startAnalysis(.gameEvents)
@@ -2814,7 +2932,7 @@ struct EditorView: View {
         inlineAudioMix = nil
         inlineDurationPhoto = clip
         landscapeInspectorTab = "timeline"
-        floatingTools = false
+        floatingTools = false; toolsDockedBesideTimeline = false
     }
 
     private func velocityPlan(for clip: Clip) -> VelocityPlan? {
@@ -2827,7 +2945,7 @@ struct EditorView: View {
         if inline {
             inlineDurationPhoto = nil; inlineAudioMix = nil
             inlineVelocity = clip
-            landscapeInspectorTab = "timeline"; floatingTools = false
+            landscapeInspectorTab = "timeline"; floatingTools = false; toolsDockedBesideTimeline = false
         } else { sheetVelocity = clip }
     }
 
@@ -2845,6 +2963,7 @@ struct EditorView: View {
     private func landscapeTab(_ title: LocalizedStringKey, icon: String, value: String, forceActive: Bool = false) -> some View {
         let active = forceActive || effectiveLandscapeTab == value
         return Button {
+            toolsDockedBesideTimeline = false
             landscapeInspectorTab = value
         } label: {
             Label(title, systemImage: icon)
@@ -3140,16 +3259,21 @@ struct EditorView: View {
                        reportIssue: { desk.note = $0 })
     }
 
+    private var undoButton: some View {
+        Button { Task { await desk.undo(false) } } label: {
+            Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
+        }.disabled(!desk.canUndo).buttonStyle(.plain).accessibilityLabel("Undo edit")
+    }
+
+    private var redoButton: some View {
+        Button { Task { await desk.undo(true) } } label: {
+            Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
+        }.disabled(!desk.canRedo).buttonStyle(.plain).accessibilityLabel("Redo edit")
+    }
+
     private var historyButtons: some View {
-        HStack(spacing: 0) {
-            Button { Task { await desk.undo(false) } } label: {
-                Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
-            }.disabled(!desk.canUndo).accessibilityLabel("Undo edit")
-            Button { Task { await desk.undo(true) } } label: {
-                Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
-            }.disabled(!desk.canRedo).accessibilityLabel("Redo edit")
-        }.font(.subheadline.weight(.semibold))
-            .buttonStyle(.plain)
+        HStack(spacing: 0) { undoButton; redoButton }
+            .font(.subheadline.weight(.semibold))
             .modifier(EditorGlass(radius: 11))
     }
 

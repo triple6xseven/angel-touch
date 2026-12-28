@@ -522,6 +522,32 @@ xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 rm -f "$DATA/tmp/angel-velocity-editor-ready"
 launch --angel-velocity-editor-demo
 capture_landscape "$DATA/tmp/angel-velocity-editor-ready" "$OUT/21-velocity-editor.png"
+
+# Genuine screenshots of all new window layouts. These launches seed the
+# presentation state; they are not claims of a physical touch/drag test.
+for state in min max dock; do
+  xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+  rm -f "$DATA/tmp/angel-window-${state}-ready"
+  launch "--angel-window-${state}-demo"
+  capture_landscape "$DATA/tmp/angel-window-${state}-ready" "$OUT/23-window-${state}.png"
+done
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-pocket-reorder-ready"
+launch --angel-pocket-reorder-demo
+capture_landscape "$DATA/tmp/angel-pocket-reorder-ready" "$OUT/24-pocket-reorder.png"
+python3 - "$OUT/23-window-min.png" "$OUT/23-window-max.png" "$OUT/23-window-dock.png" "$OUT/24-pocket-reorder.png" <<'PYWINDOW'
+import hashlib, struct, sys
+hashes = set()
+for path in sys.argv[1:]:
+    with open(path, "rb") as f:
+        data = f.read()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    w, h = struct.unpack(">II", data[16:24])
+    assert w > h, (path, w, h)
+    hashes.add(hashlib.sha256(data).digest())
+assert len(hashes) == 4, "Expected four distinct window presentations"
+PYWINDOW
+
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 rm -f "$DATA/tmp/angel-fast-crop-home-ready"
 launch --angel-fast-crop-home-demo
