@@ -342,6 +342,7 @@ struct TimelineWorkspace: View {
                 .buttonStyle(.plain)
                 .disabled(seekPending)
                 .accessibilityLabel("\(asset?.filename ?? "Clip"), track \(clip.track), start \(workspaceTime(clip.timelineStartTicks)), duration \(workspaceTime(clip.timelineDurationTicks, details: true))")
+                .accessibilityIdentifier("timeline.clip." + clip.id.uuidString)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityHint("Select clip and move playhead to its start")
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: selected)

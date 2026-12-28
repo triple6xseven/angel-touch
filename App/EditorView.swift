@@ -194,6 +194,7 @@ private final class CutDesk: ObservableObject {
     @Published private(set) var scanNotice: String?
     @Published private(set) var pendingHighlights: HighlightReviewRequest?
     @Published private(set) var pendingCaptions: CaptionReviewRequest?
+    @Published private(set) var pendingCrop: CropReview?
     @Published private(set) var selectedID: UUID?
     @Published private(set) var busy: String?
     // Keep at most one clean and one captioned receipt. Sharing a newly
@@ -249,7 +250,7 @@ private final class CutDesk: ObservableObject {
         history = nil
         canUndo = false; canRedo = false
         highlightReview = nil; captionReview = nil
-        pendingHighlights = nil; pendingCaptions = nil; scanNotice = nil; scanStatus = nil
+        pendingHighlights = nil; pendingCaptions = nil; pendingCrop = nil; scanNotice = nil; scanStatus = nil
         captionTimeline = CaptionPreviewIndex(cues: [])
         beatResult = nil; beatNotice = nil
         seekToken = UUID(); seekPending = false
@@ -380,10 +381,15 @@ private final class CutDesk: ObservableObject {
         }
     }
 
-    private func sourceKey(_ clip: Clip, _ asset: MediaAsset) -> EvidenceCache.Key? {
+    private func sourceKey(_ clip: Clip, _ asset: MediaAsset, wholeFile: Bool = false) -> EvidenceCache.Key? {
         guard let url = try? MediaPipeline.mediaURL(for: asset) else { return nil }
-        return EvidenceCache.key(for: url, assetID: asset.id, startTicks: clip.sourceStartTicks,
-                                 durationTicks: clip.sourceDurationTicks)
+        // Crop samples only seven bins, including in longer recordings. Use
+        // the existing protected original-file stat with a canonical one-tick
+        // identity key, not the evidence cache's 900s range restriction.
+        // Clip equality separately protects the actual selected source range.
+        return EvidenceCache.key(for: url, assetID: asset.id,
+                                 startTicks: wholeFile ? 0 : clip.sourceStartTicks,
+                                 durationTicks: wholeFile ? 1 : clip.sourceDurationTicks)
     }
 
     struct ScanSource {
@@ -396,9 +402,14 @@ private final class CutDesk: ObservableObject {
         let pinOffset: Int64
     }
 
+    struct CropReview {
+        let source: ScanSource
+        let layout: ClipVisualLayout
+    }
+
     /// Capture at the synchronous button action, not inside the child scan task.
     /// Selection or playhead changes immediately after tapping cannot retarget it.
-    func captureScanSource() -> ScanSource? {
+    func captureScanSource(forCrop: Bool = false) -> ScanSource? {
         guard isProjectOpen, let clip = selection, let medium = asset(clip) else { return nil }
         let offset: Int64
         if !seekPending, let tick = playheadTick(),
@@ -406,7 +417,7 @@ private final class CutDesk: ObservableObject {
             offset = sourceTick - clip.sourceStartTicks
         } else { offset = 0 }
         return ScanSource(clip: clip, asset: medium, epoch: workspaceEpoch,
-                          key: sourceKey(clip, medium), canvasWidth: project.canvasWidth,
+                          key: sourceKey(clip, medium, wholeFile: forCrop), canvasWidth: project.canvasWidth,
                           canvasHeight: project.canvasHeight, pinOffset: offset)
     }
 
@@ -884,8 +895,10 @@ private final class CutDesk: ObservableObject {
         } catch { note = error.localizedDescription; return nil }
     }
 
-    private func frameEdit(clip: Clip, layout: ClipVisualLayout?, switchToPortrait: Bool) async throws {
-        guard selection == clip, let medium = asset(clip), medium.kind != .audio,
+    private func frameEdit(clip: Clip, layout: ClipVisualLayout?, switchToPortrait: Bool,
+                           requireSelection: Bool = true) async throws {
+        guard !requireSelection || selection == clip,
+              let medium = asset(clip), medium.kind != .audio,
               let index = project.clips.firstIndex(where: { $0.id == clip.id })
         else { throw DeskError.selectionChanged }
         if layout?.webcam != nil, clip.motion != nil {
@@ -976,26 +989,66 @@ private final class CutDesk: ObservableObject {
             try await frameEdit(clip: clip, layout: layout, switchToPortrait: true)
         }
     }
-    func smartCrop() async {
-        await run("Detecting borders") { [self] in
-            guard let clip = selection, let medium = asset(clip), medium.kind != .audio
+    private func cropIsCurrent(_ source: ScanSource) -> Bool {
+        guard source.epoch == workspaceEpoch, isProjectOpen,
+              project.clips.contains(source.clip), project.assets.contains(source.asset),
+              let key = source.key, sourceKey(source.clip, source.asset, wholeFile: true) == key
+        else { return false }
+        return source.canvasWidth == project.canvasWidth && source.canvasHeight == project.canvasHeight
+    }
+
+    /// Reading pixels does not lock the timeline. Only an explicit reviewed
+    /// edit is serialized with the other project mutations.
+    func scanSmartCrop(source: ScanSource) async {
+        await runScan("Detecting borders") { [self] token, epoch in
+            guard source.asset.kind != .audio, source.epoch == epoch, cropIsCurrent(source)
             else { throw DeskError.invalidFraming }
-            guard let region = try await MediaAnalysis.smartCrop(asset: medium, clip: clip),
-                  region != .full else {
-                note = "No reliable border crop found in the sampled source. Current framing is unchanged."
+            pendingCrop = nil
+#if DEBUG
+            if let snapshot = debugScanSnapshot { await snapshot(source.clip, source.asset) }
+#endif
+            let region = try await MediaAnalysis.smartCrop(asset: source.asset, clip: source.clip,
+                progress: scanProgress(token: token, epoch: epoch))
+            try Task.checkCancellation()
+            guard cropIsCurrent(source) else { throw DeskError.selectionChanged }
+            guard let region, region != .full else {
+                scanNotice = "No reliable border crop found in the sampled source. Current framing is unchanged."
                 return
             }
-            guard selection == clip else { throw DeskError.selectionChanged }
-            let old = clip.visualLayout
+            let old = source.clip.visualLayout
             guard let next = ClipVisualLayout(primary: region, webcam: old?.webcam,
-                                                cameraFraction: old?.cameraFraction ?? 0.30)
+                                              cameraFraction: old?.cameraFraction ?? 0.30)
             else { throw DeskError.invalidFraming }
             guard next != old else {
-                note = "This crop already matches the selected clip."
+                scanNotice = "This crop already matches the selected clip."
                 return
             }
-            try await frameEdit(clip: clip, layout: next, switchToPortrait: false)
-            note = "Border crop applied to the primary view from sampled media. Check the preview; Undo restores the previous framing."
+            pendingCrop = CropReview(source: source, layout: next)
+        }
+    }
+
+    func takeCropReview() -> CropReview? {
+        guard busy == nil, let pending = pendingCrop else { return nil }
+        pendingCrop = nil
+        guard cropIsCurrent(pending.source) else {
+            scanNotice = "The source or canvas changed. Run Smart crop again."
+            return nil
+        }
+        return pending
+    }
+
+    func clearCropReview() { pendingCrop = nil }
+
+    func applyReviewedCrop(_ request: CropReview, layout: ClipVisualLayout?) async {
+        await run("Applying reviewed crop") { [self] in
+            guard cropIsCurrent(request.source) else { throw DeskError.selectionChanged }
+            // Selecting another clip while the scan or review ran must not
+            // redirect the approved action. The verified source is the target.
+            try await frameEdit(clip: request.source.clip, layout: layout,
+                                switchToPortrait: true, requireSelection: false)
+            if let layout, layout != request.source.clip.visualLayout {
+                note = "Border crop applied to the reviewed source. Undo is available."
+            }
         }
     }
     func scanHighlights(profile: EditingProfile = .highlights, source: ScanSource) async {
@@ -1196,6 +1249,74 @@ private final class CutDesk: ObservableObject {
         else { throw failure("Explicit review failed or selected a different source") }
         highlightReview = nil
         return "Real local motion scan captured source A, selected B while active, decoded A and left the project unchanged; result stayed pending until explicit Review."
+    }
+
+    /// Separate synthetic-only document. Exercise the real read-only lane
+    /// and approved commit without touching the displayed demo or its files.
+    func debugBackgroundCrop() async throws -> String {
+        let test = CutDesk()
+        test.closeProject()
+        await test.newProject(persistEmpty: false)
+        guard test.isProjectOpen, test.projectID != WorkspaceProjects.legacyID else { throw DeskError.empty }
+        let id = test.projectID
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("angel-crop-" + UUID().uuidString + ".png")
+        defer {
+            let assets = test.project.assets
+            test.closeProject()
+            // The UUID sources belong only to this synthetic document. If
+            // deletion fails, retain them rather than leaving a broken draft.
+            do {
+                try WorkspaceProjects.remove(id)
+                for asset in assets { try? MediaPipeline.discardUncommittedImport(asset) }
+            } catch { /* retain sources if the synthetic document remains */ }
+            try? FileManager.default.removeItem(at: fixture)
+        }
+        try DebugRenderSmoke.fixture(to: fixture)
+        await test.importFiles([fixture, fixture])
+        guard test.project.clips.count == 2, test.project.assets.count == 2 else { throw DeskError.empty }
+        let before = test.project
+        let a = before.clips[0], b = before.clips[1]
+        guard let source = test.asset(a) else { throw DeskError.invalidFraming }
+        let url = try MediaPipeline.mediaURL(for: source)
+        let bytes = try Data(contentsOf: url)
+        test.choose(a)
+        guard let captured = test.captureScanSource(forCrop: true) else { throw DeskError.invalidFraming }
+        var interleaved = false
+        test.debugScanSnapshot = { clip, medium in
+            await Task.yield()
+            interleaved = test.busy == nil && test.scanStatus != nil &&
+                test.selectedID == a.id && clip == a && medium == source
+            if interleaved { test.choose(b) }
+        }
+        await test.scanSmartCrop(source: captured)
+        test.debugScanSnapshot = nil
+        guard interleaved, test.selectedID == b.id, test.project == before,
+              test.scanStatus == nil, let review = test.takeCropReview(),
+              review.source.clip == a, review.source.asset == source else {
+            throw NSError(domain: "Angel.BackgroundCropSmoke", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Read-only crop did not preserve the unrelated clip/selection."])
+        }
+        let crop = review.layout.primary
+        guard abs(crop.x - 0.025) <= 0.005, abs(crop.y - 8.0/180) <= 0.006,
+              abs(crop.width - 0.95) <= 0.005, abs(crop.height - 164.0/180) <= 0.006 else {
+            throw DeskError.invalidFraming
+        }
+        await test.applyReviewedCrop(review, layout: review.layout)
+        guard test.project.clips.first(where: { $0.id == a.id })?.visualLayout == review.layout,
+              test.project.clips.contains(b), test.selectedID == a.id,
+              test.canUndo, try Data(contentsOf: url) == bytes else {
+            throw DeskError.selectionChanged
+        }
+        await test.undo(false)
+        guard test.project == before else { throw DeskError.selectionChanged }
+        // Reusing a prior review after the canvas changes is rejected even
+        // when the original clip/file is still otherwise identical.
+        await test.setCanvas(width: 720, height: 1280)
+        let staleBaseline = test.project
+        await test.applyReviewedCrop(review, layout: review.layout)
+        guard test.project == staleBaseline, test.project.clips.contains(a),
+              try Data(contentsOf: url) == bytes else { throw DeskError.selectionChanged }
+        return "SMART_CROP_BACKGROUND_V1: actual local 320×180 photo, source A decoded while B selected; pending crop kept project unchanged until explicit Apply to A, original bytes and B unchanged, Undo exact; stale canvas rejected."
     }
 
     func markEmptyLaunchIfNeeded() {
@@ -1449,6 +1570,7 @@ private struct PhotoDurationPanel: View {
 private struct FramingSheet: Identifiable {
     let clip: Clip
     let asset: MediaAsset
+    var cropReview: CutDesk.CropReview? = nil
     var id: UUID { clip.id }
 }
 
@@ -1505,6 +1627,7 @@ struct EditorView: View {
     @State private var highlightTask: Task<Void, Never>?
     @State private var captionTask: Task<Void, Never>?
     @State private var beatTask: Task<Void, Never>?
+    @State private var cropTask: Task<Void, Never>?
     @State private var showCaptions = true
     @State private var captionStyle: CaptionBurnStyle = .classic
     @State private var toolGroup: ToolGroup = .edit
@@ -1514,6 +1637,11 @@ struct EditorView: View {
     @AppStorage("angel.workspace.previewOnRight.v1") private var previewOnRight = false
     @AppStorage("angel.workspace.inspectorTab.v1") private var landscapeInspectorTab = "timeline"
     @State private var landscapeFocusPreview = false
+    @AppStorage("angel.workspace.floatingTools.v1") private var floatingTools = false
+    @AppStorage("angel.workspace.floatingX.v1") private var floatingX = 0.65
+    @AppStorage("angel.workspace.floatingY.v1") private var floatingY = 0.0
+    @AppStorage("angel.workspace.floatingWidth.v1") private var floatingWidth = 0.46
+    @AppStorage("angel.workspace.floatingHeight.v1") private var floatingHeight = 0.72
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -1563,7 +1691,7 @@ struct EditorView: View {
             VStack(spacing: 0) {
                 if phoneLandscape { compactLandscapeHeader }
                 else { header }
-                scanStrip
+                scanStrip(compact: phoneLandscape)
                 Rectangle().fill(palette.hairline).frame(height: 1)
                 if phoneLandscape {
                     landscapeWorkspace.padding(.horizontal, 6).padding(.vertical, 4)
@@ -1643,8 +1771,17 @@ struct EditorView: View {
                 try? Data((ok ? "ready" : "failed").utf8).write(to: marker, options: .atomic)
             }
             if ProcessInfo.processInfo.arguments.contains("--angel-landscape-demo") ||
-                ProcessInfo.processInfo.arguments.contains("--angel-landscape-tools-demo") {
-                landscapeInspectorTab = ProcessInfo.processInfo.arguments.contains("--angel-landscape-tools-demo") ? "tools" : "timeline"
+                ProcessInfo.processInfo.arguments.contains("--angel-landscape-tools-demo") ||
+                ProcessInfo.processInfo.arguments.contains("--angel-floating-demo") ||
+                ProcessInfo.processInfo.arguments.contains("--angel-floating-restored-demo") {
+                let arguments = ProcessInfo.processInfo.arguments
+                if arguments.contains("--angel-floating-demo") {
+                    floatingTools = true
+                    floatingX = 0.65; floatingY = 0; floatingWidth = 0.46; floatingHeight = 0.72
+                } else if !arguments.contains("--angel-floating-restored-demo") {
+                    floatingTools = false
+                }
+                landscapeInspectorTab = arguments.contains("--angel-landscape-tools-demo") ? "tools" : "timeline"
                 if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
                     scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { error in
                         let diagnostic = FileManager.default.temporaryDirectory.appendingPathComponent("angel-landscape-error")
@@ -1662,8 +1799,11 @@ struct EditorView: View {
             if ProcessInfo.processInfo.arguments.contains("--angel-scan-ui-smoke") {
                 let receiptPath = FileManager.default.temporaryDirectory.appendingPathComponent("angel-scan-ui-receipt.json")
                 let receipt: DebugHighlightSmoke.Receipt
-                do { receipt = .init(ok: true, observations: [try await desk.debugBackgroundScan()]) }
-                catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
+                do {
+                    let motion = try await desk.debugBackgroundScan()
+                    let crop = try await desk.debugBackgroundCrop()
+                    receipt = .init(ok: true, observations: [motion, crop])
+                } catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
                 if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
             }
             if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo"),
@@ -1774,7 +1914,7 @@ struct EditorView: View {
             if !open {
                 pickingFiles = false; pickingPhotos = false; pickerEpoch = nil
                 photosItems = []; trimming = nil; durationPhoto = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; greenScreenRequest = nil; privacyMaskRequest = nil; cleanPlateRequest = nil
-                highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel()
+                highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel(); cropTask?.cancel()
             }
         }
         .onChange(of: desk.selectedID) { _, _ in
@@ -1831,8 +1971,12 @@ struct EditorView: View {
             }.preferredColorScheme(.dark)
         }
         .sheet(item: $framing) { request in
-            RegionEditor(clip: request.clip, asset: request.asset) { layout in
-                Task { await desk.applyFraming(request.clip, layout: layout) }
+            RegionEditor(clip: request.clip, asset: request.asset,
+                         initialLayout: request.cropReview?.layout) { layout in
+                Task {
+                    if let review = request.cropReview { await desk.applyReviewedCrop(review, layout: layout) }
+                    else { await desk.applyFraming(request.clip, layout: layout) }
+                }
             }.preferredColorScheme(.dark)
         }
         .sheet(item: $audioMixRequest) { request in
@@ -1923,9 +2067,14 @@ struct EditorView: View {
             Button("Settings", systemImage: "gearshape") { showSettings = true }
             Section("Workspace") {
                 Button("Swap panels", systemImage: "arrow.left.arrow.right") { previewOnRight.toggle() }
+                Button(floatingTools ? "Dock tools" : "Float tools", systemImage: "rectangle.split.2x1") {
+                    if floatingTools { dockFloatingTools() } else { floatTools() }
+                }.disabled(desk.selection == nil && !floatingTools)
                 Button("Reset layout", systemImage: "rectangle.split.2x1") {
                     landscapeSplit = 0.45; previewOnRight = false
                     landscapeFocusPreview = false; landscapeInspectorTab = "timeline"
+                    floatingTools = false
+                    floatingX = 0.65; floatingY = 0; floatingWidth = 0.46; floatingHeight = 0.72
                 }
             }
             Menu("Export", systemImage: "square.and.arrow.up") { exportCommands }.disabled(count == 0)
@@ -1934,23 +2083,56 @@ struct EditorView: View {
                 .frame(width: 44, height: 44)
                 .foregroundStyle(readyExportLabel == nil ? Color.primary : palette.mint)
         }.buttonStyle(.plain).accessibilityLabel("Workspace menu")
+            .accessibilityIdentifier("workspace.menu")
     }
 
     private var landscapeWorkspace: some View {
         GeometryReader { area in
-            Group {
+            let canFloat = desk.selection != nil && area.size.width >= 560 && area.size.height >= 190
+            let floating = floatingTools && !landscapeFocusPreview && canFloat ?
+                FloatingInspectorLayout(containerWidth: Double(area.size.width),
+                                        containerHeight: Double(area.size.height),
+                                        horizontal: floatingX, vertical: floatingY,
+                                        widthFraction: floatingWidth, heightFraction: floatingHeight) : nil
+            ZStack {
                 if landscapeFocusPreview {
                     landscapePreview(available: area.size)
                 } else {
                     LandscapeDock(fraction: $landscapeSplit, previewOnRight: previewOnRight) { size in
                         landscapePreview(available: size)
                     } inspector: {
-                        landscapeInspector
+                        landscapeInspector(toolsFloating: floating != nil, canFloat: canFloat)
                     }
+                }
+                if let floating {
+                    FloatingInspector(base: floating, commit: { saveFloatingLayout($0, previous: floating) }, dock: dockFloatingTools) {
+                        toolShelf(landscapeGrid: true)
+                        if !desk.captionTimeline.isEmpty { captionControls }
+                    }
+                    .zIndex(1)
                 }
             }
 #if DEBUG
-            .task(id: "\(area.size.width)x\(area.size.height)-\(landscapeInspectorTab)-\(count)-\(desk.selectedID?.uuidString ?? "none")-\(landscapeFocusPreview)") {
+            .task(id: "\(area.size.width)x\(area.size.height)-\(landscapeInspectorTab)-\(count)-\(desk.selectedID?.uuidString ?? "none")-\(landscapeFocusPreview)-\(floatingTools)-\(floatingX)-\(floatingY)-\(floatingWidth)-\(floatingHeight)") {
+                let args = ProcessInfo.processInfo.arguments
+                if let floating, count > 0, desk.selection != nil,
+                   args.contains("--angel-floating-demo") || args.contains("--angel-floating-restored-demo") {
+                    let restored = args.contains("--angel-floating-restored-demo")
+                    let name = restored ? "angel-floating-restored-ready" : "angel-floating-ready"
+                    let expected = FloatingInspectorLayout(containerWidth: Double(area.size.width),
+                        containerHeight: Double(area.size.height), horizontal: 0.20, vertical: 0.40,
+                        widthFraction: 0.39, heightFraction: 0.66)
+                    let saved = abs(floatingX - 0.20) < 1e-8 && abs(floatingY - 0.40) < 1e-8 &&
+                        abs(floatingWidth - 0.39) < 1e-8 && abs(floatingHeight - 0.66) < 1e-8
+                    // Capture only when the actual displayed geometry matches.
+                    // Relaunch deliberately must not write new preferences.
+                    if saved, let expected, floating == expected {
+                        await markLandscapeReady(name, size: area.size)
+                    } else if !restored && !saved {
+                        floatingX = 0.20; floatingY = 0.40
+                        floatingWidth = 0.39; floatingHeight = 0.66
+                    }
+                }
                 if ProcessInfo.processInfo.arguments.contains("--angel-landscape-demo") ||
                     ProcessInfo.processInfo.arguments.contains("--angel-landscape-tools-demo") {
                     let toolsRequested = ProcessInfo.processInfo.arguments.contains("--angel-landscape-tools-demo")
@@ -1960,27 +2142,33 @@ struct EditorView: View {
                     if area.size.width > area.size.height, area.size.width >= 500, count > 0,
                        matching, !landscapeFocusPreview,
                        LandscapeWorkspaceLayout(containerWidth: Double(area.size.width), previewFraction: landscapeSplit) != nil {
-                        // Wait for the UIKit scene orientation as well as the
-                        // SwiftUI layout. simctl may save landscape content in
-                        // the physical display's portrait raster.
-                        for _ in 0..<20 {
-                            guard !Task.isCancelled else { return }
-                            if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-                                .first(where: { $0.activationState == .foregroundActive }),
-                               scene.interfaceOrientation == .landscapeRight {
-                                let marker = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-                                try? Data("landscapeRight \(area.size.width)x\(area.size.height)".utf8)
-                                    .write(to: marker, options: .atomic)
-                                break
-                            }
-                            try? await Task.sleep(nanoseconds: 100_000_000)
-                        }
+                        await markLandscapeReady(name, size: area.size)
                     }
                 }
             }
 #endif
         }
     }
+
+#if DEBUG
+    /// The actual UIKit scene and the visible workspace must agree before
+    /// simctl's physical display raster can be normalized.
+    private func markLandscapeReady(_ name: String, size: CGSize) async {
+        guard size.width >= 500, size.width > size.height, size.height > 0 else { return }
+        for _ in 0..<20 {
+            guard !Task.isCancelled else { return }
+            if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive }),
+               scene.interfaceOrientation == .landscapeRight {
+                let marker = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+                try? Data("landscapeRight \(size.width)x\(size.height)".utf8)
+                    .write(to: marker, options: .atomic)
+                return
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+#endif
 
     private func landscapePreview(available: CGSize) -> some View {
         // The global command bar owns Add/Canvas. Keep playback and scrubbing
@@ -1996,19 +2184,59 @@ struct EditorView: View {
         desk.selection != nil && landscapeInspectorTab == "tools" ? "tools" : "timeline"
     }
 
-    private var landscapeInspector: some View {
+    private func saveFloatingLayout(_ layout: FloatingInspectorLayout, previous: FloatingInspectorLayout) {
+        let current = FloatingInspectorPlacement(horizontal: floatingX, vertical: floatingY,
+            widthFraction: floatingWidth, heightFraction: floatingHeight)
+        let next = current.committing(from: previous, to: layout)
+        if current.horizontal != next.horizontal { floatingX = next.horizontal }
+        if current.vertical != next.vertical { floatingY = next.vertical }
+        if current.widthFraction != next.widthFraction { floatingWidth = next.widthFraction }
+        if current.heightFraction != next.heightFraction { floatingHeight = next.heightFraction }
+    }
+
+    private func floatTools() {
+        guard desk.selection != nil else { return }
+        floatingTools = true; landscapeFocusPreview = false
+        landscapeInspectorTab = "tools"
+    }
+
+    private func dockFloatingTools() {
+        floatingTools = false; landscapeFocusPreview = false
+        landscapeInspectorTab = "tools"
+    }
+
+    private func landscapeInspector(toolsFloating: Bool, canFloat: Bool) -> some View {
         VStack(spacing: 5) {
             HStack(spacing: 5) {
-                landscapeTab("Timeline", icon: "film.stack", value: "timeline")
-                landscapeTab("Tools", icon: "slider.horizontal.3", value: "tools")
+                landscapeTab("Timeline", icon: "film.stack", value: "timeline", forceActive: toolsFloating)
+                if toolsFloating {
+                    Button(action: dockFloatingTools) {
+                        Label("Dock tools", systemImage: "rectangle.split.2x1")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }.buttonStyle(.plain)
+                } else {
+                    landscapeTab("Tools", icon: "slider.horizontal.3", value: "tools")
+                    if canFloat {
+                        Button(action: floatTools) {
+                            Image(systemName: "rectangle.on.rectangle")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.mint)
+                                .frame(width: 44, height: 44)
+                                .background(palette.panel, in: RoundedRectangle(cornerRadius: 9))
+                        }.buttonStyle(.plain)
+                            .accessibilityLabel("Detach tools into a floating window")
+                            .accessibilityIdentifier("workspace.floatTools")
+                    }
+                }
             }
             ScrollView {
-                if effectiveLandscapeTab == "tools" {
+                if effectiveLandscapeTab == "tools" && !toolsFloating {
                     toolShelf(landscapeGrid: true)
                     if !desk.captionTimeline.isEmpty { captionControls }
                 } else {
                     timelineCard
-                    if desk.selection != nil {
+                    if desk.selection != nil && !toolsFloating {
                         Button {
                             landscapeInspectorTab = "tools"
                         } label: {
@@ -2023,8 +2251,8 @@ struct EditorView: View {
         }
     }
 
-    private func landscapeTab(_ title: LocalizedStringKey, icon: String, value: String) -> some View {
-        let active = effectiveLandscapeTab == value
+    private func landscapeTab(_ title: LocalizedStringKey, icon: String, value: String, forceActive: Bool = false) -> some View {
+        let active = forceActive || effectiveLandscapeTab == value
         return Button {
             landscapeInspectorTab = value
         } label: {
@@ -2037,6 +2265,7 @@ struct EditorView: View {
                 .contentShape(Rectangle())
         }.buttonStyle(.plain)
             .accessibilityAddTraits(active ? .isSelected : [])
+            .accessibilityIdentifier("workspace.tab." + value)
             .disabled(value == "tools" && desk.selection == nil)
     }
 
@@ -2066,13 +2295,72 @@ struct EditorView: View {
         .background(palette.ground)
     }
 
-    @ViewBuilder private var scanStrip: some View {
+    @ViewBuilder private func scanStrip(compact: Bool) -> some View {
+        if compact {
+            compactScanStrip
+        } else {
+            standardScanStrip
+        }
+    }
+
+    private var scanResultCount: Int {
+        (desk.pendingHighlights == nil ? 0 : 1) + (desk.pendingCaptions == nil ? 0 : 1) +
+        (desk.scanNotice == nil ? 0 : 1) + (desk.pendingCrop == nil ? 0 : 1)
+    }
+
+    /// Keep a single-height task lane in landscape, even when several completed
+    /// results are awaiting review. No press is needed to continue editing.
+    @ViewBuilder private var compactScanStrip: some View {
+        if desk.scanStatus != nil || scanResultCount > 0 {
+            HStack(spacing: 6) {
+                if let progress = desk.scanStatus {
+                    EditorTaskBar(title: progress.title, completed: progress.completed, total: progress.total,
+                                  cancel: desk.cancelScan)
+                }
+                if scanResultCount > 0 {
+                    Menu {
+                        if let request = desk.pendingHighlights {
+                            Button("Review moments · " + request.asset.filename, systemImage: "sparkles",
+                                   action: desk.reviewHighlights)
+                        }
+                        if let request = desk.pendingCaptions {
+                            Button("Review captions · " + request.asset.filename, systemImage: "text.bubble",
+                                   action: desk.reviewCaptions)
+                        }
+                        if let crop = desk.pendingCrop {
+                            Button("Review border crop · " + crop.source.asset.filename, systemImage: "crop",
+                                   action: openCropReview)
+                            Button("Dismiss border crop", systemImage: "xmark", action: desk.clearCropReview)
+                        }
+                        if let message = desk.scanNotice {
+                            Button("Read scan notice", systemImage: "info.circle") {
+                                desk.note = message
+                                desk.clearScanNotice()
+                            }
+                            Button("Dismiss notice", systemImage: "xmark", action: desk.clearScanNotice)
+                        }
+                    } label: {
+                        Label("\(scanResultCount) updates", systemImage: "tray")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.mint)
+                            .padding(.horizontal, 12).frame(minHeight: 44)
+                            .modifier(EditorGlass(radius: 12))
+                    }.buttonStyle(.plain)
+                      .accessibilityLabel("\(scanResultCount) scan updates")
+                }
+                if desk.scanStatus == nil { Spacer(minLength: 0) }
+            }
+            .padding(.horizontal, 6).padding(.bottom, 4)
+        }
+    }
+
+    @ViewBuilder private var standardScanStrip: some View {
         if let progress = desk.scanStatus {
             EditorTaskBar(title: progress.title, completed: progress.completed, total: progress.total,
                           cancel: desk.cancelScan)
                 .padding(.horizontal, 12).padding(.bottom, 4)
         }
-        if desk.pendingHighlights != nil || desk.pendingCaptions != nil || desk.scanNotice != nil {
+        if desk.pendingHighlights != nil || desk.pendingCaptions != nil || desk.pendingCrop != nil || desk.scanNotice != nil {
             VStack(alignment: .leading, spacing: 5) {
                 if let request = desk.pendingHighlights {
                     Button(action: desk.reviewHighlights) {
@@ -2084,6 +2372,18 @@ struct EditorView: View {
                     Button(action: desk.reviewCaptions) {
                         Label("Review captions · " + request.asset.filename, systemImage: "text.bubble")
                             .lineLimit(1).frame(minHeight: 44)
+                    }
+                }
+                if let crop = desk.pendingCrop {
+                    HStack {
+                        Button(action: openCropReview) {
+                            Label("Review border crop · " + crop.source.asset.filename, systemImage: "crop")
+                                .lineLimit(1).frame(minHeight: 44)
+                        }
+                        Spacer(minLength: 0)
+                        Button(action: desk.clearCropReview) {
+                            Image(systemName: "xmark").frame(width: 44, height: 44)
+                        }.accessibilityLabel("Dismiss border crop")
                     }
                 }
                 if let message = desk.scanNotice {
@@ -2561,7 +2861,7 @@ struct EditorView: View {
     }
 
     private func startAnalysis(_ profile: EditingProfile) {
-        guard highlightTask == nil, captionTask == nil, beatTask == nil,
+        guard highlightTask == nil, captionTask == nil, beatTask == nil, cropTask == nil,
               let source = desk.captureScanSource() else { return }
         highlightTask = Task {
             await desk.scanHighlights(profile: profile, source: source)
@@ -2570,7 +2870,7 @@ struct EditorView: View {
     }
 
     private func startCaptions(_ localeIdentifier: String) {
-        guard highlightTask == nil, captionTask == nil, beatTask == nil,
+        guard highlightTask == nil, captionTask == nil, beatTask == nil, cropTask == nil,
               let source = desk.captureScanSource() else { return }
         captionTask = Task {
             await desk.autoCaptions(localeIdentifier: localeIdentifier, source: source)
@@ -2579,12 +2879,27 @@ struct EditorView: View {
     }
 
     private func startBeatScan() {
-        guard highlightTask == nil, captionTask == nil, beatTask == nil,
+        guard highlightTask == nil, captionTask == nil, beatTask == nil, cropTask == nil,
               let source = desk.captureScanSource() else { return }
         beatTask = Task {
             await desk.findBeats(source: source)
             beatTask = nil
         }
+    }
+
+    private func startSmartCrop() {
+        guard highlightTask == nil, captionTask == nil, beatTask == nil, cropTask == nil,
+              let source = desk.captureScanSource(forCrop: true), source.asset.kind != .audio else { return }
+        cropTask = Task {
+            await desk.scanSmartCrop(source: source)
+            cropTask = nil
+        }
+    }
+
+    private func openCropReview() {
+        guard let review = desk.takeCropReview() else { return }
+        desk.player.pause()
+        framing = FramingSheet(clip: review.source.clip, asset: review.source.asset, cropReview: review)
     }
 
     private var captionMenu: some View {
@@ -2794,7 +3109,7 @@ struct EditorView: View {
                            animate: { pattern in Task { await desk.animatePhotos(clip, pattern: pattern) } })
                     .frame(minWidth: typeSize.isAccessibilitySize ? nil : 100)
             }
-            tool("Smart crop", icon: "crop", accent: palette.mint) { Task { await desk.smartCrop() } }
+            tool("Smart crop", icon: "crop", accent: palette.mint) { startSmartCrop() }
             if !clip.reversed {
                 if desk.asset(clip)?.kind == .video {
                     tool("Background repair", icon: "eraser", accent: clip.cleanPlate == nil ? palette.lavender : palette.mint) {

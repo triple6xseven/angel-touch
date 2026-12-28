@@ -399,3 +399,37 @@ geometry is covered by pure Swift tests; real native landscape screenshots
 are required for both modes. Detachable floating inspectors and more flexible
 layouts remain subsequent work; physical finger gestures and latency are
 not yet measured.
+
+#### Floating inspector increment (in review)
+
+The selected clip's Tools shelf can detach into one movable, resizable
+in-app window. The dock continues to show the timeline, and the same
+editor session and AVPlayer remain authoritative. The dedicated top drag
+handle snaps to the bounded workspace edges, with corner placement and
+size commands as accessible alternatives; a dedicated bottom handle
+resizes without crossing the safe area. Dock, maximize and reset are
+explicit controls. When the landscape room is temporarily too small for
+the floating window, the tools fall back to the dock without overwriting
+the stored placement. Portrait and accessibility layout are untouched.
+The pure geometry tests cover extreme/corrupted input, clamping, snapping,
+anchored resizing and persistence. Native screenshots/relaunch are
+required; they are not proof of physical gestures or performance.
+
+Landscape task results use a single-height status lane. Active measured scan
+progress and cancellation remain visible, while completed review actions and
+notices are grouped in one reachable menu rather than stacking multiple
+full-width rows above the workspace. Portrait retains its expanded task strip.
+
+#### Video/photo timeline Smart Crop as background analysis (next candidate)
+
+Smart Crop now captures one immutable source snapshot at the tap, processes
+the original locally through the existing cancellable single analysis lane,
+and reports actual visited image/video sample bins. The user can keep editing
+other clips while the scan runs. Findings appear in the existing task updates
+area; an explicit Review opens the real source region editor prefilled with
+the proposed bounds. The user can adjust or cancel without mutating the
+project. Apply rechecks the exact source clip, file fingerprint, project epoch
+and canvas; it cannot redirect to a subsequently selected clip. Only the
+confirmed edit takes the short mutation lock, and Undo restores the previous
+framing. Synthetic native qualification checks source A while B is selected,
+pending review, apply, exact Undo, preserved original and stale canvas reject.

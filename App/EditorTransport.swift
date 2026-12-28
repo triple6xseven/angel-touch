@@ -437,6 +437,7 @@ struct EditorTransport: View {
         }.buttonStyle(.plain).disabled(controlsDisabled)
             .opacity(controlsDisabled ? 0.45 : 1)
             .accessibilityLabel(clock.snapshot.playing ? "Pause" : atEnd ? "Return to timeline start" : "Play")
+            .accessibilityIdentifier("transport.playPause")
     }
 
     private func control(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {

@@ -95,6 +95,7 @@ struct RegionEditor: View {
     let clip: Clip
     let asset: MediaAsset
     let apply: (ClipVisualLayout?) -> Void
+    private let startingLayout: ClipVisualLayout?
     @Environment(\.dismiss) private var dismiss
     @State private var mode: Mode
     @State private var focus: Focus = .primary
@@ -109,11 +110,13 @@ struct RegionEditor: View {
     @State private var magnetEnabled = true
     @State private var nudgeEdge: RegionEdges.Edge = .left
 
-    init(clip: Clip, asset: MediaAsset, apply: @escaping (ClipVisualLayout?) -> Void) {
+    init(clip: Clip, asset: MediaAsset, initialLayout: ClipVisualLayout? = nil,
+         apply: @escaping (ClipVisualLayout?) -> Void) {
         self.clip = clip
         self.asset = asset
         self.apply = apply
-        let layout = clip.visualLayout
+        let layout = initialLayout ?? clip.visualLayout
+        self.startingLayout = layout
         let starter = UnitRegion(x: 0.04, y: 0.04, width: 0.30, height: 0.38) ?? .full
         _mode = State(initialValue: layout?.webcam == nil ? .single : .dual)
         _primary = State(initialValue: RegionEdges(layout?.primary ?? .full))
@@ -127,7 +130,7 @@ struct RegionEditor: View {
         return mode == .single || webcam.region != nil
     }
     private var proposed: ClipVisualLayout? {
-        let previous = clip.visualLayout
+        let previous = startingLayout
         let previousPrimary = previous?.primary ?? .full
         // Preserve the original value bit-for-bit when the user has not moved
         // its edges; subtraction can otherwise perturb a saved width by 1 ULP.
