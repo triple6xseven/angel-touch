@@ -17,11 +17,11 @@ public extension Project {
         guard lane.indices.contains(adjacent) else { return false }
         let first = lane[min(position, adjacent)], second = lane[max(position, adjacent)]
         let left = clips[first], right = clips[second]
-        let gap = right.timelineStartTicks - (left.timelineStartTicks + left.sourceDurationTicks)
+        let gap = right.timelineStartTicks - (left.timelineStartTicks + left.timelineDurationTicks)
         var candidate = self
         candidate.clips[second].timelineStartTicks = left.timelineStartTicks
         candidate.clips[first].timelineStartTicks = try Self.shift(
-            try Self.shift(left.timelineStartTicks, by: right.sourceDurationTicks), by: gap)
+            try Self.shift(left.timelineStartTicks, by: right.timelineDurationTicks), by: gap)
         candidate.pruneTransitions()
         try candidate.validate()
         self = candidate
@@ -34,10 +34,10 @@ public extension Project {
         try validate()
         guard let index = clips.firstIndex(where: { $0.id == clipID }) else { throw TimelineError.missingClip }
         let clip = clips[index]
-        let end = clip.timelineStartTicks + clip.sourceDurationTicks
+        let end = clip.timelineStartTicks + clip.timelineDurationTicks
         var candidate = self
         candidate.clips.remove(at: index)
-        try candidate.shiftLane(clip.track, startingAt: end, by: -clip.sourceDurationTicks)
+        try candidate.shiftLane(clip.track, startingAt: end, by: -clip.timelineDurationTicks)
         candidate.pruneTransitions()
         try candidate.validate()
         self = candidate
@@ -56,7 +56,7 @@ public extension Project {
         guard sourceEnd <= asset.durationTicks else { throw TimelineError.trimOutsideClip }
         let delta = sourceDurationTicks - clip.sourceDurationTicks
         if delta == 0 && sourceStartTicks == clip.sourceStartTicks { return }
-        let prevEnd = clip.timelineStartTicks + clip.sourceDurationTicks
+        let prevEnd = clip.timelineStartTicks + clip.timelineDurationTicks
         var candidate = self
         try candidate.shiftLane(clip.track, startingAt: prevEnd, by: delta)
         candidate.clips[index].sourceStartTicks = sourceStartTicks

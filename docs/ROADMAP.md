@@ -205,3 +205,23 @@ repeatable verified quality and a smooth manual alternative to AI.
   latency/memory; report negatives and failure to track or detect. Avoid
   claiming privacy certainty, generative removal, automatic kills or
   word-perfect speech based only on synthetic fixtures.
+
+### Timing foundation implementation checkpoint (0.3.4 candidate)
+
+The EditingCore `ClipTimeMap` is the canonical checked boundary/sample map,
+with a zero-allocation linear path and bounded, strictly monotone piecewise
+knots. Integer mapping uses full-width multiplication/division (no floating
+point rounding of absolute clocks). Split/trim, caption projection, beat
+markers, source-frame selection, timeline length and geometry now call the
+separate clock APIs; tracked privacy uses the same source clock in the native
+compositor. Existing v1–v6 documents retain identical 1x semantics and schema.
+
+The piecewise curve is **not yet persisted or editable**. Native composition
+still rejects retiming; reverse-rendering, holds, pitch preservation and
+optical flow are not shipped. Before enabling speed controls, add an explicit
+new project schema, slice/re-anchor curves on trim/split, ripple by timeline
+duration, handle exact native track intersections and scale the individual
+segments, including audio/delayed tracks, masks and motion cuts. Test real
+decoded variable-rate frames, A/V sync, caption timestamps, saved project
+roundtrip, and edits at every boundary. Never silently render 1x or drop an
+effect. No performance claim until a physical-device run.

@@ -96,14 +96,13 @@ struct GradeCompositionLayer: @unchecked Sendable {
     let chromaKey: ChromaKeySettings?
     let privacyMask: PrivacyMask?
     let cleanPlatePatch: CleanPlatePatch?
-    let clipSourceStart: Int64
-    let clipTimelineStart: Int64
+    let timeMap: ClipTimeMap?
     fileprivate let vectors: GradeFilter.Vectors?
 
     init(trackID: CMPersistentTrackID, sourceSize: CGSize, sourceCrop: CGRect?,
          transform: CGAffineTransform, grade: ClipColorGrade?, chromaKey: ChromaKeySettings? = nil,
          endTransform: CGAffineTransform? = nil, privacyMask: PrivacyMask? = nil, cleanPlatePatch: CleanPlatePatch? = nil,
-         clipSourceStart: Int64 = 0, clipTimelineStart: Int64 = 0) {
+         timeMap: ClipTimeMap? = nil) {
         self.trackID = trackID
         self.sourceSize = sourceSize
         self.sourceCrop = sourceCrop
@@ -113,8 +112,7 @@ struct GradeCompositionLayer: @unchecked Sendable {
         self.chromaKey = chromaKey
         self.privacyMask = privacyMask
         self.cleanPlatePatch = cleanPlatePatch
-        self.clipSourceStart = clipSourceStart
-        self.clipTimelineStart = clipTimelineStart
+        self.timeMap = timeMap
         self.vectors = grade.flatMap { $0.isNeutral ? nil : GradeFilter.Vectors($0) }
     }
 }
@@ -395,9 +393,11 @@ final class GradeVideoCompositor: NSObject, AVVideoCompositing, @unchecked Senda
             let keyed = try GreenScreenFilter.apply(original: source, colored: colored, settings: layer.chromaKey)
             let redacted: CIImage
             if let mask = layer.privacyMask {
+                guard let clock = layer.timeMap else { throw PrivacyFilter.Issue.render }
                 let elapsed = CMTimeSubtract(request.compositionTime,
-                    CMTime(value: layer.clipTimelineStart, timescale: Project.timescale)).seconds
-                guard let region = mask.region(at: Double(layer.clipSourceStart) + elapsed * Double(Project.timescale))
+                    CMTime(value: clock.timelineStart, timescale: Project.timescale)).seconds
+                guard let sourceTick = clock.sourcePosition(elapsedTimelineTicks: elapsed * Double(Project.timescale)),
+                      let region = mask.region(at: sourceTick)
                 else { throw PrivacyFilter.Issue.render }
                 redacted = try PrivacyFilter.apply(keyed, region: region, style: mask.style)
             } else { redacted = keyed }

@@ -254,8 +254,7 @@ enum MediaPipeline {
         var chromaKey: ChromaKeySettings?
         var privacyMask: PrivacyMask?
         var cleanPlatePatch: CleanPlatePatch?
-        var clipSourceStart: Int64
-        var clipTimelineStart: Int64
+        let timeMap: ClipTimeMap
         var supportsGradeGeometry: Bool
         let motion: MotionPath?
         let fittedSize: CGSize
@@ -527,7 +526,7 @@ enum MediaPipeline {
         var cleanPlatePixels = 0
         var insertedEnds: [CMPersistentTrackID: CMTime] = [:]
         var layers: [Layer] = []
-        let totalTicks = project.clips.map { $0.timelineStartTicks + $0.sourceDurationTicks }.max()!
+        let totalTicks = project.clips.map { $0.timelineStartTicks + $0.timelineDurationTicks }.max()!
         let end = tick(totalTicks)
         func lane<Key: Hashable>(_ key: Key, _ type: AVMediaType,
                                 in lanes: inout [Key: AVMutableCompositionTrack]) throws -> AVMutableCompositionTrack {
@@ -556,7 +555,7 @@ enum MediaPipeline {
         }
         for clip in project.clips.sorted(by: { $0.timelineStartTicks < $1.timelineStartTicks }) {
             try Task.checkCancellation()
-            guard let asset = assets[clip.assetID] else { throw PipelineIssue.malformed }
+            guard let asset = assets[clip.assetID], let timeMap = clip.timeMap else { throw PipelineIssue.malformed }
             let av: AVURLAsset
             if let cached = opened[asset.id] { av = cached }
             else {
@@ -600,8 +599,11 @@ enum MediaPipeline {
                 av = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
                 opened[asset.id] = av
             }
-            let source = CMTimeRange(start: tick(clip.sourceStartTicks), duration: tick(clip.sourceDurationTicks))
-            let at = tick(clip.timelineStartTicks)
+            let source = CMTimeRange(start: tick(timeMap.sourceStart), duration: tick(timeMap.sourceDuration))
+            let at = tick(timeMap.timelineStart)
+            // Do not silently render at 1x if a future schema begins supplying
+            // a nonidentity map before native scaling is implemented.
+            guard timeMap.isUnitSpeed else { throw PipelineIssue.invalidTime }
             // Track start times need not match asset start: preserve delayed audio
             // and trim offsets instead of moving a soundtrack ahead of its picture.
             for type in [AVMediaType.video, AVMediaType.audio] {
@@ -670,8 +672,7 @@ enum MediaPipeline {
                         order: clip.track, picture: index, track: dest,
                         sourceCrop: picture.sourceCrop, transform: picture.transform,
                         sourceSize: info.naturalSize, grade: grade, chromaKey: clip.chromaKey,
-                        privacyMask: clip.privacyMask, cleanPlatePatch: patch, clipSourceStart: clip.sourceStartTicks,
-                        clipTimelineStart: clip.timelineStartTicks,
+                        privacyMask: clip.privacyMask, cleanPlatePatch: patch, timeMap: timeMap,
                         supportsGradeGeometry: info.supportsGradeGeometry,
                         motion: MotionPath(clip: clip), fittedSize: bounds.applying(picture.transform).size))
                 }
@@ -734,7 +735,7 @@ enum MediaPipeline {
                                                  grade: layer.grade, chromaKey: layer.chromaKey,
                                                  endTransform: try layer.placement(at: until, canvas: canvas),
                                                  privacyMask: layer.privacyMask, cleanPlatePatch: layer.cleanPlatePatch,
-                                                 clipSourceStart: layer.clipSourceStart, clipTimelineStart: layer.clipTimelineStart)
+                                                 timeMap: layer.timeMap)
                 }
                 if stack.isEmpty {
                     stack.append(GradeCompositionLayer(trackID: plate.trackID,
