@@ -618,7 +618,8 @@ source anchor, strength and curve. Camera Shake and Camera Motion Blur are
 mutually exclusive because the latter already includes motion. The compact
 draft inspector adds/removes/reorders/selects effects; Apply commits one
 undoable project edit. A one-effect project still emits v9, multiple
-effects emit v10, and removal returns to the earlier compatible schema.
+effects emit v10, and removal returns to the earlier schema number.
+A lower schema number alone does not guarantee old-reader compatibility.
 Unknown/dual/noncanonical representation, duplicate style, excessive
 stack length and unsupported sources fail closed. Native composition
 applies the ordered lazy graph to the already cropped/redacted picture
@@ -626,3 +627,12 @@ before placement, with no extra media frame cache. Qualification proves
 actual RGB separation and glow simultaneously in a decoded export against
 a single-effect control and real native preview. Physical GPU cost of
 combinations remains to be qualified.
+
+
+Cross-version portable-manifest qualification: the exact Build 134 source
+tree accepted plain v1 and legacy RGB v9 manifests, restored independent asset
+IDs, and refused Shake v9, Film Grain v9, custom-curve v9 and stacked v10.
+The effect-stack candidate accepted all six, retained effect descriptors
+through independent asset remapping, and all input manifest bytes remained
+unchanged. This is a core decoder test, not a physical downgrade/install
+test. Back up important drafts before applying newer effects.
