@@ -271,7 +271,7 @@ public struct Project: Codable, Equatable, Sendable {
                       envelope.sourceEndTicks <= asset.durationTicks
                 else { throw TimelineError.audioEnvelopeOutsideRange }
             }
-            let timelineEnd = try checkedEnd(clip.timelineStartTicks, clip.sourceDurationTicks)
+            let timelineEnd = try checkedEnd(clip.timelineStartTicks, clip.timelineDurationTicks)
             if let prior = endsByTrack[clip.track], clip.timelineStartTicks < prior {
                 throw TimelineError.overlappingClips
             }
@@ -395,12 +395,12 @@ public struct Project: Codable, Equatable, Sendable {
         let clip = clips[i]
         guard assets.first(where: { $0.id == clip.assetID })?.kind != .audio,
               !clip.reversed else { throw TimelineError.overlayUnavailable }
-        let end = try checkedEnd(tick, clip.sourceDurationTicks)
+        let end = try checkedEnd(tick, clip.timelineDurationTicks)
         guard let lane = (2...9).first(where: { lane in
             !clips.contains { other in
                 other.id != clipID && other.track == lane &&
                 other.timelineStartTicks < end &&
-                tick < other.timelineStartTicks + other.sourceDurationTicks
+                tick < other.timelineStartTicks + other.timelineDurationTicks
             }
         }) else { throw TimelineError.overlayUnavailable }
         var candidate = self
@@ -421,8 +421,9 @@ public struct Project: Codable, Equatable, Sendable {
         let oldEnd = try checkedEnd(clip.sourceStartTicks, clip.sourceDurationTicks)
         guard sourceStartTicks >= clip.sourceStartTicks, end <= oldEnd
         else { throw TimelineError.trimOutsideClip }
-        // Each difference is <= the original duration; the original timeline end was validated.
-        clip.timelineStartTicks += clip.reversed ? oldEnd - end : sourceStartTicks - clip.sourceStartTicks
+        guard let range = clip.timeMap?.timelineRange(forSourceRange: sourceStartTicks..<end)
+        else { throw TimelineError.trimOutsideClip }
+        clip.timelineStartTicks = range.lowerBound
         clip.sourceStartTicks = sourceStartTicks
         clip.sourceDurationTicks = sourceDurationTicks
         clips[i] = clip
@@ -435,23 +436,19 @@ public struct Project: Codable, Equatable, Sendable {
         try validate()
         let i = try index(clipID)
         let original = clips[i]
-        guard tick > original.timelineStartTicks,
-              tick < (try checkedEnd(original.timelineStartTicks, original.sourceDurationTicks))
+        guard let map = original.timeMap, tick > map.timelineStart, tick < map.timelineEnd,
+              let leftRange = map.sourceRange(forTimelineRange: map.timelineStart..<tick),
+              let rightRange = map.sourceRange(forTimelineRange: tick..<map.timelineEnd)
         else { throw TimelineError.splitOutsideClip }
         guard !clips.contains(where: { $0.id == newID }) else { throw TimelineError.duplicateClipID }
-        let leftLength = tick - original.timelineStartTicks
-        let rightLength = original.sourceDurationTicks - leftLength
         var left = original
         var right = original
-        left.sourceDurationTicks = leftLength
-        right.sourceDurationTicks = rightLength
+        left.sourceStartTicks = leftRange.lowerBound
+        left.sourceDurationTicks = leftRange.upperBound - leftRange.lowerBound
+        right.sourceStartTicks = rightRange.lowerBound
+        right.sourceDurationTicks = rightRange.upperBound - rightRange.lowerBound
         right.id = newID
         right.timelineStartTicks = tick
-        if original.reversed {
-            left.sourceStartTicks += rightLength
-        } else {
-            right.sourceStartTicks += leftLength
-        }
         clips[i] = left
         clips.insert(right, at: i + 1)
         for t in transitions.indices where transitions[t].fromClipID == original.id {
@@ -469,9 +466,9 @@ public struct Project: Codable, Equatable, Sendable {
         guard !clips.contains(where: { $0.id == newID }) else { throw TimelineError.duplicateClipID }
         var trackEnd: Int64 = 0
         for other in clips where other.track == copy.track {
-            trackEnd = max(trackEnd, try checkedEnd(other.timelineStartTicks, other.sourceDurationTicks))
+            trackEnd = max(trackEnd, try checkedEnd(other.timelineStartTicks, other.timelineDurationTicks))
         }
-        _ = try checkedEnd(trackEnd, copy.sourceDurationTicks)
+        _ = try checkedEnd(trackEnd, copy.timelineDurationTicks)
         copy.id = newID
         copy.timelineStartTicks = trackEnd
         clips.append(copy)

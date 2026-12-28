@@ -69,7 +69,7 @@ public struct CaptionBurnPlan: Equatable, Sendable {
         // gaps and a later uncaptioned clip.
         var duration: Int64 = 0
         for clip in project.clips {
-            let (end, overflow) = clip.timelineStartTicks.addingReportingOverflow(clip.sourceDurationTicks)
+            let (end, overflow) = clip.timelineStartTicks.addingReportingOverflow(clip.timelineDurationTicks)
             guard !overflow else { throw CaptionBurnPlanError.invalidRange }
             duration = max(duration, end)
         }

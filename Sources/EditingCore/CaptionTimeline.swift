@@ -149,8 +149,8 @@ public enum CaptionTimeline {
         var result: [TimelineCaption] = []
         for clip in project.clips {
             guard let captions = assets[clip.assetID]?.captionCues, !captions.isEmpty else { continue }
-            let (sourceEnd, sourceOverflow) = clip.sourceStartTicks.addingReportingOverflow(clip.sourceDurationTicks)
-            guard !sourceOverflow else { throw CaptionTimelineError.invalidRange }
+            guard let map = clip.timeMap else { throw CaptionTimelineError.invalidRange }
+            let sourceEnd = map.sourceEnd
             // Source arrays are validated sorted and nonoverlapping by Project.
             // Locate the first possible intersection instead of scanning the
             // whole asset for every short edit of a long recognition result.
@@ -171,12 +171,11 @@ public enum CaptionTimeline {
                 let right = min(sourceEnd, cueEnd)
                 guard right > left else { continue }
                 guard !clip.reversed else { throw CaptionTimelineError.reversedCaption }
-                let (start, startOverflow) = clip.timelineStartTicks.addingReportingOverflow(left - clip.sourceStartTicks)
-                guard !startOverflow, !start.addingReportingOverflow(right - left).overflow else {
-                    throw CaptionTimelineError.invalidRange
-                }
+                guard let range = map.timelineRange(forSourceRange: left..<right) else { continue }
                 guard result.count < limit else { throw CaptionTimelineError.tooManyCaptions }
-                result.append(.init(startTicks: start, durationTicks: right - left, text: cue.text, track: clip.track))
+                result.append(.init(startTicks: range.lowerBound,
+                                    durationTicks: range.upperBound - range.lowerBound,
+                                    text: cue.text, track: clip.track))
             }
         }
         return result.sorted(by: chronological)

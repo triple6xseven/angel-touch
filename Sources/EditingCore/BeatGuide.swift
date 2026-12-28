@@ -16,7 +16,7 @@ public struct BeatGuide: Equatable, Sendable {
     /// rounding to that endpoint is omitted. A raw marker beyond the source
     /// interval invalidates the guide, even if it would round to the endpoint.
     public init?(analysis: BeatAnalysis, sourceClip: Clip) {
-        guard !sourceClip.reversed, let timelineEnd = Self.validEnd(of: sourceClip) else { return nil }
+        guard !sourceClip.reversed, sourceClip.track >= 0, let map = sourceClip.timeMap else { return nil }
         if let bpm = analysis.estimatedBPM {
             guard bpm.isFinite, bpm > 0 else { return nil }
         }
@@ -37,8 +37,8 @@ public struct BeatGuide: Equatable, Sendable {
                   let offset = Int64(exactly: scaled.rounded(.toNearestOrAwayFromZero)),
                   offset >= 0, offset <= sourceClip.sourceDurationTicks else { return nil }
             if offset == sourceClip.sourceDurationTicks { continue }
-            let (absolute, overflow) = sourceClip.timelineStartTicks.addingReportingOverflow(offset)
-            guard !overflow, absolute >= sourceClip.timelineStartTicks, absolute < timelineEnd else { return nil }
+            guard let absolute = map.timelineBoundary(atSourceTick: map.sourceStart + offset),
+                  absolute >= map.timelineStart, absolute < map.timelineEnd else { return nil }
             projected.append(absolute)
         }
         projected.sort()
@@ -104,11 +104,7 @@ public struct BeatGuide: Equatable, Sendable {
     /// Validate arithmetic in both source and timeline although the target
     /// may be a different asset. Asset-specific validation remains Project's job.
     private static func validEnd(of clip: Clip) -> Int64? {
-        guard clip.sourceStartTicks >= 0, clip.timelineStartTicks >= 0,
-              clip.sourceDurationTicks > 0, clip.track >= 0 else { return nil }
-        let (_, sourceOverflow) = clip.sourceStartTicks.addingReportingOverflow(clip.sourceDurationTicks)
-        let (end, timelineOverflow) = clip.timelineStartTicks.addingReportingOverflow(clip.sourceDurationTicks)
-        guard !sourceOverflow, !timelineOverflow else { return nil }
-        return end
+        guard clip.track >= 0 else { return nil }
+        return clip.timeMap?.timelineEnd
     }
 }

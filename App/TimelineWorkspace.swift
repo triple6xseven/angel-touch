@@ -121,7 +121,7 @@ struct TimelineWorkspace: View {
                             choose(clip)
                             reveal(clip)
                         } label: {
-                            Label("\(byID[clip.assetID]?.filename ?? "Clip") · \(workspaceTime(clip.timelineStartTicks)) · \(workspaceTime(clip.sourceDurationTicks, details: true))",
+                            Label("\(byID[clip.assetID]?.filename ?? "Clip") · \(workspaceTime(clip.timelineStartTicks)) · \(workspaceTime(clip.timelineDurationTicks, details: true))",
                                   systemImage: clip.id == selectedID ? "checkmark.circle.fill" : mediaSymbol(byID[clip.assetID]))
                         }
                     }
@@ -340,7 +340,7 @@ struct TimelineWorkspace: View {
             Button { choose(clip) } label: { block }
                 .buttonStyle(.plain)
                 .disabled(seekPending)
-                .accessibilityLabel("\(asset?.filename ?? "Clip"), track \(clip.track), start \(workspaceTime(clip.timelineStartTicks)), duration \(workspaceTime(clip.sourceDurationTicks, details: true))")
+                .accessibilityLabel("\(asset?.filename ?? "Clip"), track \(clip.track), start \(workspaceTime(clip.timelineStartTicks)), duration \(workspaceTime(clip.timelineDurationTicks, details: true))")
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityHint("Select clip and move playhead to its start")
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: selected)
@@ -372,9 +372,7 @@ private struct TimelineGap: Identifiable {
 }
 
 private func timelineEnd(_ clip: Clip) -> Int64? {
-    guard clip.timelineStartTicks >= 0, clip.sourceDurationTicks > 0 else { return nil }
-    let (end, overflow) = clip.timelineStartTicks.addingReportingOverflow(clip.sourceDurationTicks)
-    return overflow ? nil : end
+    return clip.timeMap?.timelineEnd
 }
 
 private func laneGaps(_ lane: TimelineLane, duration: Int64) -> [TimelineGap] {
@@ -472,7 +470,7 @@ private struct TimelineClipBlock: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(asset?.filename ?? "Clip").font(.caption2.weight(.semibold)).lineLimit(1)
                             .foregroundStyle(.primary)
-                        Text(workspaceTime(clip.sourceDurationTicks, details: true))
+                        Text(workspaceTime(clip.timelineDurationTicks, details: true))
                             .font(.caption2.monospacedDigit()).lineLimit(1).foregroundStyle(accent)
                         if clip.reversed, width >= 90 {
                             Image(systemName: "arrow.left.arrow.right").font(.caption2).foregroundStyle(.secondary)
@@ -494,9 +492,7 @@ private struct TimelineClipBlock: View {
     }
 
     private var firstSourceTick: Int64 {
-        guard clip.reversed else { return clip.sourceStartTicks }
-        let (end, overflow) = clip.sourceStartTicks.addingReportingOverflow(clip.sourceDurationTicks)
-        return overflow ? clip.sourceStartTicks : max(clip.sourceStartTicks, end - 1)
+        clip.timeMap?.sourceSample(atTimelineTick: clip.timelineStartTicks) ?? clip.sourceStartTicks
     }
 }
 

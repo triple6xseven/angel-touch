@@ -230,7 +230,7 @@ private final class CutDesk: ObservableObject {
     var ordered: [Clip] { project.clips.sorted {
         ($0.track, $0.timelineStartTicks) < ($1.track, $1.timelineStartTicks)
     } }
-    var length: Int64 { project.clips.map { $0.timelineStartTicks + $0.sourceDurationTicks }.max() ?? 0 }
+    var length: Int64 { project.clips.map { $0.timelineStartTicks + $0.timelineDurationTicks }.max() ?? 0 }
     func asset(_ clip: Clip) -> MediaAsset? { project.assets.first { $0.id == clip.assetID } }
     private func storage() throws -> URL { try WorkspaceProjects.url(for: projectID) }
 
@@ -517,7 +517,7 @@ private final class CutDesk: ObservableObject {
             guard let clip = selection, let tick = playheadTick(),
                   let marker = guide.nearest(to: tick, within: 120, inside: clip),
                   marker > clip.timelineStartTicks,
-                  marker < clip.timelineStartTicks + clip.sourceDurationTicks,
+                  marker < clip.timelineStartTicks + clip.timelineDurationTicks,
                   abs(marker - tick) <= 120 else { throw DeskError.noNearbyBeat }
             var value = project
             let right = try value.split(clipID: clip.id, atTimelineTick: marker)
@@ -538,7 +538,7 @@ private final class CutDesk: ObservableObject {
                 let asset = try await importing(source)
                 imported.append(asset)
                 let lane = asset.kind == .audio ? 1 : 0
-                let end = next.clips.filter { $0.track == lane }.map { $0.timelineStartTicks + $0.sourceDurationTicks }.max() ?? 0
+                let end = next.clips.filter { $0.track == lane }.map { $0.timelineStartTicks + $0.timelineDurationTicks }.max() ?? 0
                 let clip = Clip(assetID: asset.id, sourceDurationTicks: asset.durationTicks, timelineStartTicks: end, track: lane)
                 next.assets.append(asset)
                 next.clips.append(clip)
@@ -601,7 +601,7 @@ private final class CutDesk: ObservableObject {
         await run("Splitting clip") { [self] in
             let tick = CMTimeConvertScale(current, timescale: Project.timescale, method: .roundHalfAwayFromZero)
             guard tick.isNumeric, tick.value > clip.timelineStartTicks,
-                  tick.value < clip.timelineStartTicks + clip.sourceDurationTicks else { throw DeskError.cannotSplit }
+                  tick.value < clip.timelineStartTicks + clip.timelineDurationTicks else { throw DeskError.cannotSplit }
             var value = project
             let right = try value.split(clipID: clip.id, atTimelineTick: tick.value)
             try await commit(value, selecting: right)
@@ -762,13 +762,12 @@ private final class CutDesk: ObservableObject {
         do {
             let url = try MediaPipeline.mediaURL(for: medium)
             if medium.kind == .image { return StudioRequest(assetURL: url) }
-            guard !seekPending, let tick = playheadTick(), tick >= clip.timelineStartTicks,
-                  tick < clip.timelineStartTicks + clip.sourceDurationTicks else {
+            guard !seekPending, let tick = playheadTick(),
+                  let sourceTick = clip.timeMap?.sourceSample(atTimelineTick: tick) else {
                 note = "Move the playhead inside the selected video to edit a source frame."
                 return nil
             }
-            let offset = tick - clip.timelineStartTicks
-            return StudioRequest(assetURL: url, frameTime: Double(clip.sourceStartTicks + offset) / Double(Project.timescale))
+            return StudioRequest(assetURL: url, frameTime: Double(sourceTick) / Double(Project.timescale))
         } catch { note = error.localizedDescription; return nil }
     }
 
@@ -903,9 +902,9 @@ private final class CutDesk: ObservableObject {
             // Start the optional manual shot at the paused, selected clip's
             // playhead, not at a scanner-selected event.
             let initialPinOffset: Int64
-            if !seekPending, let tick = playheadTick(), tick >= clip.timelineStartTicks,
-               tick - clip.timelineStartTicks < clip.sourceDurationTicks {
-                initialPinOffset = tick - clip.timelineStartTicks
+            if !seekPending, let tick = playheadTick(),
+               let sourceTick = clip.timeMap?.sourceSample(atTimelineTick: tick) {
+                initialPinOffset = sourceTick - clip.sourceStartTicks
             } else { initialPinOffset = 0 }
             let result = try await HighlightScan.suggest(asset: medium, clip: clip, profile: profile)
             try Task.checkCancellation()

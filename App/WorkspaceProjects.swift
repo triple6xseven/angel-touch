@@ -153,7 +153,7 @@ enum WorkspaceProjects {
             let fallback = project?.assets.first.map {
                 URL(fileURLWithPath: $0.filename).deletingPathExtension().lastPathComponent
             } ?? (project == nil ? String(localized: "Unreadable draft") : String(localized: "Untitled project"))
-            let ticks = project?.clips.map { $0.timelineStartTicks + $0.sourceDurationTicks }.max() ?? 0
+            let ticks = project?.clips.map { $0.timelineStartTicks + $0.timelineDurationTicks }.max() ?? 0
             return WorkspaceDraft(id: id, title: title(for: url) ?? fallback, clipCount: project?.clips.count,
                                   modified: resources.contentModificationDate ?? .distantPast,
                                   durationTicks: ticks, cover: project.flatMap { WorkspaceDraft.cover(for: $0) })

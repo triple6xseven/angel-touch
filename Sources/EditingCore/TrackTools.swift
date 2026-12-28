@@ -54,7 +54,7 @@ public extension Project {
         var next: Int64 = 0
         for i in sortedIndices(on: track) {
             guard clips[i].timelineStartTicks == next else { return true }
-            let (end, overflow) = next.addingReportingOverflow(clips[i].sourceDurationTicks)
+            let (end, overflow) = next.addingReportingOverflow(clips[i].timelineDurationTicks)
             guard !overflow else { return false }
             next = end
         }
@@ -69,7 +69,7 @@ public extension Project {
             // Ordered non-overlapping intervals can only move earlier.
             // Their running sum is bounded by the validated last end.
             candidate.clips[i].timelineStartTicks = position
-            position += clips[i].sourceDurationTicks
+            position += clips[i].timelineDurationTicks
         }
         try candidate.validate()
         self = candidate

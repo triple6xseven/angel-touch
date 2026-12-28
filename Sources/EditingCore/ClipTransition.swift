@@ -37,10 +37,10 @@ public extension Project {
               let sourceB = assets.first(where: { $0.id == b.assetID }), sourceB.kind != .audio
         else { return nil }
         let h = transition.durationTicks / 2
-        let (cut, overflow) = a.timelineStartTicks.addingReportingOverflow(a.sourceDurationTicks)
+        let (cut, overflow) = a.timelineStartTicks.addingReportingOverflow(a.timelineDurationTicks)
         let (end, endOverflow) = cut.addingReportingOverflow(h)
         guard !overflow, !endOverflow, cut == b.timelineStartTicks,
-              cut >= h, a.sourceDurationTicks >= h, b.sourceDurationTicks >= h else { return nil }
+              cut >= h, a.timelineDurationTicks >= h, b.timelineDurationTicks >= h else { return nil }
         return DipWindow(start: cut - h, cut: cut, end: end)
     }
 
@@ -68,7 +68,7 @@ public extension Project {
         return clips.first { a in
             guard a.id != clipID, a.track == 0, !a.reversed,
                   let asset = assets.first(where: { $0.id == a.assetID }), asset.kind != .audio else { return false }
-            let (end, overflow) = a.timelineStartTicks.addingReportingOverflow(a.sourceDurationTicks)
+            let (end, overflow) = a.timelineStartTicks.addingReportingOverflow(a.timelineDurationTicks)
             return !overflow && end == clip.timelineStartTicks
         }
     }
