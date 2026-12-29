@@ -113,6 +113,7 @@ struct TimelineJogStrip: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("timeline.jog")
+        .modifier(TimelinePositionValue(playhead: playhead, pending: seekPending))
         .accessibilityLabel(proText("Jog timeline"))
         .accessibilityHint(proText("Adjust by one composition step of 1/30 second."))
         .accessibilityAdjustableAction { direction in

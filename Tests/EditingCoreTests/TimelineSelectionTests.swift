@@ -12,6 +12,45 @@ final class TimelineSelectionTests: XCTestCase {
         ])
     }
 
+    func testSingleClipCommandsFollowOnlyTheVisibleSelection() throws {
+        let p = sample()
+        let (host, other) = (p.clips[0].id, p.clips[1].id)
+        var s = TimelineEditSession()
+        s.reconcile(with: p)
+        XCTAssertEqual(s.commandTarget(hostID: host), host)
+        XCTAssertNil(s.commandTarget(hostID: UUID()))
+        s.isSelecting = true
+        XCTAssertNil(s.commandTarget(hostID: host), "V with an empty set must not use a hidden host clip")
+        s.toggle(other)
+        XCTAssertEqual(s.commandTarget(hostID: host), other)
+        XCTAssertEqual(s.commandTarget(hostID: nil), other)
+        s.toggle(host)
+        XCTAssertNil(s.commandTarget(hostID: host))
+        XCTAssertNil(s.commandTarget(hostID: other))
+        s.toggle(other)
+        XCTAssertEqual(s.commandTarget(hostID: other), host)
+        s.clearSelection()
+        XCTAssertEqual(s.commandTarget(hostID: other), other)
+        XCTAssertNil(s.commandTarget(hostID: nil))
+    }
+
+    func testSelectionDoesNotRedirectSingleClipCommandsAfterRemovalOrRestore() {
+        let project = sample()
+        let (host, other) = (project.clips[0].id, project.clips[1].id)
+        var edited = project
+        edited.clips.remove(at: 1)
+        var s = TimelineEditSession()
+        s.reconcile(with: project)
+        s.toggle(other)
+        let bookmark = TimelineSelection(ids: [other], primaryID: other, playheadTick: 0)
+        s.reconcile(with: edited)
+        XCTAssertTrue(s.isSelecting)
+        XCTAssertNil(s.commandTarget(hostID: host))
+        s.restore(bookmark, in: project)
+        XCTAssertEqual(s.commandTarget(hostID: host), other)
+        XCTAssertEqual(s.selectedIDs, [other])
+    }
+
     func testRangePicksWholeClipsWithActualHalfOpenIntersection() throws {
         let p = sample()
         let ids = p.clips.map(\.id)

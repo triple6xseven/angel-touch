@@ -15,6 +15,14 @@ final class ProInteractions: XCTestCase {
     }
 
     @MainActor
+    private func assertValue(_ element: XCUIElement, _ expected: String,
+                             file: StaticString = #filePath, line: UInt = #line) {
+        let state = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [state], timeout: 6), .completed,
+                       "Expected \(expected), got \(String(describing: element.value))", file: file, line: line)
+    }
+
+    @MainActor
     func testDenseFitTapAndZoom() {
         let app = start(["--dense"])
         let ruler = app.descendants(matching: .any)["timeline.ruler"]
@@ -40,14 +48,53 @@ final class ProInteractions: XCTestCase {
     }
 
     @MainActor
+    func testEscapeDiscardsBufferedArrowRepeats() {
+        let app = start(["--pending"])
+        let keyboard = app.buttons["timeline.keyboard"]
+        keyboard.tap()
+        assertValue(keyboard, "Active")
+        for _ in 0..<3 { app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: []) }
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        assertValue(keyboard, "Off")
+        keyboard.tap()
+        assertValue(keyboard, "Active")
+        app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: [])
+        app.buttons["Pending"].tap()
+        // Only the single step entered after refocusing may reach the player.
+        XCTAssertTrue(app.staticTexts["Requested 20"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testEscapeInTimecodeFieldPreservesTimelineFocus() {
+        let app = start()
+        let keyboard = app.buttons["timeline.keyboard"]
+        keyboard.tap()
+        assertValue(keyboard, "Active")
+        app.typeKey("g", modifierFlags: [])
+        let field = app.textFields["timecode.value"]
+        XCTAssertTrue(field.waitForExistence(timeout: 6))
+        field.tap()
+        field.typeText("0112")
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        // iPadOS may dismiss just the software keyboard or cancel the sheet.
+        if !field.waitForNonExistence(timeout: 2) {
+            app.buttons["Cancel"].tap()
+            XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        }
+        assertValue(keyboard, "Active")
+        app.typeKey("m", modifierFlags: [])
+        assertValue(app.buttons["timeline.selection.open"], "Markers 1 · Selected clips 0")
+    }
+
+    @MainActor
     func testPhysicalKeysAndTimecode() {
         let app = start()
         let keyboard = app.buttons["timeline.keyboard"]
         keyboard.click()
-        XCTAssertEqual(keyboard.value as? String, "Active")
+        assertValue(keyboard, "Active")
         app.typeKey("m", modifierFlags: [])
         let flag = app.buttons["timeline.selection.open"]
-        XCTAssertEqual(flag.value as? String, "Markers 1 · Selected clips 0")
+        assertValue(flag, "Markers 1 · Selected clips 0")
         app.typeKey("g", modifierFlags: [])
         let field = app.textFields["timecode.value"]
         XCTAssertTrue(field.waitForExistence(timeout: 6))
@@ -61,7 +108,13 @@ final class ProInteractions: XCTestCase {
         app.typeKey("j", modifierFlags: [])
         XCTAssertTrue(app.descendants(matching: .any)["timeline.jog"].waitForExistence(timeout: 5))
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
-        XCTAssertEqual(keyboard.value as? String, "Off")
+        assertValue(keyboard, "Off")
+        app.typeKey("m", modifierFlags: [])
+        XCTAssertEqual(flag.value as? String, "Markers 1 · Selected clips 0")
+        keyboard.click()
+        assertValue(keyboard, "Active")
+        app.typeKey("m", modifierFlags: [])
+        assertValue(flag, "Markers 2 · Selected clips 0")
     }
 
     @MainActor
@@ -128,7 +181,7 @@ final class ProInteractions: XCTestCase {
         XCTAssertTrue(binding.waitForNonExistence(timeout: 5))
         let keyboard = app.buttons["timeline.keyboard"]
         keyboard.tap()
-        XCTAssertEqual(keyboard.value as? String, "Active")
+        assertValue(keyboard, "Active")
         let find = app.buttons["timeline.find.all"]
         app.typeKey("f", modifierFlags: .command)
         XCTAssertFalse(find.waitForExistence(timeout: 1), "The old binding still opened Find")
