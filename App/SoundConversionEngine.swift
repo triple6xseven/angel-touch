@@ -20,11 +20,50 @@ enum SoundConversionEngine {
         }
     }
 
+    struct Recording: Sendable {
+        let plan: SoundConversionPlan
+        let waveform: [Float]
+        let levels: SoundSignal
+    }
+
+    struct Product: Sendable {
+        let output: SoundConversionPlan.Output
+        let measurements: SoundEditPlan.Measurements?
+    }
+
+    /// Build a small overview from the very same decoded frames the
+    /// processor consumes. Only allow one long library decoder per process.
+    static func analyze(item: SoundShelf.Item, source: URL,
+                        progress: @escaping @Sendable (Double) -> Void) async throws -> Recording {
+        try await slot.run {
+            let input = try await Input(item: item, source: source)
+            var overview = try SoundEditOverview(input: input.plan)
+            var measurements = SoundSignal()
+            _ = try await input.stream.decode(plan: input.plan, progress: progress) { samples in
+                try overview.add(samples)
+                try measurements.add(samples)
+            }
+            try Task.checkCancellation()
+            try input.file.check()
+            return try Recording(plan: input.plan, waveform: overview.complete(), levels: measurements)
+        }
+    }
+
+    static func render(item: SoundShelf.Item, source: URL, edit: SoundEditPlan,
+                       destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> Product {
+        try await slot.run {
+            try await convert(item, source: source, format: .wavFloat32, edit: edit,
+                              destination: destination, progress: progress)
+        }
+    }
+
     static func write(item: SoundShelf.Item, source: URL, format: SoundConversionPlan.Format,
                       destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws
         -> SoundConversionPlan.Output {
         try await slot.run {
-            try await convert(item, source: source, format: format, destination: destination, progress: progress)
+            let product = try await convert(item, source: source, format: format, edit: nil,
+                                            destination: destination, progress: progress)
+            return product.output
         }
     }
 
@@ -33,7 +72,7 @@ enum SoundConversionEngine {
     private actor Slot {
         private var running = false
 
-        func run(_ operation: @escaping @Sendable () async throws -> Plan.Output) async throws -> Plan.Output {
+        func run<Value: Sendable>(_ operation: @escaping @Sendable () async throws -> Value) async throws -> Value {
             try Task.checkCancellation()
             guard !running else { throw Issue.busy }
             running = true
@@ -78,12 +117,16 @@ enum SoundConversionEngine {
     }
 
     private static func convert(_ item: SoundShelf.Item, source: URL, format: Plan.Format,
-                                destination: URL, progress: @escaping Progress) async throws -> Plan.Output {
+                                edit: SoundEditPlan?, destination: URL, progress: @escaping Progress) async throws -> Product {
         try Task.checkCancellation()
         progress(0)
         let target = try SoundConversionDestination(destination, format: format)
         let input = try await Input(item: item, source: source)
-        try input.plan.check(format)
+        let plan = edit?.output ?? input.plan
+        if let edit {
+            guard input.plan == edit.input, format == .wavFloat32 else { throw Issue.invalidSource }
+        }
+        try plan.check(format)
         try Task.checkCancellation()
         let owner: AudioShareDirectory
         do { owner = try AudioShareDirectory() } catch { throw Issue.writeFailed }
@@ -91,13 +134,20 @@ enum SoundConversionEngine {
         defer { owner.discardUnpublished(url) }
         guard owner.matches else { throw Issue.writeFailed }
 
-        let writer = try SoundConversionWriter(scratch: url, plan: input.plan, format: format)
+        let writer = try SoundConversionWriter(scratch: url, plan: plan, format: format)
+        let processor = try edit.map { try SoundEditProcessor(plan: $0) }
         progress(0.03)
         var levels = SoundSignal()
         _ = try await input.stream.decode(plan: input.plan, progress: { progress(0.03 + 0.55 * $0) }) { samples in
-            try levels.add(samples)
-            try writer.append(samples)
+            if let processor {
+                try processor.append(samples, emit: writer.append)
+            } else {
+                try levels.add(samples)
+                try writer.append(samples)
+            }
         }
+        let measurements = try processor?.finish(emit: writer.append)
+        if let measurements { levels = measurements.beforeTone }
         try Task.checkCancellation()
         let digest = try writer.finish()
         try input.file.check()
@@ -106,18 +156,22 @@ enum SoundConversionEngine {
         progress(0.60)
         let receipt: Plan.Output
         do {
-            receipt = try await verify(stage, plan: input.plan, format: format, digest: digest, input: levels,
+            receipt = try await verify(stage, plan: plan, format: format, digest: digest, input: levels,
                                        progress: { progress(0.60 + 0.37 * $0) })
         } catch {
             try Task.checkCancellation()
             throw Issue.verification
+        }
+        if let measurements {
+            guard let actual = receipt.levels?.output, actual.samples == measurements.output.samples,
+                  actual.peak == measurements.output.peak else { throw Issue.verification }
         }
         progress(0.98)
         try Task.checkCancellation()
         try input.file.check()
         try target.publish(stage, owner: owner)
         progress(1)
-        return receipt
+        return Product(output: receipt, measurements: measurements)
     }
 
     private static func verify(_ stage: SoundConversionFile, plan: Plan, format: Plan.Format,

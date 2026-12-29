@@ -6,11 +6,12 @@ on:
       - 'codex/angel-creator-tools-selection-*'
       - 'codex/angel-creator-tools-pro-*'
       - 'codex/angel-creator-tools-review-*'
-      - 'codex/angel-creator-tools-soundtools-*'
       - 'codex/angel-creator-tools-library-*'
       - 'codex/angel-creator-tools-soundfile-*'
       - 'codex/angel-creator-tools-audio-*'
       - 'codex/angel-creator-tools-export-*'
+      - 'codex/angel-creator-tools-soundtools-*'
+      - 'codex/angel-creator-tools-equalizer-*'
     paths:
       - 'App/**'
       - 'Sources/**'
@@ -50,9 +51,6 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-pro-* ]]; then
             export MODEL=iPad
             tests=(-only-testing:CreatorInteractions/ProInteractions)
-          elif [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-soundtools-* ]]; then
-            export MODEL=iPad
-            tests=(-only-testing:CreatorInteractions/SoundConversionInteractions -only-testing:CreatorInteractions/SoundShelfInteractions/testAuditionAndRepeatRegion)
           elif [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-library-* ]]; then
             export MODEL=iPad
             tests=(-only-testing:CreatorInteractions/SoundShelfInteractions)
@@ -64,6 +62,12 @@ jobs:
             tests=(-only-testing:CreatorInteractions/ReviewInteractions -only-testing:CreatorInteractions/ReviewPlaybackInteractions)
           elif [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-audio-* ]]; then
             tests=(-only-testing:CreatorInteractions/AudioInteractions)
+          elif [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-soundtools-* ]]; then
+            export MODEL=iPad
+            tests=(-only-testing:CreatorInteractions/SoundConversionInteractions -only-testing:CreatorInteractions/SoundShelfInteractions/testAuditionAndRepeatRegion)
+          elif [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-equalizer-* ]]; then
+            export MODEL=iPad
+            tests=(-only-testing:CreatorInteractions/SoundEditInteractions -only-testing:CreatorInteractions/SoundConversionInteractions)
           fi
           udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys,os; print(next(d["udid"] for r, group in sorted(json.load(sys.stdin)["devices"].items(),reverse=True) if ".iOS-" in r for d in group if d["name"].startswith(os.environ["MODEL"])))')
           echo "Running on $MODEL ($udid)"

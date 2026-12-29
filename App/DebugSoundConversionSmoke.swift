@@ -33,7 +33,7 @@ enum DebugSoundConversionSmoke {
         }
     }
 
-    private struct Probe {
+    struct Probe {
         let rate: Int
         let channels: Int
         let floating: Bool

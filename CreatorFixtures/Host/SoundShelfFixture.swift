@@ -98,7 +98,7 @@ private final class ShelfProject: ObservableObject {
 
 @MainActor
 struct SoundShelfFixture: View {
-    private enum Job { case mount, shelf, clip, seed, convert }
+    private enum Job { case mount, shelf, clip, seed, convert, editAudio }
     @StateObject private var model = ShelfProject()
     @State private var job: Job?
     @State private var result: String?
@@ -128,6 +128,7 @@ struct SoundShelfFixture: View {
             } else {
                 Button("Mount project") { begin(.mount) }.accessibilityIdentifier("fixture.shelf.mount")
                 Button("Seed diagnostic pulse") { begin(.seed) }.accessibilityIdentifier("fixture.shelf.seed")
+                Button("Check audio edits") { begin(.editAudio) }.accessibilityIdentifier("fixture.shelf.editAudio")
                 Button("Check sound conversions") { begin(.convert) }.accessibilityIdentifier("fixture.shelf.convert")
                 Button("Check library storage") { begin(.shelf) }.accessibilityIdentifier("fixture.shelf.smoke")
                 Button("Check rendered audio") { begin(.clip) }.accessibilityIdentifier("fixture.shelf.clip")
@@ -158,6 +159,7 @@ struct SoundShelfFixture: View {
                     let item = try await model.store.add(url, title: "Pulse")
                     result = "Seeded " + item.title
                 case .mount: try await model.mount()
+                case .editAudio: result = try await SoundEditProof.run()
                 case .convert: result = try await DebugSoundConversionSmoke.run()
                 case .shelf: result = try await DebugSoundShelfSmoke.run()
                 case .clip: result = try await DebugClipAudioSmoke.run()
