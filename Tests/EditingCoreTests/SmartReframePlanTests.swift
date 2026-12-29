@@ -265,6 +265,48 @@ final class SmartReframePlanTests:XCTestCase {
         XCTAssertEqual(manual.observations,[observed])
     }
 
+    func testRestoredAutomaticClaimsMustMatchRetainedEvidence()throws {
+        let s=source(duration:1200)
+        let inset=SmartReframeInset(region:box(0.70,0.05,0.25,0.28),face:box(0.78,0.12,0.06,0.10),
+            rectangleConfidence:0.9,localChange:0.2,outsideChange:0.04)
+        let original=try XCTUnwrap(SmartReframePlan.make(source:s,observations:[0,300,600].map {
+            row($0,[face(0.35)],insets:[inset])
+        }))
+        XCTAssertNotNil(original.reaction)
+        let encoded=try original.encodeBounded()
+        let root=try XCTUnwrap(JSONSerialization.jsonObject(with:encoded) as? [String:Any])
+        let keys=try XCTUnwrap(root["keys"] as? [[String:Any]])
+        XCTAssertTrue(keys.count>=3)
+        XCTAssertNotNil(keys[0]["protectedRegion"])
+        func reject(_ changed:[String:Any],_ message:String)throws {
+            XCTAssertThrowsError(try SmartReframePlan.decodeBounded(JSONSerialization.data(withJSONObject:changed)),message)
+        }
+        // All three variants still have geometrically valid crops and
+        // ordered keys, but they no longer describe the measured evidence.
+        var missingProtection=root,withoutProtection=keys
+        withoutProtection[0].removeValue(forKey:"protectedRegion")
+        missingProtection["keys"]=withoutProtection
+        try reject(missingProtection,"automatic key lost its measured protection")
+        var mislabeled=root,changedReason=keys
+        changedReason[0]["reason"]="held"
+        mislabeled["keys"]=changedReason
+        try reject(mislabeled,"measured key was relabeled")
+        var missingKey=root
+        missingKey["keys"]=Array(keys.enumerated().filter{$0.offset != 1}.map{$0.element})
+        try reject(missingKey,"automatic evidence key was removed")
+        var missingReaction=root
+        missingReaction.removeValue(forKey:"reaction")
+        try reject(missingReaction,"reaction disappeared without explicit dismissal")
+
+        // Manual replacement at a measured tick, insertion between measured
+        // ticks, and explicit dismissal are legitimate editorial choices.
+        let replace=try XCTUnwrap(original.editing(tick:0,crop:nil,expectedRevision:original.revision))
+        let insert=try XCTUnwrap(replace.editing(tick:150,crop:original.keys[0].crop,expectedRevision:replace.revision))
+        let dismissed=try XCTUnwrap(insert.dismissingReaction(expectedRevision:insert.revision))
+        XCTAssertEqual(try SmartReframePlan.decodeBounded(dismissed.encodeBounded()),dismissed)
+        XCTAssertEqual(dismissed.observations,original.observations)
+    }
+
     func testInvalidEvidenceAndBoundedWorkload()throws {
         let s=source(duration:72000)
         XCTAssertNil(SmartReframePlan.make(source:s,observations:[row(0,[]),row(0,[])]))
