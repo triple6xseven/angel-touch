@@ -124,3 +124,17 @@
 "Background export is limited to 1080p for now. Use regular Export for larger canvases." = "Background export is limited to 1080p for now. Use regular Export for larger canvases.";
 "Reverse rendering is not available in this build." = "Reverse rendering is not available in this build.";
 "This snapshot does not contain captions." = "This snapshot does not contain captions.";
+"Audio is incomplete from %.3f to %.3f s. Retry this export." = "Audio is incomplete from %.3f to %.3f s. Retry this export.";
+"Video is incomplete from %.3f to %.3f s. Retry this export." = "Video is incomplete from %.3f to %.3f s. Retry this export.";
+"Expected a local movie." = "Expected a local movie.";
+"The export needs one video track." = "The export needs one video track.";
+"The export is missing its mixed audio track or its audio format." = "The export is missing its mixed audio track or its audio format.";
+"The export contains unexpected audio." = "The export contains unexpected audio.";
+"Cannot inspect the exported media packets." = "Cannot inspect the exported media packets.";
+"Cannot start reading the exported tracks." = "Cannot start reading the exported tracks.";
+"Exported track read failed." = "Exported track read failed.";
+"The export contains an empty or unreadable packet." = "The export contains an empty or unreadable packet.";
+"Cannot inspect grouped packet timing." = "Cannot inspect grouped packet timing.";
+"Cannot read grouped packet timing." = "Cannot read grouped packet timing.";
+"Invalid media interval in export coverage." = "Invalid media interval in export coverage.";
+"Invalid media timestamps in export coverage." = "Invalid media timestamps in export coverage.";

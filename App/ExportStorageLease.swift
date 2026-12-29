@@ -174,6 +174,34 @@ final class ExportStorageLease: @unchecked Sendable {
     let root: ExportStorageDirectory
     private let reservation: ExportStorageReservation
     private let lock: FileHandle
+    /// Persist only the digest. The project already lives in the journal, and
+    /// status / timestamps change as an attempt progresses. Equal UUIDs alone
+    /// cannot authorize reuse of a receipt after the journal is damaged.
+    private struct Recipe: Encodable, Equatable {
+        let snapshot: BackgroundExportSnapshot
+        let preset: ExportPreset
+        let title: String
+    }
+
+    private let recipeLock = NSLock()
+    private var recipes: [UUID: (Recipe, Data)] = [:]
+
+    func recipeDigest(_ job: ExportJob) throws -> Data {
+        let request = Recipe(snapshot: job.snapshot, preset: job.preset, title: job.title)
+        if let cached = recipeLock.withLock({ recipes[job.id] }), cached.0 == request { return cached.1 }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let bytes = try encoder.encode(request)
+        let result = Data(SHA256.hash(data: bytes))
+        recipeLock.withLock {
+            if recipes.count >= 12, recipes[job.id] == nil, let first = recipes.keys.first {
+                recipes.removeValue(forKey: first)
+            }
+            recipes[job.id] = (request, result)
+        }
+        return result
+    }
+
     private let inspectionLock = NSLock()
     private var latestInspection: (UUID, ExportFileInfo)?
     private let key: SymmetricKey

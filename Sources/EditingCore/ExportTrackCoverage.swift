@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: MIT
+
+/// A union of presentation intervals. An exported track can have the correct
+/// duration even when it contains a leading edit, a missing tail or a hole.
+/// Keep the intervals separated until the final comparison so that small gaps
+/// cannot be hidden by sample reordering or counted twice at adjacent edges.
+public struct ExportTrackCoverage: Sendable {
+    public enum Issue: Error, Equatable, Sendable {
+        case invalidTime
+        case excessiveFragmentation
+    }
+
+    /// Represents 600 Hz project ticks, 30 fps and common 44.1/48 kHz audio
+    /// clocks exactly. Convert both endpoints independently on this clock.
+    public static let timescale: Int32 = 28_224_000
+    public static let frameTolerance = Int64(timescale) / 30
+
+    public static func packetTolerance(sampleRate: Double, framesPerPacket: UInt32) throws -> Int64 {
+        guard sampleRate.isFinite, (8_000.0...192_000.0).contains(sampleRate) else { throw Issue.invalidTime }
+        // An unknown packet size must not let one large reader buffer set the
+        // tolerance. The MP4 writer's AAC-LC frame has at most 1024 samples.
+        let frames = framesPerPacket == 0 ? 1024 : min(1024, framesPerPacket)
+        return Int64(Double(timescale) * Double(frames) / sampleRate)
+    }
+
+    public let end: Int64
+    public var isEmpty: Bool { spans.isEmpty }
+    private(set) var spans: [Range<Int64>] = []
+
+    public init(expectedTicks: Int64) throws {
+        let factor = Int64(Self.timescale / Project.timescale)
+        let (duration, overflow) = expectedTicks.multipliedReportingOverflow(by: factor)
+        guard expectedTicks > 0, !overflow else { throw Issue.invalidTime }
+        end = duration
+    }
+
+    /// Accept decode-order delivery (e.g. H.264 B-frames) without retaining a
+    /// timestamp for each sample. A contiguous stream uses just one interval.
+    public mutating func record(start: Int64, end: Int64) throws {
+        guard start < end else { throw Issue.invalidTime }
+        var lower = max(0, start)
+        var upper = min(self.end, end)
+        guard lower < upper else { return }
+
+        var first = 0
+        var limit = spans.count
+        while first < limit {
+            let middle = first + (limit - first) / 2
+            if spans[middle].upperBound < lower { first = middle + 1 }
+            else { limit = middle }
+        }
+        var next = first
+        while next < spans.count, spans[next].lowerBound <= upper {
+            lower = min(lower, spans[next].lowerBound)
+            upper = max(upper, spans[next].upperBound)
+            next += 1
+        }
+        if next == first {
+            guard spans.count < 131_072 else { throw Issue.excessiveFragmentation }
+            spans.insert(lower..<upper, at: first)
+        } else {
+            spans[first] = lower..<upper
+            if next > first + 1 { spans.removeSubrange((first + 1)..<next) }
+        }
+    }
+
+    /// Only required media matters. Encoder-generated silence in intentional
+    /// gaps is legal. Each required run must overlap real data and has one
+    /// shared tolerance budget across its leading, internal and trailing gaps.
+    public func firstMissing(in required: Self, tolerance: Int64) throws -> Range<Int64>? {
+        guard required.end == end, tolerance >= 0 else { throw Issue.invalidTime }
+        var index = 0
+        for run in required.spans {
+            var position = run.lowerBound
+            var remaining = tolerance
+            var overlapped = false
+            while index < spans.count, spans[index].upperBound <= position { index += 1 }
+            while index < spans.count, spans[index].lowerBound < run.upperBound {
+                let found = spans[index]
+                if position < found.lowerBound {
+                    let missing = found.lowerBound - position
+                    if missing > remaining { return position..<found.lowerBound }
+                    remaining -= missing
+                }
+                overlapped = true
+                position = min(run.upperBound, found.upperBound)
+                if position == run.upperBound { break }
+                index += 1
+            }
+            if !overlapped || run.upperBound - position > remaining {
+                return position..<run.upperBound
+            }
+        }
+        return nil
+    }
+}

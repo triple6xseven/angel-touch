@@ -121,6 +121,11 @@ enum DebugExportStudioSmoke {
                 }
             }
         }
+        try await atStage("batch.coverage") {
+            guard let file = queue.receipts.first?.url else { throw Failure("batch.coverage", describe(queue)) }
+            try await DebugExportCoverageSmoke.checkTrack(file, root: root)
+            try DebugExportCoverageSmoke.checkJournal(queue, captioned: false)
+        }
         guard queue.start(source), let active = queue.jobs.last, active.id == queue.attempt else {
             throw Failure("cancel.claim", describe(queue))
         }
@@ -166,7 +171,7 @@ enum DebugExportStudioSmoke {
         try await atStage("sourceSwap") { try await checkChangedSource(source, root: root, pictureURL: originals[0]) }
         try checkOriginals("final.SHA256")
         if !captionFailures.isEmpty { throw Failure("caption", captionFailures.joined(separator: " | ")) }
-        return "EXPORT_STUDIO_V1 verified serial 320×180 and 320×320 MP4s, fit borders, decoded colors, timed captions on static and moving photos (60/60 each) and PCM, original SHA-256, paused reorder, failed write, targeted cancel, stale tap, source labels, expiry, interrupted retry, competing editor, swapped file and recovered movie."
+        return "EXPORT_STUDIO_V1 verified serial 320×180 and 320×320 MP4s, fit borders, decoded colors, timed captions on static and moving photos (60/60 each) and PCM, original SHA-256, delayed sound, truncated audio rejection, edit-bound receipts, paused reorder, failed write, targeted cancel, stale tap, source labels, expiry, interrupted retry, competing editor, swapped file and recovered movie."
     }
 
     /// Keep a same-size replacement distinct from a verified receipt.
@@ -240,6 +245,7 @@ enum DebugExportStudioSmoke {
             throw Failure("caption.publish", "snapshot=\(queue.receipts.first?.snapshot == captioned) " +
                 "audio=\(queue.jobs.first?.result?.hasAudio == true) · \(describe(queue))")
         }
+        try DebugExportCoverageSmoke.checkJournal(queue, captioned: true)
         let rms = try await DebugAudioMixSmoke.rms(movie.url, start: 1.25)
         guard rms > 0.04 else { throw Failure("caption.audio", "RMS(1.25)=\(rms) expected>0.04") }
         let count = try await DebugCaptionBurnSmoke.verifyFrameClock(movie.url, plan: plan, frameWidth: 320, frameHeight: 180)

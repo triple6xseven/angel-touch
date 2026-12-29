@@ -90,18 +90,30 @@ struct ExportMovieFiles: Sendable {
         try store.archive().write(to: journal, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
+    // Do the first encoding off the main actor during preparation. A lease
+    // also primes its cache while restoring a journal on the worker.
+    func prepareReceipt(_ job: ExportJob) async throws {
+        try Task.checkCancellation()
+        _ = try lease.recipeDigest(job)
+        try Task.checkCancellation()
+    }
+
     private struct Owner: Codable, Equatable {
         let id: UUID
         let snapshot: UUID
         let source: Data
         let captioned: Bool
+        // Old signed records still decode. They are recoverable as standalone
+        // movies, but cannot prove which edit the journal is describing.
+        let recipe: Data?
         let directoryIdentity: String
 
-        init(_ job: ExportJob, directory: ExportStorageDirectory) {
+        init(_ job: ExportJob, directory: ExportStorageDirectory, recipe: Data) {
             id = job.id
             snapshot = job.snapshot.id
             source = job.sourceIdentity
             captioned = job.snapshot.captionStyle != nil
+            self.recipe = recipe
             directoryIdentity = directory.identity
         }
     }
@@ -140,7 +152,8 @@ struct ExportMovieFiles: Sendable {
 
     private func slot(_ job: ExportJob) throws -> Slot {
         let slot = try slot(job.id)
-        guard slot.owner == Owner(job, directory: slot.folder) else { throw ExportIssue.archive }
+        let recipe = try lease.recipeDigest(job)
+        guard slot.owner == Owner(job, directory: slot.folder, recipe: recipe) else { throw ExportIssue.archive }
         return slot
     }
 
@@ -192,7 +205,7 @@ struct ExportMovieFiles: Sendable {
         try lease.check()
         guard Darwin.mkdirat(root.descriptor, job.id.uuidString, mode_t(0o700)) == 0 else { throw ExportIssue.archive }
         let owned = try folder(job.id)
-        let owner = Owner(job, directory: owned)
+        let owner = try Owner(job, directory: owned, recipe: lease.recipeDigest(job))
         try lease.write(owner, to: owned, name: Self.ownerName)
         return output(job)
     }
@@ -308,7 +321,7 @@ struct ExportMovieFiles: Sendable {
         try clearMarkers(owned, certified: false)
     }
 
-    func inspect(_ job: ExportJob) async throws -> ExportFileInfo {
+    func inspect(_ job: ExportJob, composition: AVAsset) async throws -> ExportFileInfo {
         try pinOutput(job)
         let owned = try slot(job)
         let url = owned.output
@@ -326,6 +339,10 @@ struct ExportMovieFiles: Sendable {
         let code = CMFormatDescriptionGetMediaSubType(format)
         let codec = [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: code >> $0) }
         let audio = try await asset.loadTracks(withMediaType: .audio)
+        let expectedTicks = job.snapshot.project.clips.lazy
+            .map { $0.timelineStartTicks + $0.timelineDurationTicks }.max() ?? 0
+        try await ExportTrackCoverageCheck.verify(original: composition, output: url, expectedTicks: expectedTicks)
+        try Task.checkCancellation()
         guard try checkedOutput(slot(job)) == file else { throw ExportIssue.result }
         let result = ExportFileInfo(bytes: file.bytes, seconds: seconds, width: w, height: h,
                                     codec: String(decoding: codec, as: UTF8.self),

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+@preconcurrency import AVFoundation
 import SwiftUI
 import UIKit
 import Photos
@@ -12,7 +13,7 @@ struct BackgroundMovieReceipt: Identifiable {
 
 @MainActor
 final class BackgroundMovieQueue: ObservableObject {
-    enum Phase: Equatable { case preparing, rendering }
+    enum Phase: Equatable { case preparing, rendering, checking }
     @Published private(set) var phase: Phase?
     @Published private(set) var issue: String?
     @Published private(set) var active: BackgroundExportSnapshot?
@@ -480,6 +481,7 @@ final class BackgroundMovieQueue: ObservableObject {
 #endif
             try Task.checkCancellation()
             try await verifySourceForUse(job)
+            try await files.prepareReceipt(job)
             try Task.checkCancellation()
             try state.checkCapacity(files.availableBytes())
             let project = try job.renderProject()
@@ -499,7 +501,8 @@ final class BackgroundMovieQueue: ObservableObject {
             try files.pinOutput(job)
             try Task.checkCancellation()
             try state.advance(job.id, to: .checking)
-            let file = try await files.inspect(job)
+            phase = .checking
+            let file = try await files.inspect(job, composition: render.makePlayerItem().asset)
             try Task.checkCancellation()
 #if DEBUG
             try debugBeforePublication?()

@@ -124,3 +124,17 @@
 "Background export is limited to 1080p for now. Use regular Export for larger canvases." = "Фоновый экспорт ограничен разрешением 1080p. Для большего размера запустите обычный экспорт.";
 "Reverse rendering is not available in this build." = "В этой сборке экспорт обратного воспроизведения недоступен.";
 "This snapshot does not contain captions." = "В этой версии монтажа нет субтитров.";
+"Audio is incomplete from %.3f to %.3f s. Retry this export." = "В звуке пропущен участок с %.3f до %.3f с. Повторите экспорт.";
+"Video is incomplete from %.3f to %.3f s. Retry this export." = "В видео пропущен участок с %.3f до %.3f с. Повторите экспорт.";
+"Expected a local movie." = "Для проверки нужен локальный видеофайл.";
+"The export needs one video track." = "В готовом файле должна быть одна видеодорожка.";
+"The export is missing its mixed audio track or its audio format." = "В готовом файле нет сведённой аудиодорожки или неизвестен её формат.";
+"The export contains unexpected audio." = "В готовом файле обнаружена лишняя звуковая дорожка.";
+"Cannot inspect the exported media packets." = "Не удалось проверить пакеты данных в готовом файле.";
+"Cannot start reading the exported tracks." = "Не удалось начать чтение дорожек готового файла.";
+"Exported track read failed." = "Не удалось прочитать дорожку готового файла.";
+"The export contains an empty or unreadable packet." = "В готовом файле обнаружен пустой или повреждённый пакет данных.";
+"Cannot inspect grouped packet timing." = "Не удалось проверить время воспроизведения группы пакетов.";
+"Cannot read grouped packet timing." = "Не удалось прочитать время воспроизведения группы пакетов.";
+"Invalid media interval in export coverage." = "В готовом файле обнаружен неверный интервал воспроизведения.";
+"Invalid media timestamps in export coverage." = "В готовом файле обнаружены ошибочные метки времени.";
