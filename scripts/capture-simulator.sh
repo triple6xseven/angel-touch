@@ -408,9 +408,9 @@ assert_alive
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 launch --angel-speed-smoke
 speed="$DATA/tmp/angel-speed-receipt.json"
-wait_file "$speed" 240
+wait_file "$speed" 300
 cp "$speed" "$OUT/Angel-speed-receipt.json"
-for fixture in Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4; do
+for fixture in Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4; do
   if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
 done
 python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
@@ -423,7 +423,9 @@ if not any("VELOCITY_V1" in observation for observation in receipt.get("observat
     sys.exit("Variable-rate native smoke marker missing")
 if not any("VELOCITY_SMOOTH_JOIN_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Smooth join native smoke marker missing")
-print("Native playback speed and velocity smoke receipt passed")
+if not any("FREEZE_FRAME_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Freeze frame native smoke marker missing")
+print("Native playback speed, velocity and freeze frame smoke receipt passed")
 PYSPEED
 assert_alive
 

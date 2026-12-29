@@ -90,6 +90,10 @@ his iPhone XS Max; simulator evidence is not a physical-device benchmark.
   monotonic acceleration transition across two editable sections, exact original
   source extent and output duration, rejects overshoot/invalid grids. Actual
   native video/audio qualification is required; not continuous motion interpolation.
+  Freeze Frame candidate: capture a clean, privacy-preserving composited canvas
+  at the 30fps playhead, insert a 0.5–3s editable still with global ripple of
+  all tracks, silence/caption gap during the hold, one Undo. Up to 1920px per
+  side initially; reject transitions or incompatible retime boundaries.
 - Native **Beat Sync**: snap transitions/cuts/velocity keyframes to verified
   beat markers, selectable bar density and confidence; original audio and
   timeline untouched until a reviewed proposal is applied.
