@@ -18,6 +18,39 @@ final class SmartReframePlanTests:XCTestCase {
     }
     private var portrait:EditingSize {EditingSize(width:1080,height:1920)!}
 
+    func testNativeSeekScheduleAnchorsStartWithoutFabricatingObservation()throws {
+        let durations:[Int64]=[1,2,299,300,301,599,600,601,1200,71999,72000]
+        for duration in durations {
+            let start:Int64=137
+            let windows=try XCTUnwrap(SmartReframeSampling.windows(startTick:start,durationTicks:duration))
+            XCTAssertEqual(windows.first?.requestedTick,start)
+            XCTAssertEqual(windows.first?.toleranceBefore,0)
+            XCTAssertEqual(windows.last?.endTick,start+duration)
+            XCTAssertLessThanOrEqual(windows.count,240)
+            for w in windows {
+                XCTAssertTrue((w.startTick..<w.endTick).contains(w.requestedTick))
+                XCTAssertGreaterThanOrEqual(w.requestedTick-w.toleranceBefore,w.startTick)
+                XCTAssertLessThan(w.requestedTick+w.toleranceAfter,w.endTick)
+            }
+            for (a,b) in zip(windows,windows.dropFirst()) {
+                XCTAssertEqual(a.endTick,b.startTick)
+                XCTAssertLessThan(b.requestedTick-a.requestedTick,SmartReframePlan.maximumGap)
+            }
+        }
+        XCTAssertNil(SmartReframeSampling.windows(startTick:Int64.max,durationTicks:1))
+        XCTAssertNil(SmartReframeSampling.windows(startTick:0,durationTicks:72001))
+        let s=source(duration:1200),clip=Clip(assetID:s.assetID,sourceDurationTicks:1200)
+        let anchored=try XCTUnwrap(SmartReframePlan.make(source:s,observations:[row(0,[face(0.35)]),row(450,[face(0.35)]),row(750,[face(0.35)]),row(1050,[face(0.35)])]))
+        guard case .editable=anchored.graphProposal(clip:clip,canvas:portrait,currentSource:s,expectedRevision:anchored.revision) else{return XCTFail("anchored static evidence must be usable")}
+        // The schedule requests zero, but a decoder may return a later
+        // actual frame. The first source interval must then remain unknown.
+        let late=try XCTUnwrap(SmartReframePlan.make(source:s,observations:[row(20,[face(0.35)]),row(450,[face(0.35)]),row(750,[face(0.35)]),row(1050,[face(0.35)])]))
+        XCTAssertEqual(late.decision(atSourceTick:0)?.reason,.unavailable)
+        XCTAssertNil(late.decision(atSourceTick:19)?.crop)
+        XCTAssertNotNil(late.decision(atSourceTick:20)?.crop)
+        XCTAssertEqual(late.graphProposal(clip:clip,canvas:portrait,currentSource:s,expectedRevision:late.revision),.needsReview)
+    }
+
     func testLandscapeExactGeometryAndEdgeContainment()throws {
         let s=source()
         let plan=try XCTUnwrap(SmartReframePlan.make(source:s,observations:[row(0,[face(0.95,0.05,0.05,0.90)]),row(600,[face(0.95,0.05,0.05,0.90)]),row(1200,[face(0.95,0.05,0.05,0.90)])]))

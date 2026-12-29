@@ -28,7 +28,7 @@ enum SmartReframeScan {
     static func scan(asset:MediaAsset,clip:Clip,requestEpoch:UUID,progress:MediaScanProgressSink?=nil) async throws->Result {
         guard asset.kind == .video,asset.id==clip.assetID,!clip.reversed,
               clip.sourceStartTicks>=0,clip.sourceDurationTicks>0,
-              clip.sourceDurationTicks<=72_000, // 120 s; select a smaller interval.
+              clip.sourceDurationTicks<=SmartReframeSampling.maximumDuration,
               !clip.sourceStartTicks.addingReportingOverflow(clip.sourceDurationTicks).overflow,
               clip.sourceStartTicks+clip.sourceDurationTicks<=asset.durationTicks else {
             throw Failure(message:"Choose a forward video interval of at most 120 seconds for Smart Reframe.")
@@ -110,18 +110,19 @@ enum SmartReframeScan {
         let gen=AVAssetImageGenerator(asset:av)
         gen.appliesPreferredTrackTransform=true;gen.maximumSize=CGSize(width:512,height:512)
         defer{gen.cancelAllCGImageGeneration()}
-        let count=min(SmartReframePlan.maximumObservations,max(1,Int((duration+299)/300)))
+        guard let windows=SmartReframeSampling.windows(startTick:start,durationTicks:duration) else {
+            throw Failure(message:"The selected interval cannot be sampled.")
+        }
+        let count=windows.count
         var observations:[SmartReframeObservation]=[],unavailable=0,largest=0
         var previousGrid:[UInt8]?=nil,previousTick:Int64?=nil,gap=false
         var meter=MediaBinProgress(title:"Analyzing local composition",total:count,sink:progress)
-        for i in 0..<count {
+        for (i,window) in windows.enumerated() {
             try verify()
-            let lo=start+duration*Int64(i)/Int64(count)
-            let hi=start+duration*Int64(i+1)/Int64(count)
-            let middle=lo+(hi-lo)/2
-            let time=CMTime(value:middle,timescale:Project.timescale)
-            gen.requestedTimeToleranceBefore=CMTime(value:min(90,middle-lo),timescale:Project.timescale)
-            gen.requestedTimeToleranceAfter=CMTime(value:min(90,max(0,hi-middle-1)),timescale:Project.timescale)
+            let lo=window.startTick,hi=window.endTick
+            let time=CMTime(value:window.requestedTick,timescale:Project.timescale)
+            gen.requestedTimeToleranceBefore=CMTime(value:window.toleranceBefore,timescale:Project.timescale)
+            gen.requestedTimeToleranceAfter=CMTime(value:window.toleranceAfter,timescale:Project.timescale)
             let frame:(image:CGImage,actualTime:CMTime)
             do {
                 frame=try await withTaskCancellationHandler(operation:{try await gen.image(at:time)},onCancel:{gen.cancelAllCGImageGeneration()})

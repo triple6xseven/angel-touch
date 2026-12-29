@@ -18,6 +18,10 @@ crop is never inferred from audio activity or gaming text.
   generation once, pass the upright image to Vision as .up, convert Vision
   lower-left boxes to source-normalized top-left. Reject repeat/out-of-bin PTS;
   store actual rational PTS and projected 600Hz tick, not request timestamps.
+  The first bounded seek targets the selected source start, reducing the
+  artificial uncovered prefix from midpoint-only sampling. Later bins seek
+  their midpoints. If the first actual picture is later, the prefix remains
+  unavailable; the plan never paints back to the requested time.
   Faces, human rectangles and attention saliency fallback are separate observed
   types. Confidence is Vision's value, not a probability that a shot is good.
   A large change in a tiny gray raster is only a possible discontinuity;

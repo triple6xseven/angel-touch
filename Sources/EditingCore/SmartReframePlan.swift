@@ -96,6 +96,28 @@ public struct SmartReframeObservation: Codable, Equatable, Sendable {
     }
 }
 
+/// A bounded native seek schedule. The first seek anchors the selected
+/// source boundary; later seeks use each bin midpoint. Requested ticks are
+/// never observations and must be checked against the actual decoded PTS.
+public enum SmartReframeSampling {
+    public struct Window: Equatable,Sendable {
+        public let startTick,endTick,requestedTick:Int64
+        public var toleranceBefore:Int64{min(90,requestedTick-startTick)}
+        public var toleranceAfter:Int64{min(90,endTick-requestedTick-1)}
+    }
+    public static let maximumDuration:Int64=72_000
+    public static func windows(startTick:Int64,durationTicks:Int64)->[Window]? {
+        let (_,overflow)=startTick.addingReportingOverflow(durationTicks)
+        guard !overflow,startTick>=0,durationTicks>0,durationTicks<=maximumDuration else{return nil}
+        let count=min(SmartReframePlan.maximumObservations,max(1,Int((durationTicks+299)/300)))
+        return (0..<count).map{i in
+            let lo=startTick+durationTicks*Int64(i)/Int64(count)
+            let hi=startTick+durationTicks*Int64(i+1)/Int64(count)
+            return Window(startTick:lo,endTick:hi,requestedTick:i==0 ? lo:lo+(hi-lo)/2)
+        }
+    }
+}
+
 public struct SmartReframePlan: Codable, Equatable, Sendable {
     public enum Reason:String,Codable,Sendable {
         case observed, deadZone, interpolated, held, ambiguous, lost, unavailable, discontinuity, outsideSafeCrop, manual

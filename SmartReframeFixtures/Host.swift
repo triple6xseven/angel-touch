@@ -128,6 +128,12 @@ private struct ReframeFixtureView:View {
                              "process_lifetime_high_water_before":beforeMemory,"process_lifetime_high_water_after":highWater(),
                              "detector_reaction_suggested":scan.plan.reaction != nil]
             try check(scan.observationCount>0,"no actual decoded native samples")
+            // The authored source has a real picture at zero. Verify the
+            // actual rational timestamp (not the scheduled request tick).
+            if let first=scan.plan.observations.first {
+                receipt["first_actual_pts"]=["value":first.pts.value,"timescale":Int64(first.pts.timescale)]
+            }
+            try check(scan.plan.observations.first?.pts.value==0,"authored zero-PTS frame was not sampled")
             try check(scan.plan.reaction==nil,"colored markers alone do not prove a reaction inset")
             try check(try SmartReframeScan.sourceIsCurrent(scan,asset:asset,requestEpoch:epoch),"source identity changed")
             // Independent gold truth from the authored moving target, not a
