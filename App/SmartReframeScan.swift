@@ -104,7 +104,7 @@ enum SmartReframeScan {
         let stamp=try encoder.encode(key)
         let identity=SHA256.hash(data:stamp).map{String(format:"%02x",$0)}.joined()
         let source=SmartReframeSource(assetID:assetID,fileIdentity:identity,orientation:"\(a),\(b),\(c),\(d)",
-                                      width:width,height:height,startTick:start,durationTicks:duration)
+                                      width:width,height:height,startTick:start,durationTicks:duration,evidenceEngine:"vision-local-face-human-attention-rectangles-v1")
         guard source.range != nil else {throw Failure(message:"Invalid source identity.")}
         try verify()
         let gen=AVAssetImageGenerator(asset:av)

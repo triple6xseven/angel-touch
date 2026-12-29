@@ -137,13 +137,17 @@ private struct ReframeFixtureView:View {
                 let region=UnitRegion(x:x-0.065,y:0.36,width:0.13,height:0.28)!
                 return .init(pts:.init(value:Int64(t),timescale:600),candidates:[.init(region:region,kind:.saliency,confidence:1)])
             }
-            guard let plan=SmartReframePlan.make(source:scan.plan.source,observations:rows),
+            let observed=scan.plan.source
+            let gold=SmartReframeSource(assetID:observed.assetID,fileIdentity:observed.fileIdentity,
+                orientation:observed.orientation,width:observed.width,height:observed.height,
+                startTick:observed.startTick,durationTicks:observed.durationTicks,evidenceEngine:"fixture-authored-gold-v1")
+            guard let plan=SmartReframePlan.make(source:gold,observations:rows),
                   let canvas=EditingSize(width:360,height:640) else {throw Failure(message:"gold plan")}
             guard let fast=VelocityPiece(sourceTicks:600,timelineTicks:300),
                   let slow=VelocityPiece(sourceTicks:600,timelineTicks:1200),
                   let velocity=VelocityPlan(pieces:[fast,slow]) else{throw Failure(message:"fixture velocity")}
             clip.velocityPlan=velocity
-            guard case .editable(let layout,let motion)=plan.graphProposal(clip:clip,canvas:canvas,currentSource:scan.plan.source,expectedRevision:plan.revision),
+            guard case .editable(let layout,let motion)=plan.graphProposal(clip:clip,canvas:canvas,currentSource:gold,expectedRevision:plan.revision),
                   motion != nil else{throw Failure(message:"bounded moving fixture must produce a graph-representable camera path")}
             clip.visualLayout=layout;clip.motion=motion
             var project=Project(assets:[asset],clips:[clip],canvasWidth:360,canvasHeight:640)

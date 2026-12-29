@@ -190,6 +190,25 @@ final class SmartReframePlanTests:XCTestCase {
         XCTAssertEqual(reopened,edited)
     }
 
+    func testReviewPersistsActualEvidenceAndRejectsFutureVersion()throws {
+        let s=source()
+        let pts=SmartReframePTS(value:1001,timescale:30000)
+        let observed=SmartReframeObservation(pts:pts,candidates:[face(0.35)])
+        let plan=try XCTUnwrap(SmartReframePlan.make(source:s,observations:[observed]))
+        let data=try plan.encodeBounded()
+        let reopened=try SmartReframePlan.decodeBounded(data)
+        XCTAssertEqual(reopened.observations,[observed])
+        XCTAssertEqual(reopened.observations.first?.pts.value,1001)
+        XCTAssertEqual(reopened.observations.first?.pts.timescale,30000)
+        XCTAssertEqual(reopened.source.evidenceEngine,"author-supplied-v1")
+        var future=try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
+        future["version"]=999
+        XCTAssertThrowsError(try SmartReframePlan.decodeBounded(JSONSerialization.data(withJSONObject:future)))
+        XCTAssertThrowsError(try SmartReframePlan.decodeBounded(Data(count:SmartReframePlan.maximumEncodedBytes+1)))
+        let manual=try XCTUnwrap(reopened.editing(tick:0,crop:nil,expectedRevision:reopened.revision))
+        XCTAssertEqual(manual.observations,[observed])
+    }
+
     func testInvalidEvidenceAndBoundedWorkload()throws {
         let s=source(duration:72000)
         XCTAssertNil(SmartReframePlan.make(source:s,observations:[row(0,[]),row(0,[])]))

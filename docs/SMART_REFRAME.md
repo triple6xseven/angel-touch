@@ -64,8 +64,8 @@ immutable source observations; re-evaluation is not permission to override an
 existing motion or layout. The adapter returns a typed graph proposal, rather
 than saving anything. The integrator may use one ProjectHistory.edit transaction
 only after human review; no renderer or schema migration introduced here.
-Do not change whole-project canvas automatically. Persist only bounded plan JSON
-using validated SmartReframePlan decode in a separate review store, not through
+Do not change whole-project canvas automatically. Persist only versioned plan JSON with actual rational observations and engine label
+using SmartReframePlan.encodeBounded/decodeBounded (2 MiB limit) in a separate review store, not through
 the shared project format until designated integrator agrees. Capture manual
 dismissal and revision state alongside analysis; compare both on reopening.
 

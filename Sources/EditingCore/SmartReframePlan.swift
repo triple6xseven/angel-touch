@@ -5,12 +5,15 @@ import Foundation
 /// planner. Geometry is upright, square pixel, display-oriented top-left.
 public struct SmartReframeSource: Codable, Equatable, Sendable {
     public let assetID: UUID
-    public let fileIdentity, orientation: String
+    public let fileIdentity, orientation, evidenceEngine: String
+    public let evidenceVersion:Int
     public let width, height: Int
     public let startTick, durationTicks: Int64
     public init(assetID: UUID, fileIdentity: String, orientation: String,
-                width: Int, height: Int, startTick: Int64, durationTicks: Int64) {
+                width: Int, height: Int, startTick: Int64, durationTicks: Int64,
+                evidenceEngine:String="author-supplied-v1",evidenceVersion:Int=1) {
         self.assetID=assetID;self.fileIdentity=fileIdentity;self.orientation=orientation
+        self.evidenceEngine=evidenceEngine;self.evidenceVersion=evidenceVersion
         self.width=width;self.height=height;self.startTick=startTick;self.durationTicks=durationTicks
     }
     public var range: Range<Int64>? {
@@ -18,7 +21,8 @@ public struct SmartReframeSource: Codable, Equatable, Sendable {
         guard !overflow,startTick>=0,durationTicks>0,durationTicks<=540_000,
               (1...16384).contains(width),(1...16384).contains(height),
               !fileIdentity.isEmpty,fileIdentity.utf8.count<=128,
-              !orientation.isEmpty,orientation.utf8.count<=64 else{return nil}
+              !orientation.isEmpty,orientation.utf8.count<=64,
+              evidenceVersion==1,!evidenceEngine.isEmpty,evidenceEngine.utf8.count<=96 else{return nil}
         return startTick..<end
     }
     public var size:EditingSize? {EditingSize(width:width,height:height)}
@@ -73,6 +77,23 @@ public struct SmartReframeObservation: Codable, Equatable, Sendable {
     public init(pts:SmartReframePTS,candidates:[SmartReframeCandidate],insets:[SmartReframeInset]=[],discontinuityBefore:Bool=false) {
         self.pts=pts;self.candidates=candidates;self.insets=insets;self.discontinuityBefore=discontinuityBefore
     }
+    private enum CodingKeys:String,CodingKey{case pts,candidates,insets,discontinuityBefore}
+    public init(from decoder:Decoder)throws {
+        let c=try decoder.container(keyedBy:CodingKeys.self)
+        func bounded<T:Decodable>(_ type:T.Type,_ key:CodingKeys,_ limit:Int)throws->[T]{
+            var input=try c.nestedUnkeyedContainer(forKey:key),values:[T]=[]
+            if let count=input.count,count>limit{throw DecodingError.dataCorruptedError(in:input,debugDescription:"Observation budget")}
+            while !input.isAtEnd {
+                guard values.count<limit else{throw DecodingError.dataCorruptedError(in:input,debugDescription:"Observation budget")}
+                values.append(try input.decode(type))
+            }
+            return values
+        }
+        self.init(pts:try c.decode(SmartReframePTS.self,forKey:.pts),
+                  candidates:try bounded(SmartReframeCandidate.self,.candidates,8),
+                  insets:try bounded(SmartReframeInset.self,.insets,6),
+                  discontinuityBefore:try c.decode(Bool.self,forKey:.discontinuityBefore))
+    }
 }
 
 public struct SmartReframePlan: Codable, Equatable, Sendable {
@@ -102,24 +123,38 @@ public struct SmartReframePlan: Codable, Equatable, Sendable {
         case editable(layout:ClipVisualLayout,motion:ClipMotion?)
         case needsReview
     }
+    public static let formatVersion=1
+    public static let maximumEncodedBytes=2*1024*1024
     public static let maximumObservations=240
     public static let maximumKeys=maximumObservations*2+2
     public static let maximumGap:Int64=720
+    public let version:Int
     public let source:SmartReframeSource
     public let revision:UUID
+    public let observations:[SmartReframeObservation]
     public let keys:[Key]
     public let reaction:ReactionSuggestion?
     public let dismissedReaction:Bool
 
-    private init(source:SmartReframeSource,revision:UUID=UUID(),keys:[Key],reaction:ReactionSuggestion?,dismissedReaction:Bool=false) {
-        self.source=source;self.revision=revision;self.keys=keys;self.reaction=reaction;self.dismissedReaction=dismissedReaction
+    private init(source:SmartReframeSource,revision:UUID=UUID(),observations:[SmartReframeObservation],keys:[Key],reaction:ReactionSuggestion?,dismissedReaction:Bool=false) {
+        self.version=Self.formatVersion;self.source=source;self.revision=revision;self.observations=observations;self.keys=keys
+        self.reaction=reaction;self.dismissedReaction=dismissedReaction
     }
 
-    private enum CodingKeys:String,CodingKey {case source,revision,keys,reaction,dismissedReaction}
+    private enum CodingKeys:String,CodingKey {case version,source,revision,observations,keys,reaction,dismissedReaction}
     public init(from decoder:Decoder)throws {
         let c=try decoder.container(keyedBy:CodingKeys.self)
+        guard try c.decode(Int.self,forKey:.version)==Self.formatVersion else {
+            throw DecodingError.dataCorruptedError(forKey:.version,in:c,debugDescription:"Unsupported Smart Reframe review version")
+        }
         let source=try c.decode(SmartReframeSource.self,forKey:.source)
         let revision=try c.decode(UUID.self,forKey:.revision)
+        var evidence=try c.nestedUnkeyedContainer(forKey:.observations),observations:[SmartReframeObservation]=[]
+        if let n=evidence.count,n>Self.maximumObservations{throw DecodingError.dataCorruptedError(in:evidence,debugDescription:"Evidence budget")}
+        while !evidence.isAtEnd {
+            guard observations.count<Self.maximumObservations else{throw DecodingError.dataCorruptedError(in:evidence,debugDescription:"Evidence budget")}
+            observations.append(try evidence.decode(SmartReframeObservation.self))
+        }
         var input=try c.nestedUnkeyedContainer(forKey:.keys)
         var keys:[Key]=[]
         if let n=input.count,n>Self.maximumKeys {throw DecodingError.dataCorruptedError(in:input,debugDescription:"Reframe budget")}
@@ -129,8 +164,23 @@ public struct SmartReframePlan: Codable, Equatable, Sendable {
         }
         let reaction=try c.decodeIfPresent(ReactionSuggestion.self,forKey:.reaction)
         let dismissed=try c.decode(Bool.self,forKey:.dismissedReaction)
-        self.init(source:source,revision:revision,keys:keys,reaction:reaction,dismissedReaction:dismissed)
+        self.init(source:source,revision:revision,observations:observations,keys:keys,reaction:reaction,dismissedReaction:dismissed)
         guard isValid else{throw DecodingError.dataCorruptedError(forKey:.keys,in:c,debugDescription:"Invalid reframe plan")}
+    }
+
+    /// Review-store entry point: bound input bytes before decoding any JSON.
+    public static func decodeBounded(_ data:Data)throws->Self {
+        guard data.count<=maximumEncodedBytes else {
+            throw DecodingError.dataCorrupted(.init(codingPath:[],debugDescription:"Smart Reframe review byte budget"))
+        }
+        return try JSONDecoder().decode(Self.self,from:data)
+    }
+    public func encodeBounded()throws->Data {
+        let data=try JSONEncoder().encode(self)
+        guard isValid,data.count<=Self.maximumEncodedBytes else {
+            throw EncodingError.invalidValue(self,.init(codingPath:[],debugDescription:"Invalid or oversized Smart Reframe review"))
+        }
+        return data
     }
 
     /// The graph is never authored as a side effect of scanning. A restored
@@ -146,8 +196,16 @@ public struct SmartReframePlan: Codable, Equatable, Sendable {
             }
             return key.crop != nil || key.protectedRegion == nil
         }) else{return false}
+        guard observations.count<=Self.maximumObservations else{return false}
+        var prior:Int64?
+        for observation in observations {
+            guard let tick=observation.pts.tick,range.contains(tick),prior.map({$0<tick}) ?? true,
+                  observation.candidates.count<=8,observation.insets.count<=6,
+                  observation.candidates.allSatisfy(\.valid),observation.insets.allSatisfy(\.valid) else{return false}
+            prior=tick
+        }
         if let reaction {
-            guard !dismissedReaction,(3...Self.maximumObservations).contains(reaction.observationTicks.count),
+            guard !dismissedReaction,reaction==Self.possibleReaction(observations),(3...Self.maximumObservations).contains(reaction.observationTicks.count),
                   reaction.observationTicks.allSatisfy({range.contains($0)}),
                   zip(reaction.observationTicks,reaction.observationTicks.dropFirst()).allSatisfy({$0.0<$0.1}),
                   Self.contains(reaction.region,reaction.face) else{return false}
@@ -271,7 +329,7 @@ public struct SmartReframePlan: Codable, Equatable, Sendable {
             append(.init(tick:last+maximumGap,crop:nil,protectedRegion:nil,reason:.unavailable,breakBefore:true))
         }
         let reaction=possibleReaction(observations)
-        let plan=Self(source:source,revision:epoch,keys:keys,reaction:reaction)
+        let plan=Self(source:source,revision:epoch,observations:observations,keys:keys,reaction:reaction)
         return plan.isValid ? plan:nil
     }
 
@@ -343,17 +401,17 @@ public struct SmartReframePlan: Codable, Equatable, Sendable {
         var edited=keys.filter{$0.tick != tick}
         edited.append(.init(tick:tick,crop:crop,protectedRegion:nil,reason:.manual,breakBefore:true))
         edited.sort{$0.tick<$1.tick}
-        let next=Self(source:source,keys:edited,reaction:reaction,dismissedReaction:dismissedReaction)
+        let next=Self(source:source,observations:observations,keys:edited,reaction:reaction,dismissedReaction:dismissedReaction)
         return next.isValid ? next:nil
     }
     public func dismissingReaction(expectedRevision:UUID)->Self? {
         guard isValid,expectedRevision==revision else{return nil}
-        return .init(source:source,keys:keys,reaction:nil,dismissedReaction:true)
+        return .init(source:source,observations:observations,keys:keys,reaction:nil,dismissedReaction:true)
     }
     public func replacingAutomatic(with new:Self,expectedRevision:UUID)->Self? {
         guard isValid,new.isValid,revision==expectedRevision,source==new.source,
               !dismissedReaction,!keys.contains(where:{$0.reason == .manual}) else{return nil}
-        return .init(source:source,keys:new.keys,reaction:new.reaction)
+        return .init(source:source,observations:new.observations,keys:new.keys,reaction:new.reaction)
     }
 
     /// Existing MultiView is static and fills both cells. Never assume that
