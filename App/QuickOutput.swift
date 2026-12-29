@@ -49,6 +49,7 @@ enum QuickOutput {
         guard let session = AVAssetExportSession(asset: item.asset, presetName: AVAssetExportPresetAppleM4A),
               session.supportedFileTypes.contains(.m4a) else { throw QuickOutputIssue.cannotRender }
         session.audioMix = item.audioMix
+        if let timePitch = prepared.timePitch { session.audioTimePitchAlgorithm = timePitch }
         session.timeRange = CMTimeRange(start: .zero, duration: duration)
         var finished = false
         defer { if !finished { try? FileManager.default.removeItem(at: destination) } }

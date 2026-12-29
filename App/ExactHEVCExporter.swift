@@ -17,20 +17,22 @@ enum ExactHEVCExporter {
         let asset: AVAsset
         let composition: AVVideoComposition
         let audioMix: AVAudioMix?
+        let timePitch: AVAudioTimePitchAlgorithm?
         let duration: CMTime
         let size: CanvasResolution
         let destination: URL
-        init(asset: AVAsset, composition: AVVideoComposition, audioMix: AVAudioMix?, duration: CMTime,
+        init(asset: AVAsset, composition: AVVideoComposition, audioMix: AVAudioMix?, timePitch: AVAudioTimePitchAlgorithm?, duration: CMTime,
              size: CanvasResolution, destination: URL) {
-            self.asset = asset; self.composition = composition; self.audioMix = audioMix; self.duration = duration
+            self.asset = asset; self.composition = composition; self.audioMix = audioMix; self.timePitch = timePitch; self.duration = duration
             self.size = size; self.destination = destination
         }
     }
 
     @MainActor
-    static func export(asset: AVAsset, composition: AVVideoComposition, audioMix: AVAudioMix? = nil, duration: CMTime,
+    static func export(asset: AVAsset, composition: AVVideoComposition, audioMix: AVAudioMix? = nil,
+                       timePitch: AVAudioTimePitchAlgorithm? = nil, duration: CMTime,
                        size: CanvasResolution, to destination: URL) async throws {
-        let job = Job(asset: asset, composition: composition, audioMix: audioMix, duration: duration, size: size, destination: destination)
+        let job = Job(asset: asset, composition: composition, audioMix: audioMix, timePitch: timePitch, duration: duration, size: size, destination: destination)
         let worker = Task.detached(priority: .userInitiated) { try await encode(job) }
         try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
     }
@@ -68,6 +70,7 @@ enum ExactHEVCExporter {
             ]
             let output = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: pcm)
             output.audioMix = job.audioMix
+            if let timePitch = job.timePitch { output.audioTimePitchAlgorithm = timePitch }
             output.alwaysCopiesSampleData = false
             let aac: [String: Any] = [
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100,

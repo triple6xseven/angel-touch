@@ -85,11 +85,18 @@ his iPhone XS Max; simulator evidence is not a physical-device benchmark.
   supports adding and joining sections, precise rate choices, actual output
   duration and one Apply/Undo. Caption, beat and motion projections share
   the same clock. Native preview and MP4 checks are mandatory; continuous
-  speed curves, pitch preservation, optical flow and reverse/hold combinations
+  speed curves, optical flow and reverse/hold combinations
   remain separate qualification work. Smooth Join candidate: local 4–8-step
   monotonic acceleration transition across two editable sections, exact original
   source extent and output duration, rejects overshoot/invalid grids. Actual
   native video/audio qualification is required; not continuous motion interpolation.
+  Audio Pitch candidate: project-wide Preserve pitch (default spectral on
+  retimed audio only) or creative Pitch follows speed (varispeed), persisted
+  with undo and the same preview/MP4/captioned/HEVC/M4A export policy.
+  Native PCM frequency gates compare 440 Hz at 2× and 0.5× versus 880/220 Hz,
+  unchanged duration, original and M4A/MP4; actual device listening/performance
+  and musical transient quality remain separate tests. v12 only for explicit
+  follow-speed, old project formats preserved; no external DSP dependency.
   Freeze Frame candidate: capture a clean, privacy-preserving composited canvas
   at the 30fps playhead, insert a 0.5–3s editable still with global ripple of
   all tracks, silence/caption gap during the hold, one Undo. Up to 1920px per

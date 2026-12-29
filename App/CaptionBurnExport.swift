@@ -35,6 +35,7 @@ private struct CaptionStreamInputs: @unchecked Sendable {
     let composition: AVMutableComposition
     let visuals: AVMutableVideoComposition
     let audioMix: AVAudioMix?
+    let timePitch: AVAudioTimePitchAlgorithm?
     let duration: CMTime
     let overlay: CaptionFrameOverlay
     let blackOnly: Bool
@@ -82,7 +83,7 @@ private final class CaptionReadCancellation: @unchecked Sendable {
 @MainActor
 enum CaptionBurnExport {
     static func export(composition: AVMutableComposition, visuals: AVMutableVideoComposition,
-                       audioMix: AVAudioMix?, duration: CMTime, overlay: CaptionFrameOverlay,
+                       audioMix: AVAudioMix?, timePitch: AVAudioTimePitchAlgorithm? = nil, duration: CMTime, overlay: CaptionFrameOverlay,
                        blackOnly: Bool, to destination: URL) async throws {
         let expected = CMTime(value: overlay.durationTicks, timescale: Project.timescale)
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4",
@@ -96,7 +97,7 @@ enum CaptionBurnExport {
             throw CaptionStreamIssue.invalidTimeline
         }
         try Task.checkCancellation()
-        let input = CaptionStreamInputs(composition: composition, visuals: visuals, audioMix: audioMix,
+        let input = CaptionStreamInputs(composition: composition, visuals: visuals, audioMix: audioMix, timePitch: timePitch,
                            duration: duration, overlay: overlay, blackOnly: blackOnly, destination: destination)
         let cancellation = CaptionReadCancellation()
         let worker = Task.detached(priority: .userInitiated) {
@@ -257,6 +258,7 @@ enum CaptionBurnExport {
                 AVLinearPCMIsNonInterleaved: false
             ])
             output.audioMix = input.audioMix
+            if let timePitch = input.timePitch { output.audioTimePitchAlgorithm = timePitch }
             output.alwaysCopiesSampleData = false
             guard audioReader.canAdd(output) else { throw CaptionStreamIssue.unsupportedAudio }
             audioReader.add(output)

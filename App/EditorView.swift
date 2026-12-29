@@ -923,6 +923,14 @@ private final class CutDesk: ObservableObject {
         }
     }
 
+    func setAudioPitch(_ mode: TimelineAudioPitch) async {
+        await run("Preparing audio pitch") { [self] in
+            var value = project
+            value.audioPitch = mode
+            try await commit(value, selecting: selectedID, preservingPlayhead: playheadTick())
+        }
+    }
+
     func playbackSpeed(_ clip: Clip, speed: PlaybackSpeed?) async {
         await run("Changing playback speed") { [self] in
             guard selection == clip else { throw DeskError.selectionChanged }
@@ -2946,6 +2954,19 @@ struct EditorView: View {
         floatingTools = false; toolsDockedBesideTimeline = false
     }
 
+    private var audioPitchMenu: some View {
+        Menu("Audio pitch · project", systemImage: "waveform") {
+            ForEach(TimelineAudioPitch.allCases, id: \.self) { mode in
+                Button { Task { await desk.setAudioPitch(mode) } } label: {
+                    Label(mode.label, systemImage: desk.project.audioPitch == mode ? "checkmark" : "waveform")
+                }
+            }
+        }
+        .accessibilityHint(desk.project.hasRetimedClips
+            ? "Choose how every retimed audio clip sounds."
+            : "Set how audio will sound when clip speeds change.")
+    }
+
     private func velocityPlan(for clip: Clip) -> VelocityPlan? {
         clip.velocityPlan ?? VelocityPlan.constant(sourceTicks: clip.sourceDurationTicks, speed: clip.playbackSpeed)
     }
@@ -3866,6 +3887,7 @@ struct EditorView: View {
                         }.disabled(speed.duration(forSourceTicks: clip.sourceDurationTicks) == nil)
                     }
                     Button("Edit velocity", systemImage: "waveform.path") { openVelocity(clip, inline: inlineControls) }
+                    audioPitchMenu
                     Section("Stepped velocity") {
                         ForEach(VelocityPreset.allCases, id: \.self) { preset in
                             Button(preset.label, systemImage: "waveform.path") {

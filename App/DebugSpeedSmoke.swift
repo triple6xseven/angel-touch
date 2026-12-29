@@ -58,6 +58,7 @@ enum DebugSpeedSmoke {
             AVLinearPCMIsNonInterleaved: false
         ])
         output.audioMix = item.audioMix
+        output.audioTimePitchAlgorithm = item.audioTimePitchAlgorithm
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw Failure(detail: "Cannot read native mixed PCM.") }
         reader.add(output)
@@ -263,8 +264,9 @@ enum DebugSpeedSmoke {
                                                    present: present, absent: absent)
         let freezeProof = try await qualifyFreeze(video: captioned, audio: audio, root: root,
                                                   originalVideo: vOriginal, originalAudio: aOriginal)
+        let pitchProof = try await DebugPitchSmoke.run(video: captioned, audio: audio, root: root)
         let curveProof = " | VELOCITY_V1: actual single-clip three-rate MP4 2.75s, source caption 1200→1650, preview/decoded visual step, gain and A/V source energy step, v8 roundtrip and unchanged original; RMS \(varQuiet)→\(varLoud), 50% gain/control ratios \(quietRatio), \(middleRatio), \(loudRatio); independent pre-encode PCM ratio \(preRatio); three exact separate native source/target mappings."
-        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No pitch or optical-flow guarantee." + curveProof + smoothProof + freezeProof
+        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No optical-flow guarantee." + curveProof + smoothProof + freezeProof + pitchProof
     }
 
     private static func qualifySmooth(video: MediaAsset, audio: MediaAsset, root: URL,

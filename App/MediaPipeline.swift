@@ -160,6 +160,7 @@ struct PreparedMedia {
     fileprivate let composition: AVMutableComposition
     fileprivate let visuals: AVMutableVideoComposition
     fileprivate let audioMix: AVAudioMix?
+    let timePitch: AVAudioTimePitchAlgorithm?
     fileprivate let duration: CMTime
     fileprivate let hasAudio: Bool
     fileprivate let hasPicture: Bool
@@ -178,6 +179,7 @@ struct PreparedMedia {
             item.videoComposition = preview
         } else { item.videoComposition = visuals }
         item.audioMix = audioMix
+        if let timePitch { item.audioTimePitchAlgorithm = timePitch }
         return item
     }
 }
@@ -553,6 +555,7 @@ enum MediaPipeline {
         var temporaryFiles: RenderTemporaryFiles?
         var videoLanes: [PictureLane: AVMutableCompositionTrack] = [:]
         var audioLanes: [AudioLane: AVMutableCompositionTrack] = [:]
+        var hasScaledAudio = false
         let evaluateAudioEnvelopes = project.clips.contains { clip in
             guard let envelope = clip.audioEnvelope else { return false }
             return envelope.gainPercent != 100 || envelope.fadeInTicks > 0 || envelope.fadeOutTicks > 0
@@ -689,6 +692,7 @@ enum MediaPipeline {
                           CMTimeCompare(position - span.at, scaledOffset) == 0,
                           position + outputDuration <= span.at + span.output else { throw PipelineIssue.invalidTime }
                     if type == .audio {
+                        hasScaledAudio = hasScaledAudio || outputDuration != portion.duration
                         var adjusted: AudioSegment?
                         if evaluateAudioEnvelopes, clip.audioEnvelope != nil {
                             guard CMTimeCompare(span.source.start + offset, portion.start) == 0
@@ -900,6 +904,11 @@ enum MediaPipeline {
             }
             visuals.instructions = instructions
         }
+        // Explicitly share one policy across preview, offline video and audio-only
+        // rendering. Apple spectral covers the full supported edit-rate range;
+        // ordinary 1× compositions keep the native defaults.
+        let timePitch: AVAudioTimePitchAlgorithm? = hasScaledAudio
+            ? (project.audioPitch == .preserve ? .spectral : .varispeed) : nil
         let audioMix: AVAudioMix?
         if evaluateAudioEnvelopes || !explicitVariableRates.isEmpty {
             audioMix = try buildAudioMix(lanes: audioLanes, segments: audioSegments,
@@ -922,7 +931,7 @@ enum MediaPipeline {
                 throw PipelineIssue.unsupported("Native retimed composition duration \(actualDuration.seconds)s differs from timeline \(end.seconds)s; " + details.joined(separator: ", "))
             }
         }
-        return PreparedMedia(composition: comp, visuals: visuals, audioMix: audioMix, duration: end,
+        return PreparedMedia(composition: comp, visuals: visuals, audioMix: audioMix, timePitch: timePitch, duration: end,
                              hasAudio: !audioLanes.isEmpty, hasPicture: !layers.isEmpty, sources: Array(opened.values) + [backgroundAsset], temporaryFiles: temporaryFiles, highResolutionPreflight: preflight)
     }
 
@@ -963,7 +972,7 @@ enum MediaPipeline {
         let ready = VTCompressionSessionPrepareToEncodeFrames(session)
         VTCompressionSessionInvalidate(session)
         guard ready == noErr else { return "Exact HEVC smoke: encoder preparation unavailable (status \(ready))." }
-        try await ExactHEVCExporter.export(asset: prepared.composition, composition: prepared.visuals, audioMix: prepared.audioMix,
+        try await ExactHEVCExporter.export(asset: prepared.composition, composition: prepared.visuals, audioMix: prepared.audioMix, timePitch: prepared.timePitch,
                                            duration: prepared.duration, size: resolution, to: destination)
         let encoded = AVURLAsset(url: destination)
         let tracks = try await encoded.loadTracks(withMediaType: .video)
@@ -1047,13 +1056,13 @@ enum MediaPipeline {
             // request cannot silently produce a clean MP4.
             defer { withExtendedLifetime(overlay) {} }
             try await CaptionBurnExport.export(composition: prepared.composition,
-                                               visuals: prepared.visuals, audioMix: prepared.audioMix,
+                                               visuals: prepared.visuals, audioMix: prepared.audioMix, timePitch: prepared.timePitch,
                                                duration: prepared.duration, overlay: overlay, blackOnly: !prepared.hasPicture, to: scratch)
             guard prepared.visuals.animationTool == nil else { throw PipelineIssue.cannotRender }
         } else if resolution.exceedsUHD {
             // iOS 18 lacks Apple's iOS 26 8K preset. Explicit reader/writer
             // keeps the exact composition size instead of trusting a preset.
-            try await ExactHEVCExporter.export(asset: prepared.composition, composition: prepared.visuals, audioMix: prepared.audioMix,
+            try await ExactHEVCExporter.export(asset: prepared.composition, composition: prepared.visuals, audioMix: prepared.audioMix, timePitch: prepared.timePitch,
                                                duration: prepared.duration, size: resolution, to: scratch)
         } else {
             let preset = resolution.maximumDimension > 1920
@@ -1062,6 +1071,7 @@ enum MediaPipeline {
                   session.supportedFileTypes.contains(.mp4) else { throw PipelineIssue.cannotRender }
             session.videoComposition = prepared.visuals
             session.audioMix = prepared.audioMix
+            if let timePitch = prepared.timePitch { session.audioTimePitchAlgorithm = timePitch }
             // The project clock defines the requested range, not the native
             // exporter's inference from the last (possibly sparse or scaled)
             // source sample. The decoded output is still validated below.
