@@ -223,6 +223,7 @@ struct PrivacyMaskPanel: View {
     @State private var frameToken=UUID()
     @State private var plateProposals:[PrivacyPlateProposal]=[]
     @State private var showMask = true
+    @State private var drawingRegion=false
     @State private var renderer = PrivacyPreview()
 
     init(request: PrivacyMaskRequest, apply: @escaping (PrivacyMask?) -> Void) {
@@ -259,7 +260,14 @@ struct PrivacyMaskPanel: View {
                     Text("Cover a face, number plate or another region of the original picture. The source itself remains unchanged.")
                         .font(.subheadline).foregroundStyle(.secondary)
                     preview
-                    Toggle("Show masked preview", isOn: $showMask).tint(palette.mint)
+                    ViewThatFits(in:.horizontal) {
+                        HStack {drawControls}
+                        VStack(alignment:.leading,spacing:4) {drawControls}
+                    }
+                    if drawingRegion {
+                        Text("Drag a rectangle around what you want to cover.")
+                            .font(.caption).foregroundStyle(palette.mint)
+                    }
                     Picker("Mask style", selection: $style) {
                         Text("Blur").tag(PrivacyMask.Style.blur)
                         Text("Pixelate").tag(PrivacyMask.Style.pixelate)
@@ -284,16 +292,16 @@ struct PrivacyMaskPanel: View {
                     VStack(alignment:.leading,spacing:8) {
                         HStack(spacing:8) {
                             Button("Find face", systemImage: "person.crop.rectangle") { findFace() }
-                                .disabled(raw == nil || work != nil || frameTick != tick || !samples.isEmpty)
+                                .disabled(raw == nil || work != nil || frameTick != tick || !samples.isEmpty || drawingRegion)
                             Button("Find plates", systemImage: "rectangle.and.text.magnifyingglass") { findPlates() }
-                                .disabled(raw == nil || work != nil || frameTick != tick || !samples.isEmpty)
+                                .disabled(raw == nil || work != nil || frameTick != tick || !samples.isEmpty || drawingRegion)
                         }
                         if request.asset.kind == .video {
                             Button("Track from this frame", systemImage: "viewfinder") { track() }
-                                .disabled(work != nil || !samples.isEmpty || frameTick != tick || displayedActual == nil || request.clip.sourceDurationTicks < 120 || request.clip.sourceDurationTicks > PrivacyTrackingPlan.maximumDuration)
+                                .disabled(work != nil || !samples.isEmpty || drawingRegion || frameTick != tick || displayedActual == nil || request.clip.sourceDurationTicks < 120 || request.clip.sourceDurationTicks > PrivacyTrackingPlan.maximumDuration)
                         }
                     }.buttonStyle(.bordered)
-                    if !plateProposals.isEmpty && frameTick==tick && samples.isEmpty {
+                    if !plateProposals.isEmpty && frameTick==tick && samples.isEmpty && !drawingRegion {
                         Text("Possible plate regions. Choose one and verify the whole plate is covered.")
                             .font(.caption).foregroundStyle(.secondary)
                         ScrollView(.horizontal,showsIndicators:false) {
@@ -323,12 +331,12 @@ struct PrivacyMaskPanel: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Apply") { if let mask { apply(mask); dismiss() } }
-                        .disabled(work != nil || mask == nil || frameTick != tick || maskedKey != previewKey)
+                        .disabled(work != nil || drawingRegion || mask == nil || frameTick != tick || maskedKey != previewKey)
                 }
             }
         }
         .task(id: tick) {
-            let expected = tick; raw = nil; frameTick = nil; displayedActual=nil; frameToken=UUID(); plateProposals=[]
+            let expected = tick; raw = nil; frameTick = nil; displayedActual=nil; frameToken=UUID(); plateProposals=[];drawingRegion=false
             let token=frameToken
             do {
                 try await Task.sleep(for: .milliseconds(90))
@@ -347,15 +355,37 @@ struct PrivacyMaskPanel: View {
         .presentationDetents([.large])
     }
 
+    @ViewBuilder private var drawControls:some View {
+        Toggle("Show masked preview",isOn:$showMask).tint(palette.mint).disabled(drawingRegion)
+        if samples.isEmpty {
+            Button {drawingRegion.toggle()} label:{
+                Label(LocalizedStringKey(drawingRegion ? "Cancel drawing":"Draw region"),
+                      systemImage:drawingRegion ? "xmark":"rectangle.dashed")
+                    .fixedSize(horizontal:true,vertical:false).frame(minHeight:44)
+            }.buttonStyle(.bordered).disabled(raw==nil || frameTick != tick || work != nil)
+        }
+    }
+
     @ViewBuilder private var preview: some View {
-        if let raw, frameTick == tick {
-            let current = showMask && maskedKey == previewKey ? masked : (showMask ? nil : raw)
+        if let raw, frameTick==tick {
+            let current=drawingRegion ? raw : (showMask && maskedKey==previewKey ? masked : (showMask ? nil : raw))
             if let current {
-                Image(decorative: current, scale: 1).resizable().aspectRatio(contentMode: .fit)
-                    .frame(maxHeight: 240).clipShape(RoundedRectangle(cornerRadius: 12))
-                    .accessibilityLabel(showMask ? "Masked source frame" : "Original raw source frame")
-            } else { ProgressView().frame(maxWidth: .infinity, minHeight: 150) }
-        } else { ProgressView().frame(maxWidth: .infinity, minHeight: 150) }
+                let token=frameToken,expected=tick
+                PrivacyRegionCanvas(image:current,region:previewKey.region,
+                                    proposals:samples.isEmpty ? plateProposals:[],drawing:drawingRegion,
+                                    selected:{ i in
+                    guard token==frameToken,expected==tick,!drawingRegion else{return}
+                    choosePlate(i)
+                },drawn:{ drawn in
+                    guard drawingRegion,token==frameToken,expected==tick,frameTick==expected,
+                          samples.isEmpty,work==nil else{return}
+                    x=drawn.x;y=drawn.y;width=drawn.width;height=drawn.height
+                    drawingRegion=false;plateProposals=[];issue=nil
+                })
+                .id(token)
+                .accessibilityLabel(drawingRegion || !showMask ? "Original raw source frame":"Masked source frame")
+            } else { ProgressView().frame(maxWidth:.infinity,minHeight:150) }
+        } else { ProgressView().frame(maxWidth:.infinity,minHeight:150) }
     }
 
     private func renderPreview() async {

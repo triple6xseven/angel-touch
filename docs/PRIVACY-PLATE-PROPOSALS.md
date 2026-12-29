@@ -45,3 +45,16 @@ BIDIRECTIONAL_PRIVACY_V1 uses a disposable moving target, a middle-frame
 selection, actual native tracker results and decoded cover pixels on
 both sides of the anchor. It does not claim tracking accuracy on arbitrary
 real license plates or physical-device performance.
+
+## Direct region selection
+
+Draw region opens a drag-only selection layer on the fitted raw image,
+not its letterbox. Reverse drags are valid; endpoints outside the image
+are clipped, tiny or invalid selections are refused, and the previous
+region stays unchanged while drawing. The renderer is not recomputed on
+every drag event; only the outline changes until a valid release. Numbered
+OCR proposals appear on the exact preview coordinates with independent
+44-point selection buttons and a list for accessibility. Precision sliders
+and explicit Apply remain available. Native PRIVACY_DRAW_REGION_V1 checks
+raw-source cover pixels and an unaffected control; it is not a physical
+gesture test.

@@ -161,9 +161,23 @@ enum DebugPrivacySmoke {
               try pixel(positive,x:20,y:20)==pixel(covered,x:20,y:20) else {
             throw Failure(detail:"Explicit opaque cover did not preserve the outside control or cover proposed glyph region.")
         }
+        // The direct drawing path must cover the chosen raw image
+        // geometry independent of gesture direction, without touching
+        // an outside control. This uses the production raster, not
+        // a claim that simulator gestures were automated.
+        guard let drawn=PrivacyRegionDrawing.region(startX:0.72,startY:0.64,endX:0.29,endY:0.38) else {
+            throw Failure(detail:"Direct privacy region geometry refused.")
+        }
+        let drawnOutput=try PrivacyFilter.apply(input,region:drawn,style:.cover)
+        guard let drawnImage=context.createCGImage(drawnOutput,from:input.extent),
+              try pixel(drawnImage,x:480,y:260).allSatisfy({$0<12}),
+              try pixel(drawnImage,x:20,y:20)==pixel(positive,x:20,y:20) else {
+            throw Failure(detail:"Direct region did not cover the raw target.")
+        }
+        try png(drawnImage,"Angel-privacy-drawn-cover.png")
         try png(positive,"Angel-privacy-plate-source.png")
         try png(covered,"Angel-privacy-plate-cover.png")
-        return "PLATE_OCR_PROPOSALS_V1: actual local Vision OCR readable synthetic positive and two readable negative controls; one candidate, raw cardinal mapping after rotation, opaque preview pixels and unchanged outside control. No real plate detection accuracy or anonymity claim."
+        return "PLATE_OCR_PROPOSALS_V1: actual local Vision OCR readable synthetic positive and two readable negative controls; one candidate, raw cardinal mapping after rotation, opaque preview pixels and unchanged outside control. No real plate detection accuracy or anonymity claim. PRIVACY_DRAW_REGION_V1: reverse-direction raw-source geometry, decoded opaque cover and unchanged outside control."
     }
 
     static func run() async throws -> String {

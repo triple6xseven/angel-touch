@@ -679,3 +679,7 @@
 "Local plate suggestions are unavailable. Choose the region manually." = "Local plate suggestions are unavailable. Choose the region manually.";
 
 "Track from this frame" = "Track from this frame";
+
+"Draw region" = "Draw region";
+"Cancel drawing" = "Cancel drawing";
+"Drag a rectangle around what you want to cover." = "Drag a rectangle around what you want to cover.";

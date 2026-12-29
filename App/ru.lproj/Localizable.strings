@@ -679,3 +679,7 @@
 "Local plate suggestions are unavailable. Choose the region manually." = "Локальный поиск номеров недоступен. Выберите область вручную.";
 
 "Track from this frame" = "Отслеживать с этого кадра";
+
+"Draw region" = "Нарисовать область";
+"Cancel drawing" = "Отменить выделение";
+"Drag a rectangle around what you want to cover." = "Проведите рамку вокруг области, которую нужно закрыть.";
