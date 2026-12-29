@@ -124,7 +124,7 @@ enum MediaDetailsProof {
         return Data(bytes: data, count: 96 * 80 * 4)
     }
 
-    private static func streams(_ url: URL) async throws -> [Data] {
+    static func streams(_ url: URL) async throws -> [Data] {
         let asset = AVURLAsset(url: url, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
         var result: [Data] = []
         let tracks = try await asset.load(.tracks)
@@ -163,6 +163,11 @@ enum MediaDetailsProof {
                 } else { throw Failure("sample") }
                 count += 1
             }
+            for _ in 0..<200 {
+                if reader.status != .reading { break }
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+            try Task.checkCancellation()
             guard count > 0, reader.status == .completed else { throw Failure("partial media") }
             result.append(Data(hash.finalize()))
         }

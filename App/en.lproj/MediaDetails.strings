@@ -91,3 +91,10 @@
 "Cover art" = "Cover art";
 "Present" = "Present";
 "Track number" = "Track number";
+"Library name and tags" = "Library name and tags";
+"File metadata" = "File metadata";
+"Sound library file" = "Sound library file";
+"File tags travel with a copy. Editing them leaves the name, favorites and search tags in your library unchanged." = "File tags travel with a copy. Editing them leaves the name, favorites and search tags in your library unchanged.";
+"Tags" = "Tags";
+"Saved in sound library" = "Saved in sound library";
+"This copy is temporary. Save it before closing to keep your changes." = "This copy is temporary. Save it before closing to keep your changes.";

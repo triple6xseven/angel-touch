@@ -2,7 +2,17 @@
 
 This change is in review on top of the timeline workbench. Use a clip’s context menu or select a clip, focus the keyboard and press **Shift+D**. The command can be pinned, run or reassigned in **Commands and shortcuts**. Restoring an older custom layout keeps its assignments. You may need to assign the new command yourself.
 
-The sheet reads the **whole local original**. The title of a project, its timeline edits, the audio library’s search labels and the original media file are independent. Compare the changes, choose **Create verified copy**, then save the temporary file to Files, drag it or open the system share sheet. Closing discards unsaved work. Nothing is sent automatically.
+The sheet reads the **whole local original**. The title of a project, its timeline edits, the audio library’s search labels and the original media file are independent. Compare the changes, choose **Create verified copy**, then save the temporary file to Files, drag it or open the system share sheet. Closing asks for confirmation until Files or the sound library has confirmed the copy. A share sheet can hand off a copy, but the receiving app controls what happens to it. Nothing is sent automatically.
+
+## Sound library
+
+Press **L**, open the menu beside a recording, then choose **File metadata**. **Library name and tags** controls the local catalogue used for searching and filtering. **File metadata** edits embedded tags on a new file. Either command works without inserting the sound into a project.
+
+Eligible WAV and M4A results from a project or a library recording can go directly to **Add to sound library**. The app suggests the edited title if it fits the naming rules. Otherwise it suggests a recognizable name with a suffix. The original, its favorite and its search terms stay as they were. A new copy starts without library search tags. If you remove the new entry from the nested library, the temporary copy can be saved again. The Files confirmation is independent.
+
+A library inspection pins the sound, checks the complete SHA-256 digest and records the current item revision. A rename followed by another rename back to the same label still invalidates an open editor. The app checks the receipt after asynchronous work and before publishing the verified result. A file replacement at any of the three library checkpoints stops the add. The project-original cache keeps its original path restrictions.
+
+`SoundTagProof.run()` uses a WAV and M4A in an isolated library, compares decoded streams and hashes, reopens both records and tries a stale revision, a removed source, a replaced temporary output, a duplicate and a legacy WAV that should stay read only. The iPad suite in `SoundTagInteractions` checks saving, restarting, nested removal, retry and English and Russian discard controls.
 
 ## Supported changes
 

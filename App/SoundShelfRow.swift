@@ -14,6 +14,7 @@ struct SoundShelfRow: View {
     let edit: () -> Void
     let convert: () -> Void
     let process: () -> Void
+    let showDetails: () -> Void
     let remove: () -> Void
     let insert: (() -> Void)?
 
@@ -117,8 +118,10 @@ struct SoundShelfRow: View {
         }
         Button(favoriteLabel, systemImage: item.favorite ? "star.slash" : "star", action: favorite)
             .accessibilityIdentifier("sound.menu.favorite")
-        Button(soundText("Edit name and tags"), systemImage: "tag", action: edit)
+        Button(tagText("Library name and tags"), systemImage: "tag", action: edit)
             .accessibilityIdentifier("sound.menu.edit")
+        Button(tagText("File metadata"), systemImage: "info.circle", action: showDetails)
+            .accessibilityIdentifier("sound.menu.details")
         Button(soundEditText("Edit audio and EQ"), systemImage: "waveform.path", action: process)
             .accessibilityIdentifier("sound.menu.process")
         Button(convertText("Convert or compress"), systemImage: "slider.horizontal.3", action: convert)

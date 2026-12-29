@@ -27,16 +27,80 @@ enum MediaDetailsIssue: LocalizedError {
     }
 }
 
+/// Keep library revisions separate from immutable project-original identities.
+enum MediaDetailsOrigin: Sendable {
+    case project(MediaAsset)
+    case library(SoundShelf.Item, SoundShelfStore)
+
+    var kind: MediaAsset.Kind {
+        switch self {
+        case .project(let asset): asset.kind
+        case .library: .audio
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .project(let asset): asset.filename
+        case .library(let item, _): item.title
+        }
+    }
+
+    var libraryLabel: String {
+        switch self {
+        case .project(let asset): (asset.filename as NSString).deletingPathExtension
+        case .library(let item, _): item.title
+        }
+    }
+}
+
 struct MediaDetailsSource: Sendable {
+    enum Identity: Sendable {
+        case project(EvidenceCache.Key)
+        case library(SoundConversionFile)
+
+        var bytes: Int64 {
+            switch self {
+            case .project(let stamp): stamp.bytes
+            case .library(let file): file.bytes
+            }
+        }
+    }
+
     let url: URL
-    let asset: MediaAsset
-    let identity: EvidenceCache.Key
+    let origin: MediaDetailsOrigin
+    let identity: Identity
     let probe: MediaDetailsProbe
     let format: MediaTagFormat?
     let fields: MediaTagFields?
 
+    /// Synchronous file check. Library record identity is checked separately
+    /// after every asynchronous probe and before a result leaves the service.
     var current: Bool {
-        EvidenceCache.key(for: url, assetID: asset.id, startTicks: 0, durationTicks: 1) == identity
+        switch (origin, identity) {
+        case (.project(let asset), .project(let key)):
+            return EvidenceCache.key(for: url, assetID: asset.id, startTicks: 0, durationTicks: 1) == key
+        case (.library, .library(let file)):
+            do { try file.check(); return file.url == url }
+            catch { return false }
+        default: return false
+        }
+    }
+
+    func validate() async throws {
+        try Task.checkCancellation()
+        if case .library(let item, let store) = origin {
+            do {
+                guard try await store.conversionSource(item) == url else { throw MediaDetailsIssue.changed }
+            } catch SoundShelf.Issue.busy {
+                throw MediaDetailsIssue.busy
+            } catch {
+                try Task.checkCancellation()
+                throw MediaDetailsIssue.changed
+            }
+        }
+        try Task.checkCancellation()
+        guard current else { throw MediaDetailsIssue.changed }
     }
 }
 
@@ -66,26 +130,49 @@ extension MediaTagFormat {
     }
 }
 
-/// Access only staged, unchanged project originals. No provider, network
-/// fallback, cache of descriptive tags, or edits to project-owned files.
+/// Reads staged originals and independently verified library recordings.
+/// No provider, network fallback, or edits to the source file.
 actor MediaDetailsService {
     static let shared = MediaDetailsService()
     private var running = false
 
     func inspect(_ original: MediaAsset) async throws -> MediaDetailsSource {
+        try await inspect(.project(original))
+    }
+
+    func inspect(_ origin: MediaDetailsOrigin) async throws -> MediaDetailsSource {
         try Task.checkCancellation()
-        guard let url = try? await MediaPipeline.mediaURL(for: original),
-              let stamp = EvidenceCache.key(for: url, assetID: original.id, startTicks: 0, durationTicks: 1),
-              let attributes = try? url.resourceValues(forKeys: [.isUbiquitousItemKey]),
-              attributes.isUbiquitousItem != true else { throw MediaDetailsIssue.unavailable }
-        let info = try await MediaDetailsProbe.read(url: url, kind: original.kind)
+        let url: URL
+        let identity: MediaDetailsSource.Identity
+        switch origin {
+        case .project(let original):
+            guard let local = try? await MediaPipeline.mediaURL(for: original),
+                  let stamp = EvidenceCache.key(for: local, assetID: original.id, startTicks: 0, durationTicks: 1),
+                  let attributes = try? local.resourceValues(forKeys: [.isUbiquitousItemKey]),
+                  attributes.isUbiquitousItem != true else { throw MediaDetailsIssue.unavailable }
+            url = local
+            identity = .project(stamp)
+        case .library(let item, let store):
+            do {
+                url = try await store.conversionSource(item)
+                let file = try SoundConversionFile(url, failure: .invalidSource)
+                try file.checkSource(item)
+                identity = .library(file)
+            } catch SoundShelf.Issue.busy {
+                throw MediaDetailsIssue.busy
+            } catch {
+                try Task.checkCancellation()
+                throw MediaDetailsIssue.changed
+            }
+        }
         try Task.checkCancellation()
-        let format = MediaTagFormat(filename: url.lastPathComponent, kind: original.kind)
+        let info = try await MediaDetailsProbe.read(url: url, kind: origin.kind)
+        try Task.checkCancellation()
+        let format = MediaTagFormat(filename: url.lastPathComponent, kind: origin.kind)
         let fields = format.flatMap { try? $0.read(url) }
-        try Task.checkCancellation()
-        let item = MediaDetailsSource(url: url, asset: original, identity: stamp, probe: info,
+        let item = MediaDetailsSource(url: url, origin: origin, identity: identity, probe: info,
                                       format: format, fields: fields)
-        guard item.current else { throw MediaDetailsIssue.changed }
+        try await item.validate()
         return item
     }
 
@@ -96,12 +183,13 @@ actor MediaDetailsService {
         defer { running = false }
         guard let format = item.format, let old = item.fields, old != fields,
               fields.invalidFields(in: format).isEmpty else { throw MediaDetailsIssue.unsupported }
-        guard item.current, try format.read(item.url) == old else { throw MediaDetailsIssue.changed }
+        try await item.validate()
+        guard try format.read(item.url) == old else { throw MediaDetailsIssue.changed }
         let directory = try AudioShareDirectory()
         let kind: TaggedMediaFile.Kind
         switch format {
         case .jpeg: kind = .photo
-        case .movie: kind = item.asset.kind == .video ? .movie : .audio
+        case .movie: kind = item.origin.kind == .video ? .movie : .audio
         case .wave: kind = .wave
         }
         let url = directory.url.appendingPathComponent("Angel-Tags." + kind.rawValue)
@@ -117,12 +205,12 @@ actor MediaDetailsService {
         guard directory.matches, let check = TaggedMediaFile.Stamp(url) else { throw MediaDetailsIssue.verification }
         output = check
         try Task.checkCancellation()
-        let updated = try await MediaDetailsProbe.read(url: url, kind: item.asset.kind)
+        let updated = try await MediaDetailsProbe.read(url: url, kind: item.origin.kind)
         guard updated.identity == item.probe.identity,
               try format.read(url) == fields, check == TaggedMediaFile.Stamp(url), directory.matches
         else { throw MediaDetailsIssue.verification }
-        guard item.current else { throw MediaDetailsIssue.changed }
-        try Task.checkCancellation()
+        try await item.validate()
+        guard directory.matches, check == TaggedMediaFile.Stamp(url) else { throw MediaDetailsIssue.verification }
         let receipt = TaggedMediaFile(kind: kind, url: url, lease: .init(directory, url, check))
         published = true
         return receipt

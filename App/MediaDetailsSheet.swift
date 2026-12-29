@@ -25,7 +25,11 @@ struct MediaDetailsSheet: View {
         let fields: MediaTagFields
     }
 
-    let asset: MediaAsset
+    private let origin: MediaDetailsOrigin
+
+    init(asset: MediaAsset) { origin = .project(asset) }
+    init(library item: SoundShelf.Item, store: SoundShelfStore) { origin = .library(item, store) }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.editorPalette) private var palette
     @Environment(\.scenePhase) private var scene
@@ -40,7 +44,12 @@ struct MediaDetailsSheet: View {
     @State private var confirmDiscard = false
     @State private var confirmReset = false
     @State private var saving = false
-    @State private var saved = false
+    @State private var savedFiles: MediaTagFields?
+    @State private var savedLibrary: MediaTagFields?
+
+    private var needsConfirmation: Bool {
+        !changes.isEmpty && savedFiles != draft && savedLibrary != draft
+    }
     @State private var preview: URL?
     @FocusState private var focused: MediaTagFields.Field?
 
@@ -92,7 +101,7 @@ struct MediaDetailsSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(proText("Close")) {
-                        if !changes.isEmpty && file == nil { confirmDiscard = true }
+                        if needsConfirmation { confirmDiscard = true }
                         else { close() }
                     }.accessibilityIdentifier("tags.close")
                 }
@@ -103,7 +112,7 @@ struct MediaDetailsSheet: View {
                 }
             }
         }
-        .interactiveDismissDisabled(request != nil || (!changes.isEmpty && file == nil))
+        .interactiveDismissDisabled(request != nil || saving || needsConfirmation)
         .onChange(of: page) { _, _ in focused = nil; problem = nil }
         .onChange(of: scene) { _, value in
             if value == .background && request != nil { cancel() }
@@ -115,18 +124,23 @@ struct MediaDetailsSheet: View {
         .quickLookPreview($preview)
         .fileExporter(isPresented: $saving, item: file, contentTypes: file.map { [$0.contentType] } ?? [],
                       defaultFilename: file?.url.deletingPathExtension().lastPathComponent,
-                      onCompletion: { response in
+                      onCompletion: { [url = file?.url] response in
+            guard let url, file?.url == url else { return }
             switch response {
-            case .success: saved = true
+            case .success: savedFiles = draft
             case .failure(let error):
                 if (error as NSError).domain != NSCocoaErrorDomain || (error as NSError).code != NSUserCancelledError {
                     problem = tagText("Could not save this copy. Choose another location.")
                 }
             }
         })
-        .confirmationDialog(tagText("Discard your tag changes?"), isPresented: $confirmDiscard, titleVisibility: .visible) {
+        .alert(tagText("Discard your tag changes?"), isPresented: $confirmDiscard) {
             Button(tagText("Discard changes"), role: .destructive) { close() }
             Button(proText("Cancel"), role: .cancel) {}
+        } message: {
+            if file != nil {
+                Text(tagText("This copy is temporary. Save it before closing to keep your changes."))
+            }
         }
         .confirmationDialog(tagText("Reset all fields to the original?"), isPresented: $confirmReset, titleVisibility: .visible) {
             Button(tagText("Reset fields"), role: .destructive) {
@@ -192,10 +206,18 @@ struct MediaDetailsSheet: View {
 
     private func information(_ input: MediaDetailsSource) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(asset.filename, systemImage: asset.kind == .image ? "photo" : asset.kind == .audio ? "waveform" : "film")
+            Label(origin.name, systemImage: origin.kind == .image ? "photo" : origin.kind == .audio ? "waveform" : "film")
                 .font(.headline).lineLimit(2).truncationMode(.middle).accessibilityIdentifier("tags.filename")
-            Text(tagText("Full original") + " · " + bytes(input.identity.bytes))
-                .font(.subheadline).foregroundStyle(.secondary)
+            if case .library = origin {
+                Text([tagText("Sound library file"), input.url.pathExtension.uppercased(), bytes(input.identity.bytes)]
+                    .joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary)
+                Text(tagText("File tags travel with a copy. Editing them leaves the name, favorites and search tags in your library unchanged."))
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("tags.libraryNote")
+            } else {
+                Text(tagText("Full original") + " · " + bytes(input.identity.bytes))
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
             if let format = input.format, let original = input.fields {
                 Label(format.namespace, systemImage: "tag").foregroundStyle(palette.mint)
                 let existing = format.fields.filter { !original[$0].isEmpty }
@@ -347,8 +369,10 @@ struct MediaDetailsSheet: View {
                 .font(.headline).foregroundStyle(palette.mint).accessibilityIdentifier("tags.ready")
             Text(verbatim: output.url.lastPathComponent).font(.headline)
             Text(bytes(output.bytes)).monospacedDigit()
-            Text(tagText("The original and your edit are unchanged. Save or share the copy before closing."))
-                .font(.subheadline)
+            if needsConfirmation {
+                Text(tagText("The original and your edit are unchanged. Save or share the copy before closing."))
+                    .font(.subheadline)
+            }
         }.frame(maxWidth: .infinity, alignment: .leading)
             .padding(16).background(palette.panel, in: RoundedRectangle(cornerRadius: 16))
             .draggable(output)
@@ -360,12 +384,24 @@ struct MediaDetailsSheet: View {
         }.buttonStyle(.borderedProminent).accessibilityIdentifier("tags.share")
         Button {
             guard output.current else { problem = MediaDetailsIssue.verification.errorDescription; return }
-            saved = false
+            problem = nil
             saving = true
         } label: {
             Label(proText("Save to Files"), systemImage: "folder").frame(maxWidth: .infinity, minHeight: 44)
         }.accessibilityIdentifier("tags.save")
-        if saved { Label(tagText("Saved to Files"), systemImage: "checkmark") }
+        if savedFiles == draft { Label(tagText("Saved to Files"), systemImage: "checkmark") }
+        if (output.kind == .audio || output.kind == .wave) && source.probe.libraryCompatible {
+            let suggested = try? SoundShelf.suggestedName(for: draft, source: origin.libraryLabel, suffix: tagText("Tags"))
+            SaveSoundButton(tagged: output, proposedName: suggested ?? soundText("New sound")) { kept in
+                guard file?.url == output.url else { return }
+                savedLibrary = kept ? draft : nil
+            }
+            .id(output.url)
+            if savedLibrary == draft {
+                Label(tagText("Saved in sound library"), systemImage: "checkmark.circle")
+                    .accessibilityIdentifier("tags.kept")
+            }
+        }
         Button {
             if output.current { preview = output.url }
             else { problem = MediaDetailsIssue.verification.errorDescription }
@@ -373,7 +409,9 @@ struct MediaDetailsSheet: View {
             Label(tagText("Preview copy"), systemImage: "eye").frame(minHeight: 44)
         }.accessibilityIdentifier("tags.preview")
         Button(tagText("Return to tag editor")) {
-            file = nil; saved = false; page = .edit; problem = nil
+            file = nil
+            page = .edit
+            problem = nil
         }.frame(minHeight: 44).accessibilityIdentifier("tags.back")
     }
 
@@ -383,12 +421,12 @@ struct MediaDetailsSheet: View {
 
     private func inspect(_ id: UUID) async {
         do {
-            let item = try await MediaDetailsService.shared.inspect(asset)
+            let item = try await MediaDetailsService.shared.inspect(origin)
             guard !Task.isCancelled, loading == id else { return }
             source = item
             draft = item.fields ?? MediaTagFields()
         } catch {
-            if !Task.isCancelled && loading == id { problem = MediaDetailsIssue.unavailable.errorDescription }
+            if !Task.isCancelled && loading == id { problem = (error as? MediaDetailsIssue ?? .unavailable).errorDescription }
         }
     }
 

@@ -42,6 +42,12 @@ struct MediaDetailsProbe: Sendable {
     var locationDetected = false
     var incomplete = false
 
+    var libraryCompatible: Bool {
+        guard case .recording(_, let tracks) = identity else { return false }
+        return tracks.filter { $0.type == AVMediaType.audio.rawValue }.count == 1 &&
+            !tracks.contains { $0.type == AVMediaType.video.rawValue }
+    }
+
     static func read(url: URL, kind: MediaAsset.Kind) async throws -> Self {
         try Task.checkCancellation()
         if kind == .image { return try photo(url) }

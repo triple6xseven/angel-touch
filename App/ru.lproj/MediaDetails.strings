@@ -91,3 +91,10 @@
 "Cover art" = "Обложка";
 "Present" = "Есть";
 "Track number" = "Номер трека";
+"Library name and tags" = "Имя и метки библиотеки";
+"File metadata" = "Метаданные файла";
+"Sound library file" = "Файл из библиотеки звуков";
+"File tags travel with a copy. Editing them leaves the name, favorites and search tags in your library unchanged." = "Теги сохранятся внутри новой копии. Имя записи, избранное и метки для поиска в библиотеке останутся прежними.";
+"Tags" = "Теги";
+"Saved in sound library" = "Сохранено в библиотеку звуков";
+"This copy is temporary. Save it before closing to keep your changes." = "Это временная копия. Сохраните её до закрытия, чтобы не потерять изменения.";

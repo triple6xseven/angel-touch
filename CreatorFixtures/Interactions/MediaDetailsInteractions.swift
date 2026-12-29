@@ -157,7 +157,13 @@ final class MediaDetailsInteractions: XCTestCase {
         XCTAssertTrue(app.buttons["tags.save"].isHittable)
         XCTAssertTrue(app.buttons["tags.share"].isHittable)
         evidence(app, "Verified copy and explicit file actions")
-        close(app)
+        XCTAssertTrue(app.buttons["sound.copy"].exists)
+        app.buttons["tags.close"].tap()
+        let discardButton = app.alerts.buttons["Discard changes"]
+        XCTAssertTrue(discardButton.waitForExistence(timeout: 8))
+        discardButton.tap()
+        XCTAssertTrue(app.buttons["tags.close"].waitForNonExistence(timeout: 8))
+        discard(app, paired: false)
     }
 
     @MainActor

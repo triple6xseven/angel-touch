@@ -32,6 +32,10 @@ Press **L** with timeline keyboard focus or open **Sound library** from the comm
 
 See the [media roadmap](ROADMAP_MEDIA.md) for conversion, quality controls, metadata editing, EQ and lock-screen playback.
 
+### Edit file information
+
+Choose **File metadata** in a sound's menu to inspect the recording, edit supported WAV or M4A tags, compare changes and save a separate verified copy. **Library name and tags** only changes local search labels. See [formats and limits](MEDIA_DETAILS.md#sound-library).
+
 ## Convert a library sound
 
 Open the ellipsis on a saved recording and choose **Convert or compress**. Import through Files first if the recording is outside the library. Choose the output family and an available setting, then **Create copy**. This command works on the whole file, not just its A–B listening interval.

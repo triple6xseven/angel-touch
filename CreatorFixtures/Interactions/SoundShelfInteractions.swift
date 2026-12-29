@@ -132,7 +132,7 @@ final class SoundShelfInteractions: XCTestCase {
         seed(app)
         app.buttons["fixture.shelf.open"].tap()
         XCTAssertEqual(row(app, "play").label, "Pulse")
-        action(app, "edit", "Edit name and tags")
+        action(app, "edit", "Library name and tags")
         wait(app, "sound.edit.tags")
         let tags = app.textFields["sound.edit.tags"]
         tags.tap()
