@@ -2,7 +2,7 @@
 
 Open the timeline's ⌘ button for **Commands and shortcuts**. Type a command name or key into search. Tap the command to run it, or tap the key cap to change the binding. **Record from keyboard** listens for a chord only in the assignment sheet. The on-screen picker works without hardware. A conflict names the other command before reassignment. Removing a shortcut leaves the command accessible by touch. Restore one command or reset the complete layout. The app stores the map locally, separately from any draft or source.
 
-Connect a keyboard, mouse or trackpad through the operating system. There is no Bluetooth scanning, account or pairing permission inside the app. Tap the keyboard icon to the left of the ruler to focus timeline shortcuts. Escape releases focus. The editor yields to text fields and sheets. Keyboard layouts, OS-reserved combinations, full keyboard access and pointer support vary by device. A physical acceptance pass is required before claiming wireless device compatibility.
+Connect a keyboard, mouse or trackpad through the operating system. There is no Bluetooth scanning, account or pairing permission inside the app. Tap the keyboard icon to the left of the ruler to focus timeline shortcuts. Escape releases timeline focus and discards buffered arrow steps. Text fields, shortcut recording and sheets handle Escape independently. Keyboard layouts, OS-reserved combinations, full keyboard access and pointer support vary by device. A physical acceptance pass is required before claiming wireless device compatibility.
 
 | Action | Default shortcut |
 | --- | --- |

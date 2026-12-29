@@ -81,10 +81,18 @@ struct TimelineKeyInput: UIViewRepresentable {
             let exit = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [],
                                     action: #selector(leaveTimeline))
             exit.discoverabilityTitle = proText("Release keyboard focus")
+            exit.wantsPriorityOverSystemBehavior = true
             return commands + [exit]
         }
 
-        @objc private func leaveTimeline() { _ = resignFirstResponder() }
+        @objc private func leaveTimeline() {
+            // A cached command may arrive after focus moved to another view.
+            // Release only this receiver and notify once, synchronously. Passive
+            // changes still use the deferred callback in resignFirstResponder().
+            guard eligible, let configuration, !configuration.recording,
+                  super.resignFirstResponder() else { return }
+            configuration.lostFocus()
+        }
 
         @objc private func performShortcut(_ sender: UIKeyCommand) {
             guard eligible, let configuration, !configuration.recording else { return }
@@ -100,7 +108,16 @@ struct TimelineKeyInput: UIViewRepresentable {
             guard eligible, let configuration,
                   let key = presses.compactMap(\.key).first(where: { !(224...231).contains($0.keyCode.rawValue) })
             else { super.pressesBegan(presses, with: event); return }
-            if key.keyCode == .keyboardEscape { leaveTimeline(); return }
+            if key.keyCode == .keyboardEscape {
+                if configuration.recording {
+                    _ = resignFirstResponder()
+                } else if key.modifierFlags.intersection([.command, .alternate, .control, .shift]).isEmpty {
+                    leaveTimeline()
+                } else {
+                    super.pressesBegan(presses, with: event)
+                }
+                return
+            }
             let chord = Result { try TimelineShortcut(hardware: key) }
             if configuration.recording {
                 configuration.onRecord(chord)
