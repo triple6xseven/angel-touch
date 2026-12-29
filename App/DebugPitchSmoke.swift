@@ -227,6 +227,7 @@ enum DebugPitchSmoke {
                 let encoded = AVURLAsset(url: movie)
                 let length = try await encoded.load(.duration).seconds
                 guard abs(length-5)<0.08 else { throw Failure(detail: "MP4 duration \(length).") }
+                try await checkCaptionFrames(encoded)
                 inputs.append(("MP4",encoded,nil,nil))
             } catch { try recordFailure("MP4",error) }
             do {
@@ -293,13 +294,25 @@ enum DebugPitchSmoke {
             let prepared = try await MediaPipeline.prepare(control)
             let sound = root.appendingPathComponent("pitch-gaps.m4a")
             let movie = root.appendingPathComponent("pitch-gaps.mp4")
+            let clean = root.appendingPathComponent("pitch-gaps-clean.mp4")
+            // Independently test the previously truncated final active
+            // source window (191349..<192000). Do not classify it as silence.
+            let player = prepared.makePlayerItem()
+            let sourceTail = try await probe(asset: player.asset, start: 3.90, mix: player.audioMix,
+                                             algorithm: prepared.timePitch, window: 0.095)
+            guard abs(sourceTail.frequency-220)<=15, sourceTail.rms>0.01 else {
+                throw Failure(detail:"Gap source tail incorrect: \(sourceTail.frequency)Hz, RMS \(sourceTail.rms).")
+            }
+            details.append("Gap source tail: \(sourceTail.count) frames, \(sourceTail.frequency)Hz.")
             _ = try await QuickOutput.audio(prepared,durationTicks:3000,to:sound)
             guard let plan = try CaptionBurnPlan.make(project:control,style:.classic) else {
                 throw Failure(detail:"Gap control captions missing.")
             }
             try await MediaPipeline.export(prepared,to:movie,captionPlan:plan)
             try await checkCaptionFrames(AVURLAsset(url:movie),terminalMarker:true)
-            for url in [sound,movie] {
+            try await MediaPipeline.export(prepared,to:clean)
+            try await checkCaptionFrames(AVURLAsset(url:clean),terminalMarker:true)
+            for url in [sound,movie,clean] {
                 let asset = AVURLAsset(url:url)
                 guard abs(try await asset.load(.duration).seconds-5)<0.065 else {
                     throw Failure(detail:"Gap control duration changed.")
@@ -308,14 +321,16 @@ enum DebugPitchSmoke {
                 let middle = try await probe(asset:asset,start:1.55,window:0.25,allowSilence:true)
                 let trailing = try await probe(asset:asset,start:4.60,window:0.25,allowSilence:true)
                 let audible = try await probe(asset:asset,start:2.4)
+                let tail = try await probe(asset:asset,start:3.90,window:0.095)
                 guard max(leading.rms,middle.rms,trailing.rms)<0.01,
-                      abs(audible.frequency-220)<=15, audible.rms>0.01 else {
+                      abs(audible.frequency-220)<=15, audible.rms>0.01,
+                      abs(tail.frequency-220)<=15, tail.rms>0.01 else {
                     throw Failure(detail:"Gap control PCM: \(leading.rms)/\(middle.rms)/\(trailing.rms), audible \(audible.frequency)Hz.")
                 }
                 let proof = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-"+url.lastPathComponent)
                 if FileManager.default.fileExists(atPath:proof.path) { try FileManager.default.removeItem(at:proof) }
                 try FileManager.default.copyItem(at:url,to:proof)
-                details.append("Actual clip-free gaps and terminal picture marker: \(url.pathExtension) \(leading.rms)/\(middle.rms)/\(trailing.rms), audible \(audible.frequency)Hz")
+                details.append("Actual clip-free gaps and terminal picture marker: \(url.pathExtension) \(leading.rms)/\(middle.rms)/\(trailing.rms), audible \(audible.frequency)Hz, final source \(tail.count) frames \(tail.frequency)Hz")
             }
         } catch {
             try Task.checkCancellation()

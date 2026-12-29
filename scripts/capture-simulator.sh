@@ -145,7 +145,7 @@ launch --angel-speed-smoke
 speed="$DATA/tmp/angel-speed-receipt.json"
 wait_file "$speed" 540
 cp "$speed" "$OUT/Angel-speed-receipt.json"
-for fixture in Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4 Angel-pitch-preserve.mp4 Angel-pitch-preserve.m4a Angel-pitch-follow.mp4 Angel-pitch-follow.m4a Angel-pitch-captioned.mp4 Angel-pitch-gaps.m4a Angel-pitch-gaps.mp4 Angel-reverse-copy.mp4 Angel-reverse-portrait.mp4; do
+for fixture in Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4 Angel-pitch-preserve.mp4 Angel-pitch-preserve.m4a Angel-pitch-follow.mp4 Angel-pitch-follow.m4a Angel-pitch-captioned.mp4 Angel-pitch-gaps.m4a Angel-pitch-gaps.mp4 Angel-pitch-gaps-clean.mp4 Angel-reverse-copy.mp4 Angel-reverse-portrait.mp4; do
   if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
 done
 python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'

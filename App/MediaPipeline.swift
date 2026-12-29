@@ -1021,6 +1021,13 @@ enum MediaPipeline {
         return overlay
     }
 
+    private static func exactProjectTicks(_ time: CMTime) -> Int64? {
+        guard time.isNumeric, time.epoch == 0 else { return nil }
+        let ticks = CMTimeConvertScale(time, timescale: Project.timescale, method: .roundHalfAwayFromZero)
+        guard ticks.isNumeric, CMTimeCompare(ticks, time) == 0 else { return nil }
+        return ticks.value
+    }
+
     static func export(_ prepared: PreparedMedia, to destination: URL,
                        captionPlan: CaptionBurnPlan? = nil) async throws {
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4" else {
@@ -1059,6 +1066,20 @@ enum MediaPipeline {
                                                visuals: prepared.visuals, audioMix: prepared.audioMix, timePitch: prepared.timePitch,
                                                duration: prepared.duration, overlay: overlay, blackOnly: !prepared.hasPicture, to: scratch)
             guard prepared.visuals.animationTool == nil else { throw PipelineIssue.cannotRender }
+        } else if prepared.timePitch != nil, !resolution.exceedsUHD,
+                  let durationTicks = exactProjectTicks(prepared.duration),
+                  CMTimeCompare(tick(durationTicks), prepared.duration) == 0,
+                  CaptionFrameSequence(durationTicks: durationTicks) != nil {
+            // The native MP4 preset silently discarded terminal spectral
+            // audio (4.966687s of a 5s composition) and one video frame.
+            // Route this bounded class through the same independent picture
+            // clock and full-graph PCM writer as captioned export. The clean
+            // overlay is empty: no captions, no source changes, no audio
+            // re-encode. This incurs a temporary silent picture encode.
+            let overlay = CaptionFrameOverlay.clean(width: width, height: height, durationTicks: durationTicks)
+            try await CaptionBurnExport.export(composition: prepared.composition,
+                                               visuals: prepared.visuals, audioMix: prepared.audioMix, timePitch: prepared.timePitch,
+                                               duration: prepared.duration, overlay: overlay, blackOnly: !prepared.hasPicture, to: scratch)
         } else if resolution.exceedsUHD {
             // iOS 18 lacks Apple's iOS 26 8K preset. Explicit reader/writer
             // keeps the exact composition size instead of trusting a preset.

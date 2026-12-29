@@ -153,7 +153,11 @@ enum TimelinePCMExport {
         let expected = try expectedRanges(tracks: tracks, timelineEnd: end)
         guard !expected.isEmpty else { throw QuickOutputIssue.noAudio }
         let reader = try AVAssetReader(asset: job.asset)
-        reader.timeRange = CMTimeRange(start: .zero, duration: job.duration)
+        // Do not constrain the native time-stretcher's input with timeRange.
+        // On the exact same five-second graph, the independent full reader
+        // returned the final 990 Hz marker while the bounded reader ended
+        // 626–647 samples early. PCMWindow applies the requested half-open
+        // output range after decode; authored source gaps remain errors.
         let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: pcm)
         output.audioMix = job.mix; output.audioTimePitchAlgorithm = job.pitch
         output.alwaysCopiesSampleData = false

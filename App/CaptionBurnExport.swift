@@ -242,7 +242,12 @@ enum CaptionBurnExport {
         let audioReader: AVAssetReader?
         if audioTracks.isEmpty { audioReader = nil } else {
             let original = try AVAssetReader(asset: input.composition)
-            original.timeRange = CMTimeRange(start: .zero, duration: input.duration)
+            // Native range-limited time stretching can discard the filter tail.
+            // Use the entire graph, then normalize valid PCM against the
+            // authored sample clock. Ordinary unscaled export is unchanged.
+            if input.timePitch == nil {
+                original.timeRange = CMTimeRange(start: .zero, duration: input.duration)
+            }
             cancellation.register(original)
             audioReader = original
         }
