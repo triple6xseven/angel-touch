@@ -92,15 +92,129 @@ public struct MarkupStroke: Equatable, Sendable {
 }
 
 public struct MarkupDocument: Equatable, Sendable {
-    public static let maximumStrokes=128
-    public private(set) var strokes:[MarkupStroke]=[]
-    private var undone:[MarkupStroke]=[]
-    public init() {}
-    public var canRedo:Bool { !undone.isEmpty }
-    @discardableResult public mutating func add(_ stroke:MarkupStroke)->Bool {
-        guard strokes.count<Self.maximumStrokes else { return false }
-        strokes.append(stroke);undone.removeAll();return true
+    public static let maximumStrokes = 128
+    private static let maximumHistory = 256
+    public private(set) var strokes: [MarkupStroke] = []
+    public private(set) var crop: UnitRegion?
+    public private(set) var quarterTurns = 0
+    private enum Change: Equatable, Sendable {
+        case stroke(MarkupStroke)
+        case crop(UnitRegion?, UnitRegion?)
+        case rotation(Int, Int)
     }
-    public mutating func undo() { if let last=strokes.popLast() { undone.append(last) } }
-    public mutating func redo() { if let last=undone.popLast() { strokes.append(last) } }
+    private var past: [Change] = []
+    private var future: [Change] = []
+    public init() {}
+    public var canUndo: Bool { !past.isEmpty }
+    public var canRedo: Bool { !future.isEmpty }
+    public var hasEdits: Bool { !strokes.isEmpty || crop != nil || quarterTurns != 0 }
+    public func sameOutput(as other: Self) -> Bool {
+        strokes == other.strokes && crop == other.crop && quarterTurns == other.quarterTurns
+    }
+    private mutating func record(_ change: Change) {
+        if past.count == Self.maximumHistory { past.removeFirst() }
+        past.append(change); future.removeAll(keepingCapacity: true)
+    }
+    @discardableResult public mutating func add(_ stroke: MarkupStroke) -> Bool {
+        guard strokes.count < Self.maximumStrokes else { return false }
+        strokes.append(stroke); record(.stroke(stroke)); return true
+    }
+    public mutating func setCrop(_ region: UnitRegion?) {
+        let next = region == .full ? nil : region
+        guard crop != next else { return }
+        let before = crop; crop = next; record(.crop(before, next))
+    }
+    public mutating func rotate(by turns: Int) {
+        let next = (quarterTurns + turns % 4 + 4) % 4
+        guard next != quarterTurns else { return }
+        let before = quarterTurns; quarterTurns = next; record(.rotation(before, next))
+    }
+    public mutating func undo() {
+        guard let change = past.popLast() else { return }
+        switch change {
+        case .stroke: _ = strokes.popLast()
+        case .crop(let before, _): crop = before
+        case .rotation(let before, _): quarterTurns = before
+        }
+        future.append(change)
+    }
+    public mutating func redo() {
+        guard let change = future.popLast() else { return }
+        switch change {
+        case .stroke(let stroke): strokes.append(stroke)
+        case .crop(_, let after): crop = after
+        case .rotation(_, let after): quarterTurns = after
+        }
+        past.append(change)
+    }
+    public func cropRect(width: Int, height: Int) -> PixelRect? {
+        var edit = PhotoEdit()
+        if let crop { edit.setUprightFreeCrop(crop) }
+        return edit.cropRect(width: width, height: height)
+    }
+}
+
+/// Crop coordinates remain in the full upright source even when the visible
+/// raster, camera zoom or display orientation changes.
+public struct MarkupCropGeometry: Equatable, Sendable {
+    public let source: EditingSize
+    public let rect: PixelRect
+    public init?(source: EditingSize, rect: PixelRect) {
+        guard rect.x >= 0, rect.y >= 0, rect.width > 0, rect.height > 0,
+              rect.x <= source.width, rect.y <= source.height,
+              rect.width <= source.width - rect.x, rect.height <= source.height - rect.y else { return nil }
+        self.source = source; self.rect = rect
+    }
+    public var region: UnitRegion? {
+        let x=Double(rect.x)/Double(source.width), y=Double(rect.y)/Double(source.height)
+        return UnitRegion(x:x,y:y,width:min(1-x,Double(rect.width)/Double(source.width)),
+                          height:min(1-y,Double(rect.height)/Double(source.height)))
+    }
+    public func sourcePoint(x: Double, y: Double) -> MarkupPoint? {
+        guard (0...1).contains(x), (0...1).contains(y) else { return nil }
+        return MarkupPoint(x: (Double(rect.x) + x * Double(rect.width))/Double(source.width),
+                           y: (Double(rect.y) + y * Double(rect.height))/Double(source.height))
+    }
+}
+
+/// Navigation is separate from edit state. Store normalized pan so changing
+/// the display orientation retains perspective without modifying the photo.
+public struct MarkupViewport: Equatable, Sendable {
+    public private(set) var scale = 1.0
+    public private(set) var angle = 0.0
+    public private(set) var panX = 0.0
+    public private(set) var panY = 0.0
+    public init() {}
+    public mutating func zoom(by factor: Double) {
+        guard factor.isFinite, factor > 0 else { return }
+        scale = min(8, max(0.6, scale * factor))
+    }
+    public mutating func rotate(by radians: Double) {
+        guard radians.isFinite else { return }
+        angle = (angle + radians).truncatingRemainder(dividingBy: 2 * .pi)
+    }
+    public mutating func pan(dx: Double, dy: Double) {
+        guard dx.isFinite, dy.isFinite else { return }
+        panX = max(-0.9, min(0.9, panX + dx)); panY = max(-0.9, min(0.9, panY + dy))
+    }
+    public mutating func snapCardinal(tolerance: Double = 4 * .pi / 180) {
+        let target = (angle / (.pi/2)).rounded() * (.pi/2)
+        if abs(angle-target) <= tolerance { angle = target }
+    }
+    public var snappedQuarterTurns: Int? {
+        let target = (angle / (.pi/2)).rounded()
+        guard abs(angle - target * (.pi/2)) <= 4 * .pi / 180 else { return nil }
+        return (Int(target) % 4 + 4) % 4
+    }
+    /// Inverse of the centered scale/rotate/translate applied to the photo.
+    public func localPoint(screenX: Double, screenY: Double, viewportWidth: Double, viewportHeight: Double,
+                           imageWidth: Double, imageHeight: Double, contentTurns: Int = 0) -> MarkupPoint? {
+        guard [screenX,screenY,viewportWidth,viewportHeight,imageWidth,imageHeight].allSatisfy(\.isFinite),
+              viewportWidth > 0, viewportHeight > 0, imageWidth > 0, imageHeight > 0 else { return nil }
+        let dx = screenX - viewportWidth * (0.5 + panX), dy = screenY - viewportHeight * (0.5 + panY)
+        let radians = angle + Double(contentTurns % 4) * .pi/2
+        let c = cos(radians), s = sin(radians)
+        return MarkupPoint(x: (dx*c+dy*s)/scale/imageWidth+0.5,
+                           y: (-dx*s+dy*c)/scale/imageHeight+0.5)
+    }
 }

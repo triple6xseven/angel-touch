@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import SwiftUI
 import PhotosUI
+import Photos
 import UIKit
 import EditingCore
 
@@ -13,7 +14,7 @@ struct FastMarkupLauncher: ViewModifier {
     @State private var editing=false
     func body(content:Content)->some View {
         content.photosPicker(isPresented:$choosing,selection:$picked,maxSelectionCount:10,
-            selectionBehavior:.ordered,matching:.images,preferredItemEncoding:.current)
+            selectionBehavior:.ordered,matching:.images,preferredItemEncoding:.current,photoLibrary:PHPhotoLibrary.shared())
             .onChange(of:choosing) { _,_ in openSelection() }
             .onChange(of:picked) { _,_ in openSelection() }
             .fullScreenCover(isPresented:$editing) { FastMarkup(items:batch) }
@@ -32,6 +33,18 @@ struct FastMarkup:View {
     @State private var documents:[Int:MarkupDocument]=[:]
     @State private var saved:[Int:MarkupDocument]=[:]
     @State private var preview:CGImage?
+    @State private var sourceSize:EditingSize?
+    @State private var viewports:[Int:MarkupViewport]=[:]
+    @State private var manualCrop:PhotoEdit?
+    @State private var manualIndex:Int?
+    @State private var scanning=false
+    @State private var scanProgress=""
+    @State private var scanToken=UUID()
+    @State private var scanTask:Task<Void,Never>?
+    @AppStorage(MarkupOutputMode.storageKey) private var outputMode=MarkupOutputMode.copies.rawValue
+    @State private var pendingOriginals:[MarkupOriginalJob]=[]
+    @State private var confirmOriginals=false
+    @State private var originalEdited=Set<Int>()
     @State private var loadedIndex:Int?
     @State private var loading=false
     @State private var saving=false
@@ -56,17 +69,28 @@ struct FastMarkup:View {
     private var doc:MarkupDocument {documents[index] ?? MarkupDocument()}
     private var unsaved:[Int] {documents.keys.sorted().filter { i in
         let value=documents[i] ?? MarkupDocument()
-        return !value.strokes.isEmpty && saved[i] != value
+        return value.hasEdits && !originalEdited.contains(i) && !(saved[i]?.sameOutput(as:value) ?? false)
     }}
     private var documentBinding:Binding<MarkupDocument> {
         let owner=index
         return Binding(get:{documents[owner] ?? MarkupDocument()},set:{documents[owner]=$0})
     }
 
+    private var viewportBinding:Binding<MarkupViewport> {
+        let owner=index
+        return Binding(get:{viewports[owner] ?? MarkupViewport()},set:{viewports[owner]=$0})
+    }
+    private var editOriginals:Bool { initial == nil && MarkupOutputMode(rawValue:outputMode) == .editOriginal }
+
     var body:some View {
         VStack(spacing:6) {
             header
-            if let notice { Text(notice).font(.caption).foregroundStyle(.secondary).lineLimit(2).padding(.horizontal,12) }
+            if scanning {
+                HStack { ProgressView(); Text(scanProgress).font(.caption).lineLimit(1); Spacer()
+                    Button("Cancel") { cancelScan() }.font(.caption.bold()).frame(minHeight:44) }
+                    .padding(.horizontal,12)
+            }
+            if let notice { Text(notice).font(.caption).foregroundStyle(.secondary).lineLimit(3).padding(.horizontal,12) }
             GeometryReader { area in
                 if area.size.width>area.size.height && area.size.width>=560 {
                     HStack(spacing:8) { picture; ScrollView { controls }.frame(width:min(250,area.size.width*0.36)) }
@@ -79,7 +103,12 @@ struct FastMarkup:View {
             .foregroundStyle(.white).background(palette.ground.ignoresSafeArea())
             .tint(palette.mint).preferredColorScheme(.dark)
             .task(id:"\(index):\(retry)") { await openCurrent() }
-            .interactiveDismissDisabled(!unsaved.isEmpty || saving)
+            .interactiveDismissDisabled(!unsaved.isEmpty || saving || scanning || manualCrop != nil)
+            .onDisappear { cancelScan() }
+            .confirmationDialog("Edit selected photos in Photos?",isPresented:$confirmOriginals,titleVisibility:.visible) {
+                Button("Edit in Photos") { let jobs=pendingOriginals; pendingOriginals=[]; Task { await saveOriginals(jobs) } }
+                Button("Cancel",role:.cancel) {pendingOriginals=[]}
+            } message: {Text("The same photo stays in your library. Photos retains the original for Revert. Unsupported formats or changed sources are refused, never converted to a new copy automatically.") }
             .confirmationDialog("Discard unsaved markup?",isPresented:$confirmClose,titleVisibility:.visible) {
                 Button("Discard unsaved edits",role:.destructive){dismiss()}
                 Button("Keep editing",role:.cancel){}
@@ -88,7 +117,7 @@ struct FastMarkup:View {
 
     private var header:some View {
         HStack(spacing:4) {
-            Button {if unsaved.isEmpty {dismiss()} else {confirmClose=true}} label: {
+            Button {if scanning {cancelScan()}; if unsaved.isEmpty {dismiss()} else {confirmClose=true}} label: {
                 Image(systemName:"xmark").frame(width:44,height:44).contentShape(Rectangle())
             }.accessibilityLabel("Close markup").disabled(saving)
             VStack(alignment:.leading,spacing:2) {
@@ -96,24 +125,32 @@ struct FastMarkup:View {
                 Text("\(index+1) / \(count) · \(unsaved.count) unsaved").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             Spacer(minLength:0)
-            Button {Task {await save([index])}} label: {
-                Text("Save copy").font(.caption.weight(.bold)).padding(.horizontal,10)
+            Button { let i=index; requestSave([i],originals:editOriginals) } label: {
+                Text(editOriginals ? "Edit in Photos" : "Save copy").font(.caption.weight(.bold)).padding(.horizontal,10)
                     .frame(minHeight:44).foregroundStyle(palette.ground).background(palette.mint,in:Capsule()).contentShape(Capsule())
-            }.disabled(loading || saving || !unsaved.contains(index))
+            }.disabled(loading || saving || scanning || manualCrop != nil || !unsaved.contains(index))
             Menu {
                 Text("PNG copies, up to 4096 px. Originals unchanged.")
-                Button("Save all marked copies",systemImage:"square.and.arrow.down.on.square") {
-                    let jobs=unsaved;Task {await save(jobs)}
+                Button("Save copy",systemImage:"square.and.arrow.down") {requestSave([index],originals:false)}.disabled(!unsaved.contains(index))
+                Button(editOriginals ? "Edit all marked photos" : "Save all marked copies",systemImage:"square.and.arrow.down.on.square") {
+                    requestSave(unsaved,originals:editOriginals)
                 }.disabled(unsaved.isEmpty)
             } label: {Image(systemName:"ellipsis.circle").frame(width:44,height:44).contentShape(Rectangle())}
-            .disabled(saving).accessibilityLabel("Markup output options")
+            .disabled(saving || scanning || loading || manualCrop != nil).accessibilityLabel("Markup output options")
         }.buttonStyle(.plain).padding(.horizontal,8)
     }
 
     @ViewBuilder private var picture:some View {
-        if let preview,!loading,loadedIndex==index {
-            MarkupSurface(image:preview,document:documentBinding,tool:tool,color:color,width:width)
-                .id(index).disabled(saving).allowsHitTesting(!saving)
+        if let preview,let sourceSize,!loading,loadedIndex==index {
+            if let edit=manualCrop,manualIndex==index {
+                PhotoCropFrameCanvas(edit:edit,original:preview,sourceSize:sourceSize) { value in
+                    guard manualIndex==index else { return };manualCrop=value
+                }.id(index)
+            } else {
+                MarkupSurface(image:preview,source:sourceSize,document:documentBinding,viewport:viewportBinding,
+                              tool:tool,color:color,width:width)
+                    .id(index).disabled(saving || originalEdited.contains(index)).allowsHitTesting(!saving && !originalEdited.contains(index))
+            }
         } else {
             VStack(spacing:8) {
                 if loading {ProgressView();Text("Opening photo…").font(.caption)}
@@ -133,6 +170,23 @@ struct FastMarkup:View {
     }
     private var controls:some View {
         VStack(spacing:7) {
+            if manualCrop != nil {
+                HStack(spacing:6) {
+                    Button("Cancel") {manualCrop=nil;manualIndex=nil}.frame(maxWidth:.infinity,minHeight:44)
+                    Button("Apply crop") {applyManualCrop()}.frame(maxWidth:.infinity,minHeight:44).foregroundStyle(palette.mint)
+                }.buttonStyle(.plain).font(.caption.bold())
+                Button("Reset frame") {var edit=PhotoEdit();edit.setUprightFreeCrop(.full);manualCrop=edit}.frame(minHeight:44)
+            } else {
+                HStack(spacing:6) {
+                    Button {beginScan([index])} label:{Label("Auto crop",systemImage:"crop").frame(maxWidth:.infinity,minHeight:44)}
+                    if count>1 { Button {beginScan(Array(0..<count))} label:{Label("Crop all",systemImage:"square.stack").frame(maxWidth:.infinity,minHeight:44)} }
+                    Button {beginManualCrop()} label:{Image(systemName:"slider.horizontal.3").frame(width:44,height:44)}.accessibilityLabel("Adjust crop frame")
+                }.font(.caption.bold()).buttonStyle(.plain).disabled(scanning || originalEdited.contains(index))
+                HStack(spacing:6) {
+                    Button {var d=doc;d.rotate(by:1);documents[index]=d;viewports[index]=MarkupViewport()} label:{Label("Rotate photo",systemImage:"rotate.right").frame(maxWidth:.infinity,minHeight:44)}
+                    Button {if let turns=(viewports[index] ?? MarkupViewport()).snappedQuarterTurns {var d=doc;d.rotate(by:turns);documents[index]=d;viewports[index]=MarkupViewport()}} label:{Image(systemName:"checkmark.rectangle").frame(width:44,height:44)}.accessibilityLabel("Apply snapped rotation").disabled((viewports[index] ?? MarkupViewport()).snappedQuarterTurns == nil)
+                    Button {viewports[index]=MarkupViewport()} label:{Image(systemName:"arrow.up.left.and.arrow.down.right").frame(width:44,height:44)}.accessibilityLabel("Reset photo view")
+                }.font(.caption).buttonStyle(.plain)
             ScrollView(.horizontal,showsIndicators:false) {
             HStack(spacing:3) {
                 ForEach(MarkupKind.allCases,id:\.self) { kind in
@@ -158,47 +212,42 @@ struct FastMarkup:View {
                 Slider(value:$width,in:0.002...0.065).accessibilityLabel("Markup thickness")
                 Text("\(width*100,specifier:"%.1f")%").font(.caption.monospacedDigit())
             }.frame(minHeight:44)
-            Text(tool == .ink ? "Draw freely. Hold the endpoint to straighten a clear shape." : "Drag on the picture to place this shape.")
+            Text(tool == .ink ? "One finger draws. Two fingers move, zoom and rotate. Hold to straighten." : "Drag to place a shape. Two fingers navigate.")
                 .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
             HStack {
                 Button {var d=doc;d.undo();documents[index]=d} label: {
                     Label("Undo",systemImage:"arrow.uturn.backward").frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
-                }.disabled(doc.strokes.isEmpty)
+                }.disabled(!doc.canUndo)
                 Button {var d=doc;d.redo();documents[index]=d} label: {
                     Label("Redo",systemImage:"arrow.uturn.forward").frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
                 }.disabled(!doc.canRedo)
             }.font(.caption.weight(.semibold)).buttonStyle(.plain)
-        }.padding(9).modifier(EditorGlass(radius:16)).disabled(saving || loading || preview==nil)
+            }
+        }.padding(9).modifier(EditorGlass(radius:16)).disabled(saving || loading || preview==nil || originalEdited.contains(index))
     }
 
     private var navigation:some View {
         HStack {
-            Button {index-=1} label: {Label("Back",systemImage:"chevron.left").frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())}
+            Button {manualCrop=nil;manualIndex=nil;index-=1} label: {Label("Back",systemImage:"chevron.left").frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())}
                 .disabled(index==0 || saving)
-            Text(saved[index]==doc && !doc.strokes.isEmpty ? "Saved" : "\(doc.strokes.count) marks")
+            Text((saved[index]?.sameOutput(as:doc) ?? false) && doc.hasEdits ? "Saved" : "\(doc.strokes.count) marks")
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            Button {index+=1} label: {Label("Next",systemImage:"chevron.right").labelStyle(.titleAndIcon)
+            Button {manualCrop=nil;manualIndex=nil;index+=1} label: {Label("Next",systemImage:"chevron.right").labelStyle(.titleAndIcon)
                 .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())}.disabled(index+1>=count || saving)
         }.buttonStyle(.plain).padding(.horizontal,12)
     }
 
     @MainActor private func openCurrent() async {
-        let i=index,token=UUID();loadingToken=token;preview=nil;loadedIndex=nil;loading=true;notice=nil
+        let i=index,token=UUID();loadingToken=token;preview=nil;sourceSize=nil;loadedIndex=nil;loading=true;notice=nil
         defer {if loadingToken==token {loading=false}}
         guard (0..<count).contains(i) else {return}
         do {
-            let file:PickerOwnedFile
-            if let owned=owners[i] {file=owned}
-            else if let initial {file=initial}
-            else {
-                guard let result=try await items[i].loadTransferable(type:PickedPhoto.self) else {throw MarkupIssue.load}
-                file=result.file
-            }
+            let file=try await ownedFile(i)
             try Task.checkCancellation()
-            let image=try await lab.preview(file.url)
+            let result=try await lab.preview(file.url)
             try Task.checkCancellation()
             guard loadingToken==token,index==i else {return}
-            owners[i]=file;preview=image;loadedIndex=i
+            preview=result.image;sourceSize=result.source;loadedIndex=i
 #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--angel-markup-demo") {
                 // Commit the visible image state before the capture marker.
@@ -214,14 +263,78 @@ struct FastMarkup:View {
         } catch {if !Task.isCancelled,loadingToken==token {notice=error.localizedDescription}}
     }
 
-    /// Photos receives new copies only. Process one image at a time; successful
-    /// revisions are skipped on subsequent Save All presses.
-    @MainActor private func save(_ indices:[Int]) async {
-        guard !saving,!loading else {return};saving=true;notice=nil
+    @MainActor private func ownedFile(_ i:Int) async throws -> PickerOwnedFile {
+        if let file=owners[i] {return file}
+        if let initial {owners[i]=initial;return initial}
+        guard items.indices.contains(i),let result=try await items[i].loadTransferable(type:PickedPhoto.self) else {throw MarkupIssue.load}
+        try Task.checkCancellation()
+        if let existing=owners[i] {return existing}
+        owners[i]=result.file;return result.file
+    }
+    private func beginManualCrop() {
+        guard !scanning,preview != nil else {return}
+        var edit=PhotoEdit();edit.setUprightFreeCrop(doc.crop ?? .full)
+        manualIndex=index;manualCrop=edit
+    }
+    private func applyManualCrop() {
+        guard let edit=manualCrop,manualIndex==index else {return}
+        var d=doc;d.setCrop(edit.freeCrop);documents[index]=d
+        manualIndex=nil;manualCrop=nil;viewports[index]=MarkupViewport()
+    }
+    private func beginScan(_ indices:[Int]) {
+        guard !scanning,!saving,!loading,manualCrop==nil else {return}
+        let token=UUID();scanToken=token;scanning=true;notice=nil
+        let before=Dictionary(uniqueKeysWithValues:indices.map{($0,documents[$0] ?? MarkupDocument())})
+        scanTask=Task { @MainActor in
+            var results:[Int:UnitRegion]=[:];var unavailable=0;var unchanged=0
+            defer {if scanToken==token {scanning=false;scanTask=nil}}
+            for (position,i) in indices.enumerated() {
+                guard !Task.isCancelled,scanToken==token else {return}
+                scanProgress="\(position+1) / \(indices.count)"
+                if originalEdited.contains(i) || (indices.count>1 && before[i]?.crop != nil) {unchanged+=1;continue}
+                do {
+                    let file=try await ownedFile(i)
+                    if let region=try await lab.border(file.url) {results[i]=region} else {unchanged+=1}
+                } catch is CancellationError {return}
+                catch {unavailable+=1}
+            }
+            guard !Task.isCancelled,scanToken==token else {return}
+            var applied=0
+            for i in indices {
+                guard let region=results[i],!originalEdited.contains(i) else {continue}
+                var d=documents[i] ?? MarkupDocument()
+                guard d.crop==before[i]?.crop else {unchanged+=1;continue}
+                if d.crop != region {d.setCrop(region);documents[i]=d;viewports[i]=MarkupViewport();applied+=1}
+                else {unchanged+=1}
+            }
+            notice="Auto crop: \(applied) changed · \(unchanged) unchanged · \(unavailable) unavailable. Review before saving."
+        }
+    }
+    private func cancelScan() {scanToken=UUID();scanTask?.cancel();scanTask=nil;scanning=false}
+
+    @MainActor private func requestSave(_ indices:[Int],originals:Bool) {
+        guard !saving,!loading,!scanning,manualCrop==nil else {return}
+        let valid=indices.filter {unsaved.contains($0)}
+        guard !valid.isEmpty else {return}
+        if originals {
+            guard initial==nil,valid.count<=6 else {notice="Edit in Photos supports up to six eligible photos. Save a copy explicitly for others.";return}
+            var jobs:[MarkupOriginalJob]=[]
+            for i in valid {
+                guard let identifier=items[i].itemIdentifier,let file=owners[i],let document=documents[i] else {
+                    notice="Photo identity is unavailable. No originals were edited.";return
+                }
+                jobs.append(MarkupOriginalJob(index:i,assetID:identifier,file:file,document:document))
+            }
+            guard Set(jobs.map(\.assetID)).count==jobs.count else {notice="Duplicate photo identities. No originals were edited.";return}
+            pendingOriginals=jobs;confirmOriginals=true
+        } else {Task {await saveCopies(valid)}}
+    }
+    @MainActor private func saveCopies(_ indices:[Int]) async {
+        guard !saving,!loading,!scanning else {return};saving=true;notice=nil
         defer {saving=false}
         var done=0
         for i in indices {
-            guard let file=owners[i],let value=documents[i],!value.strokes.isEmpty,saved[i] != value else {continue}
+            guard let file=owners[i],let value=documents[i],value.hasEdits,!originalEdited.contains(i),!(saved[i]?.sameOutput(as:value) ?? false) else {continue}
             do {
                 let output=try await lab.export(file.url,document:value)
                 defer {try? FileManager.default.removeItem(at:output.deletingLastPathComponent())}
@@ -231,43 +344,80 @@ struct FastMarkup:View {
             } catch {notice="Saved \(done). Photo \(i+1): "+error.localizedDescription;return}
         }
     }
+    @MainActor private func saveOriginals(_ jobs:[MarkupOriginalJob]) async {
+        guard !jobs.isEmpty,!saving,!loading,!scanning,jobs.allSatisfy({job in
+            items.indices.contains(job.index) && !originalEdited.contains(job.index) && items[job.index].itemIdentifier==job.assetID &&
+            owners[job.index] === job.file && (documents[job.index]?.sameOutput(as:job.document) ?? false)
+        }) else {notice="Photo selection changed. Confirm again.";return}
+        saving=true;notice=nil;defer {saving=false}
+        do {
+            try await MarkupPhotosEditor.edit(jobs)
+            for job in jobs {saved[job.index]=job.document;originalEdited.insert(job.index)}
+            notice="Edited \(jobs.count) in Photos · originals retained for Revert"
+        } catch {notice=error.localizedDescription}
+    }
 }
 
-/// Native single-touch event transport. Hold timer belongs to the current
-/// source/geometry/stroke, not a simultaneous LongPressGesture.
+/// One finger draws in original coordinates; two fingers navigate the view.
+/// Both the image and ink share exactly the same crop and affine transform.
 private struct MarkupSurface:View {
     let image:CGImage
+    let source:EditingSize
     @Binding var document:MarkupDocument
+    @Binding var viewport:MarkupViewport
     let tool:MarkupKind
     let color:MarkupColor
     let width:Double
     @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var points:[MarkupPoint]=[]
     @State private var snapped:MarkupStroke?
     @State private var timer:Task<Void,Never>?
     @State private var token=UUID()
     @State private var anchor:CGPoint?
     @State private var active=false
+    @State private var snapUntil=Date.distantPast
 
     var body:some View {
         GeometryReader { area in
-            let factor=min(area.size.width/CGFloat(image.width),area.size.height/CGFloat(image.height))
-            let size=CGSize(width:CGFloat(image.width)*factor,height:CGFloat(image.height)*factor)
-            ZStack {
-                TransparencyGrid()
-                Image(decorative:image,scale:1).resizable().interpolation(.high)
-                Canvas { context,_ in
-                    var marks=document.strokes
-                    if let drawn=snapped ?? draft {marks.append(drawn)}
-                    for stroke in marks {
-                        context.stroke(Path(MarkupPainter.path(stroke,size:size)),with:.color(Color(cgColor:MarkupPainter.color(stroke.color))),
-                                       style:StrokeStyle(lineWidth:MarkupPainter.lineWidth(stroke,size:size),lineCap:.round,lineJoin:.round))
+            if let rect=document.cropRect(width:source.width,height:source.height),
+               let geometry=MarkupCropGeometry(source:source,rect:rect) {
+                let turns=document.quarterTurns
+                let odd = !turns.isMultiple(of:2)
+                let orientedWidth=CGFloat(odd ? rect.height:rect.width),orientedHeight=CGFloat(odd ? rect.width:rect.height)
+                let factor=max(0.001,min(area.size.width/orientedWidth,area.size.height/orientedHeight))
+                let croppedSize=CGSize(width:CGFloat(rect.width)*factor,height:CGFloat(rect.height)*factor)
+                let fullSize=CGSize(width:CGFloat(source.width)*factor,height:CGFloat(source.height)*factor)
+                let offset=CGPoint(x:CGFloat(rect.x)*factor,y:CGFloat(rect.y)*factor)
+                ZStack {
+                    ZStack {
+                        TransparencyGrid()
+                        Image(decorative:image,scale:1).resizable().interpolation(.high)
+                            .frame(width:fullSize.width,height:fullSize.height)
+                            .position(x:fullSize.width/2-offset.x,y:fullSize.height/2-offset.y)
+                        Canvas { context,_ in
+                            var ctx=context
+                            ctx.translateBy(x:-offset.x,y:-offset.y)
+                            var marks=document.strokes
+                            if let drawn=snapped ?? draft {marks.append(drawn)}
+                            for stroke in marks {
+                                ctx.stroke(Path(MarkupPainter.path(stroke,size:fullSize)),with:.color(Color(cgColor:MarkupPainter.color(stroke.color))),
+                                           style:StrokeStyle(lineWidth:MarkupPainter.lineWidth(stroke,size:fullSize),lineCap:.round,lineJoin:.round))
+                            }
+                        }.allowsHitTesting(false)
+                    }.frame(width:croppedSize.width,height:croppedSize.height).clipped()
+                        .scaleEffect(CGFloat(viewport.scale))
+                        .rotationEffect(.radians(viewport.angle+Double(turns) * .pi / 2))
+                        .position(x:area.size.width*(0.5+viewport.panX),y:area.size.height*(0.5+viewport.panY))
+                        .allowsHitTesting(false)
+                    MarkupTouchSurface { event in
+                        receive(event,area:area.size,size:croppedSize,geometry:geometry,turns:turns)
                     }
-                }.allowsHitTesting(false)
-                RetouchTouchSurface { event in receive(event,size:size) }
-            }.frame(width:size.width,height:size.height).clipped()
-                .position(x:area.size.width/2,y:area.size.height/2)
-                .onChange(of:size){_,_ in cancel()}
+                }.frame(width:area.size.width,height:area.size.height).clipped()
+                    .onChange(of:area.size){_,_ in cancel()}
+                    .onChange(of:rect){_,_ in cancel()}
+                    .onChange(of:turns){_,_ in cancel()}
+            }
         }.onDisappear {cancel()}
             .onChange(of:phase){_,value in if value != .active {cancel()}}
             .onChange(of:tool){_,_ in cancel()}
@@ -279,24 +429,36 @@ private struct MarkupSurface:View {
         guard let first=points.first,let last=points.last else {return nil}
         return MarkupStroke(kind:tool,points:tool == .ink ? points:[first,last],color:color,width:width)
     }
-    private func point(_ p:CGPoint,size:CGSize)->MarkupPoint? {
-        guard size.width>0,size.height>0,CGRect(origin:.zero,size:size).contains(p) else {return nil}
-        return MarkupPoint(x:p.x/size.width,y:p.y/size.height)
+    private func point(_ p:CGPoint,area:CGSize,size:CGSize,geometry:MarkupCropGeometry,turns:Int)->MarkupPoint? {
+        guard let local=viewport.localPoint(screenX:Double(p.x),screenY:Double(p.y),viewportWidth:Double(area.width),viewportHeight:Double(area.height),
+                                            imageWidth:Double(size.width),imageHeight:Double(size.height),contentTurns:turns) else {return nil}
+        return geometry.sourcePoint(x:local.x,y:local.y)
     }
-    private func receive(_ event:RetouchTouchSurface.Event,size:CGSize) {
+    private func receive(_ event:MarkupTouchSurface.Event,area:CGSize,size:CGSize,geometry:MarkupCropGeometry,turns:Int) {
         switch event {
+        case .pan(let delta):
+            cancel();guard area.width>0,area.height>0 else {return};viewport.pan(dx:Double(delta.x/area.width),dy:Double(delta.y/area.height))
+        case .zoom(let factor):cancel();viewport.zoom(by:factor)
+        case .rotate(let delta):cancel();viewport.rotate(by:delta)
+        case .rotationEnded:
+            cancel();var next=viewport;next.snapCardinal()
+            if next != viewport {
+                snapUntil=Date().addingTimeInterval(reduceMotion ? 0:0.18)
+                withAnimation(reduceMotion ? nil:.easeOut(duration:0.18)) {viewport=next}
+            }
         case .began(let p):
-            cancel();guard document.strokes.count<MarkupDocument.maximumStrokes,let q=point(p,size:size) else {return}
+            cancel();guard Date()>=snapUntil,document.strokes.count<MarkupDocument.maximumStrokes,
+                           let q=point(p,area:area,size:size,geometry:geometry,turns:turns) else {return}
             points=[q];active=true;anchor=p
         case .moved(let p):
             guard active else {return}
-            guard let q=point(p,size:size) else {cancel();return}
+            guard let q=point(p,area:area,size:size,geometry:geometry,turns:turns) else {cancel();return}
             if let a=anchor,hypot(p.x-a.x,p.y-a.y)>6 {
                 anchor=p;snapped=nil;timer?.cancel();token=UUID()
                 if points.count<MarkupStroke.maximumPoints {points.append(q)}
                 else {points[points.count-1]=q}
                 if tool == .ink,points.count>=3 {
-                    let expected=token,stroke=draft,aspect=Double(size.width/size.height)
+                    let expected=token,stroke=draft,aspect=Double(source.width)/Double(source.height)
                     timer=Task { @MainActor in
                         try? await Task.sleep(for:.milliseconds(470))
                         guard !Task.isCancelled,active,expected==token else {return}
@@ -306,7 +468,7 @@ private struct MarkupSurface:View {
             }
         case .ended(let p):
             guard active else {return}
-            guard let q=point(p,size:size) else {cancel();return}
+            guard let q=point(p,area:area,size:size,geometry:geometry,turns:turns) else {cancel();return}
             if let a=anchor,hypot(p.x-a.x,p.y-a.y)>6 {snapped=nil}
             if snapped==nil,points.last != q {
                 if points.count<MarkupStroke.maximumPoints {points.append(q)} else {points[points.count-1]=q}
@@ -317,4 +479,56 @@ private struct MarkupSurface:View {
         }
     }
     private func cancel() {timer?.cancel();timer=nil;token=UUID();active=false;points=[];snapped=nil;anchor=nil}
+}
+
+/// UIKit gesture recognizers own the simultaneous two-finger stream. Adding a
+/// second finger cancels the tentative ink; the tail of a pinch cannot become
+/// a new mark. The shared photo retouch touch surface remains untouched.
+private struct MarkupTouchSurface:UIViewRepresentable {
+    enum Event {case began(CGPoint),moved(CGPoint),ended(CGPoint),cancelled,pan(CGPoint),zoom(Double),rotate(Double),rotationEnded}
+    let handle:(Event)->Void
+    func makeUIView(context:Context)->TouchView {let v=TouchView(frame:.zero);v.handle=handle;return v}
+    func updateUIView(_ uiView:TouchView,context:Context){uiView.handle=handle}
+    final class TouchView:UIView,UIGestureRecognizerDelegate {
+        var handle:((Event)->Void)?
+        private weak var ink:UITouch?
+        private var navigators:[UIGestureRecognizer]=[]
+        override init(frame:CGRect) {
+            super.init(frame:frame);isMultipleTouchEnabled=true;backgroundColor = .clear
+            let pan=UIPanGestureRecognizer(target:self,action:#selector(panned(_:)));pan.minimumNumberOfTouches=2;pan.maximumNumberOfTouches=2
+            let pinch=UIPinchGestureRecognizer(target:self,action:#selector(pinched(_:)))
+            let rotation=UIRotationGestureRecognizer(target:self,action:#selector(rotated(_:)))
+            navigators=[pan,pinch,rotation]
+            for gesture in navigators {gesture.delegate=self;gesture.cancelsTouchesInView=true;addGestureRecognizer(gesture)}
+        }
+        required init?(coder:NSCoder){return nil}
+        func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldRecognizeSimultaneouslyWith otherGestureRecognizer:UIGestureRecognizer)->Bool {true}
+        private var navigating:Bool {navigators.contains{$0.state == .began || $0.state == .changed}}
+        private func cancelInk(){if ink != nil {ink=nil;handle?(.cancelled)}}
+        override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent?) {
+            let count=event?.allTouches?.filter{$0.phase != .ended && $0.phase != .cancelled}.count ?? touches.count
+            guard count==1,!navigating,ink==nil,let touch=touches.first else {cancelInk();return}
+            ink=touch;handle?(.began(touch.location(in:self)))
+        }
+        override func touchesMoved(_ touches:Set<UITouch>,with event:UIEvent?) {
+            guard !navigating,(event?.allTouches?.filter{$0.phase != .ended && $0.phase != .cancelled}.count ?? touches.count)==1,
+                  let ink,touches.contains(ink) else {cancelInk();return}
+            handle?(.moved(ink.location(in:self)))
+        }
+        override func touchesEnded(_ touches:Set<UITouch>,with event:UIEvent?) {
+            guard !navigating,let ink,touches.contains(ink) else {cancelInk();return}
+            self.ink=nil;handle?(.ended(ink.location(in:self)))
+        }
+        override func touchesCancelled(_ touches:Set<UITouch>,with event:UIEvent?){cancelInk()}
+        @objc private func panned(_ g:UIPanGestureRecognizer){
+            cancelInk();if g.state == .began || g.state == .changed {let p=g.translation(in:self);g.setTranslation(.zero,in:self);handle?(.pan(p))}
+        }
+        @objc private func pinched(_ g:UIPinchGestureRecognizer){
+            cancelInk();if g.state == .began || g.state == .changed {let s=g.scale;g.scale=1;handle?(.zoom(Double(s)))}
+        }
+        @objc private func rotated(_ g:UIRotationGestureRecognizer){
+            cancelInk();if g.state == .began || g.state == .changed {let a=g.rotation;g.rotation=0;handle?(.rotate(Double(a)))}
+            else if g.state == .ended {handle?(.rotationEnded)}
+        }
+    }
 }
