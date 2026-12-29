@@ -247,9 +247,44 @@ enum DebugPrivacySmoke {
             }
             if time == 1.5 { try png(decoded, "Angel-privacy-tracked-cover.png") }
         }
+        // Select the moving object's region on a reviewed middle frame,
+        // not at clip start. Both directions must independently cover the
+        // known moving target and survive the actual MP4 render.
+        let request=PrivacyMaskRequest(clip:clip,asset:asset)
+        let middle=try await PrivacyTracker.sampleFrame(request,offset:600,maximumDimension:1024)
+        guard let actual=middle.actual,
+              let midSeed=UnitRegion(x:62.0/320,y:64.0/180,width:68.0/320,height:52.0/180) else {
+            throw Failure(detail:"Middle-frame privacy seed unavailable.")
+        }
+        let middleSamples=try await PrivacyTracker.track(request,initial:midSeed,anchorOffset:600,reviewedTime:actual)
+        guard let middleTrack=PrivacyMask(style:.cover,region:midSeed,samples:middleSamples),
+              middleSamples.contains(where:{$0.tick==600 && $0.region==midSeed}),
+              middleTrack.covers(start:0,end:clip.sourceDurationTicks,assetEnd:asset.durationTicks)
+        else {throw Failure(detail:"Middle-anchor tracking was partial or altered the reviewed seed.")}
+        var midProject=base
+        try midProject.setPrivacyMask(clipID:clip.id,mask:middleTrack)
+        let midPrepared=try await MediaPipeline.prepare(midProject)
+        let midURL=root.appendingPathComponent("tracked-middle.mp4")
+        try await MediaPipeline.export(midPrepared,to:midURL)
+        let midOutput=AVURLAsset(url:midURL)
+        for (i,time) in [0.125,1.0,1.75].enumerated() {
+            let centerX=40+Int(time*Double(fps))+32
+            let decoded=try await frame(midOutput,time:time)
+            guard try pixel(decoded,x:centerX,y:90).allSatisfy({$0<25}),
+                  try pixel(decoded,x:250,y:90)[2]>100 else {
+                throw Failure(detail:"Middle-anchor mask did not cover known target at \(time).")
+            }
+            if i==0 {try png(decoded,"Angel-privacy-anchor-before.png")}
+            if i==2 {try png(decoded,"Angel-privacy-anchor-after.png")}
+        }
+        var mismatchedRefused=false
+        do {
+            _=try await PrivacyTracker.track(request,initial:midSeed,anchorOffset:0,reviewedTime:actual)
+        } catch { mismatchedRefused=true }
+        guard mismatchedRefused else {throw Failure(detail:"Unrelated reviewed source timestamp was accepted.")}
         guard try Data(contentsOf: rawURL) == original else { throw Failure(detail: "Privacy edit mutated the original.") }
         let plateProof=try await qualifyPlateOCR()
-        return plateProof + " | Real 2s MP4: blur/pixelate reduced measured checkerboard detail; local Vision tracking \(samples.count) samples, decoded opaque mask covered known moving target across split/reopen; original unchanged. Synthetic target only, review real footage."
+        return plateProof + " | BIDIRECTIONAL_PRIVACY_V1: actual middle-frame OCR-independent seed, two Vision tracking directions, decoded opaque cover before and after the anchor, rejected unrelated source time. Synthetic fixture. | Real 2s MP4: blur/pixelate reduced measured checkerboard detail; local Vision tracking \(samples.count) samples, decoded opaque mask covered known moving target across split/reopen; original unchanged. Synthetic target only, review real footage."
     }
 }
 #endif

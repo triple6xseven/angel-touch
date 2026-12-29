@@ -677,3 +677,5 @@
 "Region %lld" = "Область %lld";
 "No reliable plate text found. Choose the region manually." = "Надёжно читаемый номер не найден. Выберите область вручную.";
 "Local plate suggestions are unavailable. Choose the region manually." = "Локальный поиск номеров недоступен. Выберите область вручную.";
+
+"Track from this frame" = "Отслеживать с этого кадра";

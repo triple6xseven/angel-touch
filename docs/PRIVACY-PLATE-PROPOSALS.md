@@ -28,3 +28,20 @@ PLATE_OCR_PROPOSALS_V1 native fixture runs actual Vision on synthetic mixed
 text, two readable negatives, and a rotated source, and probes the explicit
 opaque cover and unchanged outside pixels. No real-world detection rate or
 physical-device speed is claimed.
+
+## Track from a reviewed frame
+
+Select a visible plate or another region at any source position in a
+clip up to 30 seconds. Tracking starts from the actual displayed raw
+frame timestamp, then independently scans backward and forward at
+100-tick steps. Both directions must cover the entire selected clip;
+missing or regressing observations reject the result. A repeated
+presentation frame can extend only the immediate terminal boundary.
+Scrubbing away, changing the region, cancelling, or an unrelated anchor
+timestamp rejects the result rather than applying a stale path. Review
+the entire export; sampled tracking is not an anonymity guarantee.
+
+BIDIRECTIONAL_PRIVACY_V1 uses a disposable moving target, a middle-frame
+selection, actual native tracker results and decoded cover pixels on
+both sides of the anchor. It does not claim tracking accuracy on arbitrary
+real license plates or physical-device performance.

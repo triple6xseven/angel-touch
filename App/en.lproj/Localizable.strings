@@ -677,3 +677,5 @@
 "Region %lld" = "Region %lld";
 "No reliable plate text found. Choose the region manually." = "No reliable plate text found. Choose the region manually.";
 "Local plate suggestions are unavailable. Choose the region manually." = "Local plate suggestions are unavailable. Choose the region manually.";
+
+"Track from this frame" = "Track from this frame";

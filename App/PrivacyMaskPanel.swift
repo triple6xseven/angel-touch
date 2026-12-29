@@ -50,12 +50,21 @@ enum PrivacyTracker {
         return (image, actual)
     }
 
+    struct ReviewedFrame: Sendable {
+        let image: CGImage
+        let actual: CMTime?
+    }
+
     @MainActor static func sample(_ request: PrivacyMaskRequest, offset: Int64, maximumDimension: Int = 512) async throws -> CGImage {
+        (try await sampleFrame(request,offset:offset,maximumDimension:maximumDimension)).image
+    }
+
+    @MainActor static func sampleFrame(_ request: PrivacyMaskRequest, offset: Int64, maximumDimension: Int = 512) async throws -> ReviewedFrame {
         let limit=min(PrivacyPlateOCR.maximumDimension,max(1,maximumDimension))
         if request.asset.kind == .image {
             guard let image = try await MediaAnalysis.previewThumbnail(asset: request.asset, clip: request.clip, maximumDimension: limit)
             else { throw Issue.noFrame }
-            return image
+            return ReviewedFrame(image:image,actual:nil)
         }
         let url = try MediaPipeline.mediaURL(for: request.asset)
         let start = request.clip.sourceStartTicks, end = start + request.clip.sourceDurationTicks
@@ -63,7 +72,8 @@ enum PrivacyTracker {
         let task = Task.detached(priority: .userInitiated) {
             let g = generator(url,maximumDimension:limit)
             defer { g.cancelAllCGImageGeneration() }
-            return try await decode(g, tick: tick, start: start, end: end,maximumDimension:limit).0
+            let (image,actual)=try await decode(g,tick:tick,start:start,end:end,maximumDimension:limit)
+            return ReviewedFrame(image:image,actual:actual)
         }
         return try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
     }
@@ -97,56 +107,83 @@ enum PrivacyTracker {
         return try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
     }
 
-    /// Track the user-selected region locally over a bounded clip. Reject a
-    /// low-confidence, repeated or missing observation rather than silently
-    /// publishing a partial track. Sampled tracking still needs review.
-    @MainActor static func track(_ request: PrivacyMaskRequest, initial: UnitRegion) async throws -> [PrivacyMask.Sample] {
-        let duration = request.clip.sourceDurationTicks
-        guard request.asset.kind == .video, duration >= 120,
-              duration <= 30 * Int64(Project.timescale) else { throw Issue.tooLong }
-        let start = request.clip.sourceStartTicks, end = start + duration
-        let url = try MediaPipeline.mediaURL(for: request.asset)
-        let worker = Task.detached(priority: .userInitiated) {
-            let g = generator(url)
-            defer { g.cancelAllCGImageGeneration() }
-            let handler = VNSequenceRequestHandler()
-            let observed = VNDetectedObjectObservation(boundingBox: visionRect(initial))
-            let tracker = VNTrackObjectRequest(detectedObjectObservation: observed)
-            tracker.trackingLevel = .accurate
-            var times = Array(stride(from: start, to: end - 1, by: 100))
-            if times.last != end - 1 { times.append(end - 1) }
-            var observations: [PrivacyMask.Sample] = []
-            var priorTime: CMTime?
-            for tick in times {
-                let (frame, actual) = try await decode(g, tick: tick, start: start, end: end)
-                // The very last requested tick may use the same presentation
-                // frame as the previous observation. Retain the last region
-                // only for that final sub-frame interval, never elsewhere.
-                if let priorTime, actual <= priorTime {
-                    guard tick == end - 1, actual == priorTime, let last = observations.last
-                    else { throw Issue.lost }
-                    observations.append(.init(tick: tick, region: last.region))
-                    continue
-                }
-                try handler.perform([tracker], on: frame, orientation: .up)
-                guard let result = tracker.results?.first as? VNDetectedObjectObservation,
-                      result.confidence >= 0.6,
-                      let region = padded(result.boundingBox, margin: 0.2),
-                      region.width >= 0.01, region.height >= 0.01
-                else { throw Issue.lost }
-                tracker.inputObservation = result
-                priorTime = actual
-                observations.append(.init(tick: tick, region: region))
+    /// Track in both directions from the reviewed raw source frame. No
+    /// partial path may be admitted if a direction loses the object.
+    @MainActor static func track(_ request: PrivacyMaskRequest, initial: UnitRegion,
+                                 anchorOffset: Int64 = 0, reviewedTime: CMTime? = nil) async throws -> [PrivacyMask.Sample] {
+        guard request.asset.kind == .video,
+              let plan=PrivacyTrackingPlan(sourceStart:request.clip.sourceStartTicks,
+                                          duration:request.clip.sourceDurationTicks,anchorOffset:anchorOffset)
+        else { throw Issue.tooLong }
+        let url=try MediaPipeline.mediaURL(for:request.asset)
+        let worker=Task.detached(priority:.userInitiated) {
+            let g=generator(url)
+            defer {g.cancelAllCGImageGeneration()}
+            let anchorFrame:CGImage
+            let anchorActual:CMTime
+            if let time=reviewedTime {
+                // Use the source PTS actually decoded for the displayed
+                // selection, not another nearby frame at the slider tick.
+                let requested=CMTime(value:plan.anchor,timescale:Project.timescale)
+                let tolerance=CMTime(value:1,timescale:20)
+                guard time.isNumeric,time.epoch==0,time>=requested-tolerance,time<=requested+tolerance,
+                      time>=CMTime(value:plan.start,timescale:Project.timescale),
+                      time<CMTime(value:plan.end,timescale:Project.timescale) else {throw Issue.noFrame}
+                g.requestedTimeToleranceBefore = .zero
+                g.requestedTimeToleranceAfter = .zero
+                let result=try await g.image(at:time)
+                guard result.actualTime==time,result.image.width>0,result.image.height>0,
+                      max(result.image.width,result.image.height)<=512 else {throw Issue.noFrame}
+                anchorFrame=result.image;anchorActual=result.actualTime
+                g.requestedTimeToleranceBefore=CMTime(value:1,timescale:20)
+                g.requestedTimeToleranceAfter=CMTime(value:1,timescale:20)
+            } else {
+                let decoded=try await decode(g,tick:plan.anchor,start:plan.start,end:plan.end)
+                anchorFrame=decoded.0;anchorActual=decoded.1
             }
-            guard let last = observations.last else { throw Issue.lost }
-            observations.append(.init(tick: end, region: last.region))
-            guard PrivacyMask(style: .blur, region: initial, samples: observations) != nil
-            else { throw Issue.lost }
+            try Task.checkCancellation()
+            func direction(_ ticks:[Int64],backwards:Bool) async throws -> [PrivacyMask.Sample] {
+                guard !ticks.isEmpty else {return []}
+                let handler=VNSequenceRequestHandler()
+                let tracker=VNTrackObjectRequest(detectedObjectObservation:VNDetectedObjectObservation(boundingBox:visionRect(initial)))
+                tracker.trackingLevel = .accurate
+                try handler.perform([tracker],on:anchorFrame,orientation:.up)
+                guard let anchorResult=tracker.results?.first as? VNDetectedObjectObservation,
+                      anchorResult.confidence>=0.6 else {throw Issue.lost}
+                tracker.inputObservation=anchorResult
+                var previous=anchorActual
+                var priorRegion=initial
+                var observations:[PrivacyMask.Sample]=[]
+                for tick in ticks {
+                    let (frame,actual)=try await decode(g,tick:tick,start:plan.start,end:plan.end)
+                    if actual==previous {
+                        guard plan.permitsRepeatedFrame(at:tick,backwards:backwards) else {throw Issue.lost}
+                        observations.append(.init(tick:tick,region:priorRegion))
+                        continue
+                    }
+                    guard backwards ? actual<previous : actual>previous else {throw Issue.lost}
+                    try handler.perform([tracker],on:frame,orientation:.up)
+                    guard let result=tracker.results?.first as? VNDetectedObjectObservation,
+                          result.confidence>=0.6,let region=padded(result.boundingBox,margin:0.2),
+                          region.width>=0.01,region.height>=0.01 else {throw Issue.lost}
+                    tracker.inputObservation=result;previous=actual;priorRegion=region
+                    observations.append(.init(tick:tick,region:region))
+                }
+                return observations
+            }
+            let before=try await direction(plan.backward,backwards:true)
+            try Task.checkCancellation()
+            let after=try await direction(plan.forward,backwards:false)
+            var observations=Array(before.reversed())+[PrivacyMask.Sample(tick:plan.anchor,region:initial)]+after
+            guard let last=observations.last,observations.first?.tick==plan.start,last.tick==plan.end-1 else {throw Issue.lost}
+            observations.append(.init(tick:plan.end,region:last.region))
+            guard PrivacyMask(style:.blur,region:initial,samples:observations) != nil else {throw Issue.lost}
             try Task.checkCancellation()
             return observations
         }
-        return try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+        return try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
     }
+
 }
 
 private actor PrivacyPreview {
@@ -178,6 +215,8 @@ struct PrivacyMaskPanel: View {
     @State private var raw: CGImage?
     @State private var masked: CGImage?
     @State private var frameTick: Int64?
+    @State private var displayedActual:CMTime?
+    @State private var regionRevision=UUID()
     @State private var maskedKey: PreviewKey?
     @State private var issue: String?
     @State private var work: Task<Void, Never>?
@@ -250,8 +289,8 @@ struct PrivacyMaskPanel: View {
                                 .disabled(raw == nil || work != nil || frameTick != tick || !samples.isEmpty)
                         }
                         if request.asset.kind == .video {
-                            Button("Track selected region", systemImage: "viewfinder") { track() }
-                                .disabled(work != nil || tick != 0 || !samples.isEmpty || frameTick != tick || request.clip.sourceDurationTicks > 18000)
+                            Button("Track from this frame", systemImage: "viewfinder") { track() }
+                                .disabled(work != nil || !samples.isEmpty || frameTick != tick || displayedActual == nil || request.clip.sourceDurationTicks < 120 || request.clip.sourceDurationTicks > PrivacyTrackingPlan.maximumDuration)
                         }
                     }.buttonStyle(.bordered)
                     if !plateProposals.isEmpty && frameTick==tick && samples.isEmpty {
@@ -289,17 +328,18 @@ struct PrivacyMaskPanel: View {
             }
         }
         .task(id: tick) {
-            let expected = tick; raw = nil; frameTick = nil; frameToken=UUID(); plateProposals=[]
+            let expected = tick; raw = nil; frameTick = nil; displayedActual=nil; frameToken=UUID(); plateProposals=[]
             let token=frameToken
             do {
                 try await Task.sleep(for: .milliseconds(90))
-                let image = try await PrivacyTracker.sample(request, offset: expected,maximumDimension:PrivacyPlateOCR.maximumDimension)
+                let frame = try await PrivacyTracker.sampleFrame(request, offset: expected,maximumDimension:PrivacyPlateOCR.maximumDimension)
                 try Task.checkCancellation()
                 guard frameToken==token,tick==expected else{return}
-                raw = image; frameTick = expected
+                raw = frame.image; displayedActual=frame.actual; frameTick = expected
             } catch is CancellationError {} catch { if frameToken==token && tick==expected {issue=error.localizedDescription} }
         }
         .task(id: previewKey) { await renderPreview() }
+        .onChange(of:region) { _,_ in regionRevision=UUID() }
         .onChange(of: frameTick) { _, _ in
             Task { await renderPreview() }
         }
@@ -343,14 +383,14 @@ struct PrivacyMaskPanel: View {
 
     private func findFace() {
         guard work == nil, frameTick==tick, samples.isEmpty,let raw else { return }
-        let expected = tick,token=frameToken,seed=region
+        let expected = tick,token=frameToken,seed=region,revision=regionRevision
         plateProposals=[]
         work = Task {
             defer { work = nil }
             do {
                 let face = try await PrivacyTracker.findFace(raw)
                 try Task.checkCancellation()
-                guard expected == tick,frameToken==token,frameTick==expected,region==seed,samples.isEmpty else { return }
+                guard expected == tick,frameToken==token,frameTick==expected,region==seed,regionRevision==revision,samples.isEmpty else { return }
                 x = face.x; y = face.y; width = face.width; height = face.height; issue = nil
             } catch is CancellationError {} catch {
                 if token==frameToken,expected==tick {issue=error.localizedDescription}
@@ -386,17 +426,19 @@ struct PrivacyMaskPanel: View {
     }
 
     private func track() {
-        guard work == nil, tick == 0 else { return }
-        let seed = region
+        guard work==nil,samples.isEmpty,frameTick==tick,let actual=displayedActual else{return}
+        let seed=region,anchor=tick,token=frameToken,revision=regionRevision
         plateProposals=[]
         work = Task {
             defer { work = nil }
             do {
-                let result = try await PrivacyTracker.track(request, initial: seed)
+                let result=try await PrivacyTracker.track(request,initial:seed,anchorOffset:anchor,reviewedTime:actual)
                 try Task.checkCancellation()
-                guard region == seed else { return }
-                samples = result; offset = 0; issue = nil
-            } catch is CancellationError {} catch { issue = error.localizedDescription }
+                guard region==seed,regionRevision==revision,token==frameToken,tick==anchor,frameTick==anchor,samples.isEmpty else{return}
+                samples=result;issue=nil
+            } catch is CancellationError {} catch {
+                if token==frameToken,tick==anchor,region==seed,regionRevision==revision {issue=error.localizedDescription}
+            }
         }
     }
 }
