@@ -27,6 +27,7 @@ struct TimelineWorkspace: View {
     @State private var sheet: ToolSheet?
     @State private var sheetTick: Int64 = 0
     @State private var queuedCommand: TimelineCommand?
+    @State private var audioOriginal: MediaAsset?
     @State private var pendingHit: (id: UUID, tick: Int64)?
     @State private var showJog = false
     @State private var showWaveforms = true
@@ -113,6 +114,7 @@ struct TimelineWorkspace: View {
             keySteps.reset()
             pendingHit = nil
             queuedCommand = nil
+            audioOriginal = nil
             sheet = nil
             snapMessage = nil
         }
@@ -904,7 +906,7 @@ private struct TimelinePlayhead: View {
 
 private extension TimelineWorkspace {
     enum ToolSheet: String, Identifiable {
-        case commands, find, timecode, review
+        case commands, find, timecode, review, extractAudio
         var id: String { rawValue }
     }
 
@@ -961,6 +963,12 @@ private extension TimelineWorkspace {
     @ViewBuilder
     func clipMenu(_ clip: Clip) -> some View {
         if let item = index[clip.id] {
+            if index.assets[clip.assetID]?.kind == .video {
+                Button(proText("Extract original audio"), systemImage: "waveform.badge.plus") {
+                    openAudioFile(for: clip)
+                }
+                .disabled(seekPending)
+            }
             Button(proText("Fit selected clip"), systemImage: "scope") { fitClip(item) }
             Button(proText("Start of selection"), systemImage: "arrow.left.to.line") { jump(item.range.lowerBound) }
             Button(proText("End of selection"), systemImage: "arrow.right.to.line") { jump(item.range.upperBound) }
@@ -977,6 +985,17 @@ private extension TimelineWorkspace {
         }
     }
 
+    func openAudioFile(for clip: Clip) {
+        guard isEnabled, scene == .active, !seekPending, sheet == nil,
+              index[clip.id]?.clip == clip, let original = index.assets[clip.assetID],
+              original.kind == .video else { return }
+        player.pause()
+        keySteps.reset()
+        keyboardSuspended = true
+        audioOriginal = original
+        sheet = .extractAudio
+    }
+
     func fitClip(_ entry: TimelinePresentationIndex.Entry) {
         setZoom(TimelineNavigationPlan.focus(entry.range, duration: duration), pin: (entry.range.lowerBound, 0))
     }
@@ -991,6 +1010,8 @@ private extension TimelineWorkspace {
             }
         case .timecode:
             TimelineTimecodeSheet(current: sheetTick, duration: duration, seek: jump)
+        case .extractAudio:
+            if let original = audioOriginal { AudioFileSheet(asset: original).id(original.id) }
         case .review:
             let captured = index
             let revision = cache.revision
@@ -1065,6 +1086,7 @@ private extension TimelineWorkspace {
 
     func runAfterDismissal() {
         keyboardSuspended = false
+        audioOriginal = nil
         guard let action = queuedCommand else { return }
         queuedCommand = nil
         if isEnabled && scene == .active { perform(action) }
@@ -1073,6 +1095,9 @@ private extension TimelineWorkspace {
     func canPerform(_ action: TimelineCommand) -> Bool {
         guard !seekPending || [.help, .zoomOut, .zoomIn, .fit, .focusClip, .pause, .jog].contains(action) else { return false }
         switch action {
+        case .extractAudio:
+            guard let clip = selectedEntry?.clip else { return false }
+            return index.assets[clip.assetID]?.kind == .video
         case .playPause, .pause: return player.currentItem != nil && player.currentItem?.status != .failed
         case .clipStart, .clipEnd, .focusClip, .markClip, .selectTrack: return selectedEntry != nil
         case .zoomOut: return zoom > 1
@@ -1149,6 +1174,8 @@ private extension TimelineWorkspace {
             keyboardSuspended = true
             showGaps = false
             showList = true
+        case .extractAudio:
+            if let clip = selectedEntry?.clip { openAudioFile(for: clip) }
         case .timecode, .find, .review, .help:
             keyboardSuspended = true
             if action != .help { player.pause() }
