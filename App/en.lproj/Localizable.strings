@@ -672,14 +672,79 @@
 "No effects selected. Add an effect, or Apply to clear this clip." = "No effects selected. Add an effect, or Apply to clear this clip.";
 "Effects render from top to bottom. Each follows source time through cuts and speed changes. Apply to the selected clip, then play the actual preview." = "Effects render from top to bottom. Each follows source time through cuts and speed changes. Apply to the selected clip, then play the actual preview.";
 
+"Fast Markup output" = "Fast Markup output";
+"Edit the existing Photos photo" = "Edit the existing Photos photo";
+"Off by default: Save creates a PNG copy. On: confirm a reversible edit of the same selected asset, only when Photos supports a verified full-resolution PNG with compatible capture metadata." = "Off by default: Save creates a PNG copy. On: confirm a reversible edit of the same selected asset, only when Photos supports a verified full-resolution PNG with compatible capture metadata.";
+"Edit selected photos in Photos?" = "Edit selected photos in Photos?";
+"Edit in Photos" = "Edit in Photos";
+"The same photo stays in your library. Photos retains the original for Revert. Unsupported formats or changed sources are refused, never converted to a new copy automatically." = "The same photo stays in your library. Photos retains the original for Revert. Unsupported formats or changed sources are refused, never converted to a new copy automatically.";
+"Edit all marked photos" = "Edit all marked photos";
+"Auto crop" = "Auto crop";
+"Crop all" = "Crop all";
+"Adjust crop frame" = "Adjust crop frame";
+"Apply crop" = "Apply crop";
+"Rotate photo" = "Rotate photo";
+"Apply snapped rotation" = "Apply snapped rotation";
+"Reset photo view" = "Reset photo view";
+"One finger draws. Two fingers move, zoom and rotate. Hold to straighten." = "One finger draws. Two fingers move, zoom and rotate. Hold to straighten.";
+"Drag to place a shape. Two fingers navigate." = "Drag to place a shape. Two fingers navigate.";
+"Editing in Photos requires explicit library access." = "Editing in Photos requires explicit library access.";
+"The selected photo changed. No originals were edited; select it again." = "The selected photo changed. No originals were edited; select it again.";
+"This photo or Photos configuration does not support a verified lossless PNG edit. Save a separate copy explicitly if needed." = "This photo or Photos configuration does not support a verified lossless PNG edit. Save a separate copy explicitly if needed.";
+"Could not verify the full-resolution edited PNG. No originals were edited." = "Could not verify the full-resolution edited PNG. No originals were edited.";
+"Compatible capture metadata could not be preserved. No originals were edited." = "Compatible capture metadata could not be preserved. No originals were edited.";
+
+// Unified Fast Photo workspace
+"Fast Photo" = "Fast Photo";
+"Fast Photo output" = "Fast Photo output";
+"Crop borders, draw and make stickers • one photo selection" = "Crop borders, draw and make stickers • one photo selection";
+"Background crop · up to 50 photos" = "Background crop · up to 50 photos";
+"Opens the recoverable background crop queue." = "Opens the recoverable background crop queue.";
+"Close Fast Photo" = "Close Fast Photo";
+"Cutouts are saved as separate transparent PNGs." = "Cutouts are saved as separate transparent PNGs.";
+"Preparing cutout…" = "Preparing cutout…";
+"Markup" = "Markup";
+"Black, white, transparent and colored borders. Review the crop before saving." = "Black, white, transparent and colored borders. Review the crop before saving.";
+"Transparent" = "Transparent";
+"Thin" = "Thin";
+"Medium" = "Medium";
+"Bold outline" = "Bold outline";
+"Apply cutout" = "Apply cutout";
+"Cut out all" = "Cut out all";
+"Restore background" = "Restore background";
+"One local subject scan, reusable outline styles. Review every photo; transparent PNG copies keep originals." = "One local subject scan, reusable outline styles. Review every photo; transparent PNG copies keep originals.";
+"Cutout ready" = "Cutout ready";
+"Preparing…" = "Preparing…";
+"Cancelling…" = "Cancelling…";
+"Cutout summary" = "Cutout: %ld changed · %ld unchanged · %ld unavailable. Review before saving.";
+"Save cutouts as transparent PNG copies. No original was edited." = "Save cutouts as transparent PNG copies. No original was edited.";
+"Fit subject" = "Fit subject";
+
+"No edits" = "No edits";
+"Unsaved edits" = "Unsaved edits";
+"Saved" = "Saved";
+"Photo number %lld" = "Photo number %lld";
+"Edit all" = "Edit all";
+"Save all" = "Save all";
+"Save all marked copies" = "Save all marked copies";
+"Save copy" = "Save copy";
+
+"Tap the subject to keep. Two fingers navigate the original." = "Tap the subject to keep. Two fingers navigate the original.";
+"Choose subject" = "Choose subject";
+"Selected subject" = "Selected subject";
+
+"Finishing current photo…" = "Finishing current photo…";
+"Saving photo copies" = "Saving photo copies";
+"Stop after current photo" = "Stop after current photo";
+"Copy save stopped summary" = "Stopped after %d of %d copies. Originals unchanged.";
+"Copy save completed summary" = "Saved %d of %d copies. Originals unchanged.";
+
 "Find plates" = "Find plates";
 "Possible plate regions. Choose one and verify the whole plate is covered." = "Possible plate regions. Choose one and verify the whole plate is covered.";
 "Region %lld" = "Region %lld";
 "No reliable plate text found. Choose the region manually." = "No reliable plate text found. Choose the region manually.";
 "Local plate suggestions are unavailable. Choose the region manually." = "Local plate suggestions are unavailable. Choose the region manually.";
-
 "Track from this frame" = "Track from this frame";
-
 "Draw region" = "Draw region";
 "Cancel drawing" = "Cancel drawing";
 "Drag a rectangle around what you want to cover." = "Drag a rectangle around what you want to cover.";
