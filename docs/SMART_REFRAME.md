@@ -105,6 +105,12 @@ Do not change whole-project canvas automatically. Persist only versioned plan JS
 using SmartReframePlan.encodeBounded/decodeBounded (2 MiB limit) in a separate review store, not through
 the shared project format until designated integrator agrees. Capture manual
 dismissal and revision state alongside analysis; compare both on reopening.
+`SmartReframeScan.revalidateRestored` accepts the bounded decoded plan, checks
+the current native engine/version and fresh whole-file metadata stamp, and
+re-reads the exact same AV track descriptor used by the original scan, without
+rerunning Vision. It rejects a changed stamp or dimensions/orientation even if
+the restored JSON is structurally valid. This is not a content hash and does
+not replace the host's epoch/selection/project checks after the suspension.
 
 ## Portable qualification
 
@@ -136,7 +142,10 @@ authored clips use a 90-degree track transform and a horizontal mirror with four
 asymmetric gray quadrants; test the actual native upright dimensions and 16x16
 raster corner order, not Vision recall. Each checks a pre-canceled scan, stale
 request epoch, and changed modification metadata while verifying unchanged
-media bytes. These extra assets are disposable fixture-only originals. A native failure is a real
+media bytes. Each also reopens the encoded review, validates the real source
+descriptor, refuses a same-stamp wrong-width control and rejects the persisted
+review after changing the disposable asset metadata. These extra assets are
+disposable fixture-only originals. A native failure is a real
 qualification blocker, not grounds for silently weakening the test.
 
 An exact branch-only GitHub Actions template is stored inert under

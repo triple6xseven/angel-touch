@@ -15,6 +15,7 @@ enum SmartReframeScan {
         let message:String
         var errorDescription:String?{message}
     }
+    private nonisolated static let evidenceEngine="vision-local-face-human-attention-rectangles-v1"
     struct Result:Sendable {
         let plan:SmartReframePlan
         let observationCount,requestedCount,unavailableCount:Int
@@ -58,18 +59,43 @@ enum SmartReframeScan {
         return EvidenceCache.key(for:url,assetID:asset.id,startTicks:0,durationTicks:1)==result.sourceKey
     }
 
-    private nonisolated static func collect(url:URL,assetID:UUID,key:EvidenceCache.Key,start:Int64,duration:Int64,
-                                             requestEpoch:UUID,progress:MediaScanProgressSink?) async throws->Result {
-        let begun=ProcessInfo.processInfo.systemUptime
-        func verify() throws {
-            try Task.checkCancellation()
-            guard EvidenceCache.key(for:url,assetID:assetID,startTicks:0,durationTicks:1)==key else {
-                throw Failure(message:"The original changed during Smart Reframe.")
-            }
-        }
-        try verify()
-        let av=AVURLAsset(url:url,options:[AVURLAssetPreferPreciseDurationAndTimingKey:true,
+    /// Reopened reviews have no ephemeral scan Result or request epoch.
+    /// Compare the persisted descriptor to fresh private-original metadata
+    /// and actual track facts without restarting Vision or claiming a content
+    /// hash. The host must still validate its own epoch, clip and graph after
+    /// this suspension and immediately before saving.
+    static func revalidateRestored(_ plan:SmartReframePlan,asset:MediaAsset) async throws->Bool {
+        try Task.checkCancellation()
+        let source=plan.source
+        guard plan.isValid,source.evidenceEngine==evidenceEngine,source.evidenceVersion==1,
+              asset.id==source.assetID,asset.kind == .video,
+              let range=source.range,range.upperBound<=asset.durationTicks,
+              source.durationTicks<=SmartReframeSampling.maximumDuration else{return false}
+        let url=try MediaPipeline.mediaURL(for:asset)
+        guard let key=EvidenceCache.key(for:url,assetID:asset.id,startTicks:0,durationTicks:1),
+              try sourceIdentity(key)==source.fileIdentity else{return false}
+        let actual=try await verifiedSource(av:localAsset(url),assetID:asset.id,key:key,
+                                            start:source.startTick,duration:source.durationTicks)
+        try Task.checkCancellation()
+        return actual==source && EvidenceCache.key(for:url,assetID:asset.id,startTicks:0,durationTicks:1)==key
+    }
+
+    private nonisolated static func localAsset(_ url:URL)->AVURLAsset {
+        AVURLAsset(url:url,options:[AVURLAssetPreferPreciseDurationAndTimingKey:true,
             AVURLAssetReferenceRestrictionsKey:AVAssetReferenceRestrictions.forbidAll.rawValue])
+    }
+
+    private nonisolated static func sourceIdentity(_ key:EvidenceCache.Key)throws->String {
+        let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
+        let stamp=try encoder.encode(key)
+        return SHA256.hash(data:stamp).map{String(format:"%02x",$0)}.joined()
+    }
+
+    private nonisolated static func verifiedSource(av:AVURLAsset,assetID:UUID,key:EvidenceCache.Key,
+                                                   start:Int64,duration:Int64) async throws->SmartReframeSource {
+        try Task.checkCancellation()
+        guard key.assetID==assetID,start>=0,duration>0,duration<=SmartReframeSampling.maximumDuration,
+              !start.addingReportingOverflow(duration).overflow else {throw Failure(message:"Invalid source interval.")}
         guard av.referenceRestrictions == .forbidAll,!(try await av.load(.hasProtectedContent)),
               try await av.load(.isReadable) else{throw Failure(message:"The local video is not readable.")}
         let tracks=try await av.loadTracks(withMediaType:.video)
@@ -101,12 +127,26 @@ enum SmartReframeScan {
             }
         }
         let width=a==0 ? nh:nw,height=a==0 ? nw:nh
-        let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
-        let stamp=try encoder.encode(key)
-        let identity=SHA256.hash(data:stamp).map{String(format:"%02x",$0)}.joined()
+        let identity=try sourceIdentity(key)
         let source=SmartReframeSource(assetID:assetID,fileIdentity:identity,orientation:"\(a),\(b),\(c),\(d)",
-                                      width:width,height:height,startTick:start,durationTicks:duration,evidenceEngine:"vision-local-face-human-attention-rectangles-v1")
+                                      width:width,height:height,startTick:start,durationTicks:duration,evidenceEngine:evidenceEngine)
         guard source.range != nil else {throw Failure(message:"Invalid source identity.")}
+        return source
+    }
+
+    private nonisolated static func collect(url:URL,assetID:UUID,key:EvidenceCache.Key,start:Int64,duration:Int64,
+                                             requestEpoch:UUID,progress:MediaScanProgressSink?) async throws->Result {
+        let begun=ProcessInfo.processInfo.systemUptime
+        func verify() throws {
+            try Task.checkCancellation()
+            guard EvidenceCache.key(for:url,assetID:assetID,startTicks:0,durationTicks:1)==key else {
+                throw Failure(message:"The original changed during Smart Reframe.")
+            }
+        }
+        try verify()
+        let av=localAsset(url)
+        let source=try await verifiedSource(av:av,assetID:assetID,key:key,start:start,duration:duration)
+        let from=CMTime(value:start,timescale:Project.timescale),to=CMTime(value:start+duration,timescale:Project.timescale)
         try verify()
         let gen=AVAssetImageGenerator(asset:av)
         gen.appliesPreferredTrackTransform=true;gen.maximumSize=CGSize(width:512,height:512)

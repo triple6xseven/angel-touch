@@ -112,7 +112,9 @@ jobs:
               assert all(abs(a - b) < 25 for a, b in zip(case["raster_actual"], expected))
               assert case["actual_observations"] > 0
               assert all(case[k] is True for k in ("wrong_epoch_refused", "cancelled_before_scan",
-                         "stale_metadata_refused", "original_bytes_unchanged"))
+                         "stale_metadata_refused", "original_bytes_unchanged",
+                         "restored_identity_verified", "restored_mismatched_geometry_refused",
+                         "restored_stale_metadata_refused"))
           print("Smart Reframe native fixture receipt verified")
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

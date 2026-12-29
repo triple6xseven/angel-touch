@@ -210,6 +210,14 @@ private struct ReframeFixtureView:View {
         let actual=positions.map{Int(grid[$0])}
         try check(zip(actual,expected).allSatisfy{abs($0.0-$0.1)<25},"wrong raster quadrant order "+name+" "+String(describing:actual))
         try check(try SmartReframeScan.sourceIsCurrent(scan,asset:asset,requestEpoch:epoch),"orientation source identity")
+        let reopened=try SmartReframePlan.decodeBounded(scan.plan.encodeBounded())
+        try check(try await SmartReframeScan.revalidateRestored(reopened,asset:asset),"restored review source rejected")
+        let descriptor=reopened.source
+        let wrong=SmartReframeSource(assetID:descriptor.assetID,fileIdentity:descriptor.fileIdentity,
+            orientation:descriptor.orientation,width:descriptor.width+1,height:descriptor.height,
+            startTick:descriptor.startTick,durationTicks:descriptor.durationTicks,evidenceEngine:descriptor.evidenceEngine)
+        guard let mismatched=SmartReframePlan.make(source:wrong,observations:[]) else{throw Failure(message:"mismatched geometry control")}
+        try check(try await !SmartReframeScan.revalidateRestored(mismatched,asset:asset),"restored wrong geometry accepted")
         try check(try !SmartReframeScan.sourceIsCurrent(scan,asset:asset,requestEpoch:UUID()),"wrong epoch accepted")
         let cancelled=Task { @MainActor in
             try await SmartReframeScan.scan(asset:asset,clip:clip,requestEpoch:UUID())
@@ -221,10 +229,12 @@ private struct ReframeFixtureView:View {
         // the media bytes and the source of the main graph fixture are intact.
         try FileManager.default.setAttributes([.modificationDate:Date(timeIntervalSinceNow:120)],ofItemAtPath:original.path)
         try check(try !SmartReframeScan.sourceIsCurrent(scan,asset:asset,requestEpoch:epoch),"stale source accepted")
+        try check(try await !SmartReframeScan.revalidateRestored(reopened,asset:asset),"restored stale metadata accepted")
         try check(try hash(original)==digest,"orientation source bytes changed")
         return ["name":name,"width":displayWidth,"height":displayHeight,"orientation":orientation,
                 "raster_actual":actual,"raster_expected":expected,"actual_observations":scan.observationCount,
-                "wrong_epoch_refused":true,"cancelled_before_scan":true,"stale_metadata_refused":true,"original_bytes_unchanged":true]
+                "wrong_epoch_refused":true,"cancelled_before_scan":true,"stale_metadata_refused":true,"original_bytes_unchanged":true,
+                "restored_identity_verified":true,"restored_mismatched_geometry_refused":true,"restored_stale_metadata_refused":true]
     }
 
     static func run() async ->[String:Any] {
