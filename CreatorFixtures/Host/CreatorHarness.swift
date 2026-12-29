@@ -6,7 +6,13 @@ import EditingCore
 @main
 struct CreatorHarness: App {
     var body: some Scene {
-        WindowGroup { FixtureTimeline().preferredColorScheme(.dark) }
+        WindowGroup {
+            if ProcessInfo.processInfo.arguments.contains("--batch") {
+                TimelineBatchFixture()
+            } else {
+                FixtureTimeline().preferredColorScheme(.dark)
+            }
+        }
     }
 }
 

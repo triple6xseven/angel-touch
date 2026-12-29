@@ -15,6 +15,19 @@ struct TimelineWorkspace: View {
     let choose: (Clip) -> Void
     let seek: (Int64) -> Void
     var compact: Bool = false
+    // A project-scoped host may supply the session and commit closure together.
+    // Without that adapter the mounted view owns transient tools exclusively.
+    var hostSession: Binding<TimelineEditSession>? = nil
+    var applyBatch: ((TimelineBatchEditPlan) -> Void)? = nil
+
+    @State private var mountedSession = TimelineEditSession()
+    @State private var snapMessage: String?
+    private var binding: Binding<TimelineEditSession> { hostSession ?? $mountedSession }
+    private var session: TimelineEditSession {
+        get { binding.wrappedValue }
+        nonmutating set { binding.wrappedValue = newValue }
+    }
+
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -75,6 +88,10 @@ struct TimelineWorkspace: View {
                     .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
             }
         }
+        .onChange(of: project, initial: true) { _, snapshot in
+            session.reconcile(with: snapshot)
+            snapMessage = nil
+        }
         .onChange(of: selectedID) { _, id in
             if let id, let entry = index[id] { reveal(entry) }
         }
@@ -97,6 +114,19 @@ struct TimelineWorkspace: View {
                     tool("list.bullet.rectangle", "Clips and gaps", "list", disabled: seekPending) {
                         showGaps = false
                         showList = true
+                    }
+                    TimelineSelectionPanel(project: project, session: binding, playhead: { playhead },
+                                           seek: { jump($0) }, selectedID: selectedID,
+                                           seekPending: seekPending, applyBatch: applyBatch)
+                        .disabled(seekPending)
+                        .foregroundStyle(session.isSelecting ? palette.mint : Color.primary)
+                    if session.isSelecting {
+                        Button { session.clearSelection() } label: {
+                            Label("\(session.selectedIDs.count)", systemImage: "xmark.circle")
+                                .font(.caption.monospacedDigit()).frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel("Finish selecting clips")
+                        .accessibilityValue("\(session.selectedIDs.count) selected")
                     }
                     tool("minus.magnifyingglass", "Zoom out", "zoomOut", disabled: zoom <= 1) {
                         setZoom(zoom / 2)
@@ -142,6 +172,19 @@ struct TimelineWorkspace: View {
             }
         }
         .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(alignment: .trailing) {
+            if let snapMessage, session.snapEnabled {
+                Label(snapMessage, systemImage: "scope")
+                    .font(.caption.weight(.medium)).padding(8)
+                    .background(palette.ground, in: Capsule())
+                    .accessibilityIdentifier("timeline.snap.result")
+                    .allowsHitTesting(false)
+                    .task(id: snapMessage) {
+                        do { try await Task.sleep(for: .seconds(1.35)) } catch { return }
+                        self.snapMessage = nil
+                    }
+            }
+        }
         .sheet(isPresented: $showList) { browser }
     }
 
@@ -209,7 +252,7 @@ struct TimelineWorkspace: View {
             reveal(entry)
         } label: {
             HStack {
-                Image(systemName: entry.id == selectedID ? "checkmark.circle.fill" : mediaSymbol(asset))
+                Image(systemName: isSelected(entry.id) ? "checkmark.circle.fill" : mediaSymbol(asset))
                 VStack(alignment: .leading) {
                     Text(asset?.filename ?? "Clip").lineLimit(2)
                     Text(intervalLabel(entry.range)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -223,9 +266,17 @@ struct TimelineWorkspace: View {
         workspaceTime(range.lowerBound, details: true) + " – " + workspaceTime(range.upperBound, details: true)
     }
 
+    private func isSelected(_ id: UUID) -> Bool {
+        session.isSelecting ? session.selectedIDs.contains(id) : id == selectedID
+    }
+
     private func select(_ clip: Clip) {
         guard !seekPending else { return }
-        choose(clip)
+        if session.isSelecting {
+            session.toggle(clip.id)
+        } else {
+            choose(clip)
+        }
     }
 
     private var overview: some View {
@@ -272,6 +323,7 @@ struct TimelineWorkspace: View {
 
     private func jump(_ tick: Int64) {
         guard !seekPending else { return }
+        snapMessage = nil
         seek(tick)
         if let viewport = TimelineViewport(durationTicks: duration, viewportWidth: measuredWidth, zoom: zoom) {
             let x = viewport.x(forTick: tick)
@@ -385,6 +437,10 @@ struct TimelineWorkspace: View {
             }
             .frame(width: CGFloat(viewport.contentWidth), height: height, alignment: .topLeading)
             .overlay(alignment: .topLeading) {
+                TimelineSelectionGuides(viewport: viewport, lower: lower, upper: upper, session: session)
+                    .frame(width: CGFloat(upper - lower), height: height)
+                    .offset(x: CGFloat(lower))
+                    .allowsHitTesting(false).accessibilityHidden(true)
                 TimelinePlayhead(player: player, viewport: viewport, height: height, seekPending: seekPending)
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
@@ -417,7 +473,18 @@ struct TimelineWorkspace: View {
         // parent vertical scrolling intact. Callback owns actual AVPlayer seek.
         .onTapGesture(count: 1, coordinateSpace: .local) { point in
             guard !seekPending else { return }
-            jump(viewport.tick(atX: Double(point.x)))
+            let tick = viewport.tick(atX: Double(point.x))
+            let next = session.snap(to: tick, cuts: index.cuts, playhead: playhead,
+                                    tolerance: viewport.tick(atX: 9))
+            jump(next)
+            if let snap = session.lastSnap {
+                switch snap.kind {
+                case .cut: snapMessage = "Cut"
+                case .marker: snapMessage = "Marker"
+                case .playhead: snapMessage = "Playhead"
+                }
+                snapMessage = (snapMessage ?? "") + " · " + workspaceTime(next, details: true)
+            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("timeline.ruler")
@@ -489,7 +556,7 @@ struct TimelineWorkspace: View {
 
     @ViewBuilder
     private func clipBlock(_ clip: Clip, asset: MediaAsset?, width: CGFloat, thumbnail: Bool) -> some View {
-        let selected = clip.id == selectedID
+        let selected = isSelected(clip.id)
         let accent = asset?.kind == .audio ? palette.lavender : palette.mint
         let block = TimelineClipBlock(clip: clip, asset: asset, selected: selected, accent: accent,
                                       width: width, height: laneHeight, thumbnail: thumbnail)
@@ -500,7 +567,7 @@ struct TimelineWorkspace: View {
                 .accessibilityLabel("\(asset?.filename ?? "Clip"), track \(clip.track), start \(workspaceTime(clip.timelineStartTicks)), duration \(workspaceTime(clip.timelineDurationTicks, details: true))")
                 .accessibilityIdentifier("timeline.clip." + clip.id.uuidString)
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityHint("Select clip and move playhead to its start")
+                .accessibilityHint(session.isSelecting ? "Toggle this clip in the selection" : "Select clip and move playhead to its start")
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: selected)
         } else {
             // Exact narrow interval is also tappable. Do not inflate into
