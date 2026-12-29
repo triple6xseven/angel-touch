@@ -18,4 +18,13 @@ public enum PCMTerminalRecovery {
         let overlaps = expected.filter { max(suffix.lowerBound, $0.lowerBound) < min(suffix.upperBound, $0.upperBound) }
         return overlaps.count == 1 && overlaps[0].lowerBound <= suffix.lowerBound && suffix.upperBound <= overlaps[0].upperBound
     }
+    /// The half-open source interval corresponding to the exact output suffix.
+    /// No nearest-sample guesses or extrapolation across a rate boundary.
+    public static func sourceWindow(suffix: Range<Int64>, source: Range<Int64>,
+                                    target: Range<Int64>) -> Range<Int64>? {
+        guard eligible(suffix: suffix, expected: [target], source: source, target: target)
+        else { return nil }
+        return (source.lowerBound + (suffix.lowerBound - target.lowerBound))..<source.upperBound
+    }
+
 }

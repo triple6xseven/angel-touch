@@ -15,4 +15,13 @@ final class PCMTerminalRecoveryTests: XCTestCase {
         XCTAssertFalse(PCMTerminalRecovery.eligible(suffix:131700..<131844,expected:[target],source:source,target:target))
         XCTAssertFalse(PCMTerminalRecovery.eligible(suffix:0..<144,expected:[0..<24000],source:source,target:0..<24000))
     }
+    func testDirectSourceWindowPreservesExactOffsetAndRejectsOtherRanges() {
+        let source: Range<Int64> = 72000..<96000
+        let target: Range<Int64> = 108000..<132000
+        XCTAssertEqual(PCMTerminalRecovery.sourceWindow(suffix: 131856..<132000, source: source, target: target), 95856..<96000)
+        XCTAssertNil(PCMTerminalRecovery.sourceWindow(suffix: 131856..<131999, source: source, target: target))
+        XCTAssertNil(PCMTerminalRecovery.sourceWindow(suffix: 129951..<132000, source: source, target: target))
+        XCTAssertNil(PCMTerminalRecovery.sourceWindow(suffix: 131856..<132000, source: 72000..<84000, target: target))
+    }
+
 }

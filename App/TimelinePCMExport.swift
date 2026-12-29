@@ -129,8 +129,8 @@ enum TimelinePCMExport {
         }
     }
 
-    /// Recover only real source samples from an independently isolated
-    /// unity-rate terminal lane. Keep its absolute timing and original mix
+    /// Recover only real source samples from an independently decoded
+    /// unity-rate terminal lane. Keep its absolute timing and proven constant mix
     /// parameters. Never invent active audio or conceal an interior hole.
     static func recoverUnitySuffix(tracks: [AVAssetTrack], mix: AVAudioMix?,
                                   start: Int64, end: Int64) async throws -> [CMSampleBuffer] {
@@ -168,52 +168,91 @@ enum TimelinePCMExport {
         guard let sourceTrack = try await source.loadTracks(withMediaType:.audio).first(where:{$0.trackID==segment.sourceTrackID}) else {
             throw TimingError(detail: "Terminal source track unavailable.")
         }
-        // The isolated native composition retains the same track ID and
-        // time range, so the authored gain/fade automations remain exact.
-        let isolated = AVMutableComposition()
-        guard let isolatedLane = isolated.addMutableTrack(withMediaType:.audio,preferredTrackID:lane.trackID),
-              isolatedLane.trackID == lane.trackID else {throw TimingError(detail:"Cannot create terminal lane.")}
-        try isolatedLane.insertTimeRange(map.source,of:sourceTrack,at:map.target.start)
-        let actual = isolatedLane.segments.filter{ !$0.isEmpty }
-        guard actual.count == 1,let copied=actual.first,
-              CMTimeCompare(copied.timeMapping.source.start,map.source.start)==0,
-              CMTimeCompare(copied.timeMapping.source.duration,map.source.duration)==0,
-              CMTimeCompare(copied.timeMapping.target.start,map.target.start)==0,
-              CMTimeCompare(copied.timeMapping.target.duration,map.target.duration)==0 else {
-            throw TimingError(detail:"Terminal lane changed its source mapping.")
+        // A second bounded mixed composition returned valid timestamps but
+        // all-zero samples on Build 226. Decode the actual source track instead,
+        // with bounded decoder preroll, then map only the proven sample window
+        // to the output clock. No silent fallback or repeated active samples.
+        guard let sourceWindow = PCMTerminalRecovery.sourceWindow(
+            suffix: suffix, source: sourceLow..<sourceHigh, target: targetLow..<targetHigh)
+        else { throw TimingError(detail: "Cannot map terminal source window.") }
+        let parameters = mix?.inputParameters.filter { $0.trackID == lane.trackID } ?? []
+        guard parameters.count <= 1, parameters.first?.audioTapProcessor == nil else {
+            throw TimingError(detail: "Unsupported terminal audio mix.")
         }
-        let isolatedMix = AVMutableAudioMix()
-        isolatedMix.inputParameters = mix?.inputParameters.filter{$0.trackID==lane.trackID} ?? []
-        guard isolatedMix.inputParameters.count <= 1 else {throw TimingError(detail:"Ambiguous terminal audio mix.")}
-        let read = try AVAssetReader(asset:isolated)
-        read.timeRange = CMTimeRange(start:CMTime(value:start,timescale:rate),
-                                     duration:CMTime(value:end-start,timescale:rate))
-        let output = AVAssetReaderAudioMixOutput(audioTracks:[isolatedLane],audioSettings:pcm)
-        output.audioMix = isolatedMix.inputParameters.isEmpty ? nil : isolatedMix
-        output.alwaysCopiesSampleData=false
-        guard read.canAdd(output) else {throw TimingError(detail:"Cannot read isolated terminal audio.")}
+        let gain: Float
+        if let parameter = parameters.first {
+            var first: Float = 0, last: Float = 0
+            var range = CMTimeRange(start: .zero, duration: .zero)
+            let query = CMTime(value: start, timescale: rate)
+            // setVolume installs a constant ramp. Do not guess its value if
+            // the effective interval is unavailable or spans a changing fade.
+            guard parameter.getVolumeRamp(for: query, startVolume: &first,
+                    endVolume: &last, timeRange: &range),
+                  first.isFinite, first == last, (0...1).contains(first),
+                  range.isValid, range.start.isNumeric, range.start <= query,
+                  CMTimeRangeGetEnd(range) >= CMTime(value: end, timescale: rate)
+            else { throw TimingError(detail: "Unproven constant terminal source gain.") }
+            gain = first
+        } else { gain = 1 }
+        let read = try AVAssetReader(asset: source)
+        let preroll = max(0, sourceWindow.lowerBound - 8192)
+        read.timeRange = CMTimeRange(start: CMTime(value: preroll, timescale: rate),
+                     end: CMTime(value: sourceWindow.upperBound, timescale: rate))
+        let output = AVAssetReaderTrackOutput(track: sourceTrack, outputSettings: pcm)
+        output.alwaysCopiesSampleData = false
+        guard read.canAdd(output) else { throw TimingError(detail: "Cannot decode terminal source track.") }
         read.add(output)
-        guard read.startReading() else {throw read.error ?? TimingError(detail:"Terminal PCM reader failed.")}
-        defer {if read.status == .reading {read.cancelReading()};withExtendedLifetime(source) {}}
+        guard read.startReading() else { throw read.error ?? TimingError(detail: "Terminal source reader failed.") }
+        defer { if read.status == .reading { read.cancelReading() }; withExtendedLifetime(source) {} }
         var buffers: [CMSampleBuffer] = []
-        var cursor=start
-        while let sample=autoreleasepool(invoking:{output.copyNextSampleBuffer()}) {
+        var cursor = sourceWindow.lowerBound
+        while let sample = autoreleasepool(invoking: { output.copyNextSampleBuffer() }) {
             try Task.checkCancellation()
-            if let (buffer,span)=try normalized(sample,timelineEnd:end,previousEnd:cursor) {
-                guard span.start==cursor,span.end<=end,buffers.count<16 else {
-                    throw TimingError(detail:"Isolated terminal source contains a hole or duplicate.")
-                }
-                buffers.append(buffer);cursor=span.end
+            guard let (buffer,span) = try normalized(sample, timelineEnd: sourceWindow.upperBound, previousEnd: nil) else { continue }
+            if span.end <= sourceWindow.lowerBound { continue }
+            let low = max(span.start, sourceWindow.lowerBound)
+            guard low == cursor, span.end <= sourceWindow.upperBound,
+                  buffers.count < 16,
+                  let block = CMSampleBufferGetDataBuffer(buffer),
+                  let format = CMSampleBufferGetFormatDescription(buffer)
+            else { throw TimingError(detail: "Direct terminal source contains a hole or duplicate.") }
+            let count = Int(span.end - low), byteCount = count * 4
+            var values = [Int16](repeating: 0, count: count * 2)
+            let copied = values.withUnsafeMutableBytes { raw -> OSStatus in
+                guard let address = raw.baseAddress else { return -1 }
+                return CMBlockBufferCopyDataBytes(block, atOffset: Int(low-span.start)*4,
+                            dataLength: byteCount, destination: address)
             }
+            guard copied == noErr else { throw TimingError(detail: "Cannot copy terminal source bytes.") }
+            for i in values.indices {
+                let v = Float(Int16(littleEndian: values[i])) * gain
+                values[i] = Int16(clamping: Int(v.rounded())).littleEndian
+            }
+            var destination: CMBlockBuffer?
+            let allocated = CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault,
+                memoryBlock: nil, blockLength: byteCount, blockAllocator: kCFAllocatorDefault,
+                customBlockSource: nil, offsetToData: 0, dataLength: byteCount,
+                flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &destination)
+            guard allocated == noErr, let destination else { throw TimingError(detail: "Cannot allocate terminal source PCM.") }
+            let written = values.withUnsafeBytes { raw -> OSStatus in
+                guard let address = raw.baseAddress else { return -1 }
+                return CMBlockBufferReplaceDataBytes(with: address, blockBuffer: destination,
+                             offsetIntoDestination: 0, dataLength: byteCount)
+            }
+            guard written == noErr else { throw TimingError(detail: "Cannot write terminal source PCM.") }
+            let presentation = start + (low-sourceWindow.lowerBound)
+            buffers.append(try makeBuffer(block: destination, format: format,
+                                          start: presentation, count: count))
+            cursor = span.end
         }
-        let deadline=ProcessInfo.processInfo.systemUptime+2
+        let deadline = ProcessInfo.processInfo.systemUptime + 2
         while read.status == .reading {
             try Task.checkCancellation()
-            guard ProcessInfo.processInfo.systemUptime<deadline else {throw TimingError(detail:"Terminal PCM reader stalled.")}
-            try await Task.sleep(nanoseconds:5_000_000)
+            guard ProcessInfo.processInfo.systemUptime < deadline else { throw TimingError(detail: "Terminal PCM reader stalled.") }
+            try await Task.sleep(nanoseconds: 5_000_000)
         }
-        guard read.status == .completed,cursor==end,!buffers.isEmpty else {
-            throw read.error ?? TimingError(detail:"Isolated terminal source incomplete: \(cursor)..<\(end).")
+        guard read.status == .completed, cursor == sourceWindow.upperBound, !buffers.isEmpty else {
+            throw read.error ?? TimingError(detail: "Direct terminal source incomplete: \(cursor)..<\(sourceWindow.upperBound).")
         }
         return buffers
     }
