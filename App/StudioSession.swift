@@ -748,6 +748,19 @@ final class StudioSession: ObservableObject {
         result = readyExport
     }
 
+    /// Hand off a full-resolution rendered copy of the exact current recipe.
+    /// No original or cached export is overwritten; owner removes this private
+    /// temporary handoff after markup closes.
+    func markupSource() async throws -> PickerOwnedFile {
+        guard !pickingSubjects,!rendering,!previewFailed,busy==nil,original != nil else {throw StudioIssue.input}
+        let source=exportSource,snapshot=recipe
+        let result=try await lab.export(snapshot)
+        let file=PickerOwnedFile(url:result.url,directory:result.url.deletingLastPathComponent())
+        try Task.checkCancellation()
+        guard source==exportSource,snapshot==recipe else {throw CancellationError()}
+        return file
+    }
+
     func export() {
         guard !pickingSubjects, !rendering, !previewFailed, busy == nil else { return }
         synchronizeReadyExport()

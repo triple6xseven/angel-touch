@@ -671,3 +671,18 @@ test. Back up important drafts before applying newer effects.
   across a split, reopening, preview/export agreement and untouched input.
   This is source keyframing, not beat-locked output-time automation or
   physical-device gesture qualification.
+
+### Fast Markup and crop ergonomics (2026-12-29)
+
+- Ordered picker for up to 10 photos; one bounded upright preview, independent
+  vector strokes and Undo/Redo per image; Next/Back keeps session edits. New
+  PNG copies only, at most 4096px, no original replacement. Photo Studio can
+  hand off its current fully rendered recipe to Markup. Native single-touch
+  surface supports pen, line, arrow, rectangle and ellipse; a deliberate
+  endpoint hold can straighten a clearly recognized line or closed shape.
+  Ambiguous strokes remain ink. Session-only edits, explicit Save All.
+- Crop shelf spends width-limited portrait slack on controls without making
+  the source picture smaller; explicit 44pt hit regions and native adjustment
+  sliders with decorative ruler ticks. Remove orphan landscape divider.
+  Native proof uses synthetic media; actual finger targets and dwell must be
+  verified on a real device.

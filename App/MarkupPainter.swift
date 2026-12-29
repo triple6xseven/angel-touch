@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MIT
+import CoreGraphics
+import Foundation
+import EditingCore
+
+/// Same path construction and width in both the SwiftUI canvas and actual
+/// output. Top-left upright coordinates; use only the fitted image rectangle.
+enum MarkupPainter {
+    static func color(_ color:MarkupColor)->CGColor {
+        let rgb:(CGFloat,CGFloat,CGFloat)
+        switch color {
+        case .pink:rgb=(1,0.28,0.63)
+        case .mint:rgb=(0.24,1,0.70)
+        case .red:rgb=(1,0.12,0.19)
+        case .yellow:rgb=(1,0.86,0.14)
+        case .white:rgb=(1,1,1)
+        case .black:rgb=(0,0,0)
+        }
+        return CGColor(red:rgb.0,green:rgb.1,blue:rgb.2,alpha:1)
+    }
+    static func lineWidth(_ stroke:MarkupStroke,size:CGSize)->CGFloat {
+        CGFloat(stroke.width)*min(size.width,size.height)
+    }
+    static func path(_ stroke:MarkupStroke,size:CGSize)->CGPath {
+        let result=CGMutablePath()
+        func mapped(_ p:MarkupPoint)->CGPoint { CGPoint(x:p.x*size.width,y:p.y*size.height) }
+        let a=mapped(stroke.points[0]),b=mapped(stroke.points[stroke.points.count-1])
+        switch stroke.kind {
+        case .ink:
+            result.move(to:a)
+            if stroke.points.count==1 { result.addLine(to:CGPoint(x:a.x+0.01,y:a.y)) }
+            else { for p in stroke.points.dropFirst(){result.addLine(to:mapped(p))} }
+        case .line,.arrow:
+            result.move(to:a);result.addLine(to:b)
+            if stroke.kind == .arrow {
+                let dx=b.x-a.x,dy=b.y-a.y,len=hypot(dx,dy)
+                if len>0 {
+                    let head=min(len*0.42,max(lineWidth(stroke,size:size)*4,min(size.width,size.height)*0.036))
+                    let ux=dx/len,uy=dy/len
+                    let left=CGPoint(x:b.x-head*ux-head*0.52*uy,y:b.y-head*uy+head*0.52*ux)
+                    let right=CGPoint(x:b.x-head*ux+head*0.52*uy,y:b.y-head*uy-head*0.52*ux)
+                    result.move(to:left);result.addLine(to:b);result.addLine(to:right)
+                }
+            }
+        case .rectangle,.ellipse:
+            let rect=CGRect(x:min(a.x,b.x),y:min(a.y,b.y),width:abs(b.x-a.x),height:abs(b.y-a.y))
+            if stroke.kind == .rectangle { result.addRect(rect) } else { result.addEllipse(in:rect) }
+        }
+        return result
+    }
+
+    /// The original decoder is read-only and upright. Preserve alpha outside
+    /// markup; cap dimensions through the existing ImageIO decoder.
+    static func render(_ image:CGImage,document:MarkupDocument) throws -> CGImage {
+        guard image.width>0,image.height>0,max(image.width,image.height)<=4096,
+              let space=CGColorSpace(name:CGColorSpace.sRGB),
+              let ctx=CGContext(data:nil,width:image.width,height:image.height,bitsPerComponent:8,
+                                bytesPerRow:image.width*4,space:space,
+                                bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw MarkupIssue.render }
+        let size=CGSize(width:image.width,height:image.height)
+        ctx.setBlendMode(.copy);ctx.draw(image,in:CGRect(origin:.zero,size:size))
+        ctx.setBlendMode(.normal)
+        ctx.translateBy(x:0,y:size.height);ctx.scaleBy(x:1,y:-1)
+        ctx.setLineCap(.round);ctx.setLineJoin(.round)
+        for stroke in document.strokes {
+            try Task.checkCancellation()
+            ctx.setStrokeColor(color(stroke.color));ctx.setLineWidth(lineWidth(stroke,size:size))
+            ctx.addPath(path(stroke,size:size));ctx.strokePath()
+        }
+        guard let output=ctx.makeImage() else { throw MarkupIssue.render }
+        return output
+    }
+}
+
+enum MarkupIssue:LocalizedError, Equatable {
+    case load, render
+    var errorDescription:String? { self == .load ? "This photo is unavailable. Try again or move to the next." : "Couldn't prepare the marked PNG." }
+}
+
+/// Serial off-main decoder/encoder, no ten-image bitmap cache.
+actor MarkupLab {
+    private let renderer=PhotoRenderer()
+    func preview(_ url:URL) throws -> CGImage { try renderer.load(url,maxPixelSize:1280) }
+    func export(_ url:URL,document:MarkupDocument) throws -> URL {
+        let full=try renderer.load(url,maxPixelSize:4096)
+        let edited=try MarkupPainter.render(full,document:document)
+        let fm=FileManager.default, folder=fm.temporaryDirectory.appendingPathComponent("Angel-Photo-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:folder,withIntermediateDirectories:false)
+        let target=folder.appendingPathComponent("Angel-Markup.png")
+        do {try renderer.writePNG(edited,to:target);return target}
+        catch {try? fm.removeItem(at:folder);throw error}
+    }
+}

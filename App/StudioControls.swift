@@ -234,23 +234,33 @@ struct StudioControls: View {
                 }
             }
             HStack(spacing: 6) {
-                Button("Rotate", systemImage: "rotate.right") { session.change { $0.edit.rotateCropClockwise() } }
-                Button("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
+                cropAction("Rotate",icon:"rotate.right") { session.change { $0.edit.rotateCropClockwise() } }
+                cropAction("Flip",icon:"arrow.left.and.right.righttriangle.left.righttriangle.right") {
                     session.change { $0.edit.flipCropHorizontally() }
                 }
-                Button("Reset", systemImage: "scope") {
+                cropAction("Reset",icon:"scope") {
                     session.change {
                         $0.edit.crop = .original; $0.edit.freeCrop = nil
                         $0.edit.offsetX = 0; $0.edit.offsetY = 0; $0.edit.zoom = 1
                     }
                 }
-            }.font(.caption.weight(.medium)).buttonStyle(.bordered).controlSize(.large)
+            }
             if session.edit.crop != .free {
                 slider("Zoom", \.zoom, 1...4, reset: 1)
             }
             Text("Drag any corner to resize freely; drag inside to move the crop.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    private func cropAction(_ title:LocalizedStringKey,icon:String,action:@escaping()->Void)->some View {
+        Button(action:action) {
+            VStack(spacing:3) {
+                Image(systemName:icon).font(.body.weight(.medium))
+                Text(title).font(.caption.weight(.medium)).multilineTextAlignment(.center)
+            }.frame(maxWidth:.infinity,minHeight:48).contentShape(Rectangle())
+                .background(palette.raised,in:RoundedRectangle(cornerRadius:10))
+        }.buttonStyle(.plain)
     }
 
     private func slider(_ label: String, _ key: WritableKeyPath<PhotoEdit, Double>,
@@ -260,12 +270,22 @@ struct StudioControls: View {
         })
         return HStack(spacing: 8) {
             Text(LocalizedStringKey(label)).font(.caption.weight(.semibold)).frame(minWidth: 66, alignment: .leading)
-            Slider(value: binding, in: range, onEditingChanged: { active in
-                if active { session.startGesture() } else { session.endGesture() }
-            }).accessibilityLabel(Text(LocalizedStringKey(label)))
+            VStack(spacing:0) {
+                Slider(value: binding, in: range, onEditingChanged: { active in
+                    if active { session.startGesture() } else { session.endGesture() }
+                }).accessibilityLabel(Text(LocalizedStringKey(label))).frame(minHeight:33)
+                Canvas { context,size in
+                    for i in 0...20 {
+                        let x=CGFloat(i)*size.width/20
+                        var tick=Path();tick.move(to:CGPoint(x:x,y:0))
+                        tick.addLine(to:CGPoint(x:x,y:i.isMultiple(of:5) ? 8:4))
+                        context.stroke(tick,with:.color(i.isMultiple(of:5) ? palette.mint.opacity(0.7):palette.hairline),lineWidth:1)
+                    }
+                }.frame(height:9).padding(.horizontal,12).allowsHitTesting(false).accessibilityHidden(true)
+            }.frame(minHeight:44)
             Button { binding.wrappedValue = reset } label: {
                 Text(binding.wrappedValue, format: .number.precision(.fractionLength(2)))
-                    .font(.caption.monospacedDigit()).frame(minWidth: 44, minHeight: 44)
+                    .font(.caption.monospacedDigit()).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }.accessibilityLabel(Text("Reset \(Text(LocalizedStringKey(label)))"))
                 .accessibilityValue(Text(binding.wrappedValue, format: .number.precision(.fractionLength(2))))
         }

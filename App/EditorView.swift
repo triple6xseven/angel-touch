@@ -2012,7 +2012,7 @@ struct EditorView: View {
             VStack(spacing: 0) {
                 if !phoneLandscape { header }
                 scanStrip(compact: phoneLandscape)
-                Rectangle().fill(palette.hairline).frame(height: 1)
+                if !phoneLandscape { Rectangle().fill(palette.hairline).frame(height: 1) }
                 if phoneLandscape {
                     landscapeWorkspace.padding(.horizontal, 6).padding(.vertical, 4)
                 } else {
@@ -2566,14 +2566,14 @@ struct EditorView: View {
 
     private var landscapeProjectsButton: some View {
         Button(action: openProjects) {
-            Image(systemName: "chevron.left").frame(width: 44, height: 44)
+            Image(systemName: "chevron.left").frame(width: 44, height: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel("Back to Projects")
     }
 
     private var landscapeImportButton: some View {
         Menu { importOptions } label: {
             Image(systemName: "plus").font(.headline)
-                .frame(width: 44, height: 44).foregroundStyle(palette.mint)
+                .frame(width: 44, height: 44).contentShape(Rectangle()).foregroundStyle(palette.mint)
         }.buttonStyle(.plain).accessibilityLabel("Add media from Photos, Files or Photo studio")
     }
 
@@ -2601,7 +2601,7 @@ struct EditorView: View {
             Menu("Export", systemImage: "square.and.arrow.up") { exportCommands }.disabled(count == 0)
         } label: {
             Image(systemName: "ellipsis.circle").font(.title2)
-                .frame(width: 44, height: 44)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
                 .foregroundStyle(readyExportLabel == nil ? Color.primary : palette.mint)
         }.buttonStyle(.plain).accessibilityLabel("Workspace menu")
             .accessibilityIdentifier("workspace.menu")
@@ -3289,13 +3289,13 @@ struct EditorView: View {
 
     private var undoButton: some View {
         Button { Task { await desk.undo(false) } } label: {
-            Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
+            Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44).contentShape(Rectangle())
         }.disabled(!desk.canUndo).buttonStyle(.plain).accessibilityLabel("Undo edit")
     }
 
     private var redoButton: some View {
         Button { Task { await desk.undo(true) } } label: {
-            Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
+            Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44).contentShape(Rectangle())
         }.disabled(!desk.canRedo).buttonStyle(.plain).accessibilityLabel("Redo edit")
     }
 
