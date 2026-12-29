@@ -11,7 +11,7 @@ final class MotionTests: XCTestCase {
 
     func testCurvesStayWithinOverscanAndInterpolateAtFractionalCuts() throws {
         var project = fixture(.image)
-        for preset in MotionPreset.allCases {
+        for preset in MotionPreset.allCases where preset != .custom {
             try project.setMotion(clipID: project.clips[0].id, preset: preset)
             let path = try XCTUnwrap(MotionPath(clip: project.clips[0]))
             let cuts = path.interiorCuts
@@ -36,6 +36,7 @@ final class MotionTests: XCTestCase {
             case .driftRight: XCTAssertLessThan(a.x, end.x)
             case .driftUp: XCTAssertGreaterThan(a.y, end.y)
             case .driftDown: XCTAssertLessThan(a.y, end.y)
+            case .custom: XCTFail("Custom curve is tested separately")
             case .punch:
                 XCTAssertEqual(a.zoom, 1)
                 XCTAssertEqual(path.pose(elapsedTicks: 60).zoom, 1.35)

@@ -100,7 +100,10 @@ his iPhone XS Max; simulator evidence is not a physical-device benchmark.
   animation), export burn-in and SRT separately. Existing cue-level captions
   are the fallback when exact word timing is unavailable.
 - **3D Zoom / Parallax**: start with real camera moves (already in #21);
-  optional depth estimation and foreground segmentation with Core ML for
+  editable 2–16 source-anchored camera keys with 100–250% zoom, bounded pan,
+  interpolated translation and one Apply/Undo. Preview/export reuse native motion
+  ramps; actual retimed video fixture required. This is 2D framing, not depth.
+  Optional depth estimation and foreground segmentation with Core ML for
   actual layered parallax. No required model for ordinary editing.
 
 ### 2. Media Intelligence Engine

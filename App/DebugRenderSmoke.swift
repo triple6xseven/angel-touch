@@ -153,6 +153,7 @@ enum DebugRenderSmoke {
         try await MediaPipeline.export(still, to: stillURL)
         observations.append(try await StudioSource.qualify(photo: source, video: stillURL))
         observations.append(try await MotionSmoke.qualify(stillProject, in: root))
+        observations.append(try await MotionSmoke.qualifyCustom(videoURL: stillURL, in: root))
         let stillFrame = try await frame(stillURL)
         guard isRed(try pixel(stillFrame, x: stillFrame.width/4, y: stillFrame.height/2)),
               isGreen(try pixel(stillFrame, x: 3*stillFrame.width/4, y: stillFrame.height/2)) else {

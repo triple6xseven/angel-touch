@@ -11,6 +11,7 @@ private extension MotionPreset {
         case .driftUp: "Drift up"
         case .driftDown: "Drift down"
         case .punch: "motion.punch"
+        case .custom: "Camera path"
         }
     }
 
@@ -23,6 +24,7 @@ private extension MotionPreset {
         case .driftUp: "arrow.up"
         case .driftDown: "arrow.down"
         case .punch: "bolt"
+        case .custom: "point.topleft.down.to.point.bottomright.curvepath"
         }
     }
 }
@@ -32,10 +34,16 @@ struct MotionMenu: View {
     let clip: Clip
     let photoCount: Int
     let apply: (MotionPreset?) -> Void
+    let applyCurve: (CameraCurve) -> Void
     let animate: (SlideshowMotion) -> Void
     @State private var pattern: SlideshowMotion?
+    @State private var editingPath = false
 
     private var current: MotionPreset? { clip.motion?.preset }
+    private var sourceTicks: Int64 {
+        guard let motion = clip.motion, motion.preset == .custom else { return clip.sourceDurationTicks }
+        return motion.sourceEndTicks - motion.sourceStartTicks
+    }
 
     var body: some View {
         Menu {
@@ -44,7 +52,10 @@ struct MotionMenu: View {
             } else {
                 Button("None", systemImage: current == nil ? "checkmark" : "circle.slash") { apply(nil) }
                 Section("Motion over this clip") {
-                    ForEach(MotionPreset.allCases, id: \.self) { preset in
+                    Button(current == .custom ? "Edit camera path" : "New camera path", systemImage: MotionPreset.custom.icon) {
+                        editingPath = true
+                    }
+                    ForEach(MotionPreset.allCases.filter { $0 != .custom }, id: \.self) { preset in
                         Button(LocalizedStringKey(preset.title), systemImage: preset == current ? "checkmark" : preset.icon) {
                             apply(preset)
                         }
@@ -67,6 +78,14 @@ struct MotionMenu: View {
         .accessibilityLabel("Motion")
         .accessibilityValue(Text(LocalizedStringKey(current?.title ?? "None")))
         .accessibilityHint("Choose a camera move for this shot.")
+        .popover(isPresented: $editingPath) {
+            CameraPathEditor(initial: clip.motion?.curve ?? .neutral,
+                             replacesPreset: current != nil && current != .custom,
+                             sourceTicks: sourceTicks,
+                             apply: { curve in editingPath = false; applyCurve(curve) },
+                             cancel: { editingPath = false })
+                .presentationCompactAdaptation(.popover)
+        }
         .confirmationDialog("Animate photos on this track?",
                             isPresented: Binding(get: { pattern != nil }, set: { if !$0 { pattern = nil } }),
                             titleVisibility: .visible, presenting: pattern) { choice in

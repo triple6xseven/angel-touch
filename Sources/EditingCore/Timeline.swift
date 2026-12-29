@@ -311,7 +311,7 @@ public struct Project: Codable, Equatable, Sendable {
             if let motion = clip.motion {
                 guard asset.kind != .audio, !clip.reversed, clip.visualLayout?.webcam == nil,
                       motion.sourceStartTicks >= 0, motion.sourceStartTicks <= clip.sourceStartTicks,
-                      motion.sourceEndTicks >= sourceEnd, motion.sourceEndTicks <= asset.durationTicks
+                      motion.sourceEndTicks >= sourceEnd, motion.sourceEndTicks <= asset.durationTicks, motion.hasValidCurve
                 else { throw TimelineError.invalidMotion }
             }
             if let envelope = clip.audioEnvelope {
