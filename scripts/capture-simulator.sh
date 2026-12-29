@@ -91,7 +91,7 @@ xcrun simctl status_bar "$DEVICE" override --time '9:41' --dataNetwork wifi \
   --batteryState discharging --batteryLevel 100 || true
 launch() {
   local result
-  if (( $# > 0 )) && [[ "$1" != "--angel-startup-private" && "$1" != "--angel-startup-resume" && "$1" != "--angel-fast-crop-home-demo" ]]; then
+  if (( $# > 0 )) && [[ "$1" != "--angel-startup-private" && "$1" != "--angel-startup-resume" && "$1" != "--angel-fast-crop-home-demo" && "$1" != "--angel-markup-demo" ]]; then
     result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" --angel-use-demo-workspace "$@")
   else
     result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" "$@")
@@ -160,12 +160,12 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native render smoke test did not pass; see ZXC-smoke-receipt.json")
 if not any("FAST_CROP_BATCH_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Fast crop real pixel/journal fixture missing")
-for marker in ("CAMERA_PATH_V1", "BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1"):
+for marker in ("MARKUP_PNG_V1", "CAMERA_PATH_V1", "BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1"):
     if not any(marker in observation for observation in receipt.get("observations", [])):
         sys.exit("Missing required photo integration proof: " + marker)
 print("Native render, retouch, background blur, Photo Studio crop and fast crop batch smoke receipts passed")
 PY
-for name in ZXC-camera-path-red.png ZXC-camera-path-green.png; do
+for name in ZXC-camera-path-red.png ZXC-camera-path-green.png Angel-markup-source.png Angel-markup-result.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   file -b "$actual" | grep -q '^PNG image data,'
@@ -220,7 +220,7 @@ assert_alive
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 launch --zxc-grade-smoke --zxc-grade-demo
 grade="$DATA/tmp/zxc-color-grade-receipt.json"
-wait_file "$grade" 610
+wait_file "$grade" 670
 cp "$grade" "$OUT/ZXC-color-grade-receipt.json"
 python3 - "$OUT/ZXC-color-grade-receipt.json" <<'PYGRADE'
 import json, sys
@@ -242,11 +242,13 @@ if not any("EFFECT_KEYFRAMES_V1" in observation for observation in receipt.get("
     sys.exit("Native free keyframe receipt missing")
 if not any("FILM_GRAIN_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native film grain receipt missing")
+if not any("LENS_EFFECTS_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native lens effect receipt missing")
 if not any("EFFECT_STACK_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native effect stack receipt missing")
 print("Native color grade and timed picture effect receipts passed")
 PYGRADE
-for name in ZXC-grade-baseline.png ZXC-grade-result.png ZXC-effect-start.png ZXC-effect-peak.png ZXC-rgb-preview.png ZXC-rgb-export.png ZXC-shake-left.png ZXC-shake-right.png ZXC-blur-sharp.png ZXC-blur-trail.png ZXC-curve-trough.png ZXC-curve-peak.png ZXC-keys-trough.png ZXC-keys-peak.png ZXC-grain-off.png ZXC-grain-on.png ZXC-stack-single.png ZXC-stack-combined.png; do
+for name in ZXC-grade-baseline.png ZXC-grade-result.png ZXC-effect-start.png ZXC-effect-peak.png ZXC-rgb-preview.png ZXC-rgb-export.png ZXC-shake-left.png ZXC-shake-right.png ZXC-blur-sharp.png ZXC-blur-trail.png ZXC-curve-trough.png ZXC-curve-peak.png ZXC-keys-trough.png ZXC-keys-peak.png ZXC-grain-off.png ZXC-grain-on.png ZXC-stack-single.png ZXC-stack-combined.png ZXC-lens-off.png ZXC-lens-vignette.png ZXC-lens-tilt.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   image_size=$(stat -f '%z' "$actual")
@@ -408,9 +410,9 @@ assert_alive
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 launch --angel-speed-smoke
 speed="$DATA/tmp/angel-speed-receipt.json"
-wait_file "$speed" 240
+wait_file "$speed" 300
 cp "$speed" "$OUT/Angel-speed-receipt.json"
-for fixture in Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4; do
+for fixture in Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4; do
   if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
 done
 python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
@@ -423,7 +425,9 @@ if not any("VELOCITY_V1" in observation for observation in receipt.get("observat
     sys.exit("Variable-rate native smoke marker missing")
 if not any("VELOCITY_SMOOTH_JOIN_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Smooth join native smoke marker missing")
-print("Native playback speed and velocity smoke receipt passed")
+if not any("FREEZE_FRAME_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Freeze frame native smoke marker missing")
+print("Native playback speed, velocity and freeze frame smoke receipt passed")
 PYSPEED
 assert_alive
 
@@ -580,3 +584,15 @@ for path in sys.argv[1:]:
     hashes.append(hashlib.sha256(data).digest())
 assert hashes[0] != hashes[1] and hashes[0] != hashes[2], "Floating tools must differ from docked tools"
 PYFLOAT
+
+# Actual native seeded Markup canvas, not a physical touch/Photos test.
+# Launch without --angel-use-demo-workspace: restoring the editor after Home
+# appears can dismiss the test cover and capture an unrelated editor screen.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-markup-ready"
+launch --angel-markup-demo
+wait_file "$DATA/tmp/angel-markup-ready" 60
+[[ "$(cat "$DATA/tmp/angel-markup-ready")" == ready ]]
+sleep 2
+screenshot "$OUT/25-fast-markup.png"
+assert_alive

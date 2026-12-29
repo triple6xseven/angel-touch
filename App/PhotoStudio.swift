@@ -33,6 +33,9 @@ struct PhotoStudio: View {
     @State private var confirmClose = false
     @State private var addedToTimeline = false
     @State private var focusedPreview = false
+    @State private var markup:PickerOwnedFile?
+    @State private var showMarkup=false
+    @State private var preparingMarkup=false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -55,13 +58,18 @@ struct PhotoStudio: View {
                     } else {
                         VStack(spacing: 4) {
                             stage
-                            shelf.frame(height: typeSize.isAccessibilitySize
-                                ? min(300, max(110, proxy.size.height * 0.47))
-                                : min(tool == .crop ? 206 : 245, max(125, proxy.size.height * 0.33)))
+                            shelf.frame(height: shelfHeight(size:proxy.size))
                         }
                     }
                 }
             }
+        }
+        .disabled(preparingMarkup)
+        .overlay(alignment:.top) {
+            if preparingMarkup { ProgressView("Preparing markup…").padding(12).modifier(EditorGlass(radius:12)).allowsHitTesting(false) }
+        }
+        .fullScreenCover(isPresented:$showMarkup,onDismiss:{markup=nil}) {
+            if let markup {FastMarkup(source:markup)}
         }
         .background(palette.ground.ignoresSafeArea())
         .preferredColorScheme(.dark)
@@ -118,6 +126,26 @@ struct PhotoStudio: View {
                 addedToTimeline = true
                 session.result = nil
             }.presentationDetents([.large])
+        }
+    }
+
+    private func shelfHeight(size:CGSize)->CGFloat {
+        if typeSize.isAccessibilitySize {return min(330,max(110,size.height*0.47))}
+        guard tool == .crop,!retouching,let source=session.original else {
+            return min(245,max(125,size.height*0.33))
+        }
+        let rotated = !session.edit.normalized.quarterTurns.isMultiple(of:2)
+        return CGFloat(StudioCropLayout.shelfHeight(width:Double(size.width),height:Double(size.height),
+            sourceWidth:Double(rotated ? source.height:source.width),sourceHeight:Double(rotated ? source.width:source.height)))
+    }
+
+    private func openMarkup() {
+        guard !preparingMarkup else {return}
+        preparingMarkup=true
+        Task { @MainActor in
+            defer {preparingMarkup=false}
+            do { markup=try await session.markupSource();showMarkup=true }
+            catch {if !Task.isCancelled {session.issue=error.localizedDescription}}
         }
     }
 
@@ -268,6 +296,12 @@ struct PhotoStudio: View {
                 HStack(spacing: 4) {
                     toolButton(.cutout)
                     retouchButton
+                    Button {openMarkup()} label: {
+                        VStack(spacing:4) {
+                            Image(systemName:"pencil.and.outline").font(.title3)
+                            Text("Markup").font(.caption.weight(.semibold))
+                        }.frame(minWidth:70,minHeight:56).contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(session.busy != nil || session.rendering || session.pickingSubjects)
                     ForEach(StudioTool.allCases.filter { $0 != .cutout }, id: \.self) { item in
                         toolButton(item)
                     }

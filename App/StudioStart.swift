@@ -9,6 +9,11 @@ struct StudioStart: View {
     let projects: () -> Void
     let settings: () -> Void
     let fastCrop: () -> Void
+    @State private var choosingMarkup=false
+#if DEBUG
+    @State private var debugMarkup:PickerOwnedFile?
+    @State private var debugMarkupOpen=false
+#endif
 
     var body: some View {
         ScrollView {
@@ -65,6 +70,8 @@ struct StudioStart: View {
                        symbol: "person.crop.rectangle.stack.fill", accent: palette.lavender, perform: studio)
                 action("Fast Crop Screenshot Borders", detail: "Automatically check up to 50 photos • originals stay intact",
                        symbol: "crop", accent: palette.mint, perform: fastCrop)
+                action("Fast Markup", detail: "Annotate up to 10 photos • keep originals",
+                       symbol:"pencil.and.outline",accent:palette.lavender,perform:{choosingMarkup=true})
                 Button(action: files) {
                     Label("Import video, photo or audio from Files", systemImage: "folder")
                         .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 48)
@@ -74,7 +81,16 @@ struct StudioStart: View {
                     .frame(maxWidth: .infinity, alignment: .center)
             }.padding(.horizontal, 18).padding(.vertical, 10)
                 .frame(maxWidth: 580).frame(maxWidth: .infinity)
-        }
+        }.modifier(FastMarkupLauncher(choosing:$choosingMarkup))
+#if DEBUG
+            .onAppear {
+                if ProcessInfo.processInfo.arguments.contains("--angel-markup-demo"),debugMarkup==nil,
+                   let source=try? MarkupQualification.source() {debugMarkup=source;debugMarkupOpen=true}
+            }
+            .fullScreenCover(isPresented:$debugMarkupOpen) {
+                if let debugMarkup {FastMarkup(source:debugMarkup,seed:MarkupQualification.document())}
+            }
+#endif
     }
 
     private func action(_ name: LocalizedStringKey, detail: LocalizedStringKey, symbol: String, accent: Color,

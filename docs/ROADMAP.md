@@ -90,13 +90,17 @@ his iPhone XS Max; simulator evidence is not a physical-device benchmark.
   monotonic acceleration transition across two editable sections, exact original
   source extent and output duration, rejects overshoot/invalid grids. Actual
   native video/audio qualification is required; not continuous motion interpolation.
+  Freeze Frame candidate: capture a clean, privacy-preserving composited canvas
+  at the 30fps playhead, insert a 0.5–3s editable still with global ripple of
+  all tracks, silence/caption gap during the hold, one Undo. Up to 1920px per
+  side initially; reject transitions or incompatible retime boundaries.
 - Native **Beat Sync**: snap transitions/cuts/velocity keyframes to verified
   beat markers, selectable bar density and confidence; original audio and
   timeline untouched until a reviewed proposal is applied.
 - Shared timed effect descriptor/parameter curves, frame budget and
   independent render parity. Add **RGB Glitch**, chromatic aberration,
   **Camera Shake**, **Motion Blur** (real motion-dependent sampling, not
-  whole-frame blur), **Cinematic Glow**, film grain and color looks. Effects
+  whole-frame blur), **Cinematic Glow**, film grain, crop-relative lens vignette and artistic tilt-shift focus, and color looks. Effects
   should be bounded, reversible, aesthetic presets with adjustable intensity.
 - **Dynamic Captions**: word-level timings and safe word highlighting,
   editable transcript, layout templates (safe margins, contrast, optional
@@ -667,3 +671,18 @@ test. Back up important drafts before applying newer effects.
   across a split, reopening, preview/export agreement and untouched input.
   This is source keyframing, not beat-locked output-time automation or
   physical-device gesture qualification.
+
+### Fast Markup and crop ergonomics (2026-12-29)
+
+- Ordered picker for up to 10 photos; one bounded upright preview, independent
+  vector strokes and Undo/Redo per image; Next/Back keeps session edits. New
+  PNG copies only, at most 4096px, no original replacement. Photo Studio can
+  hand off its current fully rendered recipe to Markup. Native single-touch
+  surface supports pen, line, arrow, rectangle and ellipse; a deliberate
+  endpoint hold can straighten a clearly recognized line or closed shape.
+  Ambiguous strokes remain ink. Session-only edits, explicit Save All.
+- Crop shelf spends width-limited portrait slack on controls without making
+  the source picture smaller; explicit 44pt hit regions and native adjustment
+  sliders with decorative ruler ticks. Remove orphan landscape divider.
+  Native proof uses synthetic media; actual finger targets and dwell must be
+  verified on a real device.

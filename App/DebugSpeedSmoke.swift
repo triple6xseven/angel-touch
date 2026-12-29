@@ -2,6 +2,7 @@
 import Foundation
 @preconcurrency import AVFoundation
 import CoreGraphics
+import ImageIO
 import AudioToolbox
 import CoreMedia
 import EditingCore
@@ -260,8 +261,10 @@ enum DebugSpeedSmoke {
         else { throw Failure(detail: "Variable-rate native MP4 parity, duration, audio or original bytes failed; gain ratios \(quietRatio), \(middleRatio), \(loudRatio); mixed RMS \(varQuiet), \(varMiddle), \(varLoud); unity RMS \(controlQuiet), \(controlMiddle), \(controlLoud); duration \(varDuration), pre-encode native mix \(preHalf)/\(preUnity).") }
         let smoothProof = try await qualifySmooth(video: captioned, audio: audio, root: root,
                                                    present: present, absent: absent)
+        let freezeProof = try await qualifyFreeze(video: captioned, audio: audio, root: root,
+                                                  originalVideo: vOriginal, originalAudio: aOriginal)
         let curveProof = " | VELOCITY_V1: actual single-clip three-rate MP4 2.75s, source caption 1200→1650, preview/decoded visual step, gain and A/V source energy step, v8 roundtrip and unchanged original; RMS \(varQuiet)→\(varLoud), 50% gain/control ratios \(quietRatio), \(middleRatio), \(loudRatio); independent pre-encode PCM ratio \(preRatio); three exact separate native source/target mappings."
-        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No pitch or optical-flow guarantee." + curveProof + smoothProof
+        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No pitch or optical-flow guarantee." + curveProof + smoothProof + freezeProof
     }
 
     private static func qualifySmooth(video: MediaAsset, audio: MediaAsset, root: URL,
@@ -323,6 +326,82 @@ enum DebugSpeedSmoke {
         if FileManager.default.fileExists(atPath: proof.path) { try FileManager.default.removeItem(at: proof) }
         try FileManager.default.copyItem(at: movie, to: proof)
         return " | VELOCITY_SMOOTH_JOIN_V1: eight eased native rational steps, \(mappings.count) exact audio mappings in \(tracks.count) lanes, 2.5s unchanged, caption at \(late), decoded and preview picture parity; PCM \(quiet)/\(middle)/\(loud). No continuous interpolation or pitch claim."
+    }
+
+
+    private static func qualifyFreeze(video: MediaAsset, audio: MediaAsset, root: URL,
+                                      originalVideo: URL, originalAudio: URL) async throws -> String {
+        let vBytes = try Data(contentsOf: originalVideo), aBytes = try Data(contentsOf: originalAudio)
+        guard let region = UnitRegion(x: 0.65,y: 0.3,width: 0.3,height: 0.4),
+              let mask = PrivacyMask(style: .cover, region: region) else {
+            throw Failure(detail: "Invalid freeze privacy fixture.")
+        }
+        let clip = Clip(assetID: video.id, sourceDurationTicks: 1200, privacyMask: mask)
+        let sound = Clip(assetID: audio.id, sourceDurationTicks: 1200, track: 1)
+        let project = Project(assets:[video,audio], clips:[clip,sound], canvasWidth:320, canvasHeight:180)
+        let prepared = try await MediaPipeline.prepare(project)
+        let before = prepared.makePlayerItem()
+        let captured = try await frame(before.asset, at: 0.6, composition: before.videoComposition)
+        let expected = try contrast(captured)
+        func brightness(_ image: CGImage) throws -> Int {
+            guard let part = image.cropping(to:CGRect(x:240,y:90,width:1,height:1)),
+                  let ctx = CGContext(data:nil,width:1,height:1,bitsPerComponent:8,bytesPerRow:4,
+                    space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue),
+                  let data = ctx.data?.assumingMemoryBound(to: UInt8.self)
+            else { throw Failure(detail: "Cannot sample freeze cover pixel.") }
+            ctx.draw(part,in:CGRect(x:0,y:0,width:1,height:1))
+            return withExtendedLifetime(ctx) { max(Int(data[0]),max(Int(data[1]),Int(data[2]))) }
+        }
+        let raw = try await frame(AVURLAsset(url:originalVideo), at:0.6)
+        guard try brightness(raw) > 100, try brightness(captured) < 40 else {
+            throw Failure(detail: "Freeze source privacy witness missing.")
+        }
+        let result = try await FreezeFrameMedia.create(project: project, selectedClipID: clip.id,
+                                                        playhead: 367, duration: 600, prepared: prepared)
+        defer { try? MediaPipeline.discardUncommittedImport(result.imported) }
+        let stillURL = try MediaPipeline.mediaURL(for: result.imported)
+        guard let source = CGImageSourceCreateWithURL(stillURL as CFURL,nil),
+              let still = CGImageSourceCreateImageAtIndex(source,0,nil), try brightness(still) < 40 else {
+            throw Failure(detail: "Frozen still exposed a covered source pixel.")
+        }
+        let reopened = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(result.project))
+        guard reopened == result.project,
+              let frozen = reopened.clips.first(where: { $0.id == result.clipID }),
+              frozen.timelineStartTicks == 360, frozen.sourceDurationTicks == 600,
+              try CaptionTimeline.projected(project: reopened).map(\.startTicks) == [1200] else {
+            throw Failure(detail: "Freeze frame did not preserve the rounded playhead and caption clock.")
+        }
+        let after = try await MediaPipeline.prepare(reopened)
+        let player = after.makePlayerItem()
+        let movie = root.appendingPathComponent("freeze.mp4")
+        try await MediaPipeline.export(after, to: movie)
+        let decoded = AVURLAsset(url: movie)
+        let duration = try await decoded.load(.duration).seconds
+        let firstFrame = try await frame(decoded, at:0.7)
+        let first = try contrast(firstFrame)
+        guard try brightness(firstFrame) < 40 else { throw Failure(detail: "Frozen MP4 exposed cover pixel.") }
+        let last = try contrast(await frame(decoded, at: 1.4))
+        let preview = try contrast(await frame(player.asset, at: 1.0, composition: player.videoComposition))
+        let resumed = try contrast(await frame(decoded, at: 2.2))
+        let pre = try await DebugAudioMixSmoke.rms(movie,start: 0.2)
+        let silent = try await DebugAudioMixSmoke.rms(movie,start: 0.9)
+        let post = try await DebugAudioMixSmoke.rms(movie,start: 2.2)
+        guard abs(duration-3) < 0.08, abs(first-expected) < 650, abs(last-first) < 650,
+              abs(preview-first) < 650, resumed-first > 1200,
+              pre > 0.01, silent < pre*0.1, post > pre*1.6,
+              try Data(contentsOf: originalVideo) == vBytes, try Data(contentsOf: originalAudio) == aBytes else {
+            throw Failure(detail: "Freeze output mismatch: duration \(duration), held \(first)/\(last)/\(preview), resumed \(resumed), audio \(pre)/\(silent)/\(post).")
+        }
+        var history = try ProjectHistory(project)
+        try history.edit { $0 = reopened }
+        history.undo()
+        guard history.current == project else { throw Failure(detail: "Freeze undo failed.") }
+        history.redo()
+        guard history.current == reopened else { throw Failure(detail: "Freeze redo failed.") }
+        let proof = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-freeze.mp4")
+        if FileManager.default.fileExists(atPath: proof.path) { try FileManager.default.removeItem(at: proof) }
+        try FileManager.default.copyItem(at: movie, to: proof)
+        return " | FREEZE_FRAME_V1: actual clean frame held 1s, preview/MP4 contrast \(first)/\(last)/\(preview), resumed \(resumed), audio before/hold/after \(pre)/\(silent)/\(post), caption gap, held privacy cover in owned PNG and MP4, 3s total, undo/redo and source bytes verified."
     }
 
 }

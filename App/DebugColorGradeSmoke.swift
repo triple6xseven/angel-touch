@@ -299,9 +299,82 @@ enum DebugColorGradeSmoke {
                      baselineURL: baselineArtifact, gradedURL: gradedArtifact)
         let effectReceipt = try await qualifyTimedGlow(in: root, documents: documents)
         let shakeReceipt = try await qualifyCameraShake(in: root, documents: documents)
+        let lensReceipt = try await qualifyLensEffects(in: root, documents: documents)
         return String(format: "Native color grade: neutral compositor bypass, actual preview custom compositor, 3s 320×320 MP4s with matching decoded diagnostic audio. MultiView green/red %@/%@ → grayscale %@/%@; exposure +1 stop gray %@ → %@ (linear-SDR predicted %@). Black letterbox, explicit inside crop, adjacent ungraded clip, preview/export agreement and original bytes verified. %@ Same-time decoded PNGs in Documents. Graded export %.3f ms. Synthetic-only, no device performance claim.",
                       beforeTop.description, beforeBottom.description, afterTop.description, afterBottom.description,
-                      baselineGray.description, resultGray.description, expectedExposure.description, captionReceipt + " " + dipReceipt + " " + effectReceipt + " " + shakeReceipt, exportMS)
+                      baselineGray.description, resultGray.description, expectedExposure.description, captionReceipt + " " + dipReceipt + " " + effectReceipt + " " + shakeReceipt + " " + lensReceipt, exportMS)
+    }
+
+    /// One actual timeline/MP4 contains neutral, vignette and tilt-shift
+    /// intervals of the same original synthetic still. Real decoded contrast
+    /// witnesses must show selective focus, not a whole-frame filter.
+    private static func qualifyLensEffects(in root: URL, documents: URL) async throws -> String {
+        let path = root.appendingPathComponent("lens-fixture.png")
+        guard let ctx = CGContext(data:nil,width:320,height:192,bitsPerComponent:8,bytesPerRow:320*4,
+                                  space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw Failure(detail: "Cannot create lens fixture.") }
+        ctx.setFillColor(red:0.66,green:0.66,blue:0.66,alpha:1)
+        ctx.fill(CGRect(x:0,y:0,width:320,height:192))
+        for y in [4,84,168] {
+            for i in 0..<8 {
+                let v: CGFloat = i.isMultiple(of:2) ? 0.95 : 0.07
+                ctx.setFillColor(red:v,green:v,blue:v,alpha:1)
+                ctx.fill(CGRect(x:40+i*10,y:y,width:10,height:20))
+            }
+        }
+        guard let image = ctx.makeImage(), let writer = CGImageDestinationCreateWithURL(path as CFURL,
+                        UTType.png.identifier as CFString,1,nil) else { throw Failure(detail: "Lens PNG unavailable.") }
+        CGImageDestinationAddImage(writer,image,nil)
+        guard CGImageDestinationFinalize(writer) else { throw Failure(detail: "Lens PNG write failed.") }
+        let asset = try await MediaPipeline.importFile(path)
+        defer { try? MediaPipeline.discardUncommittedImport(asset) }
+        let original = try MediaPipeline.mediaURL(for:asset), bytes = try Data(contentsOf:original)
+        let base = Clip(assetID:asset.id,sourceDurationTicks:600)
+        let vignette = Clip(assetID:asset.id,sourceDurationTicks:600,timelineStartTicks:600)
+        let tilt = Clip(assetID:asset.id,sourceDurationTicks:600,timelineStartTicks:1200)
+        var project = Project(assets:[asset],clips:[base,vignette,tilt],canvasWidth:side,canvasHeight:side)
+        guard let v = TimedPictureEffect(style:.lensVignette,intensityPercent:100,envelope:.steady,sourceStart:0,sourceDuration:600),
+              let t = TimedPictureEffect(style:.tiltShift,intensityPercent:100,envelope:.steady,sourceStart:0,sourceDuration:600)
+        else { throw Failure(detail: "Lens descriptors unavailable.") }
+        try project.setPictureEffect(clipID:vignette.id,effect:v)
+        try project.setPictureEffect(clipID:tilt.id,effect:t)
+        let reopened = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(project))
+        guard project == reopened else { throw Failure(detail: "Lens effects lost on reopen.") }
+        let prepared = try await MediaPipeline.prepare(reopened)
+        let player = prepared.makePlayerItem()
+        let preview = AVAssetImageGenerator(asset:player.asset)
+        preview.videoComposition = player.videoComposition; setExactTime(preview)
+        let movie = root.appendingPathComponent("lens.mp4")
+        try await MediaPipeline.export(prepared,to:movie)
+        let encoded = generator(movie)
+        let a = try await frame(encoded,tick:0)
+        let b = try await frame(encoded,tick:600)
+        let c = try await frame(encoded,tick:1200)
+        let vb = try await frame(preview,tick:600)
+        let tc = try await frame(preview,tick:1200)
+        let centerA = try pixel(a,x:160,y:160), centerB = try pixel(b,x:160,y:160)
+        let edgeA = try pixel(a,x:12,y:160), edgeB = try pixel(b,x:12,y:160)
+        func contrast(_ f:CGImage,y:Int) throws -> Double {
+            let light = try pixel(f,x:45,y:y), dark = try pixel(f,x:55,y:y)
+            return abs(light.mean-dark.mean)
+        }
+        let sharpCenter = try contrast(a,y:160), heldCenter = try contrast(c,y:160)
+        let sharpEdge = try contrast(a,y:78), softEdge = try contrast(c,y:78)
+        let vbEdge = try pixel(vb,x:12,y:160), tcEdge = try contrast(tc,y:78)
+        guard centerA.distance(to:centerB) < 14, edgeA.mean-edgeB.mean > 25,
+              edgeB.distance(to:vbEdge) < 20,
+              sharpCenter > 120, heldCenter > sharpCenter*0.85,
+              sharpEdge > 120, softEdge < sharpEdge*0.55, abs(softEdge-tcEdge) < 25,
+              try pixel(b,x:160,y:20).maximum <= 10,
+              try pixel(c,x:160,y:20).maximum <= 10,
+              try Data(contentsOf:original) == bytes else {
+            throw Failure(detail: "Lens proof: center \(centerA.description)/\(centerB.description), edge \(edgeA.description)/\(edgeB.description), focus \(sharpCenter)/\(heldCenter), blur \(sharpEdge)/\(softEdge), preview \(tcEdge).")
+        }
+        try savePair(baseline:a,graded:b,temporaryDirectory:root,
+                     baselineURL:documents.appendingPathComponent("ZXC-lens-off.png"),gradedURL:documents.appendingPathComponent("ZXC-lens-vignette.png"))
+        try savePair(baseline:a,graded:c,temporaryDirectory:root,
+                     baselineURL:documents.appendingPathComponent("ZXC-lens-off.png"),gradedURL:documents.appendingPathComponent("ZXC-lens-tilt.png"))
+        return "LENS_EFFECTS_V1: actual MP4 vignette edge \(edgeA.mean)→\(edgeB.mean), center retained; tilt-shift center contrast \(sharpCenter)→\(heldCenter), outer contrast \(sharpEdge)→\(softEdge), preview parity, black bars and original unchanged. Artistic focus, no depth model."
     }
 
     private static func qualifyTimedGlow(in root: URL, documents: URL) async throws -> String {

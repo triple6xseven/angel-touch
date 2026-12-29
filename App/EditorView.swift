@@ -905,6 +905,24 @@ private final class CutDesk: ObservableObject {
         }
     }
 
+    func freezeFrame(_ clip: Clip, duration: Int64) async {
+        guard !backgroundRenderActive else { note = "Finish or cancel the background export first."; return }
+        await run("Creating freeze frame") { [self] in
+            guard selection == clip, let prepared, !seekPending, let at = playheadTick()
+            else { throw FreezeFrameError.invalidPosition }
+            let source = project
+            let result = try await FreezeFrameMedia.create(project: source, selectedClipID: clip.id,
+                playhead: at, duration: duration, prepared: prepared)
+            do {
+                guard project == source, selection == clip else { throw DeskError.selectionChanged }
+                try await commit(result.project, selecting: result.clipID)
+            } catch {
+                try? MediaPipeline.discardUncommittedImport(result.imported)
+                throw error
+            }
+        }
+    }
+
     func playbackSpeed(_ clip: Clip, speed: PlaybackSpeed?) async {
         await run("Changing playback speed") { [self] in
             guard selection == clip else { throw DeskError.selectionChanged }
@@ -1994,7 +2012,7 @@ struct EditorView: View {
             VStack(spacing: 0) {
                 if !phoneLandscape { header }
                 scanStrip(compact: phoneLandscape)
-                Rectangle().fill(palette.hairline).frame(height: 1)
+                if !phoneLandscape { Rectangle().fill(palette.hairline).frame(height: 1) }
                 if phoneLandscape {
                     landscapeWorkspace.padding(.horizontal, 6).padding(.vertical, 4)
                 } else {
@@ -2080,6 +2098,9 @@ struct EditorView: View {
         .task {
 #if DEBUG
             let startupTest = ProcessInfo.processInfo.arguments
+            if startupTest.contains("--angel-markup-demo") {
+                UserDefaults.standard.removeObject(forKey: WorkspaceStartup.resumeKey)
+            }
             if startupTest.contains("--angel-startup-private") {
                 UserDefaults.standard.removeObject(forKey: WorkspaceStartup.resumeKey)
                 WorkspaceStartup.remember(WorkspaceProjects.legacyID)
@@ -2548,14 +2569,14 @@ struct EditorView: View {
 
     private var landscapeProjectsButton: some View {
         Button(action: openProjects) {
-            Image(systemName: "chevron.left").frame(width: 44, height: 44)
+            Image(systemName: "chevron.left").frame(width: 44, height: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel("Back to Projects")
     }
 
     private var landscapeImportButton: some View {
         Menu { importOptions } label: {
             Image(systemName: "plus").font(.headline)
-                .frame(width: 44, height: 44).foregroundStyle(palette.mint)
+                .frame(width: 44, height: 44).contentShape(Rectangle()).foregroundStyle(palette.mint)
         }.buttonStyle(.plain).accessibilityLabel("Add media from Photos, Files or Photo studio")
     }
 
@@ -2583,7 +2604,7 @@ struct EditorView: View {
             Menu("Export", systemImage: "square.and.arrow.up") { exportCommands }.disabled(count == 0)
         } label: {
             Image(systemName: "ellipsis.circle").font(.title2)
-                .frame(width: 44, height: 44)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
                 .foregroundStyle(readyExportLabel == nil ? Color.primary : palette.mint)
         }.buttonStyle(.plain).accessibilityLabel("Workspace menu")
             .accessibilityIdentifier("workspace.menu")
@@ -3271,13 +3292,13 @@ struct EditorView: View {
 
     private var undoButton: some View {
         Button { Task { await desk.undo(false) } } label: {
-            Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
+            Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44).contentShape(Rectangle())
         }.disabled(!desk.canUndo).buttonStyle(.plain).accessibilityLabel("Undo edit")
     }
 
     private var redoButton: some View {
         Button { Task { await desk.undo(true) } } label: {
-            Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
+            Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44).contentShape(Rectangle())
         }.disabled(!desk.canRedo).buttonStyle(.plain).accessibilityLabel("Redo edit")
     }
 
@@ -3893,6 +3914,22 @@ struct EditorView: View {
                 .accessibilityHint("Reorder or ripple-delete the selected clip on this lane. Undo restores changes.")
             tool("Split here", icon: "scissors") { Task { await desk.split() } }
                 .disabled(desk.seekPending).opacity(desk.seekPending ? 0.5 : 1)
+            if desk.asset(clip)?.kind == .video && !clip.reversed {
+                Menu {
+                    Section("Freeze visible frame · shifts all lanes") {
+                        ForEach(FreezeFrameInsertion.durations, id: \.self) { duration in
+                            Button(String(format: "%.1f s", Double(duration)/Double(Project.timescale))) {
+                                Task { await desk.freezeFrame(clip, duration: duration) }
+                            }
+                        }
+                    }
+                    Text("Clean picture only; captions and audio pause during the hold.")
+                } label: {
+                    ShelfTile(title: "Freeze", icon: "pause.rectangle", accent: palette.mint)
+                }.buttonStyle(.plain)
+                    .disabled(desk.seekPending)
+                    .accessibilityHint("Insert a silent freeze frame and shift all later tracks equally. Undo restores the timeline.")
+            }
             tool("Duplicate", icon: "plus.square.on.square") { Task { await desk.duplicate() } }
             if desk.project.containsGaps(on: clip.track) {
                 CloseGapsTile { Task { await desk.closeGaps(clip) } }
