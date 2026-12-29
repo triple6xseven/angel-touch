@@ -20,6 +20,12 @@ struct TimelineCommandSheet: View {
             List {
                 if query.isEmpty {
                     Section {
+                        NavigationLink {
+                            TimelineProfilesView(preferences: preferences)
+                        } label: {
+                            Label(proText("Keyboard profiles"), systemImage: "keyboard.badge.ellipsis")
+                        }
+                        .accessibilityIdentifier("timeline.profiles.open")
                         instructions
                         if let warning = preferences.warning { Text(warning).foregroundStyle(.orange) }
                     }
@@ -50,7 +56,7 @@ struct TimelineCommandSheet: View {
             .sheet(item: $editing) { action in
                 ShortcutEditor(action: action, preferences: preferences)
             }
-            .confirmationDialog(proText("Restore all 35 default shortcuts?"), isPresented: $reset,
+            .confirmationDialog(proText("Restore all default shortcuts?"), isPresented: $reset,
                                 titleVisibility: .visible) {
                 Button(proText("Restore defaults"), role: .destructive) {
                     do { try preferences.save(TimelineKeyboard()) } catch { failure = true }
@@ -123,7 +129,7 @@ private struct ShortcutEditor: View {
     @ObservedObject var preferences: TimelineKeyPreferences
     @Environment(\.dismiss) private var dismiss
     @Environment(\.editorPalette) private var palette
-    @State private var key = "a"
+    @State private var key = ""
     @State private var modifiers = TimelineShortcut.Modifiers()
     @State private var recording = false
     @State private var error: String?
@@ -138,7 +144,7 @@ private struct ShortcutEditor: View {
                     HStack {
                         Text(action.title)
                         Spacer()
-                        Text(shortcut?.label ?? "—")
+                        Text(shortcut?.label ?? proText("Unassigned"))
                             .font(.title2.monospaced().weight(.semibold))
                             .foregroundStyle(palette.mint)
                             .accessibilityIdentifier("timeline.keyboard.chord")
@@ -159,10 +165,11 @@ private struct ShortcutEditor: View {
                         }
                     }
                     if let error { Text(error).font(.footnote).foregroundStyle(.orange) }
-                    if shortcut == nil { Text(proText("This combination is reserved.")).foregroundStyle(.orange) }
+                    if !key.isEmpty && shortcut == nil { Text(proText("This combination is reserved.")).foregroundStyle(.orange) }
                 }
                 Section(proText("Choose on screen")) {
                     Picker(proText("Key"), selection: $key) {
+                        Text(proText("Unassigned")).tag("")
                         ForEach(TimelineShortcut.keys, id: \.self) { item in
                             Text((try? TimelineShortcut(item))?.label ?? item).tag(item)
                         }
@@ -182,6 +189,7 @@ private struct ShortcutEditor: View {
                         }
                     }
                     Button(proText("Remove shortcut"), role: .destructive) { save(nil) }
+                        .disabled(preferences.layout[action] == nil)
                         .accessibilityIdentifier("timeline.keyboard.remove")
                 }.disabled(recording)
             }
@@ -209,7 +217,7 @@ private struct ShortcutEditor: View {
     }
 
     private func modifier(_ flag: TimelineShortcut.Modifiers, _ label: String, _ name: String) -> some View {
-        Toggle(label, isOn: Binding(get: { modifiers.contains(flag) }, set: { enabled in
+        Toggle(proText(label), isOn: Binding(get: { modifiers.contains(flag) }, set: { enabled in
             if enabled { modifiers.insert(flag) } else { modifiers.remove(flag) }
             error = nil
         }))

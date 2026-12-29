@@ -124,6 +124,62 @@ final class TimelineFindTests: XCTestCase {
         XCTAssertEqual(TimelineFind.run(query, in: timeline, selectedID: nil, current: 0).hits.map(\.clipID), [clip.id])
     }
 
+    func testFixedTickCaptionSearchUsesProjectedEndsIncludingCollapsedCuesAndGaps() throws {
+        let cues = (0..<16).compactMap { i -> CaptionCue? in
+            guard i != 9 else { return nil }
+            return CaptionCue(startTicks: Int64(i), durationTicks: 1, text: i.isMultiple(of: 2) ? "Even" : "Odd")
+        }
+        let asset = MediaAsset(filename: "words.mov", kind: .video, durationTicks: 16, captionCues: cues)
+        let fast = try XCTUnwrap(VelocityPiece(sourceTicks: 6, timelineTicks: 3))
+        let slow = try XCTUnwrap(VelocityPiece(sourceTicks: 6, timelineTicks: 12))
+        let ramp = try XCTUnwrap(VelocityPlan(pieces: [fast, slow]))
+        let clip = Clip(assetID: asset.id, sourceStartTicks: 2, sourceDurationTicks: 12,
+                        timelineStartTicks: 99, velocityPlan: ramp)
+        let timeline = try index([asset], [clip])
+        let map = try XCTUnwrap(clip.timeMap)
+        for text in ["", "Odd", "Even"] {
+            let query = TimelineFind.Query(text: text, scope: .atPlayhead, feature: .captions)
+            for tick in (map.timelineStart - 1)...map.timelineEnd {
+                let expected = cues.filter { cue in
+                    let span = map.timelineRange(forSourceRange: cue.startTicks..<(cue.startTicks + 1))
+                    return (text.isEmpty || cue.text == text) && span?.contains(tick) == true
+                }
+                let result = TimelineFind.run(query, in: timeline, selectedID: nil, current: tick)
+                XCTAssertEqual(result.hits.compactMap { $0.caption?.id }, expected.map(\.id), "\(text) at \(tick)")
+            }
+        }
+        // A 2× clip reads source tick 2 here. The projected caption at the
+        // same instant is [3, 4), because [2, 3) collapses on the edit clock.
+        let query = TimelineFind.Query(scope: .match, feature: .captions, sourceTick: 2)
+        let result = TimelineFind.run(query, in: timeline, selectedID: clip.id, current: 99)
+        XCTAssertEqual(result.hits.first?.caption?.startTicks, 3)
+    }
+
+    func testMatchingLastCaptionUsesBoundedLookupAndStopsAfterConfirmedOverflow() throws {
+        let cues = (0..<CaptionCue.maximumCountPerAsset).map {
+            CaptionCue(startTicks: Int64($0), durationTicks: 1, text: "Repeat")
+        }
+        let length = Int64(cues.count)
+        let asset = MediaAsset(filename: "speech.mov", kind: .video, durationTicks: length, captionCues: cues)
+        let clips = (0..<8_192).map {
+            Clip(assetID: asset.id, sourceDurationTicks: length, timelineStartTicks: Int64($0) * length)
+        }
+        let map = try XCTUnwrap(clips[0].timeMap)
+        var probes = 0
+        let counted = cues.lazy.map { cue in probes += 1; return cue }
+        let candidates = TimelineFind.cueCandidates(in: counted, map: map, at: length - 1)
+        XCTAssertEqual(candidates, (cues.count - 1)..<cues.count)
+        XCTAssertLessThanOrEqual(probes, 13)
+        let timeline = try index([asset], clips)
+        let query = TimelineFind.Query(scope: .match, feature: .captions, sourceTick: length - 1)
+        let result = TimelineFind.run(query, in: timeline, selectedID: clips[0].id, current: 0)
+        XCTAssertTrue(result.truncated)
+        XCTAssertEqual(result.hits.count, TimelineFind.captionLimit)
+        XCTAssertEqual(result.hits.first?.tick, length - 1)
+        XCTAssertEqual(result.hits.last?.tick, Int64(TimelineFind.captionLimit) * length - 1)
+        XCTAssertTrue(result.hits.allSatisfy { $0.caption?.id == cues.last?.id })
+    }
+
     func testBoundsCaptionExpansionAndExtremePlayheads() throws {
         let cues = (0..<CaptionCue.maximumCountPerAsset).map {
             CaptionCue(startTicks: Int64($0), durationTicks: 1, text: "Repeat")
@@ -136,6 +192,16 @@ final class TimelineFindTests: XCTestCase {
         let results = TimelineFind.run(.init(text: "repeat"), in: timeline, selectedID: nil, current: 0)
         XCTAssertTrue(results.truncated)
         XCTAssertEqual(results.hits.count, TimelineFind.captionLimit)
+        let exact = TimelineFind.run(.init(feature: .captions, track: 0), in: timeline, selectedID: nil, current: 0)
+        XCTAssertFalse(exact.truncated)
+        XCTAssertEqual(exact.hits.count, TimelineFind.captionLimit)
+        let named = MediaAsset(filename: "Repeat.mov", kind: .video, durationTicks: 600)
+        let extra = Clip(assetID: named.id, sourceDurationTicks: 600, track: 2)
+        let mixed = try index([asset, named], [first, second, extra])
+        let search = TimelineFind.run(.init(text: "repeat"), in: mixed, selectedID: nil, current: 0)
+        XCTAssertTrue(search.truncated)
+        XCTAssertEqual(search.hits.count, TimelineFind.captionLimit + 1)
+        XCTAssertTrue(search.hits.contains { $0.clipID == extra.id && $0.caption == nil })
         for t in [Int64.min, Int64.max] {
             let at = TimelineFind.run(.init(scope: .atPlayhead), in: timeline, selectedID: nil, current: t)
             XCTAssertTrue(at.hits.isEmpty)

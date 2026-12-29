@@ -58,19 +58,19 @@ struct TimelineFindSheet: View {
                     if completed == request, let result {
                         results(result)
                     } else {
-                        HStack { Spacer(); ProgressView("Finding clips"); Spacer() }
+                        HStack { Spacer(); ProgressView(proText("Finding clips")); Spacer() }
                     }
                 }
             }
             .searchable(text: $query.text, placement: .navigationBarDrawer(displayMode: .always),
-                        prompt: Text(query.feature == .captions ? "Caption text" : "File, effect or caption"))
+                        prompt: Text(proText(query.feature == .captions ? "Caption text" : "File, effect or caption")))
             .scrollDismissesKeyboard(.immediately)
-            .navigationTitle("Find in timeline")
+            .navigationTitle(proText("Find in timeline"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button(proText("Close")) { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Reset") {
+                    Button(proText("Reset")) {
                         query = TimelineFind.Query()
                         address = ""
                         unit = .timecode
@@ -107,7 +107,7 @@ struct TimelineFindSheet: View {
         Button {
             query.scope = scope
         } label: {
-            Text(name).font(.subheadline.weight(.medium))
+            Text(proText(name)).font(.subheadline.weight(.medium))
                 .foregroundStyle(query.scope == scope ? Color.black : Color.white)
                 .padding(.horizontal, 12).frame(minHeight: 44)
                 .background(query.scope == scope ? palette.mint : palette.raised, in: Capsule())
@@ -119,19 +119,19 @@ struct TimelineFindSheet: View {
     }
 
     @ViewBuilder private var filters: some View {
-        Picker("Track", selection: $query.track) {
-            Text("All tracks").tag(Int?.none)
+        Picker(proText("Track"), selection: $query.track) {
+            Text(proText("All tracks")).tag(Int?.none)
             ForEach(index.lanes) { lane in
-                Text("Track \(lane.track)").tag(Optional(lane.track))
+                Text(proFormat("Track %lld", Int64(lane.track))).tag(Optional(lane.track))
             }
         }.pickerStyle(.menu).labelsHidden().frame(minHeight: 44)
-        Picker("Media", selection: $query.kind) {
-            Text("All media").tag(MediaAsset.Kind?.none)
-            Text("Video").tag(MediaAsset.Kind?.some(.video))
-            Text("Photos").tag(MediaAsset.Kind?.some(.image))
-            Text("Audio").tag(MediaAsset.Kind?.some(.audio))
+        Picker(proText("Media"), selection: $query.kind) {
+            Text(proText("All media")).tag(MediaAsset.Kind?.none)
+            Text(proText("Video")).tag(MediaAsset.Kind?.some(.video))
+            Text(proText("Photos")).tag(MediaAsset.Kind?.some(.image))
+            Text(proText("Audio")).tag(MediaAsset.Kind?.some(.audio))
         }.pickerStyle(.menu).labelsHidden().frame(minHeight: 44)
-        Picker("Edit", selection: $query.feature) {
+        Picker(proText("Edit"), selection: $query.feature) {
             ForEach(TimelineFind.Feature.allCases, id: \.self) { item in
                 Text(item.title).tag(item)
             }
@@ -144,12 +144,12 @@ struct TimelineFindSheet: View {
                 Label(source.filename, systemImage: "doc").lineLimit(2)
                 if query.scope == .match {
                     if let sample {
-                        Text("At playhead · " + clock(sample))
+                        Text(proText("At playhead") + " · " + clock(sample))
                             .font(.subheadline.monospacedDigit()).foregroundStyle(palette.mint)
                     }
                     HStack {
-                        TextField(unit == .timecode ? "HH:MM:SS:FF" : "Source ticks", text: $address)
-                            .accessibilityLabel("Source position")
+                        TextField(unit == .timecode ? "HH:MM:SS:FF" : proText("Source ticks"), text: $address)
+                            .accessibilityLabel(proText("Source position"))
                             .accessibilityIdentifier("timeline.find.address")
                             .textFieldStyle(.roundedBorder)
                             .keyboardType(.numbersAndPunctuation)
@@ -157,19 +157,19 @@ struct TimelineFindSheet: View {
                             .font(.body.monospacedDigit())
                         Button { address = "" } label: {
                             Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
-                        }.buttonStyle(.borderless).accessibilityLabel("Use playhead position")
+                        }.buttonStyle(.borderless).accessibilityLabel(proText("Use playhead position"))
                             .disabled(address.isEmpty)
                     }
-                    Picker("Source units", selection: $unit) {
-                        Text("30 fps timecode").tag(TimelineTimecode.Unit.timecode)
-                        Text("600 Hz ticks").tag(TimelineTimecode.Unit.ticks)
+                    Picker(proText("Source units"), selection: $unit) {
+                        Text(proText("30 fps timecode")).tag(TimelineTimecode.Unit.timecode)
+                        Text(proText("600 Hz ticks")).tag(TimelineTimecode.Unit.ticks)
                     }.pickerStyle(.segmented).onChange(of: unit) { _, _ in address = "" }
                     if request == nil {
-                        Text(address.isEmpty ? "The playhead is outside this clip. Enter a source position."
-                             : "Enter a position inside this file. The end boundary is excluded.")
+                        Text(proText(address.isEmpty ? "The playhead is outside this clip. Enter a source position."
+                             : "Enter a position inside this file. The end boundary is excluded."))
                             .font(.footnote).foregroundStyle(.orange)
                     } else {
-                        Text(source.kind == .image ? "The source clock for a photo measures its virtual still duration." : "Find every clip that reads this exact source tick. Faster sections can skip ticks. The timecode uses the project grid.")
+                        Text(proText(source.kind == .image ? "The source clock for a photo measures its virtual still duration." : "Find every clip that reads this exact source tick. Faster sections can skip ticks. The timecode uses the project grid."))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -180,12 +180,12 @@ struct TimelineFindSheet: View {
     @ViewBuilder private func results(_ result: TimelineFind.Results) -> some View {
         Section {
             if result.truncated {
-                Text("Showing up to \(TimelineFind.captionLimit) caption matches. Narrow your search to see more.")
+                Text(proFormat("Showing up to %lld caption matches. Narrow your search to see more.", Int64(TimelineFind.captionLimit)))
                     .font(.footnote)
             }
             if result.hits.isEmpty {
-                ContentUnavailableView("No matches", systemImage: "magnifyingglass",
-                                       description: Text("Try a different search or reset the filters."))
+                ContentUnavailableView(proText("No matches"), systemImage: "magnifyingglass",
+                                       description: Text(proText("Try a different search or reset the filters.")))
             }
             ForEach(result.hits) { hit in
                 if let clip = index[hit.clipID]?.clip, let asset = index.assets[clip.assetID] {
@@ -193,7 +193,7 @@ struct TimelineFindSheet: View {
                 }
             }
         } header: {
-            Text("\(result.hits.count) results · timeline order")
+            Text(proFormat("%lld results · timeline order", Int64(result.hits.count)))
         }
     }
 
@@ -206,7 +206,7 @@ struct TimelineFindSheet: View {
                     Spacer(minLength: 4)
                     if clip.id == selectedID {
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.mint)
-                            .accessibilityLabel("Selected clip")
+                            .accessibilityLabel(proText("Selected clip"))
                     }
                     Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(.secondary)
                 }
@@ -224,42 +224,42 @@ struct TimelineFindSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityHint("Reveal in timeline")
+        .accessibilityHint(proText("Reveal in timeline"))
         .accessibilityIdentifier("timeline.find.reveal.\(clip.track).\(hit.tick)")
         .contextMenu {
-            Button("Reveal in timeline") { open(clip, at: hit.tick) }
+            Button(proText("Reveal in timeline")) { open(clip, at: hit.tick) }
             if hit.tick != clip.timelineStartTicks {
-                Button("Reveal clip start") { open(clip, at: clip.timelineStartTicks) }
+                Button(proText("Reveal clip start")) { open(clip, at: clip.timelineStartTicks) }
             }
         }
     }
 
     @ViewBuilder private func positions(_ hit: TimelineFind.Hit) -> some View {
-        Text("Timeline " + clock(hit.tick)).foregroundStyle(palette.mint)
-        Text("Source " + clock(hit.sourceTick)).foregroundStyle(.secondary)
+        Text(proText("Timeline") + " " + clock(hit.tick)).foregroundStyle(palette.mint)
+        Text(proText("Source") + " " + clock(hit.sourceTick)).foregroundStyle(.secondary)
     }
 
     private func details(_ clip: Clip) -> String? {
         var items: [String] = []
-        if clip.velocityPlan != nil { items.append("Velocity") }
+        if clip.velocityPlan != nil { items.append(proText("Velocity")) }
         if let speed = clip.playbackSpeed { items.append(speed.label) }
-        if clip.reversed { items.append("Reverse") }
-        if clip.privacyMask != nil { items.append("Privacy mask") }
-        if clip.chromaKey != nil { items.append("Chroma key") }
-        if clip.cleanPlate != nil { items.append("Repair") }
-        if clip.motion != nil { items.append("Motion") }
-        if clip.visualLayout != nil { items.append("Framing") }
-        if clip.colorGrade != nil { items.append("Color") }
-        if clip.audioEnvelope != nil { items.append("Mix") }
+        if clip.reversed { items.append(proText("Reverse")) }
+        if clip.privacyMask != nil { items.append(proText("Privacy mask")) }
+        if clip.chromaKey != nil { items.append(proText("Chroma key")) }
+        if clip.cleanPlate != nil { items.append(proText("Repair")) }
+        if clip.motion != nil { items.append(proText("Motion")) }
+        if clip.visualLayout != nil { items.append(proText("Framing")) }
+        if clip.colorGrade != nil { items.append(proText("Color")) }
+        if clip.audioEnvelope != nil { items.append(proText("Mix")) }
         for effect in clip.pictureEffects {
             switch effect.style {
-            case .cinematicGlow: items.append("Cinematic glow")
-            case .rgbSplit: items.append("RGB split")
-            case .cameraShake: items.append("Camera shake")
-            case .cameraMotionBlur: items.append("Camera motion blur")
-            case .filmGrain: items.append("Film grain")
-            case .lensVignette: items.append("Lens vignette")
-            case .tiltShift: items.append("Tilt shift")
+            case .cinematicGlow: items.append(proText("Cinematic glow"))
+            case .rgbSplit: items.append(proText("RGB split"))
+            case .cameraShake: items.append(proText("Camera shake"))
+            case .cameraMotionBlur: items.append(proText("Camera motion blur"))
+            case .filmGrain: items.append(proText("Film grain"))
+            case .lensVignette: items.append(proText("Lens vignette"))
+            case .tiltShift: items.append(proText("Tilt shift"))
             }
         }
         return items.isEmpty ? nil : items.joined(separator: " · ")
@@ -296,15 +296,15 @@ struct TimelineFindSheet: View {
 private extension TimelineFind.Feature {
     var title: String {
         switch self {
-        case .all: "All edits"
-        case .captions: "Captions"
-        case .effects: "Picture effects"
-        case .color: "Color grade"
-        case .masks: "Masks, key or repair"
-        case .framing: "Framing or motion"
-        case .speed: "Speed or velocity"
-        case .mix: "Audio mix"
-        case .reverse: "Reverse"
+        case .all: proText("All edits")
+        case .captions: proText("Captions")
+        case .effects: proText("Picture effects")
+        case .color: proText("Color grade")
+        case .masks: proText("Masks, key or repair")
+        case .framing: proText("Framing or motion")
+        case .speed: proText("Speed or velocity")
+        case .mix: proText("Audio mix")
+        case .reverse: proText("Reverse")
         }
     }
 }

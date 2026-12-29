@@ -15,6 +15,7 @@ struct TimelineJogStrip: View {
 
     @Environment(\.editorPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isEnabled) private var isEnabled
     @State private var jog = TimelineJog()
     @State private var hovering = false
     @State private var cycle: UInt = 0
@@ -36,14 +37,15 @@ struct TimelineJogStrip: View {
         .disabled(duration <= 0)
         .onChange(of: duration) { _, _ in jog.reset() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { jog.reset() } }
+        .onChange(of: isEnabled) { _, enabled in if !enabled { jog.reset() } }
         .onDisappear { jog.reset() }
-        .task(id: Delivery(cycle: cycle, ready: jog.hasInput && !seekPending && scenePhase == .active,
+        .task(id: Delivery(cycle: cycle, ready: isEnabled && jog.hasInput && !seekPending && scenePhase == .active,
                            duration: duration)) {
-            guard jog.hasInput, !seekPending, scenePhase == .active else { return }
+            guard isEnabled, jog.hasInput, !seekPending, scenePhase == .active else { return }
             // Sample once per short coalescing interval. Further input updates
             // the buffer without restarting the task and starving the player.
             do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
-            guard !Task.isCancelled,
+            guard !Task.isCancelled, isEnabled, scenePhase == .active,
                   let tick = jog.drain(from: playhead(), duration: duration, pending: seekPending) else { return }
             cycle &+= 1
             seek(tick)
@@ -59,7 +61,7 @@ struct TimelineJogStrip: View {
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
-        .accessibilityLabel(forward ? "Jog forward one composition step" : "Jog back one composition step")
+        .accessibilityLabel(proText(forward ? "Jog forward one composition step" : "Jog back one composition step"))
         .accessibilityIdentifier(forward ? "timeline.jog.next" : "timeline.jog.previous")
     }
 
@@ -81,9 +83,9 @@ struct TimelineJogStrip: View {
             }
             .clipped()
             ViewThatFits(in: .horizontal) {
-                if hovering { Text("Scroll · ⇧ ×5 · ⌘ zoom").fixedSize() }
-                Text("Drag to jog · 1/30 s").fixedSize()
-                Text("Jog").fixedSize()
+                if hovering { Text(proText("Scroll · ⇧ ×5 · ⌘ zoom")).fixedSize() }
+                Text(proText("Drag to jog · 1/30 s")).fixedSize()
+                Text(proText("Jog")).fixedSize()
                 Image(systemName: "arrow.left.and.right")
             }
             .font(.caption.weight(.medium))
@@ -91,6 +93,7 @@ struct TimelineJogStrip: View {
             .padding(.vertical, 12)
             .padding(.horizontal, 4)
             JogSurface { action in
+                guard isEnabled, scenePhase == .active else { return }
                 switch action {
                 case .step(let count): jog.enqueue(count)
                 case .zoom(let forward): zoom(forward)
@@ -100,18 +103,18 @@ struct TimelineJogStrip: View {
         .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .help("Drag or scroll to jog. Hold Shift to step by five, Command to zoom. Right-click for more.")
+        .help(proText("Drag or scroll to jog. Hold Shift to step by five, Command to zoom. Right-click for more."))
         .contextMenu {
-            Button("Back five steps", systemImage: "backward.fill") { jog.enqueue(-5) }
-            Button("Forward five steps", systemImage: "forward.fill") { jog.enqueue(5) }
+            Button(proText("Back five steps"), systemImage: "backward.fill") { jog.enqueue(-5) }
+            Button(proText("Forward five steps"), systemImage: "forward.fill") { jog.enqueue(5) }
             Divider()
-            Button("Zoom in", systemImage: "plus.magnifyingglass") { zoom(true) }
-            Button("Zoom out", systemImage: "minus.magnifyingglass") { zoom(false) }
+            Button(proText("Zoom in"), systemImage: "plus.magnifyingglass") { zoom(true) }
+            Button(proText("Zoom out"), systemImage: "minus.magnifyingglass") { zoom(false) }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("timeline.jog")
-        .accessibilityLabel("Jog timeline")
-        .accessibilityHint("Adjust by one composition step of 1/30 second.")
+        .accessibilityLabel(proText("Jog timeline"))
+        .accessibilityHint(proText("Adjust by one composition step of 1/30 second."))
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: jog.enqueue(1)

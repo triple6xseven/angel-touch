@@ -29,11 +29,11 @@ struct TimelineTimecodeSheet: View {
         } catch TimelineTimecode.Issue.incomplete {
             return nil
         } catch TimelineTimecode.Issue.outsideProject {
-            return "Outside the timeline. Choose a position between zero and the end."
+            return proText("Outside the timeline. Choose a position between zero and the end.")
         } catch TimelineTimecode.Issue.invalidClock {
-            return "Use 00–59 for minutes and seconds, 00–29 for frames."
+            return proText("Use 00–59 for minutes and seconds, 00–29 for frames.")
         } catch {
-            return unit == .seconds ? "Use a number with up to three decimal places." : "Check the digits and separators."
+            return unit == .seconds ? proText("Use a number with up to three decimal places.") : proText("Check the digits and separators.")
         }
     }
 
@@ -58,21 +58,21 @@ struct TimelineTimecodeSheet: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .background(palette.ground.ignoresSafeArea())
-            .navigationTitle("Go to time")
+            .navigationTitle(proText("Go to time"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(proText("Cancel")) { dismiss() }
                         .keyboardShortcut(.cancelAction)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Go", action: commit)
+                    Button(proText("Go"), action: commit)
                         .disabled(target == nil || submitted)
                         .accessibilityIdentifier("timecode.go")
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
-                    Button("Hide keypad") { focused = false }
+                    Button(proText("Hide keypad")) { focused = false }
                 }
             }
         }
@@ -90,7 +90,7 @@ struct TimelineTimecodeSheet: View {
     }
 
     private var unitPicker: some View {
-        Picker("Entry units", selection: Binding(
+        Picker(proText("Entry units"), selection: Binding(
             get: { unit },
             set: { next in
                 guard unit != next else { return }
@@ -99,10 +99,10 @@ struct TimelineTimecodeSheet: View {
                 focused = true
             }
         )) {
-            Text("Timecode").tag(TimelineTimecode.Unit.timecode)
-            Text("Frames").tag(TimelineTimecode.Unit.frames)
-            Text("Seconds").tag(TimelineTimecode.Unit.seconds)
-            Text("Ticks").tag(TimelineTimecode.Unit.ticks)
+            Text(proText("Timecode")).tag(TimelineTimecode.Unit.timecode)
+            Text(proText("Frames")).tag(TimelineTimecode.Unit.frames)
+            Text(proText("Seconds")).tag(TimelineTimecode.Unit.seconds)
+            Text(proText("Ticks")).tag(TimelineTimecode.Unit.ticks)
         }
         .accessibilityIdentifier("timecode.units")
     }
@@ -119,7 +119,7 @@ struct TimelineTimecodeSheet: View {
                     .submitLabel(.go)
                     .onSubmit(commit)
                     .frame(minHeight: 50)
-                    .accessibilityLabel("Time or offset")
+                    .accessibilityLabel(proText("Time or offset"))
                     .accessibilityIdentifier("timecode.value")
                 Button {
                     text = ""
@@ -129,7 +129,7 @@ struct TimelineTimecodeSheet: View {
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("Clear time entry")
+                .accessibilityLabel(proText("Clear time entry"))
                 .disabled(text.isEmpty)
             }
             .padding(.leading, 14)
@@ -152,13 +152,13 @@ struct TimelineTimecodeSheet: View {
         return trimmed.hasPrefix("-") || trimmed.hasPrefix("−") ? "-" : ""
     }
 
-    private func prefixButton(_ label: LocalizedStringKey, sign prefix: String) -> some View {
+    private func prefixButton(_ label: String, sign prefix: String) -> some View {
         let active = prefix == sign
         return Button {
             text = prefix + String(trimmed.dropFirst(sign.isEmpty ? 0 : 1))
             focused = true
         } label: {
-            Text(label).font(.subheadline.weight(.medium))
+            Text(proText(label)).font(.subheadline.weight(.medium))
                 .foregroundStyle(active ? Color.black : Color.primary)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(active ? palette.mint : palette.raised, in: RoundedRectangle(cornerRadius: 8))
@@ -173,13 +173,13 @@ struct TimelineTimecodeSheet: View {
                 Label(readout(target), systemImage: "scope")
                     .font(.headline.monospacedDigit()).foregroundStyle(palette.mint)
                     .accessibilityIdentifier("timecode.target")
-                Text("\(String(target)) ticks · 600 Hz · 30 fps")
+                Text(proFormat("%lld ticks · 600 Hz · 30 fps", target))
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             } else if let inputIssue {
                 Label(inputIssue, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange).accessibilityIdentifier("timecode.error")
             } else {
-                Text("Enter a position or use the controls below.")
+                Text(proText("Enter a position or use the controls below."))
                     .foregroundStyle(.secondary)
             }
         }
@@ -193,10 +193,10 @@ struct TimelineTimecodeSheet: View {
         }
     }
 
-    private func quickPosition(_ title: LocalizedStringKey, _ tick: Int64, key: String) -> some View {
+    private func quickPosition(_ title: String, _ tick: Int64, key: String) -> some View {
         Button { setAddress(tick) } label: {
             layout {
-                Text(title)
+                Text(proText(title))
                 Spacer(minLength: 0)
                 Text(readout(tick)).monospacedDigit()
                 Image(systemName: "arrow.up.to.line")
@@ -212,7 +212,7 @@ struct TimelineTimecodeSheet: View {
         let previous = TimelineNavigationPlan.step(from: value, forward: false, duration: duration)
         let next = TimelineNavigationPlan.step(from: value, forward: true, duration: duration)
         return VStack(alignment: .leading, spacing: 8) {
-            Text("Jog destination").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(proText("Jog destination")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             layout {
                 jogButton("Previous frame", previous, disabled: previous == value, key: "previous")
                 jogButton("Next frame", next, disabled: next == value, key: "next")
@@ -225,9 +225,9 @@ struct TimelineTimecodeSheet: View {
         .disabled(!text.isEmpty && target == nil)
     }
 
-    private func jogButton(_ label: LocalizedStringKey, _ tick: Int64, disabled: Bool, key: String) -> some View {
+    private func jogButton(_ label: String, _ tick: Int64, disabled: Bool, key: String) -> some View {
         Button { setAddress(tick) } label: {
-            Text(label).font(.subheadline).frame(maxWidth: .infinity, minHeight: 44)
+            Text(proText(label)).font(.subheadline).frame(maxWidth: .infinity, minHeight: 44)
                 .background(palette.raised, in: RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
@@ -239,15 +239,15 @@ struct TimelineTimecodeSheet: View {
         VStack(alignment: .leading, spacing: 6) {
             switch unit {
             case .timecode:
-                Text("On the 30 fps grid, enter HH:MM:SS:FF or compact digits. 13012 means 1 minute, 30 seconds, 12 frames.")
+                Text(proText("On the 30 fps grid, enter HH:MM:SS:FF or compact digits. 13012 means 1 minute, 30 seconds, 12 frames."))
             case .frames:
-                Text("Count from frame 0 on the 30 fps composition grid. Each frame spans 20 ticks.")
+                Text(proText("Count from frame 0 on the 30 fps composition grid. Each frame spans 20 ticks."))
             case .seconds:
-                Text("Use a decimal point or comma. Seconds round to the nearest 1/600 second.")
+                Text(proText("Use a decimal point or comma. Seconds round to the nearest 1/600 second."))
             case .ticks:
-                Text("600 ticks make one second. Tick entry keeps offsets between frame boundaries.")
+                Text(proText("600 ticks make one second. Tick entry keeps offsets between frame boundaries."))
             }
-            Text("Use + or − for offsets from the playhead. Jog changes the destination only. Press Return or Go to seek.")
+            Text(proText("Use + or − for offsets from the playhead. Jog changes the destination only. Press Return or Go to seek."))
         }
         .font(.footnote).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)

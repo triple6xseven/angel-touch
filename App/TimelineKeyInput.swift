@@ -47,26 +47,34 @@ struct TimelineKeyInput: UIViewRepresentable {
         override func resignFirstResponder() -> Bool {
             let wasActive = isFirstResponder
             let result = super.resignFirstResponder()
-            if wasActive && result, let lost = configuration?.lostFocus {
-                DispatchQueue.main.async { lost() }
+            if wasActive && result {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.window != nil, !self.isFirstResponder else { return }
+                    self.configuration?.lostFocus()
+                }
             }
             return result
         }
 
         private var eligible: Bool {
-            guard isFirstResponder, window?.isKeyWindow == true, let configuration else { return false }
+            guard isFirstResponder, window?.isKeyWindow == true, configuration != nil else { return false }
             // A modal composer may leave its underlying controller in the
             // hierarchy. Avoid consuming shortcuts through the presented sheet.
-            return configuration.recording || window?.rootViewController?.presentedViewController == nil
+            guard var front = window?.rootViewController else { return false }
+            while let next = front.presentedViewController, !next.isBeingDismissed { front = next }
+            // A timeline itself may be hosted by a sheet. Only the frontmost
+            // presentation containing this receiver can deliver or record input.
+            return front.viewIfLoaded.map { self.isDescendant(of: $0) } ?? false
         }
 
         override var keyCommands: [UIKeyCommand]? {
-            guard let configuration, !configuration.recording else { return nil }
+            guard eligible, let configuration, !configuration.recording else { return nil }
             let commands = TimelineCommand.allCases.compactMap { action -> UIKeyCommand? in
                 guard let shortcut = configuration.layout[action] else { return nil }
                 let command = UIKeyCommand(input: shortcut.input, modifierFlags: shortcut.flags,
                                            action: #selector(performShortcut(_:)))
                 command.discoverabilityTitle = action.title
+                command.allowsAutomaticLocalization = false
                 command.wantsPriorityOverSystemBehavior = TimelineShortcut.symbols.contains(shortcut.key)
                 return command
             }
@@ -142,13 +150,17 @@ private extension TimelineShortcut {
         case .keyboardDownArrow: input = "down"
         case .keyboardSpacebar: input = "space"
         default:
-            if TimelineShortcut.keys.contains(plain) { input = plain }
-            else if (4...29).contains(hardware.keyCode.rawValue) {
-                // Use the physical Latin position if a layout produces a
-                // non-Latin character that UIKeyCommand cannot use here.
-                input = TimelineShortcut.keys[Int(hardware.keyCode.rawValue) - 4]
+            if (4...29).contains(hardware.keyCode.rawValue) {
+                if TimelineShortcut.keys.contains(plain), plain.first?.isLetter == true {
+                    input = plain
+                } else {
+                    // Cyrillic and non-Latin layouts retain their physical positions.
+                    input = TimelineShortcut.keys[Int(hardware.keyCode.rawValue) - 4]
+                }
             } else if let physical = Self.punctuation[Int(hardware.keyCode.rawValue)] {
                 input = physical
+            } else if TimelineShortcut.keys.contains(plain) {
+                input = plain
             } else { throw TimelineKeyboard.Issue.unknownKey }
         }
         try self.init(input, modifiers)

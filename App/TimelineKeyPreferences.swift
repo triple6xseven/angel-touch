@@ -6,6 +6,10 @@ func proText(_ value: String) -> String {
     NSLocalizedString(value, tableName: "CreatorTools", comment: "")
 }
 
+func proFormat(_ key: String, _ arguments: CVarArg...) -> String {
+    String(format: proText(key), locale: Locale.current, arguments: arguments)
+}
+
 extension TimelineCommand {
     var title: String {
         switch self {
@@ -75,10 +79,18 @@ final class TimelineKeyPreferences: ObservableObject {
     static let shared = TimelineKeyPreferences()
     @Published private(set) var layout = TimelineKeyboard()
     @Published private(set) var warning: String?
+    @Published private(set) var profiles = TimelineShortcutProfiles()
+    @Published private(set) var profilesUnavailable = false
+    private let profileFile: URL?
     private let file: URL?
 
     init(directory: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first) {
         file = directory?.appendingPathComponent("TimelineKeys-v1.json")
+        profileFile = directory?.appendingPathComponent("TimelineProfiles-v1.json")
+        if let profileFile {
+            do { profiles = try TimelineShortcutProfiles.load(from: profileFile) }
+            catch { profilesUnavailable = true }
+        } else { profilesUnavailable = true }
         guard let file, FileManager.default.fileExists(atPath: file.path) else { return }
         do {
             let info = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
@@ -99,5 +111,26 @@ final class TimelineKeyPreferences: ObservableObject {
         try value.encoded().write(to: file, options: .atomic)
         layout = value
         warning = nil
+    }
+
+    private func update(_ body: (inout TimelineShortcutProfiles) throws -> Void) throws {
+        guard !profilesUnavailable, let profileFile else { throw TimelineKeyboard.Issue.invalidSettings }
+        try FileManager.default.createDirectory(at: profileFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var next = profiles
+        try body(&next)
+        try next.write(to: profileFile, replacing: profiles)
+        profiles = next
+    }
+
+    func add(_ profile: TimelineShortcutProfiles.Profile) throws { try update { try $0.add(profile) } }
+    func remove(_ profile: TimelineShortcutProfiles.Profile) throws { try update { try $0.remove(profile) } }
+
+    /// The preview describes a particular active mapping. Never silently replace a newer one.
+    func activate(_ proposed: TimelineKeyboard, replacing baseline: TimelineKeyboard) throws {
+        guard !profilesUnavailable, let profileFile, layout == baseline else { throw TimelineKeyboard.Issue.invalidSettings }
+        try FileManager.default.createDirectory(at: profileFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var next = profiles
+        try next.install(proposed, replacing: baseline, at: profileFile) { try self.save($0) }
+        profiles = next
     }
 }

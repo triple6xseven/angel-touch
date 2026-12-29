@@ -93,6 +93,59 @@ final class TimelineBatchEditPlanTests: XCTestCase {
         XCTAssertEqual(empty.after.playheadTick, 0)
     }
 
+    func testCloseGapsGroupsSparseTracksInOneHistoryEntry() throws {
+        let media = MediaAsset(filename: "sparse.mov", kind: .video, durationTicks: 600)
+        let other = Clip(assetID: media.id, sourceDurationTicks: 600, timelineStartTicks: 99, track: .max)
+        var clips = [other]
+        var ids = Set<UUID>()
+        var expected: [Int64] = [99]
+        // Interleave sparse lanes in reverse time order. Only one selected clip
+        // per lane, but all clips on those lanes participate in compaction.
+        for position in (0..<16).reversed() {
+            for lane in 0..<512 {
+                let clip = Clip(assetID: media.id, sourceDurationTicks: 600,
+                                timelineStartTicks: Int64(position * 700 + 41),
+                                track: lane * 10_000, playbackSpeed: .double)
+                clips.append(clip)
+                if position == 15 { ids.insert(clip.id) }
+                expected.append(Int64(position * 300))
+            }
+        }
+        let project = Project(assets: [media], clips: clips)
+        let selection = TimelineSelection(ids: ids, primaryID: clips[1].id,
+                                          playheadTick: clips[1].timelineStartTicks + 299)
+        let plan = try TimelineBatchEditPlan(project: project, selection: selection, action: .closeGaps)
+        XCTAssertEqual(plan.projectAfter.clips.map(\.timelineStartTicks), expected)
+        XCTAssertEqual(plan.projectAfter.clips.map(\.id), clips.map(\.id))
+        XCTAssertEqual(plan.projectAfter.clips.first, other)
+        XCTAssertEqual(plan.after.playheadTick, 4_799)
+        var history = try ProjectHistory(project)
+        XCTAssertEqual(try plan.apply(to: &history), plan.after)
+        XCTAssertThrowsError(try TimelineBatchEditPlan(project: history.current, selection: plan.after,
+                                                       action: .closeGaps)) {
+            XCTAssertEqual($0 as? TimelineBatchEditPlan.Failure, .unchanged)
+        }
+        XCTAssertEqual(try plan.undo(in: &history), selection)
+        XCTAssertFalse(history.canUndo)
+        XCTAssertEqual(history.current, project)
+        XCTAssertEqual(try plan.redo(in: &history), plan.after)
+    }
+
+    func testCloseGapsRejectsOverlapsAndKeepsExtremeValidatedTicksExact() throws {
+        let media = MediaAsset(filename: "long.mov", kind: .video, durationTicks: .max)
+        let a = Clip(assetID: media.id, sourceDurationTicks: .max - 4, timelineStartTicks: 1)
+        let b = Clip(assetID: media.id, sourceDurationTicks: 2, timelineStartTicks: .max - 2)
+        var project = Project(assets: [media], clips: [b, a])
+        let selection = TimelineSelection(ids: [b.id], primaryID: b.id, playheadTick: .max - 1)
+        let plan = try TimelineBatchEditPlan(project: project, selection: selection, action: .closeGaps)
+        XCTAssertEqual(plan.projectAfter.clips.map(\.timelineStartTicks), [Int64.max - 4, 0])
+        XCTAssertEqual(plan.after.playheadTick, .max - 3)
+        project.clips[0].timelineStartTicks = .max - 4
+        XCTAssertThrowsError(try TimelineBatchEditPlan(project: project, selection: selection, action: .closeGaps)) {
+            XCTAssertEqual($0 as? TimelineError, .overlappingClips)
+        }
+    }
+
     func testRejectsStalePlansDanglingTransitionsCollisionsAndOverflow() throws {
         let p = try sample()
         for delta: Int64 in [-76, 101, .min, .max, 0] {

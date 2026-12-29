@@ -28,10 +28,10 @@ final class SelectionInteractions: XCTestCase {
         reveal(pick, in: app)
         pick.tap()
         XCTAssertTrue(panel.waitForExistence(timeout: 4))
-        XCTAssertEqual(panel.value as? String, "1 markers, 1 clips selected")
+        XCTAssertEqual(panel.value as? String, "Markers 1 · Selected clips 1")
         XCTAssertTrue(app.buttons["Finish selecting clips"].exists)
         app.buttons["Finish selecting clips"].tap()
-        XCTAssertEqual(panel.value as? String, "1 markers, 0 clips selected")
+        XCTAssertEqual(panel.value as? String, "Markers 1 · Selected clips 0")
     }
 
     @MainActor

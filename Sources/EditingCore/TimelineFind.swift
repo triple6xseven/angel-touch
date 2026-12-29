@@ -80,10 +80,11 @@ public enum TimelineFind {
         let styles = Set(TimedPictureEffect.Style.allCases.filter { normalize($0.rawValue).contains(styleText) })
         var names: [UUID: Bool] = [:]
         var subtitles: [UUID: [CaptionCue]] = [:]
+        var cueTextMatches: [UUID: Bool] = [:]
         var output = Results()
         var cueCount = 0
 
-        for lane in index.lanes where query.track == nil || query.track == lane.track {
+        lanes: for lane in index.lanes where query.track == nil || query.track == lane.track {
             let entries = query.scope == .atPlayhead ? lane.entries(in: current..<(current + 1)) : lane.entries[...]
             for entry in entries {
                 if Task.isCancelled { return Results() }
@@ -119,9 +120,11 @@ public enum TimelineFind {
                     continue
                 }
 
-                // Reversed captions are unsupported in the existing renderer.
-                guard !clip.reversed, let all = asset.captionCues, !all.isEmpty else { continue }
-                if !text.isEmpty && subtitles[asset.id] == nil {
+                // After a confirmed overflow, later filename/effect matches
+                // still qualify, but no further cue expansion is necessary.
+                guard !output.truncated, !clip.reversed, let all = asset.captionCues, !all.isEmpty else { continue }
+                let filterAll = fixedTick == nil && !text.isEmpty
+                if filterAll && subtitles[asset.id] == nil {
                     var matching: [CaptionCue] = []
                     for cue in all {
                         if Task.isCancelled { return Results() }
@@ -129,17 +132,23 @@ public enum TimelineFind {
                     }
                     subtitles[asset.id] = matching
                 }
-                let cues = text.isEmpty ? all : subtitles[asset.id] ?? []
-                let start = firstIntersectingCue(in: cues, after: map.sourceStart)
-                for cue in cues[start...] {
+                let cues = filterAll ? subtitles[asset.id] ?? [] : all
+                let candidates = cueCandidates(in: cues, map: map, at: fixedTick)
+                for cue in cues[candidates] {
                     if Task.isCancelled { return Results() }
                     if cue.startTicks >= map.sourceEnd { break }
                     guard let end = try? cue.checkedEndTicks(),
                           let span = map.timelineRange(forSourceRange: cue.startTicks..<end) else { continue }
                     let tick = fixedTick ?? span.lowerBound
                     guard span.contains(tick), let sample = map.sourceSample(atTimelineTick: tick) else { continue }
+                    if fixedTick != nil, !text.isEmpty {
+                        let matches = cueTextMatches[cue.id] ?? normalize(cue.text).contains(text)
+                        cueTextMatches[cue.id] = matches
+                        guard matches else { continue }
+                    }
                     guard cueCount < captionLimit else {
                         output.truncated = true
+                        if query.feature == .captions { break lanes }
                         break
                     }
                     output.hits.append(Hit(clipID: clip.id, track: lane.track, tick: tick,
@@ -159,16 +168,31 @@ public enum TimelineFind {
             .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
     }
 
-    // Same half-open intersection as CaptionTimeline.projected. Each validated
-    // asset stores ordered non-overlapping cues, also after text filtering.
-    private static func firstIntersectingCue(in cues: [CaptionCue], after start: Int64) -> Int {
-        var low = 0, high = cues.count
+    // Validated source cues remain disjoint and ordered after projection.
+    // Use their projected ends because accelerated playback can collapse a
+    // cue or place its start before the corresponding source sample.
+    static func cueCandidates<C: RandomAccessCollection>(in cues: C, map: ClipTimeMap,
+                                                          at tick: Int64?) -> Range<Int>
+    where C.Element == CaptionCue, C.Index == Int {
+        let target = tick ?? map.timelineStart
+        guard !map.reversed, target >= map.timelineStart, target < map.timelineEnd else {
+            return cues.endIndex..<cues.endIndex
+        }
+        var low = cues.startIndex, high = cues.endIndex
         while low < high {
             let middle = low + (high - low) / 2
-            if let end = try? cues[middle].checkedEndTicks(), end <= start { low = middle + 1 }
-            else { high = middle }
+            if let end = try? cues[middle].checkedEndTicks(),
+               let projected = map.timelineBoundary(atSourceTick: min(map.sourceEnd, max(map.sourceStart, end))),
+               projected <= target {
+                low = middle + 1
+            } else {
+                high = middle
+            }
         }
-        return low
+        // For a fixed clock position only the first end strictly after the
+        // tick can match. The caller still rejects gaps and zero-width cues.
+        let upper = tick != nil && low < cues.endIndex ? low + 1 : cues.endIndex
+        return low..<upper
     }
 
     /// Rounding timelineBoundary(atSourceTick:) can point at an earlier

@@ -17,11 +17,40 @@ struct CreatorHarness: App {
 }
 
 private struct FixtureTimeline: View {
+    // Give each interaction test an independent preferences file while keeping its relaunch persistent.
+    @StateObject private var keys: TimelineKeyPreferences
+    init() {
+        let suite = ProcessInfo.processInfo.environment["CREATOR_FIXTURE_KEY_SUITE"].flatMap(UUID.init(uuidString:))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("creator-keys", isDirectory: true)
+            .appendingPathComponent(suite?.uuidString ?? "interactive", isDirectory: true)
+        _keys = StateObject(wrappedValue: Self.testPreferences(directory))
+    }
+
+    private static func testPreferences(_ directory: URL) -> TimelineKeyPreferences {
+        let keys = TimelineKeyPreferences(directory: directory)
+        if ProcessInfo.processInfo.arguments.contains("--seed-profile"), keys.profiles.profiles.isEmpty {
+            var alternative = TimelineKeyboard()
+            do {
+                try alternative.set(nil, for: .find)
+                try keys.add(TimelineShortcutProfiles.Profile(name: "Offline", layout: alternative))
+            } catch {
+                assertionFailure("Could not seed keyboard profile: \(error)")
+            }
+        }
+        return keys
+    }
     @State private var player = AVPlayer()
     @State private var selection: UUID?
     @State private var report = "Mounted"
-    @State private var pending = false
+    @State private var pending = ProcessInfo.processInfo.arguments.contains("--pending")
     private static let project: Project = {
+        if ProcessInfo.processInfo.arguments.contains("--dense") {
+            let video = MediaAsset(filename: "Small.mov", kind: .video, durationTicks: 20)
+            let clips = (0..<8_192).map { offset in
+                Clip(assetID: video.id, sourceDurationTicks: 20, timelineStartTicks: Int64(offset) * 20)
+            }
+            return Project(assets: [video], clips: clips)
+        }
         let asset = MediaAsset(filename: "Fixture.mov", kind: .video, durationTicks: 6_000)
         return Project(assets: [asset], clips: [
             Clip(assetID: asset.id, sourceDurationTicks: 600),
@@ -41,7 +70,7 @@ private struct FixtureTimeline: View {
                                   player: player, seekPending: pending, choose: {
                     selection = $0.id
                     report = "Selected \($0.timelineStartTicks)"
-                }, seek: { report = "Requested \($0)" }, compact: true)
+                }, seek: { report = "Requested \($0)" }, compact: true, keyboard: keys)
             }
         }
     }

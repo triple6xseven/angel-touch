@@ -3,12 +3,39 @@ import XCTest
 /// Run on an iPad Simulator. Pointer and key event injection require iPadOS.
 final class ProInteractions: XCTestCase {
     @MainActor
-    private func start() -> XCUIApplication {
+    private func start(_ flags: [String] = [], language: String = "en") -> XCUIApplication {
+        continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["CREATOR_FIXTURE_KEY_SUITE"] = UUID().uuidString
+        app.launchArguments = ["-AppleLanguages", "(\(language))", "-AppleLocale", language == "ru" ? "ru_RU" : "en_US"] + flags
         app.launch()
         XCTAssertTrue(app.buttons["timeline.keyboard"].waitForExistence(timeout: 20))
         return app
+    }
+
+    @MainActor
+    func testDenseFitTapAndZoom() {
+        let app = start(["--dense"])
+        let ruler = app.descendants(matching: .any)["timeline.ruler"]
+        XCTAssertTrue(ruler.waitForExistence(timeout: 8))
+        let point = ruler.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.5))
+        point.withOffset(CGVector(dx: 0, dy: 48)).tap()
+        let hit = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Selected '")).firstMatch
+        XCTAssertTrue(hit.waitForExistence(timeout: 6))
+        app.buttons["timeline.focus"].tap()
+        XCTAssertEqual(app.buttons["timeline.fit"].value as? String, "64×")
+        app.buttons["timeline.fit"].tap()
+        XCTAssertEqual(app.buttons["timeline.fit"].value as? String, "1×")
+    }
+
+    @MainActor
+    func testArrowRepeatsAreBufferedWhileASeekIsPending() {
+        let app = start(["--pending"])
+        app.buttons["timeline.keyboard"].tap()
+        for _ in 0..<3 { app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: []) }
+        XCTAssertTrue(app.staticTexts["Mounted"].exists)
+        app.buttons["Pending"].tap()
+        XCTAssertTrue(app.staticTexts["Requested 60"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -19,7 +46,7 @@ final class ProInteractions: XCTestCase {
         XCTAssertEqual(keyboard.value as? String, "Active")
         app.typeKey("m", modifierFlags: [])
         let flag = app.buttons["timeline.selection.open"]
-        XCTAssertEqual(flag.value as? String, "1 markers, 0 clips selected")
+        XCTAssertEqual(flag.value as? String, "Markers 1 · Selected clips 0")
         app.typeKey("g", modifierFlags: [])
         let field = app.textFields["timecode.value"]
         XCTAssertTrue(field.waitForExistence(timeout: 6))
@@ -28,7 +55,49 @@ final class ProInteractions: XCTestCase {
         field.typeText("0112")
         app.buttons["timecode.go"].tap()
         XCTAssertTrue(app.staticTexts["Requested 840"].waitForExistence(timeout: 6))
-        XCTAssertEqual(flag.value as? String, "1 markers, 0 clips selected")
+        XCTAssertEqual(flag.value as? String, "Markers 1 · Selected clips 0")
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        app.typeKey("j", modifierFlags: [])
+        XCTAssertTrue(app.descendants(matching: .any)["timeline.jog"].waitForExistence(timeout: 5))
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        XCTAssertEqual(keyboard.value as? String, "Off")
+    }
+
+    @MainActor
+    func testRecordConflictUnassignmentAndRestore() {
+        let app = start()
+        app.buttons["timeline.commands"].tap()
+        let binding = app.buttons["timeline.bind.clipList"]
+        let other = app.buttons["timeline.bind.timecode"]
+        XCTAssertTrue(binding.waitForExistence(timeout: 6))
+        XCTAssertEqual(binding.value as? String, "B")
+        binding.tap()
+        let record = app.buttons["timeline.keyboard.record"]
+        XCTAssertTrue(record.waitForExistence(timeout: 5))
+        record.tap()
+        app.typeKey("g", modifierFlags: [])
+        let chord = app.staticTexts["timeline.keyboard.chord"]
+        XCTAssertTrue(chord.wait(for: \.label, toEqual: "G", timeout: 5))
+        let save = app.buttons["timeline.keyboard.save"]
+        save.tap()
+        let accept = app.buttons["Reassign shortcut"]
+        XCTAssertTrue(accept.waitForExistence(timeout: 4))
+        accept.tap()
+        XCTAssertTrue(binding.waitForExistence(timeout: 5))
+        XCTAssertEqual(binding.value as? String, "G")
+        XCTAssertEqual(other.value as? String, "Unassigned")
+        let reset = app.buttons["Use default for this command"]
+        for (index, item) in [binding, other].enumerated() {
+            item.tap()
+            XCTAssertTrue(save.waitForExistence(timeout: 5))
+            if index == 1 { XCTAssertFalse(save.isEnabled) }
+            if !reset.isHittable { app.swipeUp() }
+            reset.tap()
+            save.tap()
+            XCTAssertTrue(binding.waitForExistence(timeout: 6))
+        }
+        XCTAssertEqual(binding.value as? String, "B")
+        XCTAssertEqual(other.value as? String, "G")
     }
 
     @MainActor
@@ -60,6 +129,69 @@ final class ProInteractions: XCTestCase {
         original.tap()
         save.tap()
         XCTAssertTrue(binding.waitForExistence(timeout: 6))
+        XCTAssertEqual(binding.value as? String, "⌘F")
+    }
+
+    @MainActor
+    func testRussianTimelineAndProfilesPersistWithoutMutatingActiveKeys() {
+        let app = start(language: "ru")
+        let commands = app.buttons["timeline.commands"]
+        commands.tap()
+        let profiles = app.buttons["timeline.profiles.open"]
+        XCTAssertTrue(profiles.waitForExistence(timeout: 5))
+        profiles.tap()
+        let name = app.textFields["timeline.profiles.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText("Montage")
+        let save = app.buttons["timeline.profiles.save"]
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(commands.waitForExistence(timeout: 10))
+        commands.tap()
+        profiles.tap()
+        let saved = app.buttons["timeline.profiles.saved.Montage"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        saved.tap()
+        XCTAssertTrue(app.staticTexts["Совпадает с текущей раскладкой."].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["timeline.profiles.apply"].isEnabled)
+    }
+
+    @MainActor
+    func testProfilePreviewApplyRelaunchAndRestore() {
+        let app = start(["--seed-profile"])
+        let commands = app.buttons["timeline.commands"]
+        let profiles = app.buttons["timeline.profiles.open"]
+        commands.tap()
+        profiles.tap()
+        let alternate = app.buttons["timeline.profiles.saved.Offline"]
+        XCTAssertTrue(alternate.waitForExistence(timeout: 5))
+        alternate.tap()
+        let apply = app.buttons["timeline.profiles.apply"]
+        XCTAssertTrue(app.staticTexts["⌘F → Unassigned"].waitForExistence(timeout: 5))
+        app.buttons["Close"].tap()
+        XCTAssertFalse(app.buttons["timeline.profiles.previous"].exists)
+        alternate.tap()
+        apply.tap()
+        XCTAssertTrue(app.buttons["timeline.profiles.previous"].waitForExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(commands.waitForExistence(timeout: 10))
+        commands.tap()
+        let binding = app.buttons["timeline.bind.find"]
+        XCTAssertTrue(binding.waitForExistence(timeout: 5))
+        XCTAssertEqual(binding.value as? String, "Unassigned")
+        profiles.tap()
+        app.buttons["timeline.profiles.previous"].tap()
+        XCTAssertTrue(app.staticTexts["Unassigned → ⌘F"].waitForExistence(timeout: 5))
+        apply.tap()
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(commands.waitForExistence(timeout: 10))
+        commands.tap()
+        XCTAssertTrue(binding.waitForExistence(timeout: 5))
         XCTAssertEqual(binding.value as? String, "⌘F")
     }
 
