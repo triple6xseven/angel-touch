@@ -29,6 +29,7 @@ struct TimelineWorkspace: View {
     @State private var queuedCommand: TimelineCommand?
     @State private var pendingHit: (id: UUID, tick: Int64)?
     @State private var showJog = false
+    @State private var showWaveforms = true
     @State private var commandMessage: String?
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.scenePhase) private var scene
@@ -208,6 +209,10 @@ struct TimelineWorkspace: View {
                         Text(proText("1/30 s")).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                         tool("chevron.right", "Next composition step, 1/30 second", "forward") { step(true) }
                     }.disabled(seekPending)
+                    tool("waveform", "Source waveforms", "waveforms") { showWaveforms.toggle() }
+                        .foregroundStyle(showWaveforms ? palette.lavender : Color.secondary)
+                        .accessibilityValue(showWaveforms ? "On" : "Off")
+                        .help("Source peak and RMS before gain. Dots mark unmeasured audio.")
                     quickTools
                 }
                 .buttonStyle(.plain)
@@ -611,7 +616,8 @@ struct TimelineWorkspace: View {
                 let x = viewport.x(forTick: entry.range.lowerBound)
                 let end = viewport.x(forTick: entry.range.upperBound)
                 if end > lower && x < upper && end > x {
-                    clipBlock(clip, asset: byID[clip.assetID], width: CGFloat(end - x), thumbnail: thumbnailIDs.contains(clip.id))
+                    clipBlock(clip, asset: byID[clip.assetID], width: CGFloat(end - x),
+                              thumbnail: thumbnailIDs.contains(clip.id), visibleTicks: range)
                         .frame(width: CGFloat(end - x), height: laneHeight)
                         .offset(x: CGFloat(x))
                 }
@@ -621,11 +627,13 @@ struct TimelineWorkspace: View {
     }
 
     @ViewBuilder
-    private func clipBlock(_ clip: Clip, asset: MediaAsset?, width: CGFloat, thumbnail: Bool) -> some View {
+    private func clipBlock(_ clip: Clip, asset: MediaAsset?, width: CGFloat, thumbnail: Bool,
+                           visibleTicks: Range<Int64>) -> some View {
         let selected = isSelected(clip.id)
         let accent = asset?.kind == .audio ? palette.lavender : palette.mint
         let block = TimelineClipBlock(clip: clip, asset: asset, selected: selected, accent: accent,
-                                      width: width, height: laneHeight, thumbnail: thumbnail)
+                                      width: width, height: laneHeight, thumbnail: thumbnail,
+                                      visibleTicks: showWaveforms ? visibleTicks : nil)
         if width >= 44 {
             Button { select(clip) } label: { block }
                 .buttonStyle(.plain)
@@ -788,6 +796,12 @@ private struct TimelineClipBlock: View {
     let width: CGFloat
     let height: CGFloat
     let thumbnail: Bool
+    let visibleTicks: Range<Int64>?
+
+    private var waveHeight: CGFloat {
+        guard visibleTicks != nil, let asset, asset.kind != .image, !clip.reversed, width >= 8 else { return 0 }
+        return height < 58 ? 13 : min(24, height * 0.30)
+    }
 
     var body: some View {
         ZStack(alignment: .leading) {
@@ -797,7 +811,7 @@ private struct TimelineClipBlock: View {
                 HStack(alignment: .center, spacing: 6) {
                     if thumbnail, let asset, asset.kind != .audio {
                         TimelineThumbnailView(asset: asset, sourceTick: firstSourceTick)
-                            .frame(width: 49, height: max(26, height - 14))
+                            .frame(width: 49, height: max(26, height - waveHeight - 14))
                             .clipped().clipShape(RoundedRectangle(cornerRadius: 4))
                             .overlay(alignment: .bottomTrailing) {
                                 if clip.motion != nil {
@@ -814,8 +828,10 @@ private struct TimelineClipBlock: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(asset?.filename ?? proText("Clip")).font(.caption2.weight(.semibold)).lineLimit(1)
                             .foregroundStyle(.primary)
-                        Text(workspaceTime(clip.timelineDurationTicks, details: true))
-                            .font(.caption2.monospacedDigit()).lineLimit(1).foregroundStyle(accent)
+                        if waveHeight == 0 || height >= 58 {
+                            Text(workspaceTime(clip.timelineDurationTicks, details: true))
+                                .font(.caption2.monospacedDigit()).lineLimit(1).foregroundStyle(accent)
+                        }
                         if clip.reversed, width >= 90, height >= 58 {
                             Image(systemName: "arrow.left.arrow.right").font(.caption2).foregroundStyle(.secondary)
                         }
@@ -824,7 +840,15 @@ private struct TimelineClipBlock: View {
                 }
                 .padding(.horizontal, width >= 62 ? 7 : 4)
                 .padding(.vertical, 4)
+                .frame(height: max(1, height - waveHeight))
                 .clipped()
+                .frame(height: height, alignment: .top)
+            }
+            if waveHeight > 0, let asset, let visibleTicks {
+                TimelineWaveform(asset: asset, clip: clip, visibleTicks: visibleTicks, tint: accent)
+                    .frame(width: width, height: max(1, waveHeight - 3))
+                    .padding(.bottom, 3)
+                    .frame(width: width, height: height, alignment: .bottom)
             }
             // The stroke stays inside the true duration's rectangle.
             RoundedRectangle(cornerRadius: min(6, width / 2))
@@ -912,6 +936,9 @@ private extension TimelineWorkspace {
             .foregroundStyle(palette.mint)
             .help(proText("Commands and shortcuts"))
             .contextMenu {
+                Button(showWaveforms ? "Hide waveforms" : "Show waveforms", systemImage: "waveform") {
+                    showWaveforms.toggle()
+                }
                 Button(proText("Go to timecode"), systemImage: "timer") { perform(.timecode) }
                 Button(proText("Find in timeline"), systemImage: "magnifyingglass") { perform(.find) }
                 Button(proText("Show or hide jog wheel"), systemImage: "dial.medium") { perform(.jog) }
