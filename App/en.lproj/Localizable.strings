@@ -671,3 +671,9 @@
 "Move later" = "Move later";
 "No effects selected. Add an effect, or Apply to clear this clip." = "No effects selected. Add an effect, or Apply to clear this clip.";
 "Effects render from top to bottom. Each follows source time through cuts and speed changes. Apply to the selected clip, then play the actual preview." = "Effects render from top to bottom. Each follows source time through cuts and speed changes. Apply to the selected clip, then play the actual preview.";
+
+"Find plates" = "Find plates";
+"Possible plate regions. Choose one and verify the whole plate is covered." = "Possible plate regions. Choose one and verify the whole plate is covered.";
+"Region %lld" = "Region %lld";
+"No reliable plate text found. Choose the region manually." = "No reliable plate text found. Choose the region manually.";
+"Local plate suggestions are unavailable. Choose the region manually." = "Local plate suggestions are unavailable. Choose the region manually.";

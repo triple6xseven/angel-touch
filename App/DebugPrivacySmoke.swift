@@ -2,6 +2,8 @@
 import Foundation
 @preconcurrency import AVFoundation
 import CoreGraphics
+import CoreImage
+import UIKit
 import ImageIO
 import UniformTypeIdentifiers
 import EditingCore
@@ -110,6 +112,60 @@ enum DebugPrivacySmoke {
         guard CGImageDestinationFinalize(destination) else { throw Failure(detail: "Could not finalize privacy proof PNG.") }
     }
 
+    /// Synthetic OCR controls only; no real registration or personal data.
+    private static func plateFixture(includePlate:Bool) throws -> CGImage {
+        let size=CGSize(width:960,height:540),format=UIGraphicsImageRendererFormat()
+        format.scale=1;format.opaque=true;format.preferredRange = .standard
+        let image=UIGraphicsImageRenderer(size:size,format:format).image { context in
+            context.cgContext.setFillColor(UIColor(red:0.12,green:0.20,blue:0.72,alpha:1).cgColor)
+            context.cgContext.fill(CGRect(origin:.zero,size:size))
+            func label(_ value:String,at box:CGRect) {
+                context.cgContext.setFillColor(UIColor.white.cgColor);context.cgContext.fill(box)
+                let text=NSAttributedString(string:value,attributes:[
+                    .font:UIFont.monospacedSystemFont(ofSize:50,weight:.bold),.foregroundColor:UIColor.black
+                ])
+                let d=text.size()
+                text.draw(at:CGPoint(x:box.midX-d.width/2,y:box.midY-d.height/2))
+            }
+            label("EXIT",at:CGRect(x:70,y:45,width:250,height:90))
+            label("12345678",at:CGRect(x:535,y:405,width:350,height:90))
+            if includePlate {label("ZX9274",at:CGRect(x:310,y:220,width:340,height:100))}
+        }
+        guard let cg=image.cgImage else{throw Failure(detail:"Could not create OCR fixture.")}
+        return cg
+    }
+
+    private static func qualifyPlateOCR() async throws -> String {
+        let positive=try plateFixture(includePlate:true),negative=try plateFixture(includePlate:false)
+        let result=try await PrivacyPlateOCR.scan(positive,orientation:.up)
+        let rejected=try await PrivacyPlateOCR.scan(negative,orientation:.up)
+        guard rejected.recognizedCount>=2,rejected.proposals.isEmpty,
+              result.recognizedCount>=3,result.proposals.count==1,let region=result.proposals.first?.region,
+              region.x<0.5,region.x+region.width>0.5,region.y<0.5,region.y+region.height>0.5
+        else{throw Failure(detail:"Local OCR did not recognize both negative controls and isolate the synthetic mixed-text region.")}
+        let context=CIContext(options:[.cacheIntermediates:false])
+        let rotated=CIImage(cgImage:positive).oriented(.left)
+        guard let raw=context.createCGImage(rotated,from:rotated.extent) else{throw Failure(detail:"Rotated OCR fixture unavailable.")}
+        let rotatedScan=try await PrivacyPlateOCR.scan(raw,orientation:.right)
+        guard rotatedScan.proposals.count==1,let rawRegion=rotatedScan.proposals.first?.region,
+              let expected=PrivacyPlateOrientation.right.rawRegion(region),
+              abs(rawRegion.x-expected.x)<0.035,abs(rawRegion.y-expected.y)<0.035,
+              abs(rawRegion.width-expected.width)<0.05,abs(rawRegion.height-expected.height)<0.05
+        else{throw Failure(detail:"Rotated OCR proposal did not map back to raw-source geometry.")}
+        let input=CIImage(cgImage:positive)
+        let output=try PrivacyFilter.apply(input,region:region,style:.cover)
+        guard let covered=context.createCGImage(output,from:input.extent) else{throw Failure(detail:"OCR mask output unavailable.")}
+        let x=Int((region.x+region.width*0.1)*Double(positive.width)),y=Int((region.y+region.height*0.15)*Double(positive.height))
+        let before=try pixel(positive,x:x,y:y),after=try pixel(covered,x:x,y:y)
+        guard (before.max() ?? 0)>80,after.allSatisfy({$0<12}),
+              try pixel(positive,x:20,y:20)==pixel(covered,x:20,y:20) else {
+            throw Failure(detail:"Explicit opaque cover did not preserve the outside control or cover proposed glyph region.")
+        }
+        try png(positive,"Angel-privacy-plate-source.png")
+        try png(covered,"Angel-privacy-plate-cover.png")
+        return "PLATE_OCR_PROPOSALS_V1: actual local Vision OCR readable synthetic positive and two readable negative controls; one candidate, raw cardinal mapping after rotation, opaque preview pixels and unchanged outside control. No real plate detection accuracy or anonymity claim."
+    }
+
     static func run() async throws -> String {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("PrivacySmoke-" + UUID().uuidString)
@@ -192,7 +248,8 @@ enum DebugPrivacySmoke {
             if time == 1.5 { try png(decoded, "Angel-privacy-tracked-cover.png") }
         }
         guard try Data(contentsOf: rawURL) == original else { throw Failure(detail: "Privacy edit mutated the original.") }
-        return "Real 2s MP4: blur/pixelate reduced measured checkerboard detail; local Vision tracking \(samples.count) samples, decoded opaque mask covered known moving target across split/reopen; original unchanged. Synthetic target only, review real footage."
+        let plateProof=try await qualifyPlateOCR()
+        return plateProof + " | Real 2s MP4: blur/pixelate reduced measured checkerboard detail; local Vision tracking \(samples.count) samples, decoded opaque mask covered known moving target across split/reopen; original unchanged. Synthetic target only, review real footage."
     }
 }
 #endif

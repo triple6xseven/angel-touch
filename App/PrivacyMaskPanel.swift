@@ -24,35 +24,36 @@ enum PrivacyTracker {
         }
     }
 
-    private static func generator(_ url: URL) -> AVAssetImageGenerator {
+    private static func generator(_ url: URL, maximumDimension: Int = 512) -> AVAssetImageGenerator {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let generator = AVAssetImageGenerator(asset: asset)
         // The native mask is placed in raw-source coordinates, before the
         // source's orientation/crop. Never display-transform the picker.
         generator.appliesPreferredTrackTransform = false
         generator.apertureMode = .encodedPixels
-        generator.maximumSize = CGSize(width: 512, height: 512)
+        generator.maximumSize = CGSize(width: maximumDimension, height: maximumDimension)
         generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 20)
         generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 20)
         return generator
     }
 
     private static func decode(_ generator: AVAssetImageGenerator, tick: Int64,
-                               start: Int64, end: Int64) async throws -> (CGImage, CMTime) {
+                               start: Int64, end: Int64, maximumDimension: Int = 512) async throws -> (CGImage, CMTime) {
         try Task.checkCancellation()
         let time = CMTime(value: tick, timescale: Project.timescale)
         let (image, actual) = try await generator.image(at: time)
         guard actual.isNumeric, actual >= CMTime(value: start, timescale: Project.timescale),
               actual < CMTime(value: end, timescale: Project.timescale),
-              image.width > 0, image.height > 0, image.width <= 512, image.height <= 512
+              image.width > 0, image.height > 0, image.width <= maximumDimension, image.height <= maximumDimension
         else { throw Issue.noFrame }
         try Task.checkCancellation()
         return (image, actual)
     }
 
-    @MainActor static func sample(_ request: PrivacyMaskRequest, offset: Int64) async throws -> CGImage {
+    @MainActor static func sample(_ request: PrivacyMaskRequest, offset: Int64, maximumDimension: Int = 512) async throws -> CGImage {
+        let limit=min(PrivacyPlateOCR.maximumDimension,max(1,maximumDimension))
         if request.asset.kind == .image {
-            guard let image = try await MediaAnalysis.previewThumbnail(asset: request.asset, clip: request.clip, maximumDimension: 512)
+            guard let image = try await MediaAnalysis.previewThumbnail(asset: request.asset, clip: request.clip, maximumDimension: limit)
             else { throw Issue.noFrame }
             return image
         }
@@ -60,9 +61,9 @@ enum PrivacyTracker {
         let start = request.clip.sourceStartTicks, end = start + request.clip.sourceDurationTicks
         let tick = start + max(0, min(request.clip.sourceDurationTicks - 1, offset))
         let task = Task.detached(priority: .userInitiated) {
-            let g = generator(url)
+            let g = generator(url,maximumDimension:limit)
             defer { g.cancelAllCGImageGeneration() }
-            return try await decode(g, tick: tick, start: start, end: end).0
+            return try await decode(g, tick: tick, start: start, end: end,maximumDimension:limit).0
         }
         return try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
     }
@@ -161,7 +162,9 @@ private actor PrivacyPreview {
 
 struct PrivacyMaskPanel: View {
     @Environment(\.editorPalette) private var palette
-    private struct PreviewKey: Equatable { let offset: Int64; let region: UnitRegion; let style: PrivacyMask.Style }
+    private struct PreviewKey: Equatable {
+        let offset: Int64; let region: UnitRegion; let style: PrivacyMask.Style; let frameToken: UUID
+    }
     let request: PrivacyMaskRequest
     let apply: (PrivacyMask?) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -178,6 +181,8 @@ struct PrivacyMaskPanel: View {
     @State private var maskedKey: PreviewKey?
     @State private var issue: String?
     @State private var work: Task<Void, Never>?
+    @State private var frameToken=UUID()
+    @State private var plateProposals:[PrivacyPlateProposal]=[]
     @State private var showMask = true
     @State private var renderer = PrivacyPreview()
 
@@ -204,7 +209,7 @@ struct PrivacyMaskPanel: View {
     }
     private var mask: PrivacyMask? { PrivacyMask(style: style, region: region, samples: samples) }
     private var previewKey: PreviewKey {
-        PreviewKey(offset: tick, region: mask?.region(at: Double(request.clip.sourceStartTicks) + Double(tick)) ?? region, style: style)
+        PreviewKey(offset: tick, region: mask?.region(at: Double(request.clip.sourceStartTicks) + Double(tick)) ?? region, style: style,frameToken:frameToken)
     }
 
     var body: some View {
@@ -237,14 +242,32 @@ struct PrivacyMaskPanel: View {
                         Button("Use a fixed region instead") { samples = []; offset = 0 }
                             .buttonStyle(.bordered)
                     }
-                    HStack {
-                        Button("Find face", systemImage: "person.crop.rectangle") { findFace() }
-                            .disabled(raw == nil || work != nil || frameTick != tick || !samples.isEmpty)
+                    VStack(alignment:.leading,spacing:8) {
+                        HStack(spacing:8) {
+                            Button("Find face", systemImage: "person.crop.rectangle") { findFace() }
+                                .disabled(raw == nil || work != nil || frameTick != tick || !samples.isEmpty)
+                            Button("Find plates", systemImage: "rectangle.and.text.magnifyingglass") { findPlates() }
+                                .disabled(raw == nil || work != nil || frameTick != tick || !samples.isEmpty)
+                        }
                         if request.asset.kind == .video {
                             Button("Track selected region", systemImage: "viewfinder") { track() }
                                 .disabled(work != nil || tick != 0 || !samples.isEmpty || frameTick != tick || request.clip.sourceDurationTicks > 18000)
                         }
                     }.buttonStyle(.bordered)
+                    if !plateProposals.isEmpty && frameTick==tick && samples.isEmpty {
+                        Text("Possible plate regions. Choose one and verify the whole plate is covered.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        ScrollView(.horizontal,showsIndicators:false) {
+                            HStack(spacing:6) {
+                                ForEach(plateProposals.indices,id:\.self) { i in
+                                    Button {choosePlate(i)} label:{
+                                        Label("Region \(i+1)",systemImage:region==plateProposals[i].region ? "checkmark.circle.fill":"rectangle.dashed")
+                                            .font(.caption.weight(.semibold)).frame(minHeight:44)
+                                    }.buttonStyle(.bordered).tint(palette.mint)
+                                }
+                            }
+                        }.disabled(work != nil)
+                    }
                     if work != nil {
                         HStack { ProgressView(); Text("Analyzing locally"); Spacer(); Button("Cancel") { work?.cancel() } }
                     }
@@ -266,13 +289,15 @@ struct PrivacyMaskPanel: View {
             }
         }
         .task(id: tick) {
-            let expected = tick; raw = nil; frameTick = nil
+            let expected = tick; raw = nil; frameTick = nil; frameToken=UUID(); plateProposals=[]
+            let token=frameToken
             do {
                 try await Task.sleep(for: .milliseconds(90))
-                let image = try await PrivacyTracker.sample(request, offset: expected)
+                let image = try await PrivacyTracker.sample(request, offset: expected,maximumDimension:PrivacyPlateOCR.maximumDimension)
                 try Task.checkCancellation()
+                guard frameToken==token,tick==expected else{return}
                 raw = image; frameTick = expected
-            } catch is CancellationError {} catch { issue = error.localizedDescription }
+            } catch is CancellationError {} catch { if frameToken==token && tick==expected {issue=error.localizedDescription} }
         }
         .task(id: previewKey) { await renderPreview() }
         .onChange(of: frameTick) { _, _ in
@@ -317,22 +342,53 @@ struct PrivacyMaskPanel: View {
     }
 
     private func findFace() {
-        guard work == nil, let raw else { return }
-        let expected = tick
+        guard work == nil, frameTick==tick, samples.isEmpty,let raw else { return }
+        let expected = tick,token=frameToken,seed=region
+        plateProposals=[]
         work = Task {
             defer { work = nil }
             do {
                 let face = try await PrivacyTracker.findFace(raw)
                 try Task.checkCancellation()
-                guard expected == tick else { return }
+                guard expected == tick,frameToken==token,frameTick==expected,region==seed,samples.isEmpty else { return }
                 x = face.x; y = face.y; width = face.width; height = face.height; issue = nil
-            } catch is CancellationError {} catch { issue = error.localizedDescription }
+            } catch is CancellationError {} catch {
+                if token==frameToken,expected==tick {issue=error.localizedDescription}
+            }
         }
+    }
+
+    private func findPlates() {
+        guard work==nil,frameTick==tick,samples.isEmpty,let raw else{return}
+        let expected=tick,token=frameToken
+        plateProposals=[];issue=nil
+        work=Task {
+            defer {work=nil}
+            do {
+                let orientation=try await PrivacyPlateOCR.orientation(for:request)
+                let result=try await PrivacyPlateOCR.scan(raw,orientation:orientation)
+                try Task.checkCancellation()
+                guard token==frameToken,expected==tick,frameTick==expected,samples.isEmpty else{return}
+                plateProposals=result.proposals
+                if plateProposals.isEmpty {issue=String(localized:"No reliable plate text found. Choose the region manually.")}
+            } catch is CancellationError {} catch {
+                if token==frameToken,expected==tick {issue=String(localized:"Local plate suggestions are unavailable. Choose the region manually.")}
+            }
+        }
+    }
+
+    private func choosePlate(_ i:Int) {
+        guard plateProposals.indices.contains(i),work==nil,frameTick==tick,samples.isEmpty else{return}
+        let r=plateProposals[i].region
+        // Explicit selection changes only the proposed preview region.
+        // Apply remains a separate action; users can edit/track afterwards.
+        x=r.x;y=r.y;width=r.width;height=r.height;issue=nil
     }
 
     private func track() {
         guard work == nil, tick == 0 else { return }
         let seed = region
+        plateProposals=[]
         work = Task {
             defer { work = nil }
             do {
