@@ -671,3 +671,35 @@
 "Move later" = "Ниже в списке";
 "No effects selected. Add an effect, or Apply to clear this clip." = "Нет выбранных эффектов. Добавьте эффект или примените, чтобы очистить клип.";
 "Effects render from top to bottom. Each follows source time through cuts and speed changes. Apply to the selected clip, then play the actual preview." = "Эффекты рендерятся сверху вниз. Каждый следует времени исходника при нарезке и изменении скорости. Примените к выбранному клипу и запустите предпросмотр.";
+
+"The draft or backup sizes changed. Check backup limits again." = "Проект или размер резервной копии изменился. Проверьте ограничения снова.";
+
+// Backup preflight
+"Create editable backup" = "Создать редактируемую копию";
+"The backup check could not finish. Keep this draft and its originals." = "Не удалось проверить резервную копию. Сохраните проект и оригиналы.";
+"Check again" = "Проверить снова";
+"Checking backup limits…" = "Проверяем ограничения резервной копии…";
+"Backup check" = "Проверка резервной копии";
+"Within backup limits" = "Копия укладывается в ограничения";
+"Backup needs attention" = "Требуется проверка копии";
+"Originals" = "Оригиналы";
+"Outside the timeline" = "Вне таймлайна";
+"Unverified originals" = "Непроверенные оригиналы";
+"Media · 4 GiB limit" = "Медиа · до 4 ГиБ";
+"Manifest · 8 MiB limit" = "Описание · до 8 МиБ";
+"Archive with checksums" = "Архив с контрольными суммами";
+"All imported originals count, including unused ones. These checks leave the editable project and its files intact." = "Учитываются все импортированные оригиналы, даже неиспользуемые. Проверка не изменяет проект и файлы.";
+"Allow room for the archive and another copy if you restore it. This check covers sizes only. The writer must still read and verify each original." = "Оставьте место для архива и дополнительной копии при восстановлении. Здесь проверяются только размеры. При записи каждый оригинал будет прочитан и проверен.";
+"What you can do" = "Что можно сделать";
+"Keep the app, draft and original files. You can export a movie as a viewing copy. A movie cannot restore an editable timeline." = "Сохраните приложение, проект и исходные файлы. Можно экспортировать видео для просмотра, но оно не восстановит редактируемый таймлайн.";
+"Not measured" = "Не измерено";
+"The project failed validation. Keep the saved draft and try a known good backup." = "Проект не прошёл проверку. Сохраните черновик и попробуйте проверенную резервную копию.";
+"Rename the draft using a short, single-line title." = "Укажите короткое название проекта в одну строку.";
+"This draft has too many originals. For a smaller backup, start a separate project with only the files you need. Duplicating the draft keeps every original." = "Слишком много оригиналов. Для меньшей копии создайте отдельный проект только с нужными файлами. Дублирование проекта сохраняет все оригиналы.";
+"The original media exceeds 4 GiB. Keep the draft and prepare a separate smaller project. Trimming clips leaves source file sizes unchanged." = "Объём оригиналов превышает 4 ГиБ. Сохраните проект и создайте отдельный проект меньшего размера. Обрезка не уменьшает исходные файлы.";
+"The project description exceeds 8 MiB. Keep the original and try a separate shorter edit with fewer cues or effects." = "Описание проекта превышает 8 МиБ. Сохраните оригинал и попробуйте отдельный короткий монтаж с меньшим количеством субтитров или эффектов.";
+"One or more originals are missing. Check the original files before trying again." = "Один или несколько оригиналов отсутствуют. Проверьте файлы перед повтором.";
+"An original has no data. Recover a complete source before retrying." = "Один из оригиналов пуст. Восстановите полный исходник перед повтором.";
+"A link or non-file was found in the media location. Use regular local originals." = "В папке медиа обнаружена ссылка или объект, не являющийся файлом. Используйте обычные локальные файлы.";
+"Some sizes were unavailable. Unlock the device and retry when all sources are accessible." = "Не удалось определить некоторые размеры. Разблокируйте устройство и повторите, когда все файлы будут доступны.";
+"The project could not be encoded for backup. Keep the current installation and draft." = "Не удалось закодировать проект для резервной копии. Сохраните текущую установку и проект.";

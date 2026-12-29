@@ -7,10 +7,10 @@ import EditingCore
 struct BackupPreflightPanel: View {
     let project: Project
     let title: String
-    let continueBackup: (() -> Void)?
+    let continueBackup: ((BackupPreflight) -> Void)?
     private let inspect: @Sendable (Project, String) async throws -> BackupPreflight
 
-    init(project: Project, title: String, continueBackup: (() -> Void)? = nil) {
+    init(project: Project, title: String, continueBackup: ((BackupPreflight) -> Void)? = nil) {
         self.project = project
         self.title = title
         self.continueBackup = continueBackup
@@ -37,7 +37,7 @@ struct BackupPreflightPanel: View {
                         Button("Create editable backup") {
                             guard completed == request, forwardedAttempt != request.attempt else { return }
                             forwardedAttempt = request.attempt
-                            continueBackup()
+                            continueBackup(report)
                         }
                         .frame(minHeight: 44)
                         .disabled(forwardedAttempt == request.attempt)
@@ -77,7 +77,7 @@ private struct BackupPreflightSummary: View {
 
     var body: some View {
         Section {
-            Label(report.fitsFormat ? "Within backup limits" : "Backup needs attention",
+            Label(report.fitsFormat ? String(localized: "Within backup limits") : String(localized: "Backup needs attention"),
                   systemImage: report.fitsFormat ? "checkmark.circle" : "exclamationmark.triangle")
                 .font(.headline)
                 .accessibilityIdentifier("backup.preflight.result")
@@ -110,22 +110,22 @@ private struct BackupPreflightSummary: View {
     }
 
     private func bytes(_ value: UInt64?) -> String {
-        guard let value else { return "Not measured" }
+        guard let value else { return String(localized: "Not measured") }
         return value.formatted() + " B"
     }
 
     private func advice(_ issue: BackupPreflight.Issue) -> String {
         switch issue {
-        case .invalidProject: return "The project failed validation. Keep the saved draft and try a known good backup."
-        case .invalidTitle: return "Rename the draft using a short, single-line title."
-        case .originalCount: return "This draft has too many originals. For a smaller backup, start a separate project with only the files you need. Duplicating the draft keeps every original."
-        case .payload: return "The original media exceeds 4 GiB. Keep the draft and prepare a separate smaller project. Trimming clips leaves source file sizes unchanged."
-        case .manifest: return "The project description exceeds 8 MiB. Keep the original and try a separate shorter edit with fewer cues or effects."
-        case .missing: return "One or more originals are missing. Check the original files before trying again."
-        case .empty: return "An original has no data. Recover a complete source before retrying."
-        case .unsafe: return "A link or non-file was found in the media location. Use regular local originals."
-        case .unknown: return "Some sizes were unavailable. Unlock the device and retry when all sources are accessible."
-        case .encoding: return "The project could not be encoded for backup. Keep the current installation and draft."
+        case .invalidProject: return String(localized: "The project failed validation. Keep the saved draft and try a known good backup.")
+        case .invalidTitle: return String(localized: "Rename the draft using a short, single-line title.")
+        case .originalCount: return String(localized: "This draft has too many originals. For a smaller backup, start a separate project with only the files you need. Duplicating the draft keeps every original.")
+        case .payload: return String(localized: "The original media exceeds 4 GiB. Keep the draft and prepare a separate smaller project. Trimming clips leaves source file sizes unchanged.")
+        case .manifest: return String(localized: "The project description exceeds 8 MiB. Keep the original and try a separate shorter edit with fewer cues or effects.")
+        case .missing: return String(localized: "One or more originals are missing. Check the original files before trying again.")
+        case .empty: return String(localized: "An original has no data. Recover a complete source before retrying.")
+        case .unsafe: return String(localized: "A link or non-file was found in the media location. Use regular local originals.")
+        case .unknown: return String(localized: "Some sizes were unavailable. Unlock the device and retry when all sources are accessible.")
+        case .encoding: return String(localized: "The project could not be encoded for backup. Keep the current installation and draft.")
         }
     }
 }
@@ -135,7 +135,7 @@ extension BackupPreflightPanel {
     fileprivate init(sample: BackupSample, onAccepted: @escaping () -> Void) {
         project = Project()
         title = sample.rawValue
-        continueBackup = onAccepted
+        continueBackup = { _ in onAccepted() }
         inspect = { _, _ in
             let task = Task.detached(priority: .utility) { try sample.run() }
             return try await withTaskCancellationHandler {

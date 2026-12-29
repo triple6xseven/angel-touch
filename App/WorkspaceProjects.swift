@@ -178,6 +178,17 @@ enum WorkspaceProjects {
         return id
     }
 
+    /// Read only the chosen regular draft and its own display title. The
+    /// proposal and the subsequent write both use this exact snapshot.
+    static func backupSnapshot(_ id: String, root: URL? = nil) throws -> (project: Project, title: String) {
+        let document = try existingDocument(id, root: root)
+        let project = try JSONDecoder().decode(Project.self, from: Data(contentsOf: document))
+        let fallback = project.assets.first.map {
+            URL(fileURLWithPath: $0.filename).deletingPathExtension().lastPathComponent
+        } ?? String(localized: "Untitled project")
+        return (project, title(for: document) ?? fallback)
+    }
+
     static func list(root: URL? = nil) throws -> [WorkspaceDraft] {
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]
         let urls = try FileManager.default.contentsOfDirectory(at: root ?? folder(), includingPropertiesForKeys: Array(keys))
