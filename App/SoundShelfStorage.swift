@@ -56,6 +56,16 @@ final class SoundShelfStorage {
         return try SoundShelf(items)
     }
 
+    func conversionSource(_ item: Item) throws -> URL {
+        try checkLease()
+        guard try root.info(item.id.uuidString) != nil else { throw Issue.stale }
+        let copy = try entry(item.id)
+        guard copy.item == item else { throw Issue.stale }
+        try copy.check()
+        try checkLease()
+        return copy.folder.url.appendingPathComponent(item.filename)
+    }
+
     func verifiedURL(_ item: Item) throws -> URL {
         let copy = try verified(item)
         return copy.folder.url.appendingPathComponent(item.filename)

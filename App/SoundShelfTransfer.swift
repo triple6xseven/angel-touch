@@ -119,6 +119,7 @@ final class SoundShelfDrop: Transferable, @unchecked Sendable {
 @MainActor
 struct SaveSoundButton: View {
     let item: SharedAudioFile
+    var proposedName: String? = nil
     @Environment(\.soundShelfStore) private var store
     @State private var adding = false
     @State private var naming = false
@@ -133,7 +134,7 @@ struct SaveSoundButton: View {
                 if saved != nil { browsing = true }
                 else {
                     if name.isEmpty {
-                        name = item.plan.map { soundFormat("Track %lld", Int64($0.ordinal)) } ?? soundText("Clip audio")
+                        name = proposedName ?? item.plan.map { soundFormat("Track %lld", Int64($0.ordinal)) } ?? soundText("Clip audio")
                     }
                     naming = true
                 }
