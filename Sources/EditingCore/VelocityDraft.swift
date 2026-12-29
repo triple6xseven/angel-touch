@@ -133,6 +133,22 @@ public struct VelocityDraft: Equatable, Sendable {
         return replace(with:next) ? cut : nil
     }
 
+    /// Smooth the outgoing join while retaining total duration and every
+    /// original source tick. Failure leaves the existing draft untouched.
+    @discardableResult public mutating func smoothWithNext(at index: Int, maximumWindow: Int64) -> VelocitySmoothing? {
+        guard sections.indices.contains(index), index < sections.count-1,
+              let transition = VelocitySmoothing.join(sections[index], sections[index+1],
+                                                     maximumWindow: maximumWindow),
+              sections.count - 2 + transition.pieces.count <= VelocityPlan.maximumPieces
+        else { return nil }
+        var next = sections
+        next.replaceSubrange(index...(index+1), with: transition.pieces)
+        let before = timelineDuration
+        guard let candidate = VelocityPlan(pieces: next), candidate.timelineDuration == before,
+              replace(with: next) else { return nil }
+        return transition
+    }
+
     /// Remove one boundary. The combined section keeps the total elapsed time
     /// and all source ticks; its rate is the exact weighted mean of both parts.
     @discardableResult public mutating func mergeWithNext(at index: Int) -> Bool {
