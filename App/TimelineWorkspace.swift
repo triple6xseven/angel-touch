@@ -904,7 +904,7 @@ private struct TimelinePlayhead: View {
 
 private extension TimelineWorkspace {
     enum ToolSheet: String, Identifiable {
-        case commands, find, timecode
+        case commands, find, timecode, review
         var id: String { rawValue }
     }
 
@@ -941,6 +941,7 @@ private extension TimelineWorkspace {
                 }
                 Button(proText("Go to timecode"), systemImage: "timer") { perform(.timecode) }
                 Button(proText("Find in timeline"), systemImage: "magnifyingglass") { perform(.find) }
+                Button(proText("Review timeline"), systemImage: "checklist") { perform(.review) }
                 Button(proText("Show or hide jog wheel"), systemImage: "dial.medium") { perform(.jog) }
             }
     }
@@ -949,6 +950,7 @@ private extension TimelineWorkspace {
         HStack(spacing: 2) {
             tool("magnifyingglass", "Find in timeline", "find",
                  disabled: seekPending) { perform(.find) }
+            tool("checklist", "Review timeline", "review", disabled: seekPending) { perform(.review) }
             tool("timer", "Go to timecode", "timecode",
                  disabled: seekPending) { perform(.timecode) }
             tool("dial.medium", "Show or hide jog wheel", "dial") { perform(.jog) }
@@ -989,6 +991,14 @@ private extension TimelineWorkspace {
             }
         case .timecode:
             TimelineTimecodeSheet(current: sheetTick, duration: duration, seek: jump)
+        case .review:
+            let captured = index
+            let revision = cache.revision
+            TimelineReviewSheet(index: captured, work: session.range) { location, mark in
+                guard revision == cache.revision, sheet == .review,
+                      !seekPending, isEnabled, scene == .active else { return }
+                reviewPosition(location, mark: mark, in: captured)
+            }
         case .find:
             TimelineFindSheet(index: index, selectedID: selectedID, current: sheetTick) { clip, tick in
                 guard !seekPending, let hit = index[clip.id], hit.clip == clip,
@@ -1002,6 +1012,32 @@ private extension TimelineWorkspace {
                 }
             }
         }
+    }
+
+    private func reviewPosition(_ location: TimelineReview.Location, mark: Bool,
+                                in captured: TimelinePresentationIndex) {
+        let span = location.span
+        guard !span.isEmpty, span.lowerBound >= 0, span.upperBound <= duration else { return }
+        let entry = location.clipID.flatMap { captured[$0] }
+        if let id = location.clipID {
+            guard let entry, index[id]?.clip == entry.clip,
+                  entry.range.lowerBound <= span.lowerBound, entry.range.upperBound >= span.upperBound else { return }
+        }
+        if mark {
+            do {
+                var next = session
+                try location.mark(in: &next)
+                session = next
+            } catch { feedback("Unavailable at this position"); return }
+        }
+        if let entry, selectedID != entry.id {
+            if span.lowerBound != entry.range.lowerBound { pendingHit = (entry.id, span.lowerBound) }
+            choose(entry.clip)
+        } else {
+            jump(span.lowerBound)
+        }
+        let focus = TimelineNavigationPlan.focus(span, duration: duration)
+        setZoom(max(1, focus * 0.8), pin: (span.lowerBound, 0.1))
     }
 
     func finishHit() {
@@ -1113,11 +1149,16 @@ private extension TimelineWorkspace {
             keyboardSuspended = true
             showGaps = false
             showList = true
-        case .timecode, .find, .help:
+        case .timecode, .find, .review, .help:
             keyboardSuspended = true
             if action != .help { player.pause() }
             sheetTick = tick
-            sheet = action == .timecode ? .timecode : action == .find ? .find : .commands
+            switch action {
+            case .timecode: sheet = .timecode
+            case .find: sheet = .find
+            case .review: sheet = .review
+            default: sheet = .commands
+            }
         }
     }
 }
