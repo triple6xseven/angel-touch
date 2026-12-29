@@ -32,6 +32,22 @@ Press **L** with timeline keyboard focus or open **Sound library** from the comm
 
 See the [media roadmap](ROADMAP_MEDIA.md) for conversion, quality controls, metadata editing, EQ and lock-screen playback.
 
+## Convert a library sound
+
+Open the ellipsis on a saved recording and choose **Convert or compress**. Import through Files first if the recording is outside the library. Choose the output family and an available setting, then **Create copy**. This command works on the whole file, not just its A–B listening interval.
+
+| Format | Settings offered when supported | What changes |
+| --- | --- | --- |
+| WAV | 32-bit float or 16-bit integer | Float keeps the decoded samples. The integer choice rounds to the chosen grid. |
+| M4A · ALAC | 16 or 24 bit | Compresses the rounded PCM without further loss. The preflight size describes uncompressed PCM. |
+| M4A · AAC | 96, 128, 160, 192 or 256 kbps | Lossy. AAC choices depend on encoder support for this channel count and sample rate. The resulting bit rate is measured from the packet bytes. |
+
+The converter accepts readable mono or stereo on the original sample clock, with a 2 GiB limit for input and output. It keeps both channels, rejects unsupported configurations, inspects presentation timing and checks the decoded output to its end. PCM and ALAC checks also compare the full decoded sample digest after the selected rounding. The copy has a neutral filename. File tags and artwork are not transferred. It contains the complete recording, including material beyond any project trim. Use **Export clip audio** first to limit the source to a clip.
+
+The bars show byte sizes. The difference is storage saved or added. The signal readings are a sample peak and an unweighted RMS across the decoded samples in dBFS. Listen using **A · Original** and **B · Copy** to compare the same point. Switching keeps the position and pause state when possible. Mark A and B on the transport to audition a loop. The comparison does not change system volume or loudness-match the files.
+
+Share, save to Files, drag the generated copy or add it as a new sound. The app never replaces a source to achieve a smaller library. The shared copy retains a temporary lease. **Try another setting** closes the current comparison and returns to the choices. Cancellation does not publish a result to the user. Original media, project edits and active shortcut settings stay intact.
+
 ### Other transfers
 
 In **Projects**, use the existing backup action for an editable project and **Share project backup** when the archive is ready. This includes original media. It can expose untrimmed material and is unencrypted. Use a rendered movie for a viewing copy. Review reports and keyboard profiles also have explicit export controls.

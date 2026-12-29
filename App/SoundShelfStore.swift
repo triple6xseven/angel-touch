@@ -29,6 +29,12 @@ actor SoundShelfStore {
         try await run { try $0.remove(item) }
     }
 
+    /// The converter pins and hashes the source before opening its own
+    /// decoder. Validate the shelf revision without a duplicate full read.
+    func conversionSource(_ item: SoundShelf.Item) async throws -> URL {
+        try await run { try $0.conversionSource(item) }
+    }
+
     func url(for item: SoundShelf.Item) async throws -> URL {
         try await run { try $0.verifiedURL(item) }
     }

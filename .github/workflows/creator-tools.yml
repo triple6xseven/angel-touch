@@ -6,6 +6,7 @@ on:
       - 'codex/angel-creator-tools-selection-*'
       - 'codex/angel-creator-tools-pro-*'
       - 'codex/angel-creator-tools-review-*'
+      - 'codex/angel-creator-tools-soundtools-*'
       - 'codex/angel-creator-tools-library-*'
       - 'codex/angel-creator-tools-soundfile-*'
       - 'codex/angel-creator-tools-audio-*'
@@ -49,6 +50,9 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-pro-* ]]; then
             export MODEL=iPad
             tests=(-only-testing:CreatorInteractions/ProInteractions)
+          elif [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-soundtools-* ]]; then
+            export MODEL=iPad
+            tests=(-only-testing:CreatorInteractions/SoundConversionInteractions -only-testing:CreatorInteractions/SoundShelfInteractions/testAuditionAndRepeatRegion)
           elif [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-library-* ]]; then
             export MODEL=iPad
             tests=(-only-testing:CreatorInteractions/SoundShelfInteractions)

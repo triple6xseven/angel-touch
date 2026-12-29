@@ -96,11 +96,23 @@ struct SharedAudioFile: Transferable, Sendable {
     // from the canonical composition and carries its own actual duration.
     let plan: AudioFilePlan?
     let format: AudioFilePlan.Format
-    let payload: Int64
+    let payload: Int64?
     let seconds: Double
     fileprivate let lease: Lease
     var bytes: Int64 { lease.stamp.size }
     var isCurrent: Bool { lease.directory.matches && Stamp(url) == lease.stamp }
+
+    /// A conversion has no source track packet-copy claim. This value only
+    /// provides the already checked container to Files, drag and ShareLink.
+    static func converted(_ result: SoundConversionPlan.Output, url: URL,
+                          owner: AudioShareDirectory) throws -> SharedAudioFile {
+        guard owner.matches, url.deletingLastPathComponent().path == owner.url.path,
+              url.pathExtension == result.format.fileExtension, let stamp = Stamp(url),
+              result.bytes == stamp.size, result.bytes <= SoundConversionPlan.maximumFileBytes,
+              result.duration.isFinite, result.duration > 0 else { throw SoundConversionPlan.Issue.verification }
+        return SharedAudioFile(url: url, plan: nil, format: result.format.fileExtension == "wav" ? .wave : .packets,
+                               payload: nil, seconds: result.duration, lease: Lease(owner, url, stamp))
+    }
 
     /// The preview, transfer, library import and any other window can retain
     /// the same checked output. Only retire it after the last owner releases it.
@@ -292,6 +304,10 @@ final class AudioShareDirectory: @unchecked Sendable {
         var pinned = stat(), path = stat()
         return Darwin.fstat(fd, &pinned) == 0 && Darwin.lstat(url.path, &path) == 0
             && pinned.st_ino == path.st_ino && pinned.st_dev == path.st_dev
+    }
+
+    func discardEmptyFolder() {
+        if matches { _ = Darwin.rmdir(url.path) }
     }
 
     func discardUnpublished(_ file: URL) {

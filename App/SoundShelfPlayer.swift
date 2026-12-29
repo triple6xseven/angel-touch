@@ -61,18 +61,30 @@ final class SoundShelfPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
         return value.isFinite ? min(duration, max(0, value)) : 0
     }
 
-    func play(_ url: URL, id: UUID, title: String) throws {
+    func play(_ url: URL, id: UUID, title: String, matching previous: SoundAudition? = nil,
+              at offset: Double = 0, autoplay: Bool = true) throws {
         stop()
         guard UIApplication.shared.applicationState == .active, url.isFileURL,
               url.host?.isEmpty != false || url.host == "localhost", !url.path.utf8.contains(0),
               let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isUbiquitousItemKey]),
               info.isRegularFile == true, info.isSymbolicLink != true, info.isUbiquitousItem != true,
               let decoder = try? AVAudioPlayer(contentsOf: url),
-              let plan = SoundAudition(duration: decoder.duration) else { throw Unavailable() }
+              var plan = SoundAudition(duration: decoder.duration) else { throw Unavailable() }
 
         Self.active?.pause()
         decoder.delegate = self
-        guard decoder.prepareToPlay(), decoder.play() else {
+        if let previous {
+            if let a = previous.pointA, plan.markA(at: a), let range = previous.region {
+                _ = plan.markB(at: min(plan.duration, range.upperBound))
+            }
+            if plan.isRepeating != previous.isRepeating, previous.region == nil || plan.region != nil {
+                plan.toggleRepeat()
+            }
+        }
+        let start = plan.startPosition(from: offset)
+        decoder.currentTime = start
+        decoder.numberOfLoops = plan.repeatsWholeSound ? -1 : 0
+        guard decoder.prepareToPlay(), !autoplay || decoder.play() else {
             decoder.delegate = nil
             decoder.stop()
             throw Unavailable()
@@ -81,8 +93,9 @@ final class SoundShelfPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
         audition = plan
         self.title = title
         self.id = id
-        isPlaying = true
-        Self.active = self
+        parked = start
+        isPlaying = autoplay
+        if autoplay { Self.active = self; scheduleBoundary() }
     }
 
     func stop() {

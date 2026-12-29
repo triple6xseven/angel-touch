@@ -45,6 +45,7 @@ struct SoundShelfView: View {
     @State private var failure: String?
     @State private var deleting: Item?
     @State private var editing: Item?
+    @State private var converting: Item?
     @State private var picker = false
     @State private var choosingFile = false
     @State private var highlighted = false
@@ -90,7 +91,8 @@ struct SoundShelfView: View {
                                               playing: player.id == item.id && player.isPlaying,
                                               compact: paneWidth < 460, play: { play(item) },
                                               favorite: { begin(.favorite(item)) },
-                                              edit: { editing = item }, remove: { deleting = item },
+                                              edit: { editing = item }, convert: { player.stop(); converting = item },
+                                              remove: { deleting = item },
                                               insert: insertAction(for: item))
                                     .disabled(busy)
                             }
@@ -153,6 +155,9 @@ struct SoundShelfView: View {
         } onCancellation: {
             choosingFile = false
         }
+        .sheet(item: $converting, onDismiss: { begin(.refresh) }) { selected in
+            SoundConversionSheet(item: selected).id(selected.revision)
+        }
         .sheet(item: $editing) { selected in
             SoundShelfEditor(item: selected) { updated in
                 player.updateTitle(updated.title, id: updated.id)
@@ -172,7 +177,7 @@ struct SoundShelfView: View {
         .task(id: request?.id) { if let request { await execute(request) } }
         .onChange(of: phase) { _, value in
             if value != .active { player.pause() }
-            else if !busy && !choosingFile && editing == nil && deleting == nil { begin(.refresh) }
+            else if !busy && !choosingFile && editing == nil && converting == nil && deleting == nil { begin(.refresh) }
         }
         .onDisappear { stopDrop(); player.stop() }
     }
