@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// A window-local dock. Store the anchor and mode across resizes and derive
 /// the frame from the current safe content size, whose origin is (0, 0).

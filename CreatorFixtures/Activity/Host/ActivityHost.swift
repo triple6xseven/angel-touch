@@ -3,13 +3,17 @@ import SwiftUI
 import EditingCore
 
 @main
+@MainActor
 struct ActivityHost: App {
     private let flags = ProcessInfo.processInfo.arguments
+    // The generated adapter selects the editor's actual scene contract.
+    // Probe-only launches never initialize the shared media services.
+    @StateObject private var workspace = ActivityFixtureWorkspace()
 
     var body: some Scene {
         WindowGroup {
             Group {
-                if flags.contains("--activity-live") { EditorView() }
+                if flags.contains("--activity-live") { workspace.editor }
                 else if flags.contains("--activity-large") { WindowProbe().dynamicTypeSize(.accessibility2) }
                 else { WindowProbe() }
             }

@@ -15,6 +15,12 @@ EDITOR = ROOT / "App" / "EditorView.swift"
 TEMPLATE = ADAPTER / "Host.swift.inc"
 DOCK = "        .activityDock(items: activityItems, scope: desk.workspaceEpoch, blocked: desk.busy != nil)\n"
 BUSY = "        .overlay {\n            if let busy = desk.busy, desk.isProjectOpen { busyOverlay(busy) }"
+INSET = "        .safeAreaInset(edge: .top, spacing: 0) {\n"
+STACK = "            VStack(spacing: 0) {\n"
+BATCH = """                if homeVisible {
+                    HStack { Spacer(minLength: 0); batchStatus }.padding(.horizontal, 12)
+                }
+"""
 
 # Only the two regions being removed are pinned to a7cb738. Fail on new
 # controls in these regions so the owner can explicitly preserve their routes.
@@ -22,9 +28,13 @@ INSET_SHA = "21655687333e78056b3c390c38ec8edb6482f38e1317b171f832b5324bb61b2f"
 STRIP_SHA = "4fc9c83eec2138e8d4af56ec23ec4b03b69f7ab53949abdeb7ed69238f41d561"
 
 
-def once(source, anchor, replacement):
+def require_once(source, anchor):
     if source.count(anchor) != 1:
         raise ValueError(f"Expected exactly one host anchor {anchor.strip()!r}")
+
+
+def once(source, anchor, replacement):
+    require_once(source, anchor)
     return source.replace(anchor, replacement, 1)
 
 
@@ -37,10 +47,37 @@ def region(source, start, end, expected, replacement):
     return source[:left] + replacement + source[right:]
 
 
+def mount(source):
+    """Keep #54's original route and share its services across live windows."""
+    retained = ""
+    workspace = "    var editor: some View { EditorView() }\n"
+    if "EditorWorkspaceServices" in source or "EditorWorkspaceScene" in source:
+        for marker in ("final class EditorWorkspaceServices: ObservableObject {",
+                       "struct EditorWorkspaceScene: View {", "if services.primaryScene == identifier {",
+                       ".onAppear { services.claimScene(identifier) }",
+                       ".onDisappear { services.releaseScene(identifier) }",
+                       "EditorView(services: services)", "init(services: EditorWorkspaceServices)",
+                       ".modifier(OptionalBatchLifecycle(controller: services.batch))\n" + INSET):
+            require_once(source, marker)
+        # Detach only the reviewed tile. All other inset content must still
+        # match the original hash, including any newly introduced controls.
+        source = once(source, INSET + STACK + BATCH, INSET + STACK)
+        retained = INSET + STACK + BATCH + "            }\n        }\n"
+        workspace = """    private lazy var services = EditorWorkspaceServices()
+    var editor: some View { EditorWorkspaceScene(services: services) }
+"""
+    source = region(source, INSET, BUSY, INSET_SHA, retained + DOCK)
+    return source + """
+@MainActor
+final class ActivityFixtureWorkspace: ObservableObject {
+""" + workspace + "}\n"
+
+
 def render(source, template):
-    if ".activityDock(" in source or "private var activityItems:" not in template:
+    if (".activityDock(" in source or "ActivityFixtureWorkspace" in source or "--activity-live" in source
+            or "--activity-live" in template or template.count("private var activityItems:") != 1):
         raise ValueError("Missing or duplicate activity integration")
-    source = region(source, "        .safeAreaInset(edge: .top, spacing: 0) {\n", BUSY, INSET_SHA, DOCK)
+    source = mount(source)
     source = once(source, "                scanStrip(compact: phoneLandscape)\n", "")
     source = region(source, "    @ViewBuilder private func scanStrip(compact: Bool) -> some View {\n",
                     "    private var brand: some View {\n", STRIP_SHA, template.rstrip() + "\n\n")
@@ -48,12 +85,16 @@ def render(source, template):
     source = once(source, token, token + "    fileprivate var activityScanID: UUID? { scanToken }\n")
     review = "    struct CropReview {\n"
     source = once(source, review, review + "        let activityID = UUID()\n")
-    restored = "            await fastCrop.restore()\n#if DEBUG\n"
-    return once(source, restored, restored + """            if startupTest.contains("--activity-live") {
+    require_once(source, "let startupTest = ProcessInfo.processInfo.arguments")
+    require_once(source, "await fastCrop.restore()")
+    restored = re.search(r"^            await fastCrop\.restore\(\)\n\n?#if DEBUG\n", source, re.MULTILINE)
+    if not restored:
+        raise ValueError("Expected a Debug block immediately after fast crop restore")
+    return source[:restored.end()] + """            if startupTest.contains("--activity-live") {
                 desk.note = "Workspace update"
                 fastCrop.issue = "Fast crop"
             }
-""")
+""" + source[restored.end():]
 
 
 def target(out):

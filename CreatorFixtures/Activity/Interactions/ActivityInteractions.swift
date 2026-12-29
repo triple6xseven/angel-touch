@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import CoreGraphics
 import XCTest
 
 final class ActivityInteractions: XCTestCase {
@@ -47,6 +48,17 @@ final class ActivityInteractions: XCTestCase {
     }
 
     @MainActor
+    private func waitForValue(_ app: XCUIApplication, _ key: String, _ value: String, exact: Bool = false,
+                              file: StaticString = #filePath, line: UInt = #line) {
+        // SwiftUI can publish a new AX value after the button is already
+        // present. Resolve the matching snapshot instead of reading stale UI.
+        let format = exact ? "identifier == %@ AND value == %@" : "identifier == %@ AND value CONTAINS %@"
+        let matches = app.buttons.matching(NSPredicate(format: format, key, value))
+        XCTAssertTrue(matches.firstMatch.waitForExistence(timeout: 6),
+                      "Expected \(key) to report \(value)", file: file, line: line)
+    }
+
+    @MainActor
     func testRealHomeProjectsAndCropRoutes() {
         let app = start("--activity-live")
         showMini(app)
@@ -79,12 +91,12 @@ final class ActivityInteractions: XCTestCase {
         let open = app.buttons["activity.open"]
         let edit = button(app, "probe.edit")
         let before = edit.frame
-        XCTAssertTrue((open.value as? String)?.contains("2 of 8") == true)
+        waitForValue(app, "activity.open", "2 of 8")
         button(app, "activity.next").tap()
-        XCTAssertTrue((open.value as? String)?.contains("Workspace update") == true)
+        waitForValue(app, "activity.open", "Workspace update")
         button(app, "activity.next").tap()
         button(app, "probe.Work").tap()
-        XCTAssertTrue((open.value as? String)?.contains("3 of 8") == true)
+        waitForValue(app, "activity.open", "3 of 8")
         open.tap()
         let minimize = button(app, "activity.minimize")
         XCTAssertGreaterThanOrEqual(minimize.frame.height, 44)
@@ -100,7 +112,7 @@ final class ActivityInteractions: XCTestCase {
         XCTAssertTrue(minimize.waitForExistence(timeout: 6))
         button(app, "activity.pin.notice").tap()
         XCTAssertTrue(open.waitForExistence(timeout: 5))
-        XCTAssertTrue((open.value as? String)?.contains("Workspace update") == true)
+        waitForValue(app, "activity.open", "Workspace update")
         capture(app, "Pinned result preserves the running scan")
         open.tap()
         button(app, "activity.primary.notice").tap()
@@ -133,8 +145,8 @@ final class ActivityInteractions: XCTestCase {
         let left = app.buttons["activity.position.bottomLeft"]
         if left.waitForExistence(timeout: 2) { left.click() }
         else { button(app, "Bottom left").click() }
-        XCTAssertTrue(move.wait(for: \.label, toEqual: "Move widget", timeout: 4))
-        XCTAssertEqual(move.value as? String, "Bottom left")
+        waitForValue(app, "activity.move", "Bottom left", exact: true)
+        XCTAssertEqual(move.label, "Move widget")
         button(app, "activity.minimize").tap()
         XCTAssertTrue(mini.waitForExistence(timeout: 4))
         let stage = app.descendants(matching: .any)["probe.stage"]
@@ -143,8 +155,7 @@ final class ActivityInteractions: XCTestCase {
         let to = stage.coordinate(withNormalizedOffset: CGVector(dx: 0.78, dy: 0.06))
         from.press(forDuration: 0.12, thenDragTo: to)
         if mini.exists { mini.tap() }
-        XCTAssertTrue(move.waitForExistence(timeout: 5))
-        XCTAssertEqual(move.value as? String, "Top right")
+        waitForValue(app, "activity.move", "Top right", exact: true)
         button(app, "probe.Phone").tap()
         let minimize = button(app, "activity.minimize")
         XCTAssertTrue(minimize.isHittable)
