@@ -146,6 +146,35 @@ final class SoundEqualizerTests: XCTestCase {
         for t in (hit + 1)...(hit + 700) { XCTAssertGreaterThanOrEqual(quietSide[t], quietSide[t - 1]) }
     }
 
+    func testRollingLimiterMatchesExplicitPeakWindowsForOverlappingHits() throws {
+        let delay = 40  // 5 ms at 8 kHz
+        let width = delay + 1
+        let signal: [Float] = (0..<1_103).map { frame in
+            if frame % 127 == 3 { return -1.9 }
+            if frame % 127 == 8 { return 1.65 }
+            if frame % 257 > 150 { return Float(frame % 41 + 1) / 17 }
+            return 0.1
+        }
+        let ceiling = pow(10.0, -1.0 / 20)
+        let required = signal.map { log(max(1, abs(Double($0)) / ceiling)) }
+        // Direct O(N × D) reference with no ring or monotone queue.
+        var maxima: [Double] = []
+        for end in 0..<(signal.count + delay) {
+            let lo = max(0, end - delay)
+            let hi = min(signal.count - 1, end)
+            maxima.append(try XCTUnwrap(required[lo...hi].max()))
+        }
+        var previous = 0.0
+        let release = exp(-1.0 / 640)
+        let result = try render(signal, rate: 8_000, block: 13)
+        for t in signal.indices {
+            let mean = maxima[t..<(t + width)].reduce(0, +) / Double(width)
+            previous = max(required[t], mean, previous * release)
+            let expected = Double(signal[t]) * exp(-previous)
+            XCTAssertEqual(Double(result.samples[t]), expected, accuracy: 1e-6, "sample \(t)")
+        }
+    }
+
     func testSignalIsIdenticalAcrossBufferBoundariesWithoutStereoBleed() throws {
         var pcm = [Float](repeating: 0, count: 42_004)
         for i in 0..<(pcm.count / 2) {
