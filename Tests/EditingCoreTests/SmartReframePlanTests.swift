@@ -223,6 +223,47 @@ final class SmartReframePlanTests:XCTestCase {
         XCTAssertEqual(try SmartReframePlan.decodeBounded(plan.encodeBounded()).reaction,reaction)
     }
 
+    func testDetectorFallbackAndSimultaneousReactionFaces()throws {
+        let weak=SmartReframeCandidate(region:box(0.35,0.3,0.06,0.2),kind:.face,confidence:0.59)
+        let threshold=SmartReframeCandidate(region:weak.region,kind:.face,confidence:0.60)
+        let person=SmartReframeCandidate(region:weak.region,kind:.person,confidence:0.82)
+        XCTAssertTrue(SmartReframeDetectorPolicy.needsFallback(after:[]))
+        XCTAssertTrue(SmartReframeDetectorPolicy.needsFallback(after:[weak]))
+        XCTAssertFalse(SmartReframeDetectorPolicy.needsFallback(after:[threshold]))
+        XCTAssertFalse(SmartReframeDetectorPolicy.needsFallback(after:[weak,person]))
+        let s=source()
+        let loss=try XCTUnwrap(SmartReframePlan.make(source:s,observations:[row(0,[weak])]))
+        XCTAssertEqual(loss.keys[0].reason,.lost)
+        let fallback=try XCTUnwrap(SmartReframePlan.make(source:s,observations:[row(0,[weak,person])]))
+        XCTAssertNotNil(fallback.keys[0].crop)
+
+        let region=box(0.72,0.60,0.20,0.30)
+        let a=face(0.76,0.72,0.05,0.06),b=face(0.82,0.83,0.05,0.04)
+        let outside=face(0.1,0.2,0.05,0.04)
+        let envelope=try XCTUnwrap(SmartReframeDetectorPolicy.insetFaceEnvelope(in:region,candidates:[a,b,outside,weak]))
+        XCTAssertEqual(envelope,SmartReframeDetectorPolicy.insetFaceEnvelope(in:region,candidates:[weak,outside,b,a]))
+        XCTAssertTrue(SmartReframePlan.contains(envelope,a.region))
+        XCTAssertTrue(SmartReframePlan.contains(envelope,b.region))
+        XCTAssertFalse(SmartReframePlan.contains(envelope,outside.region))
+        XCTAssertNil(SmartReframeDetectorPolicy.insetFaceEnvelope(in:region,candidates:[weak,outside]))
+        func plan(_ f:UnitRegion)throws->SmartReframePlan {
+            try XCTUnwrap(SmartReframePlan.make(source:s,observations:[0,300,600].map{tick in
+                row(tick,[a,b],insets:[.init(region:region,face:f,rectangleConfidence:0.9,localChange:0.2,outsideChange:0.04)])
+            }))
+        }
+        let oldA=try plan(a.region),oldB=try plan(b.region),new=try plan(envelope)
+        let clip=Clip(assetID:s.assetID,sourceDurationTicks:600),primary=box(0.4,0.3,0.15,0.3)
+        func confirmed(_ p:SmartReframePlan,_ fraction:Double)->ClipVisualLayout? {
+            p.confirmedReaction(primary:.full,secondary:region,protectedPrimary:primary,protectedSecondary:a.region,
+                canvas:portrait,cameraFraction:fraction,expectedRevision:p.revision,clip:clip,currentSource:s)
+        }
+        // Earlier face-only adapter would accept one detector ordering.
+        XCTAssertNotNil(confirmed(oldA,0.2))
+        XCTAssertNil(confirmed(oldB,0.2))
+        XCTAssertNil(confirmed(new,0.2))
+        XCTAssertNotNil(confirmed(new,0.4))
+    }
+
     func testNativeGoldMotionIsRepresentableAndUndoIsAtomic()throws {
         let s=source(640,360,duration:1200)
         let rows=(0..<4).map{i->SmartReframeObservation in

@@ -49,6 +49,30 @@ public struct SmartReframeCandidate: Codable, Equatable, Sendable {
     public let confidence:Double
     public init(region:UnitRegion,kind:Kind,confidence:Double) {self.region=region;self.kind=kind;self.confidence=confidence}
     fileprivate var valid:Bool {confidence.isFinite && (0...1).contains(confidence)}
+    /// Same admission rule for native detector fallback and the planner.
+    public var isEligible:Bool {valid && confidence>=0.60}
+}
+
+/// Keep the native detector adapter and planner consistent without a Vision
+/// dependency. Detector confidence is a threshold, not semantic certainty.
+public enum SmartReframeDetectorPolicy {
+    public static func needsFallback(after candidates:[SmartReframeCandidate])->Bool {
+        !candidates.contains(where:{$0.isEligible})
+    }
+    /// Protect all simultaneous qualifying faces inside a candidate inset.
+    /// The envelope is order-invariant and does not establish webcam identity.
+    public static func insetFaceEnvelope(in region:UnitRegion,candidates:[SmartReframeCandidate])->UnitRegion? {
+        let faces=candidates.filter{$0.kind == .face && $0.isEligible && SmartReframePlan.contains(region,$0.region)}
+        guard let first=faces.first?.region else{return nil}
+        var left=first.x,top=first.y,right=first.x+first.width,bottom=first.y+first.height
+        for face in faces.dropFirst() {
+            let r=face.region
+            left=min(left,r.x);top=min(top,r.y);right=max(right,r.x+r.width);bottom=max(bottom,r.y+r.height)
+        }
+        guard let envelope=UnitRegion(x:left,y:top,width:min(1-left,right-left),height:min(1-top,bottom-top)),
+              SmartReframePlan.contains(region,envelope) else{return nil}
+        return envelope
+    }
 }
 
 /// Pixel evidence of a possible inset; neither a rectangle nor a face proves
@@ -352,7 +376,7 @@ public struct SmartReframePlan: Codable, Equatable, Sendable {
                 }
                 previousCrop=nil;previousSubject=nil
             }
-            let eligible=observation.candidates.filter{$0.confidence>=0.60}
+            let eligible=observation.candidates.filter(\.isEligible)
             let kind:SmartReframeCandidate.Kind? = eligible.contains(where:{$0.kind == .face}) ? .face :
                 eligible.contains(where:{$0.kind == .person}) ? .person : eligible.isEmpty ? nil:.saliency
             let same=eligible.filter{$0.kind==kind}

@@ -24,6 +24,9 @@ crop is never inferred from audio activity or gaming text.
   unavailable; the plan never paints back to the requested time.
   Faces, human rectangles and attention saliency fallback are separate observed
   types. Confidence is Vision's value, not a probability that a shot is good.
+  A candidate must pass the same 0.60 eligibility threshold in both detector
+  fallback and planning. Weak detections do not suppress a stronger fallback;
+  stop as soon as a stage supplies eligible evidence.
   A large change in a tiny gray raster is only a possible discontinuity;
   missing observations break continuity. No raw image cache, server or model
   downloads. Thumbnail byte estimate is not peak RAM.
@@ -62,7 +65,9 @@ crop is never inferred from audio activity or gaming text.
   .full primary does not mean full gameplay visible. Default protected source
   and observed inset range must fit; the actual filled camera cell retains
   the union of every measured face in the qualifying interval, not just the
-  final face; manual out-of-evidence override is
+  final face. Simultaneous qualifying faces within an inset are protected
+  as one order-independent envelope before temporal aggregation. Manual
+  out-of-evidence override is
   explicit. Both layers sample the same frame and use existing single audio.
 
 ## Host handoff

@@ -188,18 +188,18 @@ enum SmartReframeScan {
             return .init(region:r,kind:.face,confidence:Double(observation.confidence))
         }
         var subjects=faceRows
-        if subjects.isEmpty {
+        if SmartReframeDetectorPolicy.needsFallback(after:subjects) {
             let people=VNDetectHumanRectanglesRequest();people.upperBodyOnly=false
             try handler.perform([people])
-            subjects=(people.results ?? []).compactMap{observation in
+            subjects+=(people.results ?? []).compactMap{observation in
                 guard let r=upright(observation.boundingBox),observation.confidence.isFinite else{return nil}
                 return .init(region:r,kind:.person,confidence:Double(observation.confidence))
             }
         }
-        if subjects.isEmpty {
+        if SmartReframeDetectorPolicy.needsFallback(after:subjects) {
             let saliency=VNGenerateAttentionBasedSaliencyImageRequest()
             try handler.perform([saliency])
-            subjects=(saliency.results?.first?.salientObjects ?? []).compactMap{observation in
+            subjects+=(saliency.results?.first?.salientObjects ?? []).compactMap{observation in
                 guard let r=upright(observation.boundingBox),observation.confidence.isFinite else{return nil}
                 return .init(region:r,kind:.saliency,confidence:Double(observation.confidence))
             }
@@ -214,7 +214,7 @@ enum SmartReframeScan {
         let changes=previous.map{p in zip(p,grid).map{abs(Double($0.0)-Double($0.1))/255}}
         let overall=changes.map{$0.reduce(0,+)/Double($0.count)} ?? 0
         var insets:[SmartReframeInset]=[]
-        if !faceRows.isEmpty {
+        if !SmartReframeDetectorPolicy.needsFallback(after:faceRows) {
             let rectangles=VNDetectRectanglesRequest();rectangles.maximumObservations=6
             rectangles.minimumConfidence=0.70
             try handler.perform([rectangles])
@@ -222,7 +222,7 @@ enum SmartReframeScan {
                 guard let area=upright(box.boundingBox),area.width*area.height>=0.015,area.width*area.height<=0.30,
                       abs(box.topLeft.y-box.topRight.y)<0.02,abs(box.bottomLeft.y-box.bottomRight.y)<0.02,
                       abs(box.topLeft.x-box.bottomLeft.x)<0.02,abs(box.topRight.x-box.bottomRight.x)<0.02,
-                      let face=faceRows.first(where:{$0.confidence>=0.60 && SmartReframePlan.contains(area,$0.region)}) else{continue}
+                      let face=SmartReframeDetectorPolicy.insetFaceEnvelope(in:area,candidates:faceRows) else{continue}
                 var inside=0.0,outside=0.0,ni=0,no=0
                 if let changes {
                     for i in changes.indices {
@@ -231,7 +231,7 @@ enum SmartReframeScan {
                         else{outside+=changes[i];no+=1}
                     }
                 }
-                insets.append(.init(region:area,face:face.region,rectangleConfidence:Double(box.confidence),
+                insets.append(.init(region:area,face:face,rectangleConfidence:Double(box.confidence),
                     localChange:ni>=3 ? inside/Double(ni):nil,outsideChange:no>=3 ? outside/Double(no):nil))
             }
         }
