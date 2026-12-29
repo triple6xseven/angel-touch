@@ -97,7 +97,13 @@ actor EvidenceCache {
     }
 
     private var entries: [Entry] = [] // most recently used first
+    // Motion-only measurements remain a distinct, memory-only namespace.
+    // Owning both here makes Clear and admission atomic across namespaces.
+    private var motionEntries: [Entry] = []
+    private var generation=UUID()
     private var opened = false
+
+    func scanAdmission() -> UUID { generation }
 
     private init() {}
 
@@ -140,8 +146,8 @@ actor EvidenceCache {
         return value.valid ? value : nil
     }
 
-    func load(_ key: Key) -> EvidenceTape? {
-        guard key.valid, !Task.isCancelled else { return nil }
+    func load(_ key: Key, admitted: UUID) -> EvidenceTape? {
+        guard admitted==generation,key.valid, !Task.isCancelled else { return nil }
         openIfNeeded()
         guard !Task.isCancelled, let position = entries.firstIndex(where: { $0.key == key }) else { return nil }
         let entry = entries.remove(at: position)
@@ -152,9 +158,9 @@ actor EvidenceCache {
         return entry.tape
     }
 
-    func store(_ tape: EvidenceTape, for key: Key) {
+    func store(_ tape: EvidenceTape, for key: Key, admitted: UUID) {
         let entry = Entry(key: key, tape: tape)
-        guard Self.valid(entry), !Task.isCancelled else { return }
+        guard admitted==generation,Self.valid(entry), !Task.isCancelled else { return }
         openIfNeeded()
         guard !Task.isCancelled else { return }
         var next = entries.filter { $0.key != key }
@@ -163,7 +169,8 @@ actor EvidenceCache {
         if let bounded = write(next), !Task.isCancelled { entries = bounded }
     }
 
-    func remove(_ key: Key) {
+    func remove(_ key: Key, admitted: UUID) {
+        guard admitted==generation else{return}
         openIfNeeded()
         let next = entries.filter { $0.key != key }
         if next.count != entries.count {
@@ -173,8 +180,32 @@ actor EvidenceCache {
         }
     }
 
+    func loadMotion(_ key: Key, admitted: UUID) -> EvidenceTape? {
+        guard admitted==generation,key.valid,!Task.isCancelled,
+              let i=motionEntries.firstIndex(where:{$0.key==key}) else{return nil}
+        let entry=motionEntries.remove(at:i)
+        guard Self.valid(entry) else{return nil}
+        motionEntries.insert(entry,at:0)
+        return entry.tape
+    }
+
+    func storeMotion(_ tape: EvidenceTape, for key: Key, admitted: UUID) {
+        let entry=Entry(key:key,tape:tape)
+        guard admitted==generation,!Task.isCancelled,Self.valid(entry),
+              tape.samples.allSatisfy({$0.audioRMS==nil && $0.textEvidence==nil}) else{return}
+        motionEntries.removeAll{$0.key==key}
+        motionEntries.insert(entry,at:0)
+        if motionEntries.count>3 {motionEntries.removeLast()}
+    }
+
+    func removeMotion(_ key: Key, admitted: UUID) {
+        guard admitted==generation else{return}
+        motionEntries.removeAll{$0.key==key}
+    }
+
     struct StorageUsage: Sendable {
         let diskBytes: Int64
+        let sessionEntries: Int
         let canClear: Bool
     }
 
@@ -182,12 +213,16 @@ actor EvidenceCache {
     /// stays in memory. Zero bytes on disk does not mean there is nothing to clear.
     func storageUsage() throws -> StorageUsage {
         let index = try Self.checkedIndex()
-        return StorageUsage(diskBytes: Int64(index?.1.st_size ?? 0),
-                            canClear: index != nil || !entries.isEmpty)
+        let sessionEntries=entries.count+motionEntries.count
+        return StorageUsage(diskBytes: Int64(index?.1.st_size ?? 0),sessionEntries:sessionEntries,
+                            canClear: index != nil || sessionEntries>0)
     }
 
     func clear() throws {
-        entries.removeAll()
+        // Even if unlink fails, the old scans cannot repopulate memory.
+        // New analysis may populate the new generation.
+        generation=UUID()
+        entries.removeAll();motionEntries.removeAll()
         opened = true
         guard let (file, _) = try Self.checkedIndex() else { return }
         // Only remove this cache's single file; never recursively remove a

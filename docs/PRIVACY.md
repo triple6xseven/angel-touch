@@ -15,7 +15,7 @@ Angel Touch edits files on your device. You can work offline with downloaded med
 ### What stays on your device
 
 - **Projects** keep copies of imported files, names, edits and applied captions. Duplicate projects share the same source files. Removing a clip leaves its source in app storage. Photo studio edits are temporary. Save the result or add it to a timeline before closing.
-- **Analysis cache.** To speed up repeat scans, the app stores audio levels, motion measurements, timing and file metadata. This cache excludes raw frames, audio and transcripts. Clearing it in **Privacy** keeps your drafts and media. A later scan can rebuild it.
+- **Analysis cache.** To speed up repeat scans, the app stores audio levels, motion measurements, timing and file metadata. This cache excludes raw frames, audio and transcripts. Clearing it in **Privacy** removes both the disk index and the in-session audio/motion and motion-only measurements, keeping your drafts and media. A scan already underway may finish review but cannot refill the cleared cache; a new scan can rebuild it.
 - **Backups.** Depending on your settings, [iCloud Backup](https://support.apple.com/en-us/108770) may include projects and imported files. Photos and Files can also sync exports.
 - **Removal.** Export anything you want to keep before using [Delete App](https://support.apple.com/en-us/102598) in device storage settings. This removes local drafts and imported copies. Offloading keeps them. Manage saved exports and backups separately.
 
@@ -36,7 +36,7 @@ Angel Touch обрабатывает файлы на устройстве. С у
 ### Что хранится на устройстве
 
 - **Проекты** содержат копии импортированных файлов, названия, правки и применённые субтитры. Копии проекта используют общие исходники. При удалении клипа с таймлайна исходный файл остаётся в приложении. Правки в фотостудии временные. Перед закрытием сохраните результат или добавьте его на таймлайн.
-- **Кэш анализа.** Чтобы ускорить повторный поиск моментов, приложение сохраняет уровни звука, показатели движения, временные отметки и сведения о файлах. В кэше нет исходных кадров, аудиозаписей и расшифровок речи. Очистка кэша в разделе «Конфиденциальность» сохраняет черновики и исходники. При следующем анализе кэш может появиться снова.
+- **Кэш анализа.** Чтобы ускорить повторный поиск моментов, приложение сохраняет уровни звука, показатели движения, временные отметки и сведения о файлах. В кэше нет исходных кадров, аудиозаписей и расшифровок речи. Очистка кэша в разделе «Конфиденциальность» удаляет индекс на диске и временные измерения звука и движения в памяти, не затрагивая черновики и исходники. Уже запущенный анализ может завершиться, но не заполнит очищенный кэш; новый анализ может создать его заново.
 - **Резервные копии.** В зависимости от настроек проекты и импортированные файлы могут попасть в [резервную копию iCloud](https://support.apple.com/ru-ru/108770). «Фото» и «Файлы» также могут синхронизировать результаты с облаком.
 - **Удаление.** Сначала экспортируйте нужные материалы. Команда [«Удалить приложение»](https://support.apple.com/ru-ru/102598) в настройках хранилища удаляет локальные черновики и импортированные копии. При сгрузке приложения они сохраняются. Экспортированные файлы и резервные копии нужно удалять отдельно.
 

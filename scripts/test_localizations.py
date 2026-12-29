@@ -55,7 +55,7 @@ class LocalizationTests(unittest.TestCase):
             "StudioJPEG.swift": ("JPEG copy", "Share JPEG"),
             "MotionMenu.swift": ("motion.punch", "Close gaps"),
             "LocalPrivacy.swift": ("Privacy and storage", "Clear analysis cache",
-                                   "Analysis cache", "Cache size unavailable", "Couldn’t clear the cache.",
+                                   "Analysis cache on disk", "Session cache entries", "Cache size unavailable", "Couldn’t clear the cache.",
                                    "privacy.processing", "privacy.providers", "privacy.retention",
                                    "privacy.exports", "privacy.analysis", "privacy.permissions",
                                    "privacy.links", "Project support on GitHub"),

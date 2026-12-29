@@ -44,13 +44,19 @@ private struct LocalPrivacy: View {
                 }
                 Section {
                     HStack {
-                        Text("Analysis cache")
+                        Text("Analysis cache on disk")
                         Spacer()
                         if let usage {
                             Text(ByteCountFormatter.string(fromByteCount: usage.diskBytes, countStyle: .file))
                                 .monospacedDigit().foregroundStyle(.secondary)
                         } else if unavailable { Text("Cache size unavailable") }
                         else { ProgressView() }
+                    }
+                    if let usage {
+                        HStack {
+                            Text("Session cache entries");Spacer()
+                            Text("\(usage.sessionEntries)").monospacedDigit().foregroundStyle(.secondary)
+                        }
                     }
                     Button("Clear analysis cache") {
                         clearing = true
@@ -61,7 +67,9 @@ private struct LocalPrivacy: View {
                             await refresh()
                             clearing = false
                         }
-                    }.disabled(clearing || (!unavailable && usage?.canClear != true))
+                    // An empty snapshot can still have an admitted scan in
+                    // flight. Clearing is idempotent and retires that lease.
+                    }.disabled(clearing)
                     if failed { Text("Couldn’t clear the cache.").foregroundStyle(.orange) }
                 } footer: {
                     Text("privacy.analysis")

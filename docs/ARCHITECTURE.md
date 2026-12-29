@@ -1,12 +1,10 @@
 # Angel Touch architecture
 
-**Owner-tested (qualitative) · 29 December 2026.** The owner reports a polished, smooth and responsive editing experience on a real iPhone with no noticeable lag. The 28 December report highlighted the resizable landscape workspace, compact preview and transport. The exact build is unknown. There are no device FPS, memory or thermal measurements in that report.
-
-**Shipped on main / released.** This document describes [0.3.29, build 161](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-161) at [`a930818efceb05c9ef553dba789a27a51f7bbfa3`](https://github.com/triple6xseven/angel-touch/tree/a930818efceb05c9ef553dba789a27a51f7bbfa3). CI passed both required jobs. Baseline regression results were 324 Swift and 5 Python tests passed.
+The [release and evidence summary](../README.md) records the current packaged build, native verification and maintainer feedback. The implementation and research boundaries below describe the corresponding tested scope.
 
 ## Runtime boundaries
 
-The iOS 18+ application targets arm64, including iPhone XS Max and iPad. [XcodeGen](../project.yml) builds `AngelTouch` with bundle ID `io.github.triple6xseven.zxctouch`. [Swift Package Manager](../Package.swift) exposes the portable `EditingCore` library from package `ZXCEditing`. Keep these internal identifiers stable across updates.
+The iOS 18+ application targets arm64 iPhone and iPad. [XcodeGen](../project.yml) builds `AngelTouch` with bundle ID `io.github.triple6xseven.zxctouch`. [Swift Package Manager](../Package.swift) exposes the portable `EditingCore` library from package `ZXCEditing`. Keep these internal identifiers stable across updates.
 
 | Layer | Responsibility |
 | --- | --- |
