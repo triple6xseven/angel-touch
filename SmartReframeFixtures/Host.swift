@@ -33,6 +33,12 @@ private struct ReframeFixtureView:View {
     private static func check(_ condition:Bool,_ message:String)throws {if !condition{throw Failure(message:message)}}
     private static let width=640,height=360,frames=60
     private static let markerColors:[[Int]]=[[235,16,16],[22,220,22],[16,18,235],[234,228,16]]
+    private static let zonePrimary=UnitRegion(x:0.10,y:0.20,width:0.48,height:0.75)!
+    private static let zoneSecondary=UnitRegion(x:0.70,y:0.05,width:0.24,height:0.30)!
+    private static let zoneCenters=[(0.82,0.20),(0.34,0.575)]
+    private static func zoneColors(_ frame:Int)->[[Int]] {
+        frame<30 ? [markerColors[0],markerColors[1]]:[markerColors[2],markerColors[3]]
+    }
     private static func center(_ frame:Int)->Double {0.35+0.12*Double(frame)/59}
     private static func markers(_ frame:Int)->[(Double,Double)] {
         let x=center(frame),y=0.5
@@ -49,7 +55,7 @@ private struct ReframeFixtureView:View {
 
     /// The authored targets are deliberately not faces. Vision evidence and
     /// the independent, known-target graph oracle are separate receipts.
-    private static func writeMovie(_ url:URL,transform:CGAffineTransform = .identity,frameCount:Int=60,quadrants:Bool=false) async throws {
+    private static func writeMovie(_ url:URL,transform:CGAffineTransform = .identity,frameCount:Int=60,quadrants:Bool=false,zones:Bool=false) async throws {
         let writer=try AVAssetWriter(outputURL:url,fileType:.mp4)
         let input=AVAssetWriterInput(mediaType:.video,outputSettings:[AVVideoCodecKey:AVVideoCodecType.h264,
             AVVideoWidthKey:width,AVVideoHeightKey:height,AVVideoCompressionPropertiesKey:[AVVideoAverageBitRateKey:1_500_000]])
@@ -76,12 +82,21 @@ private struct ReframeFixtureView:View {
                 let stride=CVPixelBufferGetBytesPerRow(buffer)
                 for y in 0..<height {for x in 0..<width {
                     let o=y*stride+x*4
-                    let gray:UInt8=quadrants ? (y<height/2 ? (x<width/2 ? 32:90):(x<width/2 ? 160:230)):36
+                    let nx=Double(x)/Double(width),ny=Double(y)/Double(height)
+                    let gray:UInt8
+                    if zones {
+                        // Overscan the authored gray region by two percent so
+                        // source resampling cannot blur the output cell seam.
+                        gray=nx>=zoneSecondary.x-0.02 && nx<zoneSecondary.x+zoneSecondary.width+0.02 &&
+                            ny>=zoneSecondary.y-0.02 && ny<zoneSecondary.y+zoneSecondary.height+0.02 ? 190:40
+                    } else {gray=quadrants ? (y<height/2 ? (x<width/2 ? 32:90):(x<width/2 ? 160:230)):36}
                     p[o]=gray;p[o+1]=gray;p[o+2]=gray;p[o+3]=255
                 }}
-                for (j,m) in markers(i).enumerated() {
-                    let cx=Int(m.0*Double(width)),cy=Int(m.1*Double(height)),c=markerColors[j]
-                    for y in (cy-8)...(cy+8){for x in (cx-8)...(cx+8){
+                let points=zones ? zoneCenters:markers(i),colors=zones ? zoneColors(i):markerColors
+                let radius=zones ? 13:8
+                for (j,m) in points.enumerated() {
+                    let cx=Int(m.0*Double(width)),cy=Int(m.1*Double(height)),c=colors[j]
+                    for y in (cy-radius)...(cy+radius){for x in (cx-radius)...(cx+radius){
                         let o=y*stride+x*4;p[o]=UInt8(c[2]);p[o+1]=UInt8(c[1]);p[o+2]=UInt8(c[0]);p[o+3]=255
                     }}
                 }
@@ -237,6 +252,177 @@ private struct ReframeFixtureView:View {
                 "restored_identity_verified":true,"restored_mismatched_geometry_refused":true,"restored_stale_metadata_refused":true]
     }
 
+    /// Nonmusical diagnostic pulse at 0.60...0.80 seconds. Both source
+    /// pictures and the audio are authored here, never supplied by Vision.
+    private static func addDiagnosticPulse(picture:URL,output:URL,folder:URL) async throws {
+        let wav=folder.appendingPathComponent("multizone-diagnostic.wav")
+        guard let format=AVAudioFormat(commonFormat:.pcmFormatFloat32,sampleRate:48000,channels:1,interleaved:false),
+              let buffer=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:96000),let samples=buffer.floatChannelData else {
+            throw Failure(message:"diagnostic PCM allocation")
+        }
+        buffer.frameLength=96000
+        for i in 0..<96000 {
+            samples[0][i]=(28800..<38400).contains(i) ? ((i/120).isMultiple(of:2) ? 0.12:-0.12):0
+        }
+        do {let file=try AVAudioFile(forWriting:wav,settings:format.settings);try file.write(from:buffer)}
+        defer{try? FileManager.default.removeItem(at:wav)}
+        let video=AVURLAsset(url:picture),sound=AVURLAsset(url:wav),composition=AVMutableComposition()
+        guard let v=try await video.loadTracks(withMediaType:.video).first,
+              let a=try await sound.loadTracks(withMediaType:.audio).first,
+              let pv=composition.addMutableTrack(withMediaType:.video,preferredTrackID:kCMPersistentTrackID_Invalid),
+              let pa=composition.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid) else {
+            throw Failure(message:"diagnostic A/V source tracks")
+        }
+        let range=CMTimeRange(start:.zero,duration:CMTime(value:2,timescale:1))
+        try pv.insertTimeRange(range,of:v,at:.zero);try pa.insertTimeRange(range,of:a,at:.zero)
+        guard let session=AVAssetExportSession(asset:composition,presetName:AVAssetExportPresetHighestQuality),
+              session.supportedFileTypes.contains(.mp4) else{throw Failure(message:"diagnostic A/V source export")}
+        try await session.export(to:output,as:.mp4)
+    }
+
+    private struct PulseWitness {
+        let firstBin,lastBin,channels:Int
+        let rms:Double
+        var json:[String:Any]{["first_bin":firstBin,"last_bin":lastBin,"channels":channels,"rms":rms,"event_count":1,"bin_seconds":0.02]}
+    }
+    /// Stream real decoded Float32 PCM into bounded 20-ms RMS bins. A
+    /// single track count alone would miss duplicated and summed audio.
+    private static func pulseWitness(_ url:URL) async throws->PulseWitness {
+        let asset=AVURLAsset(url:url)
+        let tracks=try await asset.loadTracks(withMediaType:.audio)
+        guard tracks.count==1,let track=tracks.first else{throw Failure(message:"expected one audio track")}
+        let reader=try AVAssetReader(asset:asset)
+        let output=AVAssetReaderTrackOutput(track:track,outputSettings:[AVFormatIDKey:kAudioFormatLinearPCM,
+            AVLinearPCMBitDepthKey:32,AVLinearPCMIsFloatKey:true,AVLinearPCMIsBigEndianKey:false,AVLinearPCMIsNonInterleaved:false])
+        try check(reader.canAdd(output),"PCM reader output");reader.add(output)
+        try check(reader.startReading(),"PCM reader start")
+        defer{if reader.status == .reading{reader.cancelReading()}}
+        var energies=[Double](repeating:0,count:100),counts=[Int](repeating:0,count:100)
+        var channels=0,total=0
+        while let sample=output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+            guard let desc=CMSampleBufferGetFormatDescription(sample),
+                  let asbd=CMAudioFormatDescriptionGetStreamBasicDescription(desc),
+                  (1...2).contains(asbd.pointee.mChannelsPerFrame),asbd.pointee.mBitsPerChannel==32,
+                  asbd.pointee.mBytesPerFrame==4*asbd.pointee.mChannelsPerFrame,
+                  asbd.pointee.mFormatFlags & kAudioFormatFlagIsFloat != 0,
+                  asbd.pointee.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0,
+                  asbd.pointee.mFormatFlags & kAudioFormatFlagIsBigEndian == 0,
+                  let block=CMSampleBufferGetDataBuffer(sample) else {throw Failure(message:"diagnostic PCM format")}
+            let n=CMSampleBufferGetNumSamples(sample),pts=CMSampleBufferGetPresentationTimeStamp(sample).seconds
+            let rate=asbd.pointee.mSampleRate,c=Int(asbd.pointee.mChannelsPerFrame)
+            guard n>0,n<=48000,total<=400000-n,pts.isFinite,rate.isFinite,rate>=8000,rate<=192000,
+                  channels==0 || channels==c,CMBlockBufferGetDataLength(block)>=n*c*4 else {
+                throw Failure(message:"diagnostic PCM limits or shape change")
+            }
+            channels=c;total+=n
+            var values=[Float](repeating:0,count:n*c)
+            let copied=values.withUnsafeMutableBytes{raw->OSStatus in
+                guard let base=raw.baseAddress else{return -1}
+                return CMBlockBufferCopyDataBytes(block,atOffset:0,dataLength:n*c*4,destination:base)
+            }
+            try check(copied==0,"diagnostic PCM copy")
+            for i in 0..<n {
+                let t=pts+Double(i)/rate
+                guard t>=0,t<2 else{continue}
+                let bin=min(99,Int(t/0.02))
+                for channel in 0..<c {
+                    let v=Double(values[i*c+channel])
+                    guard v.isFinite else{throw Failure(message:"nonfinite diagnostic PCM")}
+                    energies[bin]+=v*v;counts[bin]+=1
+                }
+            }
+        }
+        // Codec edit lists may trim the outermost AAC padding. The entire
+        // interior 1.92 s must be present, including all pulse/silence bins.
+        try check(reader.status == .completed && counts[2...97].allSatisfy{$0>=80},"incomplete diagnostic PCM interior")
+        let rms=zip(energies,counts).map{$0.1>0 ? sqrt($0.0/Double($0.1)):0}
+        let active=rms.indices.filter{rms[$0]>0.025}
+        guard let first=active.first,let last=active.last,active.count==last-first+1,
+              (27...32).contains(first),(37...42).contains(last),(7...15).contains(active.count) else {
+            throw Failure(message:"diagnostic pulse event/timing mismatch "+String(describing:active))
+        }
+        let inner=32...37
+        let level=sqrt(inner.map{energies[$0]}.reduce(0,+)/Double(inner.map{counts[$0]}.reduce(0,+)))
+        try check(level>0.05 && level<0.25,"diagnostic pulse level")
+        return .init(firstBin:first,lastBin:last,channels:channels,rms:level)
+    }
+
+    /// Check both actual cells at every frame, including the exact seam.
+    private static func checkMultiZonePictures(_ outputURL:URL) async throws->Int {
+        let asset=AVURLAsset(url:outputURL)
+        guard let track=try await asset.loadTracks(withMediaType:.video).first else{throw Failure(message:"MultiZone video")}
+        let reader=try AVAssetReader(asset:asset)
+        let output=AVAssetReaderTrackOutput(track:track,outputSettings:[kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA])
+        try check(reader.canAdd(output),"MultiZone picture reader");reader.add(output)
+        try check(reader.startReading(),"MultiZone picture reader start")
+        defer{if reader.status == .reading{reader.cancelReading()}}
+        var frame=0
+        while let sample=output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+            let pts=CMSampleBufferGetPresentationTimeStamp(sample)
+            try check(frame<60 && pts.isNumeric && pts.epoch==0 && CMTimeCompare(pts,CMTime(value:Int64(frame),timescale:30))==0,"MultiZone picture PTS")
+            guard let pixels=CMSampleBufferGetImageBuffer(sample),CVPixelBufferGetWidth(pixels)==360,
+                  CVPixelBufferGetHeight(pixels)==640,CVPixelBufferGetPixelFormatType(pixels)==kCVPixelFormatType_32BGRA,
+                  CVPixelBufferLockBaseAddress(pixels,.readOnly)==kCVReturnSuccess else{throw Failure(message:"MultiZone picture shape")}
+            defer{CVPixelBufferUnlockBaseAddress(pixels,.readOnly)}
+            let stride=CVPixelBufferGetBytesPerRow(pixels)
+            guard stride>=360*4,let bytes=CVPixelBufferGetBaseAddress(pixels)?.assumingMemoryBound(to:UInt8.self) else{throw Failure(message:"MultiZone picture pixels")}
+            func matches(_ x:Int,_ y:Int,_ rgb:[Int],_ tolerance:Int)->Bool {
+                let off=y*stride+x*4
+                return abs(Int(bytes[off+2])-rgb[0])<tolerance && abs(Int(bytes[off+1])-rgb[1])<tolerance && abs(Int(bytes[off])-rgb[2])<tolerance
+            }
+            let colors=zoneColors(frame)
+            try check(matches(180,128,colors[0],55) && matches(180,448,colors[1],55),"MultiZone cell/source identity at \(frame)")
+            try check(matches(20,255,[190,190,190],45) && matches(20,256,[40,40,40],45),"MultiZone exact seam y=256 at \(frame)")
+            frame+=1
+        }
+        try check(reader.status == .completed && frame==60,"MultiZone full 60-frame decode")
+        return frame
+    }
+
+    private static func checkStaticMultiZone(_ folder:URL) async throws->[String:Any] {
+        let picture=folder.appendingPathComponent("multizone-picture.mp4"),source=folder.appendingPathComponent("multizone-source.mp4")
+        try await writeMovie(picture,zones:true)
+        try await addDiagnosticPulse(picture:picture,output:source,folder:folder)
+        let asset=try await MediaPipeline.importFile(source)
+        defer{try? MediaPipeline.discardUncommittedImport(asset)}
+        let original=try MediaPipeline.mediaURL(for:asset),digest=try hash(original)
+        try check(asset.durationTicks==1200,"MultiZone fixture clock")
+        let clip=Clip(assetID:asset.id,sourceDurationTicks:1200),canvas=EditingSize(width:360,height:640)!
+        let control=Project(assets:[asset],clips:[clip],canvasWidth:360,canvasHeight:640)
+        // Authored manual ROI confirmation, not fabricated Vision evidence.
+        let descriptor=SmartReframeSource(assetID:asset.id,fileIdentity:"fixture-authored-multizone",orientation:"1,0,0,1",
+            width:640,height:360,startTick:0,durationTicks:1200,evidenceEngine:"fixture-authored-manual-multizone")
+        guard let plan=SmartReframePlan.make(source:descriptor,observations:[]),
+              let stack=plan.applyingConfirmedReaction(to:control,reviewedClip:clip,reviewedAsset:asset,
+                reviewedCanvas:canvas,currentSource:descriptor,expectedRevision:plan.revision,primary:zonePrimary,secondary:zoneSecondary,
+                protectedPrimary:UnitRegion(x:0.30,y:0.53,width:0.08,height:0.09)!,
+                protectedSecondary:UnitRegion(x:0.78,y:0.15,width:0.08,height:0.10)!,
+                cameraFraction:0.40,allowUnobservedManualRange:true) else{throw Failure(message:"manual MultiZone graph")}
+        try check(plan.reaction==nil && stack.clips[0].visualLayout?.webcam==zoneSecondary,"manual MultiZone confirmation")
+        var history=try ProjectHistory(control);try history.edit{$0=stack}
+        history.undo();try check(history.current==control,"MultiZone Undo")
+        history.redo();try check(history.current==stack,"MultiZone Redo")
+        let stacked=try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(history.current))
+        try check(stacked==stack,"MultiZone reopen")
+        let baselineURL=folder.appendingPathComponent("multizone-control.mp4"),stackURL=folder.appendingPathComponent("multizone-stack.mp4")
+        let baseline=try await MediaPipeline.prepare(control)
+        try await MediaPipeline.export(baseline,to:baselineURL)
+        let prepared=try await MediaPipeline.prepare(stacked)
+        try await MediaPipeline.export(prepared,to:stackURL)
+        let frameCount=try await checkMultiZonePictures(stackURL)
+        let authored=try await pulseWitness(original),base=try await pulseWitness(baselineURL),actual=try await pulseWitness(stackURL)
+        let baseRatio=base.rms/authored.rms,stackRatio=actual.rms/base.rms
+        try check((0.85...1.15).contains(baseRatio) && (0.90...1.10).contains(stackRatio) &&
+                  actual.channels==base.channels && abs(actual.firstBin-base.firstBin)<=1 && abs(actual.lastBin-base.lastBin)<=1 &&
+                  abs(base.firstBin-authored.firstBin)<=1 && abs(base.lastBin-authored.lastBin)<=1,"MultiZone audio time/gain changed")
+        try check(try hash(original)==digest,"MultiZone original changed")
+        return ["manual_confirmation":true,"vision_recall_claimed":false,"frames":frameCount,"cell_marker_checks":frameCount*2,
+                "seam_y":256,"seam_checks":frameCount*2,"source_pcm":authored.json,"control_pcm":base.json,"stack_pcm":actual.json,
+                "control_to_source_rms":baseRatio,"stack_to_control_rms":stackRatio,"undo_redo_reopen":true,"original_unchanged":true]
+    }
+
     static func run() async ->[String:Any] {
         var receipt:[String:Any]=["ok":false,"scope":"Separate synthetic native qualification, not physical-device or Vision face recall proof."]
         do {
@@ -323,6 +509,7 @@ private struct ReframeFixtureView:View {
             let mirrored=try await checkOrientation(folder,name:"horizontal-mirror",transform:CGAffineTransform(a:-1,b:0,c:0,d:1,tx:CGFloat(width),ty:0),
                 displayWidth:width,displayHeight:height,orientation:"-1,0,0,1",expected:[90,32,230,160])
             receipt["mirrored_source"]=mirrored
+            receipt["multizone"]=try await checkStaticMultiZone(folder)
             receipt["ok"]=true
         } catch {receipt["error"]=error.localizedDescription}
         return receipt

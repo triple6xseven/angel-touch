@@ -145,7 +145,18 @@ request epoch, and changed modification metadata while verifying unchanged
 media bytes. Each also reopens the encoded review, validates the real source
 descriptor, refuses a same-stamp wrong-width control and rejects the persisted
 review after changing the disposable asset metadata. These extra assets are
-disposable fixture-only originals. A native failure is a real
+disposable fixture-only originals. A separate static MultiZone A/V fixture
+authored two color-pattern regions and a single nonmusical 0.60–0.80s PCM
+diagnostic pulse. It uses explicitly confirmed manual ROIs, not an invented
+face or Vision positive. The 360×640 export must decode all 60 output pictures
+with two distinct changing cell markers and the exact y=256 seam. Decode
+original, same-timing no-layout control, and stacked audio separately into
+20ms RMS bins. Require one pulse event, interior PCM coverage, matching event
+timing (one-bin tolerance), and stack/control RMS 0.90–1.10 so that duplicated
+summed sound cannot pass merely because there is one encoded track. Compare
+control/source RMS 0.85–1.15 too. Motion, static MultiZone A/V and actual
+Vision recall are distinct claims; the latter still needs rights-cleared
+human footage and is not certified by these authored fixtures. A native failure is a real
 qualification blocker, not grounds for silently weakening the test.
 
 An exact branch-only GitHub Actions template is stored inert under

@@ -115,6 +115,25 @@ jobs:
                          "stale_metadata_refused", "original_bytes_unchanged",
                          "restored_identity_verified", "restored_mismatched_geometry_refused",
                          "restored_stale_metadata_refused"))
+          multi = r["multizone"]
+          assert multi["manual_confirmation"] is True and multi["vision_recall_claimed"] is False
+          assert multi["frames"] == 60 and multi["cell_marker_checks"] == 120
+          assert multi["seam_y"] == 256 and multi["seam_checks"] == 120
+          assert multi["undo_redo_reopen"] is True and multi["original_unchanged"] is True
+          source, control, stack = multi["source_pcm"], multi["control_pcm"], multi["stack_pcm"]
+          for pulse in (source, control, stack):
+              assert pulse["event_count"] == 1 and pulse["bin_seconds"] == 0.02
+              assert 27 <= pulse["first_bin"] <= 32 and 37 <= pulse["last_bin"] <= 42
+              assert 7 <= pulse["last_bin"] - pulse["first_bin"] + 1 <= 15
+              assert 0.05 < pulse["rms"] < 0.25 and 1 <= pulse["channels"] <= 2
+          assert control["channels"] == stack["channels"]
+          for a, b in ((source, control), (control, stack)):
+              assert abs(a["first_bin"] - b["first_bin"]) <= 1
+              assert abs(a["last_bin"] - b["last_bin"]) <= 1
+          assert 0.85 <= control["rms"] / source["rms"] <= 1.15
+          assert 0.90 <= stack["rms"] / control["rms"] <= 1.10
+          assert abs(multi["control_to_source_rms"] - control["rms"] / source["rms"]) < 1e-8
+          assert abs(multi["stack_to_control_rms"] - stack["rms"] / control["rms"]) < 1e-8
           print("Smart Reframe native fixture receipt verified")
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
