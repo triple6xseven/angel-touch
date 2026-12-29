@@ -197,10 +197,11 @@ enum DebugSpeedSmoke {
         guard reader.status == .completed,grid.isComplete,grid.acceptedCount==405 else {
             throw Failure(detail:"Retimed decoded grid \(grid.acceptedCount)/405.")
         }
+        let player = prepared.makePlayerItem()
         for i in 401..<405 {
             let time=Double(i)/30
             let observed=try contrast(await frame(exported,at:time))
-            let expected=try contrast(await frame(prepared.composition,at:time,composition:prepared.visuals))
+            let expected=try contrast(await frame(player.asset,at:time,composition:player.videoComposition))
             guard abs(expected-observed)<650 else {
                 throw Failure(detail:"Terminal frame \(i) mismatch: \(expected)/\(observed).")
             }
@@ -213,7 +214,6 @@ enum DebugSpeedSmoke {
         let present = try contrast(await frame(raw, at: 0.5))
         let absent = try contrast(await frame(raw, at: 1.5))
         guard absent - present > 1500 else { throw Failure(detail: "Fixture lacks positive/negative picture contrast.") }
-        let player = prepared.makePlayerItem()
         for probe in probes {
             let on = try contrast(await frame(exported, at: probe.present))
             let off = try contrast(await frame(exported, at: probe.absent))
