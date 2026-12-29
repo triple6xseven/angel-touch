@@ -120,6 +120,12 @@ request epoch, and changed modification metadata while verifying unchanged
 media bytes. These extra assets are disposable fixture-only originals. A native failure is a real
 qualification blocker, not grounds for silently weakening the test.
 
+An exact branch-only GitHub Actions template is stored inert under
+`docs/SMART_REFRAME_NATIVE_WORKFLOW.yml`. It must not be copied into
+`.github/workflows/` until the preexisting Mac checks finish. It pins the
+installed simulator runtime, rejects stale receipts, validates every required
+receipt field, and preserves the exact source SHA and environment metadata.
+
 When the integrator authorizes the Mac runner:
 
 ```sh
