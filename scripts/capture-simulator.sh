@@ -91,7 +91,7 @@ xcrun simctl status_bar "$DEVICE" override --time '9:41' --dataNetwork wifi \
   --batteryState discharging --batteryLevel 100 || true
 launch() {
   local result
-  if (( $# > 0 )) && [[ "$1" != "--angel-startup-private" && "$1" != "--angel-startup-resume" && "$1" != "--angel-fast-crop-home-demo" ]]; then
+  if (( $# > 0 )) && [[ "$1" != "--angel-startup-private" && "$1" != "--angel-startup-resume" && "$1" != "--angel-fast-crop-home-demo" && "$1" != "--angel-markup-demo" ]]; then
     result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" --angel-use-demo-workspace "$@")
   else
     result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" "$@")
@@ -586,6 +586,8 @@ assert hashes[0] != hashes[1] and hashes[0] != hashes[2], "Floating tools must d
 PYFLOAT
 
 # Actual native seeded Markup canvas, not a physical touch/Photos test.
+# Launch without --angel-use-demo-workspace: restoring the editor after Home
+# appears can dismiss the test cover and capture an unrelated editor screen.
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 rm -f "$DATA/tmp/angel-markup-ready"
 launch --angel-markup-demo

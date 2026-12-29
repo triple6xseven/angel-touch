@@ -201,8 +201,14 @@ struct FastMarkup:View {
             owners[i]=file;preview=image;loadedIndex=i
 #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--angel-markup-demo") {
+                // Commit the visible image state before the capture marker.
+                // Disappearing cover cancels this view's task and never passes.
+                loading=false
+                try await Task.sleep(for:.milliseconds(350))
+                try Task.checkCancellation()
+                guard loadingToken==token,index==i,loadedIndex==i,preview != nil else {return}
                 let marker=FileManager.default.temporaryDirectory.appendingPathComponent("angel-markup-ready")
-                try? Data("ready".utf8).write(to:marker,options:.atomic)
+                try Data("ready".utf8).write(to:marker,options:.atomic)
             }
 #endif
         } catch {if !Task.isCancelled,loadingToken==token {notice=error.localizedDescription}}
