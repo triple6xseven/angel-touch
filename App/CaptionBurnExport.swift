@@ -10,7 +10,7 @@ import EditingCore
 
 private enum CaptionStreamIssue: LocalizedError {
     case invalidTimeline, existingDestination, unsupportedVideo, unsupportedAudio
-    case cannotRead, cannotWrite, frameGrid(String), invalidBuffer, audioTiming, stalled
+    case cannotRead, cannotWrite, frameGrid(String), invalidBuffer, audioTiming(String), stalled
 
     var errorDescription: String? {
         switch self {
@@ -22,7 +22,7 @@ private enum CaptionStreamIssue: LocalizedError {
         case .cannotWrite: return "The captioned video could not be encoded."
         case .frameGrid(let detail): return "The composed video did not provide the exact expected 30 fps frames. " + detail
         case .invalidBuffer: return "Caption export received an unsupported frame buffer."
-        case .audioTiming: return "The composed audio did not match the selected timeline's timing."
+        case .audioTiming(let detail): return "The composed audio did not match the selected timeline's timing. " + detail
         case .stalled: return "Caption export stopped making progress. No partial video was published."
         }
     }
@@ -460,7 +460,7 @@ enum CaptionBurnExport {
         }
         try Task.checkCancellation()
         guard cursor.isComplete else { throw CaptionStreamIssue.frameGrid("Reader ended after \(cursor.acceptedCount) of \(cursor.frameCount) expected frames.") }
-        guard audioOutput == nil || audioCount > 0 else { throw CaptionStreamIssue.audioTiming }
+        guard audioOutput == nil || audioCount > 0 else { throw CaptionStreamIssue.audioTiming("No PCM buffers were emitted.") }
         let readerDeadline = ProcessInfo.processInfo.systemUptime + 30
         while reader?.status == .reading || audioReader?.status == .reading {
             try Task.checkCancellation()
@@ -561,7 +561,20 @@ enum CaptionBurnExport {
         guard pts.isNumeric, start.isNumeric, length.isNumeric, length > .zero, end.isNumeric,
               start >= .zero, start < duration, end > start, end <= duration + oneSample,
               previousPTS.map({ pts > $0 }) ?? true,
-              previousEnd.map({ start + oneSample >= $0 }) ?? true else { throw CaptionStreamIssue.audioTiming }
+              previousEnd.map({ start + oneSample >= $0 }) ?? true else {
+            // Keep the existing acceptance rule exactly. A rational witness is
+            // needed to distinguish an SDK trim/rounding issue from a real gap,
+            // overlapping PCM or an invalid source timeline.
+            func stamp(_ value: CMTime?) -> String {
+                guard let value else { return "none" }
+                return "\(value.value)/\(value.timescale) e\(value.epoch) flags=\(value.flags.rawValue)"
+            }
+            throw CaptionStreamIssue.audioTiming(
+                "rawPTS=\(stamp(pts)), rawDuration=\(stamp(CMSampleBufferGetDuration(sample))), " +
+                "outputStart=\(stamp(start)), outputDuration=\(stamp(length)), outputEnd=\(stamp(end)), " +
+                "previousPTS=\(stamp(previousPTS)), previousEnd=\(stamp(previousEnd)), " +
+                "timelineEnd=\(stamp(duration)), frames=\(CMSampleBufferGetNumSamples(sample)).")
+        }
         return (pts, end)
     }
 }

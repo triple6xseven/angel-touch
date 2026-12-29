@@ -138,6 +138,42 @@ DATA=$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE_ID" data)
 wait_file "$DATA/tmp/zxc-empty-ready" 60
 sleep 2
 screenshot "$OUT/01-empty.png"
+# Fail fast on the newest speed/pitch/reverse gate before costly Vision OCR.
+# Constant-rate composition, independently decoded picture/audio clock.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-speed-smoke
+speed="$DATA/tmp/angel-speed-receipt.json"
+wait_file "$speed" 540
+cp "$speed" "$OUT/Angel-speed-receipt.json"
+for fixture in Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4 Angel-pitch-preserve.mp4 Angel-pitch-preserve.m4a Angel-pitch-follow.mp4 Angel-pitch-follow.m4a Angel-pitch-captioned.mp4 Angel-reverse-copy.mp4 Angel-reverse-portrait.mp4; do
+  if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
+done
+python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
+import json, sys
+with open(sys.argv[1]) as file:
+    receipt = json.load(file)
+if not isinstance(receipt, dict) or receipt.get("ok") is not True:
+    sys.exit("Native speed smoke did not pass; see Angel-speed-receipt.json")
+if not any("VELOCITY_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Variable-rate native smoke marker missing")
+if not any("VELOCITY_SMOOTH_JOIN_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Smooth join native smoke marker missing")
+if not any("FREEZE_FRAME_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Freeze frame native smoke marker missing")
+if not any("AUDIO_PITCH_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Audio pitch native smoke marker missing")
+if not any("REVERSE_COPY_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Reverse copy native smoke marker missing")
+if not any("PITCH_EDITOR_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Editor audio pitch invalidation smoke marker missing")
+if not any("REVERSE_EDITOR_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Reverse editor transaction smoke marker missing")
+print("Native speed, freeze, audio pitch and reverse copy smoke receipt passed")
+PYSPEED
+test -s "$OUT/Angel-reverse-copy.mp4"
+test -s "$OUT/Angel-reverse-portrait.mp4"
+assert_alive
+
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 launch --zxc-demo --zxc-smoke --zxc-highlight-smoke
 # Import readiness is written atomically by the DEBUG editor, after its real
@@ -409,41 +445,6 @@ for name in Angel-repair-before.png Angel-repair-after.png; do
   file -b "$actual" | grep -q '^PNG image data,'
   cp "$actual" "$OUT/$name"
 done
-assert_alive
-
-# Constant-rate composition, independently decoded picture/audio clock.
-xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
-launch --angel-speed-smoke
-speed="$DATA/tmp/angel-speed-receipt.json"
-wait_file "$speed" 540
-cp "$speed" "$OUT/Angel-speed-receipt.json"
-for fixture in Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4 Angel-pitch-preserve.mp4 Angel-pitch-preserve.m4a Angel-pitch-follow.mp4 Angel-pitch-follow.m4a Angel-pitch-captioned.mp4 Angel-reverse-copy.mp4 Angel-reverse-portrait.mp4; do
-  if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
-done
-python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
-import json, sys
-with open(sys.argv[1]) as file:
-    receipt = json.load(file)
-if not isinstance(receipt, dict) or receipt.get("ok") is not True:
-    sys.exit("Native speed smoke did not pass; see Angel-speed-receipt.json")
-if not any("VELOCITY_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Variable-rate native smoke marker missing")
-if not any("VELOCITY_SMOOTH_JOIN_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Smooth join native smoke marker missing")
-if not any("FREEZE_FRAME_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Freeze frame native smoke marker missing")
-if not any("AUDIO_PITCH_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Audio pitch native smoke marker missing")
-if not any("REVERSE_COPY_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Reverse copy native smoke marker missing")
-if not any("PITCH_EDITOR_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Editor audio pitch invalidation smoke marker missing")
-if not any("REVERSE_EDITOR_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Reverse editor transaction smoke marker missing")
-print("Native speed, freeze, audio pitch and reverse copy smoke receipt passed")
-PYSPEED
-test -s "$OUT/Angel-reverse-copy.mp4"
-test -s "$OUT/Angel-reverse-portrait.mp4"
 assert_alive
 
 # Cold-start privacy must be measured with an existing valid project.

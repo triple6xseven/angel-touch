@@ -119,7 +119,16 @@ enum DebugPitchSmoke {
             let movie = root.appendingPathComponent("pitch-\(stem).mp4")
             let sound = root.appendingPathComponent("pitch-\(stem).m4a")
             try await MediaPipeline.export(prepared, to: movie)
+            // Preserve independent encoded witnesses even if the subsequent
+            // captioned export fails. These are synthetic DEBUG fixtures.
+            func retain(_ output: URL) throws {
+                let proof = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-"+output.lastPathComponent)
+                if FileManager.default.fileExists(atPath:proof.path) { try FileManager.default.removeItem(at:proof) }
+                try FileManager.default.copyItem(at:output,to:proof)
+            }
+            try retain(movie)
             _ = try await QuickOutput.audio(prepared, durationTicks: 3000, to: sound)
+            try retain(sound)
             let encoded = AVURLAsset(url: movie), audioOnly = AVURLAsset(url: sound)
             let movieLength = try await encoded.load(.duration).seconds
             let audioLength = try await audioOnly.load(.duration).seconds
@@ -132,14 +141,13 @@ enum DebugPitchSmoke {
             ]
             if mode == .followSpeed, let plan = try CaptionBurnPlan.make(project: reopened, style: .classic) {
                 let captioned = root.appendingPathComponent("pitch-captioned.mp4")
-                try await MediaPipeline.export(prepared, to: captioned, captionPlan: plan)
+                do { try await MediaPipeline.export(prepared, to: captioned, captionPlan: plan) }
+                catch { throw Failure(detail: "\(stem) captioned export: \(error.localizedDescription)") }
+                try retain(captioned)
                 let asset = AVURLAsset(url: captioned)
                 let length = try await asset.load(.duration).seconds
                 guard abs(length-5)<0.08 else { throw Failure(detail: "Captioned pitch duration \(length).") }
                 inputs.append(("captioned", asset,nil,nil))
-                let proof = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-pitch-captioned.mp4")
-                try? FileManager.default.removeItem(at:proof)
-                try FileManager.default.copyItem(at:captioned,to:proof)
             }
             guard inputs.count == (mode == .followSpeed ? 4 : 3) else {
                 throw Failure(detail: "Captioned pitch output fixture was not exercised.")
@@ -154,11 +162,6 @@ enum DebugPitchSmoke {
                     throw Failure(detail: "\(stem) \(name) frequency \(a.frequency)/\(b.frequency) Hz, ratios \(a.ratio)/\(b.ratio), concentration \(a.concentration)/\(b.concentration), expected \(expectedA)/\(expectedB).")
                 }
                 details.append("\(stem) \(name): \(a.frequency)/\(b.frequency) Hz, RMS \(a.rms)/\(b.rms), ratio \(a.ratio)/\(b.ratio), samples \(a.count)/\(b.count), concentration \(a.concentration)/\(b.concentration)")
-            }
-            for output in [movie,sound] {
-                let proof = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-"+output.lastPathComponent)
-                try? FileManager.default.removeItem(at:proof)
-                try FileManager.default.copyItem(at:output,to:proof)
             }
         }
         guard try Data(contentsOf: source) == original else { throw Failure(detail: "Pitch edit modified original.") }
