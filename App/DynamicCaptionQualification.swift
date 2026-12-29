@@ -138,8 +138,142 @@ import EditingCore
             peakTextures=max(peakTextures,scene.retainedTextureBytes)
             try require(try scene.overlay(atTick:100,reduceMotion:true) != nil,"preset \(preset.rawValue) reduced motion")
         }
+        DebugHighlightSmoke.stage("dynamic captions: native transcript admission and international layout")
+        let sessionChecks = try await verifyTranscriptAdmission(asset:asset,clip:edit,source:source)
+        let layoutChecks = try verifyInternationalLayout(asset:asset,clip:edit)
         try require(try Data(contentsOf:originalURL)==original,"original media changed")
-        return "DYNAMIC_CAPTIONS_V2: native decoded 3 aspect-ratio MP4s, \(totalFrames) exact 30fps frames, \(samplesChecked) color/safe-area and exact terminal picture probes; repeated GO distinguished and NORTH STAR group active together after Velocity; 4 prepared presets, canceled export left no output, clean player intact, maximum retained texture bytes \(peakTextures); synthetic ASR times, not physical device/actual recognition."
+        return "DYNAMIC_CAPTIONS_V2: native decoded 3 aspect-ratio MP4s, \(totalFrames) exact 30fps frames, \(samplesChecked) color/safe-area and exact terminal picture probes; repeated GO distinguished and NORTH STAR group active together after Velocity; 4 prepared presets, canceled export left no output, clean player intact, maximum retained texture bytes \(peakTextures); \(sessionChecks) native transcript admission/history probes and \(layoutChecks) international layout probes; synthetic ASR times, not physical device/actual recognition or mounted UI."
+    }
+
+    /// Exercise the actual native transcript session against an imported file,
+    /// not just pure Project equality. The host still owns mounting and save.
+    private static func verifyTranscriptAdmission(asset:MediaAsset,clip:Clip,source:URL) async throws -> Int {
+        let base = Project(assets:[asset],clips:[clip],canvasWidth:640,canvasHeight:360)
+        let epoch = UUID()
+        let session = try DynamicTranscriptSession(project:base,selectedClip:clip.id,workspaceEpoch:epoch)
+        var checks = 0
+        func refuses(_ why:String,_ work:() throws -> Void) throws {
+            do { try work(); throw Failure(detail:why) }
+            catch DynamicCaptionEditError.stale { checks += 1 }
+        }
+        try refuses("unchanged session generated an Apply request") { _ = try session.request(revision:session.draft.revision) }
+        guard let cue = session.draft.cues.first, let group = cue.dynamic?.groups.first else { throw Failure(detail:"native transcript group") }
+        let revision = session.draft.revision
+        try require(session.edit(revision:revision) {
+            try $0.correct(cueID:cue.id,groupID:group.id,text:"GO NOW",start:group.startTicks,end:group.endTicks,expectedRevision:revision)
+        },"native correction refused")
+        let request = try session.request(revision:session.draft.revision)
+        try session.validate(request,current:base,workspaceEpoch:epoch)
+        guard let corrected = request.candidate.assets[0].captionCues?.first?.dynamic?.groups.first else { throw Failure(detail:"corrected native group") }
+        try require(corrected.id == group.id && corrected.text == "GO NOW" && corrected.observation == group.observation && corrected.textEdited && !corrected.timingEdited,"native correction changed evidence or timing")
+        checks += 1
+        let plan = try DynamicCaptionTimeline.prepare(project:request.candidate)
+        _ = try await DynamicCaptionScene.prepareAsync(plan:plan,width:640,height:360)
+        try session.validate(request,current:base,workspaceEpoch:epoch)
+        checks += 1
+        try refuses("changed workspace accepted a native request") { try session.validate(request,current:base,workspaceEpoch:UUID()) }
+        var different = base; different.canvasWidth = 642
+        let changedProject = different
+        try refuses("changed project accepted a native request") { try session.validate(request,current:changedProject,workspaceEpoch:epoch) }
+        var history = try ProjectHistory(base)
+        try history.edit { $0 = request.candidate }
+        history.undo()
+        try require(history.current == base && !history.canUndo && history.canRedo,"one native transcript Undo")
+        history.redo()
+        try require(history.current == request.candidate && !history.canRedo,"native transcript Redo")
+        checks += 2
+        let beforeStale = session.draft
+        var staleExecuted = false
+        let staleAccepted = session.edit(revision:revision) { _ in staleExecuted = true }
+        try require(!staleAccepted && !staleExecuted && session.draft == beforeStale,"stale native correction executed or mutated draft")
+        checks += 1
+        let styleRevision = session.draft.revision
+        try require(session.edit(revision:styleRevision) {
+            try $0.setStyle(.init(preset:.editorial),expectedRevision:styleRevision)
+        },"native style correction refused")
+        try refuses("old native Apply survived a style revision") { try session.validate(request,current:base,workspaceEpoch:epoch) }
+        let latest = try session.request(revision:session.draft.revision)
+        try session.validate(latest,current:base,workspaceEpoch:epoch)
+        session.cancel()
+        try refuses("closed native session accepted an Apply") { try session.validate(latest,current:base,workspaceEpoch:epoch) }
+        // Change only a SECOND disposable synthetic import, never the source
+        // used by the decoded MP4 witness, then confirm the live file key is
+        // checked again before the host may persist the old request.
+        let disposable = try await MediaPipeline.importFile(source)
+        defer { try? MediaPipeline.discardUncommittedImport(disposable) }
+        let otherClip = Clip(assetID:disposable.id,sourceDurationTicks:600)
+        let otherProject = Project(assets:[disposable],clips:[otherClip],canvasWidth:640,canvasHeight:360)
+        let other = try DynamicTranscriptSession(project:otherProject,selectedClip:otherClip.id,workspaceEpoch:epoch)
+        let otherRevision = other.draft.revision
+        try require(other.edit(revision:otherRevision) {
+            try $0.addManual(text:"OWNED",start:0,end:200,expectedRevision:otherRevision)
+        },"disposable native correction refused")
+        let old = try other.request(revision:other.draft.revision)
+        try other.validate(old,current:otherProject,workspaceEpoch:epoch)
+        let url = try MediaPipeline.mediaURL(for:disposable)
+        let handle = try FileHandle(forWritingTo:url)
+        do {
+            try handle.seekToEnd(); try handle.write(contentsOf:Data([0])); try handle.close()
+        } catch { try? handle.close(); throw error }
+        try refuses("changed native source accepted an old request") { try other.validate(old,current:otherProject,workspaceEpoch:epoch) }
+        other.cancel()
+        return checks
+    }
+
+    /// A single multiword non-Latin timed group must wrap as text, not
+    /// gain fabricated word timestamps. Qualify actual Core Text ink and
+    /// canvas placement independently from the existing ASCII MP4 fixture.
+    private static func verifyInternationalLayout(asset:MediaAsset,clip:Clip) throws -> Int {
+        let group = DynamicCaptionGroup(text:"СЕВЕРНАЯ ЗВЕЗДА",startTicks:501,endTicks:699,origin:.manual)
+        var style = DynamicCaptionStyle(preset:.studio)
+        style.activeColor = .init(255,0,255); style.animation = .none
+        style.lineCharacterLimit = 12; style.maximumLines = 2
+        func project(_ style:DynamicCaptionStyle,width:Int,height:Int,group:DynamicCaptionGroup) -> Project {
+            var copy = asset
+            let payload = DynamicCaptionPayload(groups:[group],style:style)
+            copy.captionCues = [CaptionCue(startTicks:501,durationTicks:198,text:payload.displayText,dynamic:payload)]
+            return Project(assets:[copy],clips:[clip],canvasWidth:width,canvasHeight:height)
+        }
+        let context = CIContext(options:[.cacheIntermediates:false])
+        func colorRows(_ raster:CGImage) throws -> [Int] {
+            let bytes = try pixels(raster)
+            var rows = [Int](repeating:0,count:raster.height)
+            for y in 0..<raster.height { for x in 0..<raster.width {
+                let index = (y*raster.width+x)*4
+                let r = Int(bytes[index]), g = Int(bytes[index+1]), b = Int(bytes[index+2])
+                if min(r,b)>120 && min(r,b)-g>38 { rows[y] += 1 }
+            } }
+            return rows
+        }
+        let short = DynamicCaptionGroup(text:"СЕВЕРНАЯ",startTicks:501,endTicks:699,origin:.manual)
+        var checks = 0
+        for (width,height) in [(640,360),(360,640),(480,480)] {
+            try Task.checkCancellation()
+            let plan = try DynamicCaptionTimeline.prepare(project:project(style,width:width,height:height,group:group))
+            try require(plan.pages.flatMap(\.groups).count == 1 && plan.pages.flatMap(\.groups).first?.timeline == (100..<199),"international text invented timing")
+            let scene = try DynamicCaptionScene.prepare(plan:plan,width:width,height:height)
+            guard let overlay = try scene.overlay(atTick:100), scene.safeArea.contains(overlay.extent),
+                  let raster = context.createCGImage(overlay,from:overlay.extent) else { throw Failure(detail:"international safe raster") }
+            let rows = try colorRows(raster)
+            let controlPlan = try DynamicCaptionTimeline.prepare(project:project(style,width:width,height:height,group:short))
+            let controlScene = try DynamicCaptionScene.prepare(plan:controlPlan,width:width,height:height)
+            guard let single = try controlScene.overlay(atTick:100), let singleRaster = context.createCGImage(single,from:single.extent) else { throw Failure(detail:"international single-line control") }
+            let control = try colorRows(singleRaster)
+            guard let top = rows.firstIndex(where:{ $0>0 }), let bottom = rows.lastIndex(where:{ $0>0 }), top<bottom,
+                  let controlTop = control.firstIndex(where:{ $0>0 }), let controlBottom = control.lastIndex(where:{ $0>0 }), controlTop<controlBottom else { throw Failure(detail:"international active glyphs absent") }
+            let middle = (top+bottom)/2
+            try require(Double(bottom-top)>1.4*Double(controlBottom-controlTop) && rows[top...middle].reduce(0,+)>=8 && rows[(middle+1)...bottom].reduce(0,+)>=8,"international wrap lacks two active rows versus single-line control")
+            let before = try scene.overlay(atTick:80), after = try scene.overlay(atTick:200)
+            try require(before==nil && after==nil,"international group leaked outside authored range")
+            checks += 1
+            var impossible=style; impossible.maximumLines=1
+            let invalid = try DynamicCaptionTimeline.prepare(project:project(impossible,width:width,height:height,group:group))
+            do {
+                _ = try DynamicCaptionScene.prepare(plan:invalid,width:width,height:height)
+            } catch DynamicCaptionRenderIssue.layout { checks += 1; continue }
+            throw Failure(detail:"international line limit silently dropped text")
+        }
+        return checks
     }
 
     private static func writeGray(_ url: URL) async throws {

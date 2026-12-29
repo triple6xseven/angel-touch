@@ -5,7 +5,7 @@ import CoreText
 import CoreGraphics
 import EditingCore
 
-private enum DynamicCaptionRenderIssue: LocalizedError {
+enum DynamicCaptionRenderIssue: LocalizedError {
     case canvas, layout, memory, overlap, texture
     var errorDescription: String? {
         switch self {
