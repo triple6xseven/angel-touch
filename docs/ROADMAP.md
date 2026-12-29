@@ -100,7 +100,7 @@ his iPhone XS Max; simulator evidence is not a physical-device benchmark.
 - Shared timed effect descriptor/parameter curves, frame budget and
   independent render parity. Add **RGB Glitch**, chromatic aberration,
   **Camera Shake**, **Motion Blur** (real motion-dependent sampling, not
-  whole-frame blur), **Cinematic Glow**, film grain and color looks. Effects
+  whole-frame blur), **Cinematic Glow**, film grain, crop-relative lens vignette and artistic tilt-shift focus, and color looks. Effects
   should be bounded, reversible, aesthetic presets with adjustable intensity.
 - **Dynamic Captions**: word-level timings and safe word highlighting,
   editable transcript, layout templates (safe margins, contrast, optional

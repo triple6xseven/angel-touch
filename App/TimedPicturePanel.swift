@@ -36,6 +36,8 @@ struct TimedPicturePanel: View {
         case .cameraShake: "Camera shake"
         case .cameraMotionBlur: "Camera motion blur"
         case .filmGrain: "Film grain"
+        case .lensVignette: "Lens vignette"
+        case .tiltShift: "Tilt shift"
         }
     }
     private func detail(_ style: TimedPictureEffect.Style) -> LocalizedStringKey {
@@ -45,6 +47,8 @@ struct TimedPicturePanel: View {
         case .cameraShake: "Source-timed movement with a small automatic zoom to cover the edges."
         case .cameraMotionBlur: "Motion from the editor camera, sampled through a short shutter. Does not detect moving objects."
         case .filmGrain: "Animated monochrome film texture that follows source time."
+        case .lensVignette: "Darken the edges of the selected picture while keeping the center clear."
+        case .tiltShift: "Keep a horizontal focus band sharp and soften the foreground and background. Artistic blur, not estimated depth."
         }
     }
     private func update(style: TimedPictureEffect.Style? = nil, strength: Int? = nil,

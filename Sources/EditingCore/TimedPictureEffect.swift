@@ -4,7 +4,7 @@ import Foundation
 /// Source-anchored, non-destructive picture effect. A timing envelope is
 /// independent of the renderer and survives a clip split or speed edit.
 public struct TimedPictureEffect: Codable, Equatable, Sendable {
-    public enum Style: String, Codable, CaseIterable, Hashable, Sendable { case cinematicGlow, rgbSplit, cameraShake, cameraMotionBlur, filmGrain }
+    public enum Style: String, Codable, CaseIterable, Hashable, Sendable { case cinematicGlow, rgbSplit, cameraShake, cameraMotionBlur, filmGrain, lensVignette, tiltShift }
     public enum Envelope: String, Codable, CaseIterable, Hashable, Sendable { case steady, breathe, custom, keyframes }
     public static let maximumStackCount = 3
 
