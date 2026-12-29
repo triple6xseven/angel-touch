@@ -7,7 +7,7 @@ import EditingCore
 private enum SpeechIssue: LocalizedError {
     case unsupportedSource, invalidRange, tooLong, missingSource, sourceChanged
     case missingAudio, incompleteAudio, badDestination, destinationExists, badExport
-    case unsupportedLocale, unavailable, authorization, configuration, timeout
+    case unsupportedLocale, unavailable, authorization, configuration, timeout, invalidRecognition, existingCaptions
 
     var errorDescription: String? {
         switch self {
@@ -26,6 +26,8 @@ private enum SpeechIssue: LocalizedError {
         case .authorization: return "Speech recognition permission is required for captions. You can enable it in Settings."
         case .configuration: return "Speech recognition is not configured in this build."
         case .timeout: return "On-device speech recognition timed out. Try a shorter clip."
+        case .invalidRecognition: return "On-device recognition returned unsupported or invalid segment timing. Existing captions were not changed."
+        case .existingCaptions: return "Stored or explicitly deleted captions are authoritative. Director will not replace them."
         }
     }
 }
@@ -34,7 +36,7 @@ private enum SpeechIssue: LocalizedError {
 /// A cancellation before the continuation is installed is retained and
 /// delivered once installation occurs; late recognition callbacks are ignored.
 @MainActor
-private final class SpeechGate<Value> {
+private final class SpeechGate<Value: Sendable> {
     private var continuation: CheckedContinuation<Value, Error>?
     private var earlyResult: Result<Value, Error>?
     private var completed = false
@@ -87,6 +89,21 @@ private final class SpeechGate<Value> {
     }
 }
 
+/// The native recognizer delivers callbacks on its configured queue. Claim
+/// at most one terminal callback before copying text or scheduling MainActor
+/// work; a cancelled or timed-out request rejects later terminal callbacks.
+private final class SpeechCallbackLatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var closed = false
+    func claim() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !closed else { return false }
+        closed = true
+        return true
+    }
+    func close() { lock.lock(); closed = true; lock.unlock() }
+}
+
 /// Explicit, local file-to-caption transcription. This service never uses
 /// the microphone, never sends an audio file to an API, and never retries a
 /// failed on-device request using online speech recognition.
@@ -105,9 +122,44 @@ enum SpeechTranscriber {
         }
     }
 
+    private struct Limits: Sendable {
+        let count: Int
+        let textBytes: Int
+        static let captions = Self(count: CaptionCue.maximumCountPerAsset * 32,
+                                   textBytes: CaptionCue.maximumCountPerAsset * CaptionCue.maximumTextUTF8Bytes)
+        static let director = Self(count: DirectorSpeechEvidence.maximumSegments,
+                                   textBytes: DirectorSpeechEvidence.maximumTextBytes)
+    }
+
     static func transcribe(asset: MediaAsset, clip: Clip, localeIdentifier: String) async throws -> [CaptionCue] {
-        let selection = try select(asset, clip: clip)
         try Task.checkCancellation()
+        let selection = try select(asset, clip: clip)
+        let result = try await transcribeSegments(selection, localeIdentifier: localeIdentifier, limits: .captions)
+        let words = result.map { CaptionWord(timestamp: $0.timestamp, duration: $0.duration, text: $0.text) }
+        return CaptionTimeline.cues(words: words, sourceStartTicks: selection.startTicks,
+                                    sourceDurationTicks: selection.durationTicks)
+    }
+
+    /// Separate, explicitly requested and uncommitted Director evidence. Use
+    /// the identical local recognizer and extraction pipeline, not a second
+    /// recognizer or another extraction for display captions. Store nothing.
+    static func transcribeDirector(asset: MediaAsset, clip: Clip,
+                                   localeIdentifier: String) async throws -> DirectorSpeechEvidence {
+        try Task.checkCancellation()
+        guard asset.captionCues == nil else { throw SpeechIssue.existingCaptions }
+        guard let scope = DirectorScope(asset: asset, clip: clip) else { throw SpeechIssue.unsupportedSource }
+        let selection = try select(asset, clip: clip)
+        let result = try await transcribeSegments(selection, localeIdentifier: localeIdentifier, limits: .director)
+        guard let evidence = DirectorSpeechEvidence(scope: scope, capture: scope.range, samples: result,
+                                                    localeIdentifier: Locale.canonicalIdentifier(from: localeIdentifier))
+        else { throw SpeechIssue.invalidRecognition }
+        try verifyUnchanged(selection)
+        return evidence
+    }
+
+    private static func transcribeSegments(_ selection: Selection, localeIdentifier: String,
+                                           limits: Limits) async throws -> [DirectorSpeechSample] {
+        try verifyUnchanged(selection)
         let locale = Locale(identifier: localeIdentifier)
         let canonical = Locale.canonicalIdentifier(from: locale.identifier)
         guard !localeIdentifier.isEmpty,
@@ -132,10 +184,9 @@ enum SpeechTranscriber {
         let scratch = folder.appendingPathComponent("selected.m4a")
         try await exportAudio(selection, to: scratch)
         try verifyUnchanged(selection)
-        let words = try await recognize(recognizer, file: scratch)
+        let segments = try await recognize(recognizer, file: scratch, limits: limits)
         try verifyUnchanged(selection)
-        return CaptionTimeline.cues(words: words, sourceStartTicks: selection.startTicks,
-                                    sourceDurationTicks: selection.durationTicks)
+        return segments
     }
 
     /// Safe audio-only extraction for a selected source interval. Does not
@@ -203,9 +254,11 @@ enum SpeechTranscriber {
             // require the nonempty mappings to span the selected range
             // continuously, rather than inventing audio in an edit-list gap.
             let segments = try await audio.load(.segments)
+            guard segments.count <= 30_000 else { throw SpeechIssue.incompleteAudio }
             if !segments.isEmpty {
                 var intervals: [CMTimeRange] = []
                 for segment in segments {
+                    try Task.checkCancellation()
                     let overlap = CMTimeRangeGetIntersection(requested, otherRange: segment.timeMapping.target)
                     guard overlap.isValid, overlap.start.isNumeric, overlap.duration.isNumeric,
                           overlap.duration > .zero else { continue }
@@ -266,25 +319,26 @@ enum SpeechTranscriber {
         if status == .authorized { return }
         guard status == .notDetermined else { throw SpeechIssue.authorization }
 
-        let gate = SpeechGate<SFSpeechRecognizerAuthorizationStatus>()
-        let answer: SFSpeechRecognizerAuthorizationStatus = try await withTaskCancellationHandler(operation: {
+        let gate = SpeechGate<Bool>()
+        let authorized: Bool = try await withTaskCancellationHandler(operation: {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
                 guard gate.install(continuation) else { return }
                 gate.setTimeout(seconds: 180)
-                SFSpeechRecognizer.requestAuthorization { [weak gate] answer in
+                SFSpeechRecognizer.requestAuthorization { @Sendable [weak gate] answer in
                     // Apple's permission dialog cannot be programmatically
                     // cancelled. Its eventual callback owns no waiter if our
                     // editing operation has already completed or timed out.
-                    Task { @MainActor [weak gate] in gate?.finish(.success(answer)) }
+                    let granted = answer == .authorized
+                    Task { @MainActor [weak gate] in gate?.finish(.success(granted)) }
                 }
             }
         }, onCancel: { Task { @MainActor in gate.finish(.failure(CancellationError()), cancelWork: true) } })
         try Task.checkCancellation()
-        guard answer == .authorized else { throw SpeechIssue.authorization }
+        guard authorized else { throw SpeechIssue.authorization }
     }
 
-    private static func recognize(_ recognizer: SFSpeechRecognizer, file: URL) async throws -> [CaptionWord] {
+    private static func recognize(_ recognizer: SFSpeechRecognizer, file: URL, limits: Limits) async throws -> [DirectorSpeechSample] {
         guard recognizer.supportsOnDeviceRecognition, recognizer.isAvailable
         else { throw SpeechIssue.unavailable }
         let request = SFSpeechURLRecognitionRequest(url: file)
@@ -293,8 +347,14 @@ enum SpeechTranscriber {
         request.taskHint = .dictation
         request.addsPunctuation = true
 
-        let gate = SpeechGate<[CaptionWord]>()
-        let words: [CaptionWord] = try await withTaskCancellationHandler(operation: {
+        let callbacks = OperationQueue()
+        callbacks.name = "AngelTouch.OnDeviceSpeech"
+        callbacks.maxConcurrentOperationCount = 1
+        callbacks.qualityOfService = .userInitiated
+        recognizer.queue = callbacks
+        let latch = SpeechCallbackLatch()
+        let gate = SpeechGate<[DirectorSpeechSample]>()
+        let words: [DirectorSpeechSample] = try await withTaskCancellationHandler(operation: {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
                 guard gate.install(continuation) else { return }
@@ -304,21 +364,40 @@ enum SpeechTranscriber {
                     return
                 }
                 gate.setTimeout(seconds: 90)
-                let task = recognizer.recognitionTask(with: request) { result, error in
+                let task = recognizer.recognitionTask(with: request) { @Sendable [weak gate] result, error in
                     if let error {
-                        Task { @MainActor in gate.finish(.failure(error), cancelWork: true) }
+                        guard latch.claim() else { return }
+                        Task { @MainActor [weak gate] in gate?.finish(.failure(error), cancelWork: true) }
                         return
                     }
-                    guard let result, result.isFinal else { return }
+                    guard let result, result.isFinal, latch.claim() else { return }
                     // Copy only the final scalar/text values on the callback
                     // queue; do not retain Speech framework result objects.
-                    let words = result.bestTranscription.segments.map {
-                        CaptionWord(timestamp: $0.timestamp, duration: $0.duration, text: $0.substring)
+                    let segments = result.bestTranscription.segments
+                    guard segments.count <= limits.count else {
+                        Task { @MainActor [weak gate] in gate?.finish(.failure(SpeechIssue.invalidRecognition), cancelWork: true) }
+                        return
                     }
-                    Task { @MainActor in gate.finish(.success(words)) }
+                    var words: [DirectorSpeechSample] = []
+                    words.reserveCapacity(segments.count)
+                    var bytes = 0
+                    for segment in segments {
+                        let text = segment.substring
+                        let count = text.utf8.count
+                        guard count <= limits.textBytes - bytes else {
+                            Task { @MainActor [weak gate] in gate?.finish(.failure(SpeechIssue.invalidRecognition), cancelWork: true) }
+                            return
+                        }
+                        bytes += count
+                        words.append(.init(timestamp: segment.timestamp, duration: segment.duration,
+                                           text: text, recognitionConfidence: Double(segment.confidence)))
+                    }
+                    let final = words
+                    Task { @MainActor [weak gate] in gate?.finish(.success(final)) }
                 }
                 gate.attach(stop: {
                     // Hold the recognizer through task completion/cancel.
+                    latch.close()
                     task.cancel()
                     _ = recognizer
                 })
@@ -328,3 +407,83 @@ enum SpeechTranscriber {
         return words
     }
 }
+
+#if DEBUG
+extension SpeechTranscriber {
+    /// Real native control-flow and admission qualification. This intentionally
+    /// does not start Speech recognition, prompt for permission, or imply
+    /// a language model was installed on the simulator.
+    static func qualifyControlFlow() async throws -> String {
+        struct Failure: LocalizedError {
+            let description: String
+            var errorDescription: String? { description }
+        }
+        func require(_ value: Bool, _ detail: String) throws {
+            if !value { throw Failure(description: detail) }
+        }
+        let early = SpeechGate<Int>()
+        var earlyStops = 0
+        early.finish(.failure(CancellationError()), cancelWork: true)
+        early.attach { earlyStops += 1 }
+        early.finish(.success(19))
+        do {
+            let _: Int = try await withCheckedThrowingContinuation { continuation in
+                _ = early.install(continuation)
+            }
+            throw Failure(description: "SpeechGate lost pre-install cancellation")
+        } catch is CancellationError {}
+        try require(earlyStops == 1, "SpeechGate early stop did not run exactly once")
+
+        let success = SpeechGate<Int>()
+        var successStops = 0
+        let value: Int = try await withCheckedThrowingContinuation { continuation in
+            guard success.install(continuation) else { return }
+            success.attach { successStops += 1 }
+            success.finish(.success(7))
+            success.finish(.failure(CancellationError()), cancelWork: true)
+        }
+        try require(value == 7 && successStops == 0, "SpeechGate repeated final completion altered successful result")
+
+        let timeout = SpeechGate<Int>()
+        var timeoutStops = 0
+        do {
+            let _: Int = try await withCheckedThrowingContinuation { continuation in
+                guard timeout.install(continuation) else { return }
+                timeout.attach { timeoutStops += 1 }
+                timeout.setTimeout(seconds: 0)
+            }
+            throw Failure(description: "SpeechGate timeout failed")
+        } catch SpeechIssue.timeout {}
+        timeout.finish(.success(9))
+        try require(timeoutStops == 1, "SpeechGate timeout did not stop exactly once")
+        let latch = SpeechCallbackLatch()
+        try require(latch.claim() && !latch.claim(), "Speech callback admitted repeated terminal delivery")
+        let canceled = SpeechCallbackLatch(); canceled.close()
+        try require(!canceled.claim(), "Speech callback admitted delivery after cancellation")
+
+        let asset = MediaAsset(filename: "no-speech-control-file.mov", kind: .video, durationTicks: 36_601)
+        let clip = Clip(assetID: asset.id, sourceDurationTicks: 3000)
+        let task = Task { @MainActor in
+            try await transcribeDirector(asset: asset, clip: clip, localeIdentifier: "en-US")
+        }
+        task.cancel()
+        do { _ = try await task.value; throw Failure(description: "Speech pre-start cancellation failed") }
+        catch is CancellationError {}
+        var edited = asset
+        edited.captionCues = []
+        do { _ = try await transcribeDirector(asset: edited, clip: clip, localeIdentifier: "en-US")
+            throw Failure(description: "Speech revived explicitly deleted captions") }
+        catch SpeechIssue.existingCaptions {}
+        edited.captionCues = [CaptionCue(startTicks: 0, durationTicks: 600, text: "User edit")]
+        do { _ = try await transcribeDirector(asset: edited, clip: clip, localeIdentifier: "en-US")
+            throw Failure(description: "Speech admitted stored captions") }
+        catch SpeechIssue.existingCaptions {}
+        let tooLong = Clip(assetID: asset.id, sourceDurationTicks: 36_001)
+        do { _ = try await transcribeDirector(asset: asset, clip: tooLong, localeIdentifier: "en-US")
+            throw Failure(description: "Speech admitted a request over 60 seconds") }
+        catch SpeechIssue.tooLong {}
+        try require(asset.captionCues == nil && edited.captionCues?.first?.text == "User edit", "Speech changed original caption metadata")
+        return "DIRECTOR_SPEECH_CONTROL_V1: native gate early/late/cancel/timeout and callback terminal latch, pre-start cancellation, 60s bound, stored and explicitly deleted caption refusal. No recognizer or authorization request performed; language-model/word accuracy remains unverified."
+    }
+}
+#endif

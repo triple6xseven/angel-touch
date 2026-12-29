@@ -34,10 +34,15 @@ enum DebugHighlightSmoke {
             do {
                 stage("highlight evidence")
                 try await qualify(notes: &notes)
+                stage("Director speech control")
+                notes.append(try await SpeechTranscriber.qualifyControlFlow())
+                notes.append(try await DirectorSpeechQualification.runIfRequested())
                 stage("game event OCR")
                 notes.append(try await DebugGameEventSmoke.run())
                 stage("beat guide")
                 notes.append(try await DebugBeatSmoke.run())
+                stage("Director soundtrack decoded export")
+                notes.append(try await DirectorExportQualification.run())
                 stage("editor workspace")
                 notes.append(try await DebugWorkspaceSmoke.run())
                 stage("caption burn fixture")
@@ -108,6 +113,8 @@ enum DebugHighlightSmoke {
             throw Failure(detail: "Expected exactly one dual-cue suggestion near 11s; audio-only at 6s and motion-only at 16s must not be suggested.")
         }
         notes.append("One dual-cue video suggestion; two negative-control single-cue events suppressed.")
+        notes.append(try await DirectorQualification.run(asset: asset, clip: clip, originalURL: originalURL,
+                                                         originalBytes: originalBytes))
 
         // The separate motion profile can reuse a full tape but must not
         // interpret sound-only peaks as visual activity.

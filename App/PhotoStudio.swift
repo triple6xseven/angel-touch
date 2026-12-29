@@ -8,6 +8,7 @@ struct PhotoStudio: View {
     @Environment(\.editorPalette) private var palette
     let request: StudioRequest
     let addToTimeline: ((URL) async throws -> Void)?
+    var onWorkDrained: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -75,7 +76,11 @@ struct PhotoStudio: View {
             updateRevealPreference()
             session.open(request)
         }
-        .onDisappear { session.close() }
+        .onDisappear {
+            if let onWorkDrained {
+                Task { await session.closeAndDrain(); onWorkDrained() }
+            } else { session.close() }
+        }
         .onChange(of: reduceMotion) { _, _ in updateRevealPreference() }
         .onChange(of: scenePhase) { _, phase in
             updateRevealPreference()

@@ -15,6 +15,9 @@ final class FastCropController: ObservableObject {
     @Published var issue:String?
     private let store=FastCropStore()
     private var operation:Task<Void,Never>?
+    private var restoring = false
+    var isBusy: Bool { operation != nil || restoring }
+    var mayStartWork: () -> Bool = { true }
     private enum Input { case picker(PhotosPickerItem), recent(String) }
     private var pending:[UUID:Input]=[:]
     // Current session only. A durable manifest deliberately contains no
@@ -25,7 +28,9 @@ final class FastCropController: ObservableObject {
     private var resumeAfterForeground=false
 
     func restore() async {
-        guard !loaded else { return }
+        guard !loaded, !restoring else { return }
+        restoring = true
+        defer { restoring = false }
         loaded=true
         do {
             batch=try await store.restore()
@@ -61,8 +66,9 @@ final class FastCropController: ObservableObject {
     }
 
     private func startInputs(_ selection:[Input]) {
-        guard !selection.isEmpty,selection.count<=FastCropBatch.maximumItems,
+        guard !restoring,!selection.isEmpty,selection.count<=FastCropBatch.maximumItems,
               batch==nil,operation==nil,!saving else { return }
+        guard mayStartWork() else { issue = "Finish or pause the current media job first."; return }
         issue=nil;running=true;resumeAfterForeground=false
         beginGracePeriod()
         operation=Task { [self] in
@@ -87,8 +93,9 @@ final class FastCropController: ObservableObject {
     /// The unprocessed provider handles remain in memory during an in-app
     /// pause. Restart after a process kill resumes already-staged local files.
     func resume() {
-        guard operation==nil,!saving,let batch,
+        guard !restoring,operation==nil,!saving,let batch,
               !batch.stagedIDs.isEmpty || !pending.isEmpty else { return }
+        guard mayStartWork() else { issue = "Finish or pause the current media job first."; return }
         running=true;issue=nil;resumeAfterForeground=false
         beginGracePeriod()
         operation=Task { [self] in
@@ -145,14 +152,15 @@ final class FastCropController: ObservableObject {
     func resumeIfForeground() {
         guard resumeAfterForeground,operation==nil,
               UIApplication.shared.applicationState == .active else { return }
-        resumeAfterForeground=false
+        guard mayStartWork() else { return }
         resume()
     }
 
     /// Save only verified new PNGs. One authorized Photos transaction; no
     /// change requests for original asset IDs exist in this default mode.
     func saveCopies() {
-        guard operation==nil,!saving,batch?.readyIDs.isEmpty==false else { return }
+        guard !restoring,operation==nil,!saving,batch?.readyIDs.isEmpty==false else { return }
+        guard mayStartWork() else { issue = "Finish or pause the current media job first."; return }
         saving=true;issue=nil
         beginGracePeriod()
         operation=Task { [self] in
@@ -201,9 +209,10 @@ final class FastCropController: ObservableObject {
     /// Requires the panel's explicit per-transaction confirmation. A preference
     /// merely changes which action is offered; it never starts a Photos write.
     func editOriginals(confirmed:[UUID]) {
-        guard operation==nil,!running,!saving,!confirmed.isEmpty,confirmed==eligibleOriginalIDs else { return }
+        guard !restoring,operation==nil,!running,!saving,!confirmed.isEmpty,confirmed==eligibleOriginalIDs else { return }
         let map=Dictionary(uniqueKeysWithValues:confirmed.compactMap { id in originalRefs[id].map{ (id,$0) } })
         guard map.count==confirmed.count else { return }
+        guard mayStartWork() else { issue = "Finish or pause the current media job first."; return }
         saving=true;issue=nil
         beginGracePeriod()
         operation=Task { [self] in
@@ -235,7 +244,7 @@ final class FastCropController: ObservableObject {
     }
 
     func clear() {
-        guard operation==nil,!saving,batch != nil else { return }
+        guard !restoring,operation==nil,!saving,batch != nil,mayStartWork() else { return }
         operation=Task { [self] in
             defer { operation=nil }
             do {
