@@ -2196,6 +2196,9 @@ struct EditorView: View {
         .task {
 #if DEBUG
             let startupTest = ProcessInfo.processInfo.arguments
+            if startupTest.contains("--angel-markup-demo") {
+                UserDefaults.standard.removeObject(forKey: WorkspaceStartup.resumeKey)
+            }
             if startupTest.contains("--angel-startup-private") {
                 UserDefaults.standard.removeObject(forKey: WorkspaceStartup.resumeKey)
                 WorkspaceStartup.remember(WorkspaceProjects.legacyID)
