@@ -26,6 +26,7 @@ enum SmartReframeScan {
     }
 
     static func scan(asset:MediaAsset,clip:Clip,requestEpoch:UUID,progress:MediaScanProgressSink?=nil) async throws->Result {
+        try Task.checkCancellation()
         guard asset.kind == .video,asset.id==clip.assetID,!clip.reversed,
               clip.sourceStartTicks>=0,clip.sourceDurationTicks>0,
               clip.sourceDurationTicks<=SmartReframeSampling.maximumDuration,
@@ -166,7 +167,9 @@ enum SmartReframeScan {
         guard x>=(-1e-6),y>=(-1e-6),x+w<=1.000001,y+h<=1.000001 else{return nil}
         return UnitRegion(x:max(0,x),y:max(0,y),width:min(w,1-max(0,x)),height:min(h,1-max(0,y)))
     }
-    private nonisolated static func raster(_ image:CGImage)throws->[UInt8] {
+    /// Internal so the standalone native fixture can exercise this exact
+    /// production raster instead of implementing a second pixel path.
+    nonisolated static func raster(_ image:CGImage)throws->[UInt8] {
         let size=16
         var values=[UInt8](repeating:0,count:size*size)
         let ok=values.withUnsafeMutableBytes{raw->Bool in

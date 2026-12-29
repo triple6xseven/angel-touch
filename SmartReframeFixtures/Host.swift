@@ -49,17 +49,18 @@ private struct ReframeFixtureView:View {
 
     /// The authored targets are deliberately not faces. Vision evidence and
     /// the independent, known-target graph oracle are separate receipts.
-    private static func writeMovie(_ url:URL) async throws {
+    private static func writeMovie(_ url:URL,transform:CGAffineTransform = .identity,frameCount:Int=60,quadrants:Bool=false) async throws {
         let writer=try AVAssetWriter(outputURL:url,fileType:.mp4)
         let input=AVAssetWriterInput(mediaType:.video,outputSettings:[AVVideoCodecKey:AVVideoCodecType.h264,
             AVVideoWidthKey:width,AVVideoHeightKey:height,AVVideoCompressionPropertiesKey:[AVVideoAverageBitRateKey:1_500_000]])
+        input.transform=transform
         let adaptor=AVAssetWriterInputPixelBufferAdaptor(assetWriterInput:input,sourcePixelBufferAttributes:[
             kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA,kCVPixelBufferWidthKey as String:width,kCVPixelBufferHeightKey as String:height])
         try check(writer.canAdd(input),"fixture writer input");writer.add(input)
         try check(writer.startWriting(),"fixture writer start");writer.startSession(atSourceTime:.zero)
         var finished=false;defer{if !finished && writer.status == .writing{writer.cancelWriting()}}
         guard let pool=adaptor.pixelBufferPool else{throw Failure(message:"fixture buffer pool")}
-        for i in 0..<frames {
+        for i in 0..<frameCount {
             try Task.checkCancellation()
             let deadline=ProcessInfo.processInfo.systemUptime+10
             while !input.isReadyForMoreMediaData {
@@ -73,7 +74,11 @@ private struct ReframeFixtureView:View {
                 defer{CVPixelBufferUnlockBaseAddress(buffer,[])}
                 guard let p=CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to:UInt8.self)else{throw Failure(message:"fixture pixels")}
                 let stride=CVPixelBufferGetBytesPerRow(buffer)
-                for y in 0..<height {for x in 0..<width{let o=y*stride+x*4;p[o]=36;p[o+1]=36;p[o+2]=36;p[o+3]=255}}
+                for y in 0..<height {for x in 0..<width {
+                    let o=y*stride+x*4
+                    let gray:UInt8=quadrants ? (y<height/2 ? (x<width/2 ? 32:90):(x<width/2 ? 160:230)):36
+                    p[o]=gray;p[o+1]=gray;p[o+2]=gray;p[o+3]=255
+                }}
                 for (j,m) in markers(i).enumerated() {
                     let cx=Int(m.0*Double(width)),cy=Int(m.1*Double(height)),c=markerColors[j]
                     for y in (cy-8)...(cy+8){for x in (cx-8)...(cx+8){
@@ -84,7 +89,7 @@ private struct ReframeFixtureView:View {
             try check(adaptor.append(buffer,withPresentationTime:CMTime(value:Int64(i),timescale:30)),"fixture frame append")
         }
         input.markAsFinished()
-        writer.endSession(atSourceTime:CMTime(value:Int64(frames),timescale:30))
+        writer.endSession(atSourceTime:CMTime(value:Int64(frameCount),timescale:30))
         await writer.finishWriting()
         try check(writer.status == .completed,"fixture writer finish");finished=true
     }
@@ -177,6 +182,51 @@ private struct ReframeFixtureView:View {
         return count
     }
 
+    /// Separate small native orientation/identity fixture, never a face recall
+    /// claim. Four asymmetric gray quadrants independently reveal a flipped
+    /// raster or incorrect preferred-transform application.
+    private static func checkOrientation(_ folder:URL,name:String,transform:CGAffineTransform,
+                                         displayWidth:Int,displayHeight:Int,orientation:String,expected:[Int]) async throws->[String:Any] {
+        let url=folder.appendingPathComponent(name+".mp4")
+        try await writeMovie(url,transform:transform,frameCount:12,quadrants:true)
+        let asset=try await MediaPipeline.importFile(url)
+        defer{try? MediaPipeline.discardUncommittedImport(asset)}
+        let original=try MediaPipeline.mediaURL(for:asset),digest=try hash(original),epoch=UUID()
+        let clip=Clip(assetID:asset.id,sourceDurationTicks:asset.durationTicks)
+        let scan=try await SmartReframeScan.scan(asset:asset,clip:clip,requestEpoch:epoch)
+        try check(scan.plan.source.width==displayWidth && scan.plan.source.height==displayHeight &&
+                  scan.plan.source.orientation==orientation,"scan display orientation "+name)
+        try check(scan.observationCount>0,"native orientation observation missing "+name)
+        let generator=AVAssetImageGenerator(asset:AVURLAsset(url:original))
+        generator.appliesPreferredTrackTransform=true;generator.maximumSize=CGSize(width:512,height:512)
+        generator.requestedTimeToleranceBefore = .zero;generator.requestedTimeToleranceAfter = .zero
+        let frame=try await generator.image(at:.zero)
+        try check(CMTimeCompare(frame.actualTime,.zero)==0,"orientation fixture PTS "+name)
+        try check(abs(Double(frame.image.width)/Double(frame.image.height)-Double(displayWidth)/Double(displayHeight))<0.01,
+                  "orientation fixture image aspect "+name)
+        let grid=try SmartReframeScan.raster(frame.image)
+        try check(grid.count==256,"orientation fixture raster size")
+        let positions=[2*16+2,2*16+13,13*16+2,13*16+13]
+        let actual=positions.map{Int(grid[$0])}
+        try check(zip(actual,expected).allSatisfy{abs($0.0-$0.1)<25},"wrong raster quadrant order "+name+" "+String(describing:actual))
+        try check(try SmartReframeScan.sourceIsCurrent(scan,asset:asset,requestEpoch:epoch),"orientation source identity")
+        try check(try !SmartReframeScan.sourceIsCurrent(scan,asset:asset,requestEpoch:UUID()),"wrong epoch accepted")
+        let cancelled=Task { @MainActor in
+            try await SmartReframeScan.scan(asset:asset,clip:clip,requestEpoch:UUID())
+        }
+        cancelled.cancel()
+        do { _=try await cancelled.value;throw Failure(message:"cancelled scan published a result") }
+        catch is CancellationError {}
+        // Only this disposable fixture's private staged metadata is changed;
+        // the media bytes and the source of the main graph fixture are intact.
+        try FileManager.default.setAttributes([.modificationDate:Date(timeIntervalSinceNow:120)],ofItemAtPath:original.path)
+        try check(try !SmartReframeScan.sourceIsCurrent(scan,asset:asset,requestEpoch:epoch),"stale source accepted")
+        try check(try hash(original)==digest,"orientation source bytes changed")
+        return ["name":name,"width":displayWidth,"height":displayHeight,"orientation":orientation,
+                "raster_actual":actual,"raster_expected":expected,"actual_observations":scan.observationCount,
+                "wrong_epoch_refused":true,"cancelled_before_scan":true,"stale_metadata_refused":true,"original_bytes_unchanged":true]
+    }
+
     static func run() async ->[String:Any] {
         var receipt:[String:Any]=["ok":false,"scope":"Separate synthetic native qualification, not physical-device or Vision face recall proof."]
         do {
@@ -257,6 +307,12 @@ private struct ReframeFixtureView:View {
             receipt["graph"]=["decoded_marker_checks":checks,"sequential_export_frames":sequentialFrames,
                               "sequential_export_marker_checks":sequentialFrames*4,"velocity_split_reopen":true,"original_unchanged":true,
                               "gold_observations_injected":true,"native_render_with_existing_graph":true]
+            let rotated=try await checkOrientation(folder,name:"rotate-90",transform:CGAffineTransform(a:0,b:1,c:-1,d:0,tx:CGFloat(height),ty:0),
+                displayWidth:height,displayHeight:width,orientation:"0,1,-1,0",expected:[160,32,230,90])
+            receipt["rotated_source"]=rotated
+            let mirrored=try await checkOrientation(folder,name:"horizontal-mirror",transform:CGAffineTransform(a:-1,b:0,c:0,d:1,tx:CGFloat(width),ty:0),
+                displayWidth:width,displayHeight:height,orientation:"-1,0,0,1",expected:[90,32,230,160])
+            receipt["mirrored_source"]=mirrored
             receipt["ok"]=true
         } catch {receipt["error"]=error.localizedDescription}
         return receipt

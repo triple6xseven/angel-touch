@@ -112,7 +112,12 @@ actual source-sampled marker locations in preview/export at multiple PTS through
 velocity and split/reopen. An independent serial AVAssetReader lane also requires
 all 75 exact output PTS and all 300 marker pixel checks, including the terminal
 picture, without retaining decoded frames. Portable geometry checks the same 75
-actual graph poses and marker bounds; original SHA checked. A native failure is a real
+actual graph poses and marker bounds; original SHA checked. Two separate 12-frame
+authored clips use a 90-degree track transform and a horizontal mirror with four
+asymmetric gray quadrants; test the actual native upright dimensions and 16x16
+raster corner order, not Vision recall. Each checks a pre-canceled scan, stale
+request epoch, and changed modification metadata while verifying unchanged
+media bytes. These extra assets are disposable fixture-only originals. A native failure is a real
 qualification blocker, not grounds for silently weakening the test.
 
 When the integrator authorizes the Mac runner:
