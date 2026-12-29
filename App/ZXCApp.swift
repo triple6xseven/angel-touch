@@ -1,7 +1,9 @@
 import SwiftUI
 
 @main
+@MainActor
 struct ZXCApp: App {
+    @StateObject private var services = EditorWorkspaceServices()
     @AppStorage(EditorTheme.storageKey) private var appearance = EditorTheme.classic.rawValue
     init() {
 #if DEBUG
@@ -15,7 +17,7 @@ struct ZXCApp: App {
 
     var body: some Scene {
         WindowGroup {
-            EditorView()
+            EditorWorkspaceScene(services: services)
                 .preferredColorScheme(.dark)
                 .environment(\.editorPalette, theme.palette)
                 .tint(theme.palette.mint)

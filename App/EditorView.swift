@@ -203,13 +203,16 @@ private final class CutDesk: ObservableObject {
     @Published private(set) var pendingCrop: CropReview?
     @Published private(set) var pendingImport: PreparedImport?
     @Published private(set) var backgroundRenderActive = false
-    var canPrepareImport: Bool { scanOperation == nil && operation == nil && pendingImport == nil && !backgroundRenderActive }
+    // Live peer admission, queried on the main actor before a job reserves its slot.
+    var peerMediaBusy: () -> Bool = { false }
+    var hasMediaWork: Bool { scanOperation != nil || operation != nil || backgroundRenderActive }
+    var canPrepareImport: Bool { !hasMediaWork && pendingImport == nil && !peerMediaBusy() }
 
     func setBackgroundRenderActive(_ value:Bool) { backgroundRenderActive=value }
 
     func captureBackgroundMovie(style:CaptionBurnStyle?=nil)throws -> BackgroundExportSnapshot {
         guard isProjectOpen else { throw BackgroundExportSnapshot.Issue.empty }
-        guard operation==nil,scanOperation==nil,!backgroundRenderActive else {
+        guard !hasMediaWork, !peerMediaBusy() else {
             throw BackgroundExportSnapshot.Issue.busy
         }
         return try BackgroundExportSnapshot(projectKey:projectID,project:project,captionStyle:style)
@@ -354,6 +357,7 @@ private final class CutDesk: ObservableObject {
     private func run(_ label: String, allowClosed: Bool = false,
                      _ work: @escaping @MainActor () async throws -> Void) async {
         guard operation == nil, isProjectOpen || allowClosed else { return }
+        guard !peerMediaBusy() else { note = "Finish or pause the current AI or photo job first."; return }
         busy = label
         player.pause()
         let task = Task { @MainActor in
@@ -379,6 +383,7 @@ private final class CutDesk: ObservableObject {
             return
         }
         guard scanOperation == nil, operation == nil, isProjectOpen else { return }
+        guard !peerMediaBusy() else { scanNotice = "Finish or pause the current AI or photo job first."; return }
         let token = UUID(), epoch = workspaceEpoch
         scanToken = token; scanStatus = MediaScanProgress(title: title); scanNotice = nil
         let task = Task { @MainActor in
@@ -476,7 +481,7 @@ private final class CutDesk: ObservableObject {
     }
 
     private func replace(_ value: Project, selecting id: UUID?, persist: Bool = true,
-                         preservingPlayhead: Int64? = nil) async throws {
+                         preservingPlayhead: Int64? = nil, beforePersist: (() throws -> Void)? = nil) async throws {
         try value.validate()
         let nextCaptions = try CaptionTimeline.projected(project: value)
         // Caption metadata does not alter the native preview composition or
@@ -494,6 +499,7 @@ private final class CutDesk: ObservableObject {
             if value.clips.isEmpty { next = nil } else { next = try await MediaPipeline.prepare(value) }
         } else { next = prepared }
         try Task.checkCancellation()
+        try beforePersist?()
         if persist {
             try WorkspaceProjects.save(value, id: projectID)
             rememberCurrentProject()
@@ -526,13 +532,43 @@ private final class CutDesk: ObservableObject {
             seek(to: position)
         }
     }
-    private func commit(_ value: Project, selecting id: UUID?, preservingPlayhead: Int64? = nil) async throws {
+    private func commit(_ value: Project, selecting id: UUID?, preservingPlayhead: Int64? = nil,
+                        beforePersist: (() throws -> Void)? = nil) async throws {
         guard value != project else { return }
         var next = try history ?? ProjectHistory(project, capacity: 30)
         try next.edit { $0 = value }
-        try await replace(value, selecting: id, preservingPlayhead: preservingPlayhead)
+        try await replace(value, selecting: id, preservingPlayhead: preservingPlayhead, beforePersist: beforePersist)
         setHistory(next)
     }
+    // Host revalidates the exact rendered review after native graph preparation,
+    // before the single saved history transaction. No stale async commit.
+    func applyDirector(_ candidate: Project, base: Project, epoch: UUID, selecting id: UUID?,
+                       preservePlayhead: Bool = false, validate: @escaping @MainActor () throws -> Void) async {
+        await run("Applying AI draft") { [self] in
+            let check = {
+                guard self.isProjectOpen, self.workspaceEpoch == epoch, self.project == base else {
+                    throw DirectorError.staleSource
+                }
+                try validate()
+            }
+            try check()
+            let position = preservePlayhead && !seekPending ? playheadTick() : nil
+            try await commit(candidate, selecting: id, preservingPlayhead: position, beforePersist: check)
+        }
+    }
+
+    func prepareDirectorPreview(_ candidate: Project, validate: @escaping @MainActor () throws -> Void) async -> PreparedMedia? {
+        var result: PreparedMedia?
+        await run("Preparing draft preview") {
+            try validate()
+            let media = try await MediaPipeline.prepare(candidate)
+            try Task.checkCancellation()
+            try validate()
+            result = media
+        }
+        return result
+    }
+
     private func setHistory(_ value: ProjectHistory) {
         history = value
         canUndo = value.canUndo
@@ -1522,6 +1558,64 @@ private final class CutDesk: ObservableObject {
         return "BACKGROUND_MOVIE_SNAPSHOT_V1: actual independent 320×180 MP4 rendered while a real editor canvas edit to 360×200 succeeded, earlier snapshot receipt classified correctly, source bytes unchanged. No preview item replaced by export."
     }
 
+    func debugDirectorHost() async throws -> String {
+        let test = CutDesk(recordsLastProject: false)
+        await test.newProject(persistEmpty: false)
+        guard test.isProjectOpen, test.projectID != WorkspaceProjects.legacyID else { throw DeskError.empty }
+        let id = test.projectID
+        let movie = try await DemoFixture.make()
+        let audio = try DemoFixture.makeAudio()
+        var owned: [MediaAsset] = []
+        defer {
+            test.closeProject()
+            do { try WorkspaceProjects.remove(id); for asset in owned { try? MediaPipeline.discardUncommittedImport(asset) } }
+            catch { /* retain inputs if fixture project remains saved */ }
+            try? FileManager.default.removeItem(at: movie)
+            DemoFixture.discardAudio(at: audio)
+        }
+        await test.importFiles([movie, audio])
+        owned = test.project.assets
+        guard let source = owned.first(where: { $0.kind == .video }),
+              let clip = test.project.clips.first(where: { $0.assetID == source.id }),
+              let bed = test.project.clips.first(where: { $0.track == 1 }) else { throw DeskError.empty }
+        var extended = test.project
+        guard let index = extended.clips.firstIndex(where: { $0.id == bed.id }) else { throw DeskError.empty }
+        extended.clips[index].timelineStartTicks = clip.timelineDurationTicks
+        try await test.commit(extended, selecting: clip.id)
+        let base = test.project, epoch = test.workspaceEpoch
+        let sourceURL = try MediaPipeline.mediaURL(for: source)
+        let originalBytes = try Data(contentsOf: sourceURL)
+        var shot = clip
+        shot.id = UUID(); shot.timelineStartTicks = 0
+        shot.sourceDurationTicks = min(600, clip.sourceDurationTicks)
+        let reviewed = Project(assets: [source], clips: [shot], canvasWidth: base.canvasWidth, canvasHeight: base.canvasHeight)
+        let candidate = try DirectorHostAppend.appending(reviewed, to: base)
+        let projectURL = try WorkspaceProjects.url(for: id)
+        let originalProject = try Data(contentsOf: projectURL)
+        let verifiedOriginal = { try Data(contentsOf: sourceURL) == originalBytes }
+        var checks = 0
+        await test.applyDirector(candidate, base: base, epoch: epoch, selecting: shot.id) {
+            checks += 1
+            if checks == 2 { throw DirectorError.staleSource }
+        }
+        guard checks == 2, test.project == base, try Data(contentsOf: projectURL) == originalProject else { throw DeskError.selectionChanged }
+        test.peerMediaBusy = { true }
+        await test.applyDirector(candidate, base: base, epoch: epoch, selecting: shot.id) { throw DeskError.selectionChanged }
+        guard test.project == base, !test.canPrepareImport else { throw DeskError.selectionChanged }
+        test.peerMediaBusy = { false }
+        await test.applyDirector(candidate, base: base, epoch: UUID(), selecting: shot.id) { throw DeskError.selectionChanged }
+        guard test.project == base else { throw DeskError.selectionChanged }
+        await test.applyDirector(candidate, base: base, epoch: epoch, selecting: shot.id) {}
+        guard test.project == candidate, test.selectedID == shot.id,
+              candidate.clips.last?.timelineStartTicks == base.clips.compactMap({ $0.timeMap?.timelineEnd }).max(),
+              try verifiedOriginal() else { throw DeskError.selectionChanged }
+        await test.undo(false)
+        guard test.project == base else { throw DeskError.selectionChanged }
+        await test.undo(true)
+        guard test.project == candidate, try verifiedOriginal() else { throw DeskError.selectionChanged }
+        return "DIRECTOR_HOST_V1: actual native preparation followed by stale refusal before save; peer and wrong epoch denied; append after all lanes, exact reviewed ID and saved project, one Undo/Redo, original bytes retained."
+    }
+
     func debugBackgroundImport() async throws -> String {
         let test = CutDesk(recordsLastProject: false)
         test.closeProject()
@@ -1883,11 +1977,96 @@ struct ShelfTile: View {
     }
 }
 
+/// One durable media workspace for the app. A second WindowGroup scene may
+/// not construct another journal owner or present the same share lease.
+@MainActor
+final class EditorWorkspaceServices: ObservableObject {
+    fileprivate let desk = CutDesk()
+    fileprivate let fastCrop = FastCropController()
+    fileprivate let backgroundMovie = BackgroundMovieQueue()
+    fileprivate let director = DirectorDraftSession()
+    fileprivate private(set) var batch: BatchCutoutController?
+    fileprivate private(set) var batchIssue: String?
+    private var batchUpdates: AnyCancellable?
+    fileprivate var startupReady = false
+    fileprivate var studioOpen = false
+    fileprivate var studioDismissed = false
+    fileprivate var studioDrained = false
+    fileprivate func finishStudioIfReady() {
+        if studioDismissed && studioDrained { studioOpen = false }
+    }
+    fileprivate var reviewPreviewActive = false
+    @Published private(set) var primaryScene: UUID?
+
+    init() {
+        do {
+            batch = BatchCutoutController(roots: try BatchCutoutRoots.application(), mayStartWork: { [weak self] in
+                guard let self else { return false }
+                return self.startupReady && !self.desk.hasMediaWork && !self.director.isBusy &&
+                    !self.fastCrop.isBusy && !self.studioOpen && !self.reviewPreviewActive
+            })
+        } catch { batchIssue = error.localizedDescription }
+        batchUpdates = batch?.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        desk.peerMediaBusy = { [weak self] in
+            guard let self else { return true }
+            return self.director.isBusy || self.batch?.isBusy == true || self.fastCrop.isBusy || self.reviewPreviewActive
+        }
+        fastCrop.mayStartWork = { [weak self] in
+            guard let self else { return false }
+            return !self.desk.hasMediaWork && !self.director.isBusy && self.batch?.isBusy != true &&
+                !self.studioOpen && !self.reviewPreviewActive
+        }
+        director.mayStartWork = { [weak self] in self?.mayStartDirector == true }
+    }
+
+    fileprivate var mayStartDirector: Bool {
+        startupReady && !desk.hasMediaWork && desk.pendingImport == nil && !fastCrop.isBusy &&
+            batch?.isBusy != true && !studioOpen && !reviewPreviewActive
+    }
+    fileprivate var mayOpenStudio: Bool {
+        !desk.hasMediaWork && !fastCrop.isBusy && !director.isBusy && batch?.isBusy != true && !reviewPreviewActive && !studioOpen
+    }
+    func claimScene(_ id: UUID) { if primaryScene == nil { primaryScene = id } }
+    func releaseScene(_ id: UUID) { if primaryScene == id { primaryScene = nil } }
+}
+
+@MainActor
+struct EditorWorkspaceScene: View {
+    @ObservedObject var services: EditorWorkspaceServices
+    @State private var identifier = UUID()
+    var body: some View {
+        Group {
+            if services.primaryScene == identifier {
+                EditorView(services: services)
+            } else {
+                VStack(spacing: 12) {
+                    Text("Angel Touch workspace is open in another window.")
+                    Button("Open workspace") { services.claimScene(identifier) }.frame(minHeight: 44)
+                }.padding()
+            }
+        }.onAppear { services.claimScene(identifier) }
+            .onDisappear { services.releaseScene(identifier) }
+    }
+}
+
 struct EditorView: View {
     @Environment(\.editorPalette) private var palette
-    @StateObject private var desk = CutDesk()
-    @StateObject private var fastCrop = FastCropController()
-    @StateObject private var backgroundMovie = BackgroundMovieQueue()
+    @ObservedObject private var services: EditorWorkspaceServices
+    @ObservedObject private var desk: CutDesk
+    @ObservedObject private var fastCrop: FastCropController
+    @ObservedObject private var backgroundMovie: BackgroundMovieQueue
+    @ObservedObject private var director: DirectorDraftSession
+    @State private var directorOpen = false
+    @State private var directorPreview: AVPlayer?
+    @State private var directorPreviewMedia: PreparedMedia?
+
+    @MainActor init(services: EditorWorkspaceServices) {
+        _services = ObservedObject(wrappedValue: services)
+        _desk = ObservedObject(wrappedValue: services.desk)
+        _fastCrop = ObservedObject(wrappedValue: services.fastCrop)
+        _backgroundMovie = ObservedObject(wrappedValue: services.backgroundMovie)
+        _director = ObservedObject(wrappedValue: services.director)
+    }
     @State private var showBackgroundMovies = false
 
     @State private var showFastCrop = false
@@ -1939,6 +2118,7 @@ struct EditorView: View {
     @Environment(\.scenePhase) private var scenePhase
     private var scale: Double { Double(Project.timescale) }
     private var count: Int { desk.project.clips.count }
+    private var homeVisible: Bool { !desk.isProjectOpen || (count == 0 && !desk.canUndo && !desk.canRedo && desk.scanStatus == nil && desk.pendingImport == nil && desk.scanNotice == nil) }
 
     private var availableGroups: [ToolGroup] {
         guard let clip = desk.selection, let asset = desk.asset(clip) else { return [] }
@@ -1962,7 +2142,7 @@ struct EditorView: View {
             // portrait phone. Allow it to flow in the scroll view in a short
             // landscape window or with large accessibility fonts.
             let pinned = !wide && proxy.size.height >= 650 &&
-                !typeSize.isAccessibilitySize && desk.selection != nil
+                !typeSize.isAccessibilitySize && desk.selection != nil && !directorOpen
             let multiLaneCompact = pinned && Set(desk.project.clips.map(\.track)).count > 1
             let standardHeight = min(248, max(160, proxy.size.height * 0.235))
             // The real V9 Simulator capture showed the second track below
@@ -1995,7 +2175,7 @@ struct EditorView: View {
                                 .frame(maxWidth: .infinity)
                             VStack(spacing: 12) {
                                 timelineCard
-                                if desk.selection != nil { toolShelf() }
+                                if desk.selection != nil { directorOrTools() }
                             }.frame(maxWidth: .infinity)
                         }
                         .frame(maxWidth: 1180)
@@ -2005,7 +2185,7 @@ struct EditorView: View {
                         VStack(spacing: 12) {
                             previewWorkspace(height: portraitHeight, compactTransport: !typeSize.isAccessibilitySize, canResizePreview: multiLaneCompact)
                             timelineCard
-                            if !pinned, desk.selection != nil { toolShelf() }
+                            if !pinned, desk.selection != nil { directorOrTools() }
                         }.frame(maxWidth: 700)
                             .padding(.horizontal, 12).padding(.vertical, 12)
                             .frame(maxWidth: .infinity)
@@ -2023,8 +2203,12 @@ struct EditorView: View {
             }
         }
         .background(palette.ground.ignoresSafeArea())
+        .modifier(OptionalBatchLifecycle(controller: services.batch))
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
+                if homeVisible {
+                    HStack { Spacer(minLength: 0); batchStatus }.padding(.horizontal, 12)
+                }
                 if backgroundMovie.running || !backgroundMovie.receipts.isEmpty || backgroundMovie.issue != nil {
                     Button { showBackgroundMovies=true } label: {
                         HStack(spacing:8) {
@@ -2080,6 +2264,7 @@ struct EditorView: View {
 #endif
             await desk.restore()
             await fastCrop.restore()
+
 #if DEBUG
             if startupTest.contains("--angel-fast-crop-home-demo") {
                 if !desk.isProjectOpen && showHomeWhenClosed && fastCrop.batch == nil {
@@ -2125,6 +2310,8 @@ struct EditorView: View {
             }
             if ProcessInfo.processInfo.arguments.contains("--angel-landscape-demo") ||
                 ProcessInfo.processInfo.arguments.contains("--angel-landscape-tools-demo") ||
+                ProcessInfo.processInfo.arguments.contains("--angel-director-host-demo") ||
+                ProcessInfo.processInfo.arguments.contains("--angel-batch-host-demo") ||
                 ProcessInfo.processInfo.arguments.contains("--angel-floating-demo") ||
                 ProcessInfo.processInfo.arguments.contains("--angel-floating-restored-demo") ||
                 ProcessInfo.processInfo.arguments.contains("--angel-quick-pocket-demo") ||
@@ -2228,14 +2415,15 @@ struct EditorView: View {
                     let crop = try await desk.debugBackgroundCrop()
                     let imported = try await desk.debugBackgroundImport()
                     let movie = try await desk.debugBackgroundMovieExport()
-                    receipt = .init(ok: true, observations: [motion, crop, imported, movie])
+                    let director = try await desk.debugDirectorHost()
+                    receipt = .init(ok: true, observations: [motion, crop, imported, movie, director])
                 } catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
                 if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
             }
             if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo"),
                let asset = desk.project.assets.first(where: { $0.kind == .video && $0.filename.hasPrefix("Synthetic-Arcade-") }),
                let url = try? MediaPipeline.mediaURL(for: asset) {
-                studio = StudioRequest(assetURL: url, frameTime: 1.5)
+                openStudio(StudioRequest(assetURL: url, frameTime: 1.5))
             }
             if ProcessInfo.processInfo.arguments.contains("--zxc-smoke") {
                 await DebugRenderSmoke.run()
@@ -2331,8 +2519,40 @@ struct EditorView: View {
                 colorGradeRequest = ColorGradeRequest(clip: clip, asset: asset)
             }
 #endif
+            services.startupReady = true
+#if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--angel-director-host-demo"),
+               let video = desk.project.clips.first(where: { clip in
+                   guard let asset = desk.asset(clip) else { return false }
+                   return DirectorScope(asset: asset, clip: clip) != nil
+               }), let asset = desk.asset(video) {
+                for _ in 0..<20 {
+                    if UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                        .contains(where: { $0.interfaceOrientation == .landscapeRight }) { break }
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                desk.choose(video)
+                // Let the real selection-change handlers finish before opening
+                // the same panel route used by the contextual AI button.
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                openDirector()
+                if directorOpen {
+                    director.choose(mode: .cinematicMusic, budget: .seconds15)
+                    director.start(asset: asset, clip: video, options: DirectorScanOptions(beats: true, gameEvents: false))
+                }
+            }
+#endif
+            services.batch?.restore()
         }
-        .onDisappear { desk.player.pause() }
+        .onDisappear { desk.player.pause(); closeDirector() }
+        .onChange(of: desk.workspaceEpoch) { _, _ in closeDirector(invalidate: true) }
+        .onChange(of: director.revision) { _, _ in stopDirectorPreview() }
+        .onChange(of: director.rhythmReview?.revision) { _, _ in stopDirectorPreview() }
+        .onChange(of: desk.project) { _, _ in stopDirectorPreview() }
+        .onChange(of: director.isBusy) { _, busy in if !busy { resumeDeferredMedia() } }
+        .onChange(of: desk.hasMediaWork) { _, busy in if !busy { resumeDeferredMedia() } }
+        .onChange(of: services.batch?.isBusy) { _, busy in if busy == false { resumeDeferredMedia(retryBatch: false) } }
+        .onChange(of: fastCrop.isBusy) { _, busy in if !busy { resumeDeferredMedia() } }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 desk.refreshBeatGuide(); desk.refreshMovieReceipts()
@@ -2347,12 +2567,14 @@ struct EditorView: View {
         }
         .onChange(of: desk.isProjectOpen) { _, open in
             if !open {
+                closeDirector(invalidate: true)
                 pickingFiles = false; pickingPhotos = false; pickerEpoch = nil
                 photosItems = []; trimming = nil; durationPhoto = nil; inlineDurationPhoto = nil; inlineAudioMix = nil; inlineVelocity = nil; sheetVelocity = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; timedEffectRequest = nil; greenScreenRequest = nil; privacyMaskRequest = nil; cleanPlateRequest = nil
                 highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel(); cropTask?.cancel()
             }
         }
         .onChange(of: desk.selectedID) { _, _ in
+            closeDirector(invalidate: true)
             if inlineDurationPhoto?.id != desk.selectedID { inlineDurationPhoto = nil }
             if inlineAudioMix?.id != desk.selectedID { inlineAudioMix = nil }
             if inlineVelocity?.id != desk.selectedID { inlineVelocity = nil }
@@ -2360,6 +2582,9 @@ struct EditorView: View {
             if !availableGroups.contains(toolGroup) { toolGroup = .edit }
         }
         .onChange(of: desk.selection) { _, current in
+            if let current, let asset = desk.asset(current), DirectorScope(asset: asset, clip: current) != nil {
+                if directorOpen { director.reconcileSource(asset: asset, clip: current) }
+            } else { closeDirector(invalidate: true) }
             if let clip = inlineDurationPhoto, clip != current { inlineDurationPhoto = nil }
             if let request = inlineAudioMix, request.clip != current { inlineAudioMix = nil }
             if let clip = inlineVelocity, clip != current { inlineVelocity = nil }
@@ -2394,8 +2619,12 @@ struct EditorView: View {
         .sheet(isPresented: $showSettings) {
             EditorSettings()
         }
-        .fullScreenCover(item: $studio) { request in
-            PhotoStudio(request: request, addToTimeline: studioAppender)
+        .fullScreenCover(item: $studio, onDismiss: {
+            services.studioDismissed = true; services.finishStudioIfReady(); resumeDeferredMedia()
+        }) { request in
+            PhotoStudio(request: request, addToTimeline: studioAppender, onWorkDrained: {
+                services.studioDrained = true; services.finishStudioIfReady(); resumeDeferredMedia()
+            })
         }
         .sheet(item: $trimming) { clip in
             let epoch = desk.workspaceEpoch
@@ -2431,10 +2660,10 @@ struct EditorView: View {
         .sheet(isPresented: $showFastCrop, onDismiss: {
             if let url=fastCropEditSource {
                 fastCropEditSource=nil
-                studio=StudioRequest(assetURL:url)
+                openStudio(StudioRequest(assetURL:url))
             }
         }) {
-            FastCropPanel(queue: fastCrop, allowsNewWork: !backgroundMovie.running, editSource: { url in
+            FastCropPanel(queue: fastCrop, allowsNewWork: !backgroundMovie.running && !director.isBusy && services.batch?.isBusy != true, editSource: { url in
                 fastCropEditSource=url
                 showFastCrop=false
             }).presentationDetents([.medium,.large])
@@ -2505,6 +2734,22 @@ struct EditorView: View {
 
     }
 
+    private func resumeDeferredMedia(retryBatch: Bool = true) {
+        guard services.startupReady, scenePhase == .active else { return }
+        fastCrop.resumeIfForeground()
+        if retryBatch { services.batch?.sceneChanged(.active) }
+    }
+
+    private func openStudio(_ request: StudioRequest?) {
+        guard let request, services.mayOpenStudio else {
+            desk.note = "Finish or pause the current media job before opening Photo Studio."
+            return
+        }
+        services.studioOpen = true; services.studioDismissed = false; services.studioDrained = false
+        desk.player.pause()
+        studio = request
+    }
+
     private var studioAppender: ((URL) async throws -> Void)? {
         guard desk.isProjectOpen else { return nil }
         let epoch = desk.workspaceEpoch
@@ -2558,7 +2803,7 @@ struct EditorView: View {
             Section("Angel Touch workspace") {
                 canvasMenu
                 Button(landscapeFocusPreview ? "Restore workspace" : "Enlarge preview",
-                       systemImage: "arrow.up.left.and.arrow.down.right") { landscapeFocusPreview.toggle() }
+                       systemImage: "arrow.up.left.and.arrow.down.right") { closeDirector(); landscapeFocusPreview.toggle() }
                 Button("Swap panels", systemImage: "arrow.left.arrow.right") { previewOnRight.toggle() }
                 Button(floatingTools ? "Dock tools" : "Float tools", systemImage: "rectangle.split.2x1") {
                     if floatingTools { dockFloatingTools() } else { floatTools() }
@@ -2591,10 +2836,13 @@ struct EditorView: View {
                 if landscapeFocusPreview {
                     landscapePreview(available: area.size)
                         .overlay(alignment: .topTrailing) {
-                            Button { landscapeFocusPreview = false } label: {
-                                Image(systemName: "rectangle.split.2x1").frame(width: 44, height: 44)
-                                    .modifier(EditorGlass(radius: 9))
-                            }.buttonStyle(.plain).accessibilityLabel("Restore workspace")
+                            HStack(spacing: 4) {
+                                batchStatus
+                                Button { landscapeFocusPreview = false } label: {
+                                    Image(systemName: "rectangle.split.2x1").frame(width: 44, height: 44)
+                                        .modifier(EditorGlass(radius: 9))
+                                }.buttonStyle(.plain).accessibilityLabel("Restore workspace")
+                            }
                         }
                 } else {
                     LandscapeDock(fraction: $landscapeSplit, previewOnRight: previewOnRight) { size in
@@ -2733,6 +2981,7 @@ struct EditorView: View {
     }
 
     private func floatTools() {
+        if directorOpen { closeDirector() }
         guard desk.selection != nil else { return }
         floatingTools = true; landscapeFocusPreview = false
         floatingWindowMode = .normal; toolsDockedBesideTimeline = false
@@ -2825,8 +3074,11 @@ struct EditorView: View {
                             .accessibilityIdentifier("workspace.floatTools")
                     }
                 }
+                batchStatus
             }
-            if toolsDockedBesideTimeline && !toolsFloating && desk.selection != nil &&
+            if directorOpen {
+                ScrollView { directorOrTools() }.scrollIndicators(.visible)
+            } else if toolsDockedBesideTimeline && !toolsFloating && desk.selection != nil &&
                 inlineVelocity == nil && inlineDurationPhoto == nil && inlineAudioMix == nil {
                 dockedToolPair
             } else {
@@ -2865,7 +3117,7 @@ struct EditorView: View {
                 }
             }
             }
-            if let clip = desk.selection, let asset = desk.asset(clip) {
+            if !directorOpen, let clip = desk.selection, let asset = desk.asset(clip) {
                 QuickPocketView(stored: $quickPocketStored,
                                 available: availableQuickTools(clip: clip, asset: asset),
                                 isPhoto: asset.kind == .image,
@@ -2911,7 +3163,7 @@ struct EditorView: View {
         case .videoEffects:
             desk.player.pause(); timedEffectRequest = ColorGradeRequest(clip: clip, asset: asset)
         case .photoStudio:
-            if asset.kind == .image || !desk.seekPending { studio = desk.studioRequest(for: clip) }
+            if asset.kind == .image || !desk.seekPending { openStudio(desk.studioRequest(for: clip)) }
         case .audioMix:
             desk.player.pause()
             inlineDurationPhoto = nil
@@ -2963,6 +3215,7 @@ struct EditorView: View {
     private func landscapeTab(_ title: LocalizedStringKey, icon: String, value: String, forceActive: Bool = false) -> some View {
         let active = forceActive || effectiveLandscapeTab == value
         return Button {
+            if directorOpen && value == "timeline" { closeDirector() }
             toolsDockedBesideTimeline = false
             landscapeInspectorTab = value
         } label: {
@@ -3154,6 +3407,7 @@ struct EditorView: View {
                 Image(systemName: "gearshape").font(.headline)
                     .frame(width: 44, height: 44)
             }.buttonStyle(.plain).accessibilityLabel("Settings")
+            batchStatus
         }
     }
 
@@ -3166,7 +3420,7 @@ struct EditorView: View {
 
     private func openPhotoStudioFromHome() {
         if desk.isProjectOpen {
-            studio = StudioRequest()
+            openStudio(StudioRequest())
         } else {
             Task {
                 // Both paths to Home expose the same optional add-to-timeline
@@ -3174,7 +3428,7 @@ struct EditorView: View {
                 await desk.newProject(persistEmpty: false)
                 guard desk.isProjectOpen else { return }
                 showHomeWhenClosed = false
-                studio = StudioRequest()
+                openStudio(StudioRequest())
             }
         }
     }
@@ -3238,6 +3492,7 @@ struct EditorView: View {
     }
 
     private func openProjects() {
+        closeDirector(invalidate: true)
         showHomeWhenClosed = false
         if desk.isProjectOpen { desk.closeProject() }
         else { desk.refreshDrafts() }
@@ -3250,7 +3505,7 @@ struct EditorView: View {
                        settings: { showSettings = true },
                        delete: { id in Task { await desk.deleteProject(id) } },
                        open: { id in Task { await desk.openProject(id) } },
-                       studio: { studio = StudioRequest() },
+                       studio: { openStudio(StudioRequest()) },
                        refresh: { desk.refreshDrafts() },
                        backup: { draft in Task { await desk.createBackup(draft) } },
                        restoreBackup: { url in Task { await desk.restoreBackup(url) } },
@@ -3314,7 +3569,8 @@ struct EditorView: View {
     }
 
     private func startBackgroundMovie(style:CaptionBurnStyle?) {
-        guard !backgroundMovie.running,!fastCrop.running,!fastCrop.saving else {
+        guard !backgroundMovie.running,!fastCrop.isBusy,!director.isBusy,services.batch?.isBusy != true,
+              !services.studioOpen,!services.reviewPreviewActive else {
             desk.note="Finish the current media job before starting another.";return
         }
         do {
@@ -3374,7 +3630,7 @@ struct EditorView: View {
                 }.buttonStyle(.plain).accessibilityLabel("Add media from Photos, Files or Photo studio")
                 Button {
                     desk.player.pause()
-                    studio = StudioRequest()
+                    openStudio(StudioRequest())
                 } label: {
                     Image(systemName: "camera.filters").foregroundStyle(palette.lavender)
                         .frame(width: 44, height: 44)
@@ -3402,7 +3658,7 @@ struct EditorView: View {
                         if showCaptions, !desk.captionTimeline.isEmpty {
                             CaptionOverlay(player: desk.player, timeline: desk.captionTimeline, style: captionStyle)
                         }
-                    }
+                    }.disabled(directorPreview != nil)
                 } else {
                     emptyPreview
                 }
@@ -3413,7 +3669,7 @@ struct EditorView: View {
             if count > 0 {
                 EditorTransport(player: desk.player, durationTicks: desk.length,
                                 seekPending: desk.seekPending, compact: compactTransport,
-                                seek: { seekTimeline($0) })
+                                seek: { seekTimeline($0) }).disabled(directorPreview != nil)
             }
             if showCaptionControls && !desk.captionTimeline.isEmpty { captionControls }
         }
@@ -3506,7 +3762,7 @@ struct EditorView: View {
         Button("Files", systemImage: "folder") { openFiles() }
         Button("Photo studio", systemImage: "camera.filters") {
             desk.player.pause()
-            studio = StudioRequest()
+            openStudio(StudioRequest())
         }
     }
 
@@ -3764,6 +4020,138 @@ struct EditorView: View {
                      count: typeSize.isAccessibilitySize ? min(2, count) : count)
     }
 
+    @ViewBuilder private var batchStatus: some View {
+        if let batch = services.batch {
+            BatchCutoutStatusTile(controller: batch)
+        } else {
+            Button { desk.note = services.batchIssue ?? "Batch Cutout is unavailable." } label: {
+                Image(systemName: "scissors").frame(width: 48, height: 48)
+            }.accessibilityLabel("Batch Cutout unavailable")
+        }
+    }
+
+    private func openDirector() {
+        guard let clip = desk.selection, let asset = desk.asset(clip),
+              DirectorScope(asset: asset, clip: clip) != nil else { return }
+        guard services.mayStartDirector else { desk.note = "Finish or pause the current media job first."; return }
+        desk.player.pause()
+        inlineDurationPhoto = nil; inlineAudioMix = nil; inlineVelocity = nil
+        floatingTools = false; toolsDockedBesideTimeline = false; landscapeFocusPreview = false
+        landscapeInspectorTab = "tools"
+        director.reconcileSource(asset: asset, clip: clip)
+        directorOpen = true
+    }
+
+    private func stopDirectorPreview() {
+        directorPreview?.pause()
+        directorPreview?.replaceCurrentItem(with: nil)
+        directorPreview = nil; directorPreviewMedia = nil
+        services.reviewPreviewActive = false
+    }
+
+    private func closeDirector(invalidate: Bool = false) {
+        stopDirectorPreview()
+        if invalidate { director.invalidateSource() }
+        else if directorOpen { director.cancel() }
+        directorOpen = false
+    }
+
+    private func validateDirector(base: Project, epoch: UUID, clip: Clip, revision: UUID) throws {
+        guard directorOpen, desk.isProjectOpen, desk.workspaceEpoch == epoch, desk.project == base,
+              desk.selection == clip, director.revision == revision, !director.isBusy,
+              let snapshot = director.snapshot, snapshot.sourceClip == clip,
+              DirectorEvidenceScan.isCurrent(snapshot, project: base) else { throw DirectorError.staleSource }
+    }
+
+    @ViewBuilder private func directorOrTools() -> some View {
+        if directorOpen, let clip = desk.selection, let asset = desk.asset(clip),
+           DirectorScope(asset: asset, clip: clip) != nil {
+            let epoch = desk.workspaceEpoch
+            let base = desk.project
+            let revision = director.revision
+            let check = { try validateDirector(base: base, epoch: epoch, clip: clip, revision: revision) }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("AI Director").font(.headline)
+                    Spacer()
+                    Button { closeDirector() } label: {
+                        Image(systemName: "xmark.circle").frame(width: 44, height: 44)
+                    }.buttonStyle(.plain).accessibilityLabel("Close AI Director")
+                }
+                if let player = directorPreview {
+                    VideoPlayer(player: player).frame(height: 154)
+                        .accessibilityLabel("Reviewed montage preview")
+                    Button("Close draft preview") { stopDirectorPreview(); resumeDeferredMedia() }.frame(minHeight: 44)
+                }
+                DirectorDraftPanel(session: director, asset: asset, clip: clip, project: base,
+                    onPreview: { range in
+                        do {
+                            try check(); stopDirectorPreview()
+                            if let tick = clip.timeMap?.timelineBoundary(atSourceTick: range.start) {
+                                desk.player.pause(); desk.seek(to: tick)
+                            }
+                        } catch { desk.note = error.localizedDescription }
+                    }, onApply: { montage in
+                        do {
+                            try check(); stopDirectorPreview()
+                            let candidate = try DirectorHostAppend.appending(montage, to: base)
+                            Task { await desk.applyDirector(candidate, base: base, epoch: epoch,
+                                selecting: montage.clips.first?.id, validate: check) }
+                        } catch { desk.note = error.localizedDescription }
+                    }, onApplySpeechCaptions: { original, candidate in
+                        do {
+                            guard original == base else { throw DirectorError.staleSource }
+                            try check(); stopDirectorPreview()
+                            Task { await desk.applyDirector(candidate, base: base, epoch: epoch,
+                                selecting: clip.id, preservePlayhead: true, validate: check) }
+                        } catch { desk.note = error.localizedDescription }
+                    }, mayStartRhythmWork: { services.mayStartDirector },
+                    onPreviewRhythmMontage: { request in
+                        stopDirectorPreview()
+                        Task {
+                            let validate = {
+                                try check()
+                                try director.validateRhythmRequest(request, liveProject: desk.project)
+                            }
+                            guard let montage = request.review.montage,
+                                  let prepared = await desk.prepareDirectorPreview(montage.project, validate: validate) else { return }
+                            do {
+                                try validate()
+                                guard services.mayStartDirector else { throw DirectorError.staleSource }
+                                services.reviewPreviewActive = true
+                                let player = AVPlayer(playerItem: prepared.makePlayerItem())
+                                directorPreviewMedia = prepared
+                                directorPreview = player
+                            } catch { desk.note = error.localizedDescription }
+                        }
+                    }, onApplyRhythmMontage: { request in
+                        do {
+                            try check(); stopDirectorPreview()
+                            let validate = {
+                                try check()
+                                try director.validateRhythmRequest(request, liveProject: desk.project)
+                            }
+                            try validate()
+                            Task { await desk.applyDirector(request.candidate, base: base, epoch: epoch,
+                                selecting: request.review.montage?.project.clips.first?.id, validate: validate) }
+                        } catch { desk.note = error.localizedDescription }
+                    })
+            }.padding(6).accessibilityIdentifier("workspace.directorPanel")
+#if DEBUG
+                .background {
+                    GeometryReader { area in
+                        Color.clear.task(id: "\(area.size)-\(director.scanCount)-\(director.isBusy)") {
+                            if ProcessInfo.processInfo.arguments.contains("--angel-director-host-demo"),
+                               director.snapshot != nil, !director.isBusy {
+                                await AIIntegrationHostWitness.mark("angel-director-host-ready", panelSize: area.size)
+                            }
+                        }
+                    }.allowsHitTesting(false)
+                }
+#endif
+        } else { toolShelf() }
+    }
+
     private func toolShelf(collapsible: Bool = false, landscapeGrid: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             if let clip = desk.selection, let asset = desk.asset(clip) {
@@ -3902,7 +4290,7 @@ struct EditorView: View {
             if !clip.reversed {
                 let photo = desk.asset(clip)?.kind == .image
                 tool(photo ? "Edit photo" : "Edit source frame", icon: "camera.filters", accent: palette.mint) {
-                    studio = desk.studioRequest(for: clip)
+                    openStudio(desk.studioRequest(for: clip))
                 }.disabled(!photo && desk.seekPending)
                 MotionMenu(clip: clip, photoCount: desk.project.unanimatedPhotoCount(on: clip.track),
                            apply: { preset in Task { await desk.applyMotion(clip, preset: preset) } },
@@ -3963,6 +4351,11 @@ struct EditorView: View {
                 }
             }
         case .ai:
+            if let asset = desk.asset(clip), DirectorScope(asset: asset, clip: clip) != nil {
+                tool("AI Director", icon: "sparkles.rectangle.stack", accent: palette.mint) { openDirector() }
+                    .accessibilityIdentifier("workspace.aiDirector")
+                    .accessibilityHint("Review a local editable montage and optional soundtrack synchronization")
+            }
             tool("Motion picks", icon: "film.stack", accent: palette.mint) {
                 startAnalysis(.motionPicks)
             }.accessibilityHint("Find active shots without requiring sound; create a reviewable fifteen second draft")
@@ -4004,5 +4397,14 @@ struct EditorView: View {
                 .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(palette.hairline) }
                 .padding(20)
         }
+    }
+}
+
+@MainActor
+private struct OptionalBatchLifecycle: ViewModifier {
+    let controller: BatchCutoutController?
+    @ViewBuilder func body(content: Content) -> some View {
+        if let controller { content.modifier(BatchCutoutHostLifecycle(controller: controller)) }
+        else { content }
     }
 }

@@ -88,6 +88,14 @@ final class StudioSession: ObservableObject {
         rendering = false
     }
 
+    /// Keep the workspace admission token until current cancelled native
+    /// photo work has actually returned, not merely until its UI disappears.
+    func closeAndDrain() async {
+        let pending = [operation, renderTask, compareTask, borderTask].compactMap { $0 }
+        close()
+        for task in pending { await task.value }
+    }
+
     private func run(_ title: String, work: @escaping @MainActor () async throws -> Void) {
         guard operation == nil else { return }
         busy = title

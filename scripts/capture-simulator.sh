@@ -149,8 +149,9 @@ fi
 # Keep screenshots even if native render tests are unsupported or fail. The
 # simulator job is still red unless an independently produced receipt says ok.
 receipt="$DATA/Documents/ZXC-smoke-receipt.json"
-# Studio pixel checks, extended stills and both motion render paths add native exports.
-wait_file "$receipt" 240
+# Existing render smoke plus the measured ~154s 50-image Batch Cutout fixture.
+# Keep every receipt gate; the combined bounded window includes both workloads.
+wait_file "$receipt" 420
 cp "$receipt" "$OUT/ZXC-smoke-receipt.json"
 python3 - "$OUT/ZXC-smoke-receipt.json" <<'PY'
 import json, sys
@@ -160,7 +161,7 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native render smoke test did not pass; see ZXC-smoke-receipt.json")
 if not any("FAST_CROP_BATCH_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Fast crop real pixel/journal fixture missing")
-for marker in ("BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1"):
+for marker in ("BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1", "BATCH_CUTOUT_RENDER_V1:", "BATCH_CUTOUT_CONTROLLER_V1:"):
     if not any(marker in observation for observation in receipt.get("observations", [])):
         sys.exit("Missing required photo integration proof: " + marker)
 print("Native render, retouch, background blur, Photo Studio crop and fast crop batch smoke receipts passed")
@@ -178,6 +179,9 @@ with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native highlight smoke test did not pass; see ZXC-highlight-receipt.json")
+for marker in ("DIRECTOR_V1:", "DIRECTOR_BEAT_SYNC_V1:", "DIRECTOR_RHYTHM_REVIEW_V1:", "DIRECTOR_SPEECH_CONTROL_V1:"):
+    if not any(marker in observation for observation in receipt.get("observations", [])):
+        sys.exit("Missing required Director receipt: " + marker)
 print("Native highlight smoke receipt passed")
 PYTEST
 # This PNG is a decoded frame of the real captioned MP4, not a UI
@@ -343,6 +347,8 @@ if not any("SMART_CROP_BACKGROUND_V1" in observation for observation in receipt.
     sys.exit("Background crop qualification is missing")
 if not any("BACKGROUND_MOVIE_SNAPSHOT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background movie snapshot native fixture missing")
+if not any("DIRECTOR_HOST_V1:" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Director host transaction proof missing")
 if not any("BACKGROUND_IMPORT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background import qualification is missing")
 print("Nonmodal scan, crop, import and snapshot export smoke passed")
@@ -520,6 +526,17 @@ xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 rm -f "$DATA/tmp/angel-quick-photo-ready"
 launch --angel-quick-photo-demo
 capture_landscape "$DATA/tmp/angel-quick-photo-ready" "$OUT/19-inline-photo-duration.png"
+# Actual mounted AI review and queue popover; geometry and orientation are
+# reported by the corresponding visible view, not by a desired toggle.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-director-host-ready"
+launch --angel-director-host-demo
+capture_landscape "$DATA/tmp/angel-director-host-ready" "$OUT/25-director-host.png"
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-batch-host-ready"
+launch --angel-batch-host-demo
+capture_landscape "$DATA/tmp/angel-batch-host-ready" "$OUT/26-batch-host.png"
+# The Velocity demo persists a retime; Director must be captured before it.
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 rm -f "$DATA/tmp/angel-velocity-editor-ready"
 launch --angel-velocity-editor-demo
