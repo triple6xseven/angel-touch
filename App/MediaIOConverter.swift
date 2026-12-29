@@ -239,9 +239,10 @@ private final class MediaIOCoordination: @unchecked Sendable {
     /// Only the privately staged container may supply media bytes. Legacy
     /// reference movies must not trigger reads outside this selected file.
     private nonisolated static func localAsset(_ url:URL) throws -> AVURLAsset {
+        // The alias-data-reference option is unavailable on iOS. Keep the
+        // supported forbidAll restriction and verify it before any media load.
         let asset=AVURLAsset(url:url,options:[AVURLAssetPreferPreciseDurationAndTimingKey:true,
-            AVURLAssetReferenceRestrictionsKey:AVAssetReferenceRestrictions.forbidAll.rawValue,
-            AVURLAssetShouldSupportAliasDataReferencesKey:false])
+            AVURLAssetReferenceRestrictionsKey:AVAssetReferenceRestrictions.forbidAll.rawValue])
         guard asset.referenceRestrictions == .forbidAll else {throw MediaIOIssue.failedVerification}
         return asset
     }
