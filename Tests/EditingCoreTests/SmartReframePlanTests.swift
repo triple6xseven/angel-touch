@@ -197,6 +197,14 @@ final class SmartReframePlanTests:XCTestCase {
         let primary=box(0.3,0.3,0.2,0.3)
         let confirmed=possible.confirmedReaction(primary:.full,secondary:region,protectedPrimary:primary,protectedSecondary:subject,canvas:portrait,cameraFraction:0.3,expectedRevision:possible.revision,clip:clip,currentSource:s)
         XCTAssertNotNil(confirmed);XCTAssertEqual(confirmed?.webcam,region)
+        let asset=MediaAsset(id:s.assetID,filename:"reaction.mp4",kind:.video,durationTicks:1800)
+        let project=Project(assets:[asset],clips:[clip])
+        let applied=try XCTUnwrap(possible.applyingConfirmedReaction(to:project,reviewedClip:clip,reviewedAsset:asset,
+            reviewedCanvas:portrait,currentSource:s,expectedRevision:possible.revision,primary:.full,secondary:region,
+            protectedPrimary:primary,protectedSecondary:subject,cameraFraction:0.3))
+        XCTAssertEqual(applied.clips[0].visualLayout,confirmed)
+        XCTAssertEqual(applied.assets,project.assets)
+        XCTAssertNil(project.clips[0].visualLayout)
         let long=Clip(assetID:s.assetID,sourceDurationTicks:1800)
         XCTAssertNil(possible.confirmedReaction(primary:.full,secondary:region,protectedPrimary:primary,protectedSecondary:subject,canvas:portrait,cameraFraction:0.3,expectedRevision:possible.revision,clip:long,currentSource:s))
         XCTAssertNotNil(possible.confirmedReaction(primary:.full,secondary:region,protectedPrimary:primary,protectedSecondary:subject,canvas:portrait,cameraFraction:0.3,expectedRevision:possible.revision,clip:long,currentSource:s,allowUnobservedManualRange:true))
@@ -266,6 +274,46 @@ final class SmartReframePlanTests:XCTestCase {
         XCTAssertNil(confirmed(oldB,0.2))
         XCTAssertNil(confirmed(new,0.2))
         XCTAssertNotNil(confirmed(new,0.4))
+    }
+
+    func testReviewedGraphTransactionPreservesLiveProjectAndRejectsStaleTarget()throws {
+        let s=source()
+        let plan=try XCTUnwrap(SmartReframePlan.make(source:s,observations:[row(0,[face(0.35)]),row(600,[face(0.35)]),row(1200,[face(0.35)])]))
+        let asset=MediaAsset(id:s.assetID,filename:"target.mp4",kind:.video,durationTicks:1800,captionCues:[CaptionCue(startTicks:300,durationTicks:600,text:"Witness")])
+        let other=MediaAsset(filename:"other.mp4",kind:.video,durationTicks:1800)
+        let audio=MediaAsset(filename:"sound.wav",kind:.audio,durationTicks:1800)
+        let target=Clip(assetID:asset.id,sourceDurationTicks:1800)
+        let unrelated=Clip(assetID:other.id,sourceDurationTicks:1800,timelineStartTicks:1800,visualLayout:ClipVisualLayout(primary:.full))
+        let sound=Clip(assetID:audio.id,sourceDurationTicks:1800,track:1)
+        let transition=ClipTransition(fromClipID:target.id,toClipID:unrelated.id,durationTicks:120)
+        let live=Project(assets:[asset,other,audio],clips:[unrelated,sound,target],transitions:[transition])
+        func apply(_ value:Project,_ revision:UUID?=nil)->Project? {
+            plan.applyingReviewedGraph(to:value,reviewedClip:target,reviewedAsset:asset,reviewedCanvas:portrait,
+                currentSource:s,expectedRevision:revision ?? plan.revision)
+        }
+        let edited=try XCTUnwrap(apply(live))
+        XCTAssertEqual(edited.assets,live.assets);XCTAssertEqual(edited.transitions,live.transitions)
+        XCTAssertEqual(edited.clips[0],unrelated);XCTAssertEqual(edited.clips[1],sound)
+        XCTAssertNotNil(edited.clips[2].visualLayout)
+        XCTAssertEqual(live.clips[2],target)
+        var history=try ProjectHistory(live)
+        try history.edit{$0=edited};history.undo();XCTAssertEqual(history.current,live)
+        history.redo();XCTAssertEqual(history.current,edited)
+        XCTAssertNil(apply(live,UUID()))
+        var stale=live;stale.clips[2].sourceDurationTicks=1200
+        XCTAssertNil(apply(stale))
+        stale=live;stale.clips[2].visualLayout=ClipVisualLayout(primary:.full)
+        XCTAssertNil(apply(stale))
+        stale=live;stale.assets[0].filename="replaced.mp4"
+        XCTAssertNil(apply(stale))
+        stale=live;stale.canvasWidth=360;stale.canvasHeight=640
+        XCTAssertNil(apply(stale))
+        // An unrelated live edit may be preserved rather than writing back
+        // the earlier scan snapshot: the original reviewed target is exact.
+        var later=live;later.clips[0].visualLayout=ClipVisualLayout(primary:box(0.1,0.1,0.8,0.8))
+        let laterResult=try XCTUnwrap(apply(later))
+        XCTAssertEqual(laterResult.clips[0],later.clips[0])
+        XCTAssertEqual(laterResult.clips[1],sound)
     }
 
     func testNativeGoldMotionIsRepresentableAndUndoIsAtomic()throws {

@@ -80,8 +80,27 @@ epoch and selected canvas before launching. Revalidate request epoch, staged-fil
 identity, exact live graph and plan revision before preview/Apply. Trim/split use
 immutable source observations; re-evaluation is not permission to override an
 existing motion or layout. The adapter returns a typed graph proposal, rather
-than saving anything. The integrator may use one ProjectHistory.edit transaction
-only after human review; no renderer or schema migration introduced here.
+than saving anything. The pure `applyingReviewedGraph` and
+`applyingConfirmedReaction` adapters build a validated candidate from the live
+project, requiring the reviewed clip, asset and explicit canvas to match. They
+change only the target's layout/motion and preserve unrelated current edits,
+audio and source captions. They do not write history/disk. The integrator may use
+one ProjectHistory.edit transaction only after human review; no renderer or
+schema migration introduced here.
+
+At main `0aebec15ffff16e0e1071a22a49d34c7dfe0cb02`, the shared CutDesk already
+has captureScanSource/sourceKey, runScan, cropIsCurrent, run, commit and replace.
+Use the same whole-file key for scanning and sourceIsCurrent before Apply.
+Capture the full live project (and project ID, workspace epoch, request token,
+review revision and verified source identity) immediately before preparing the
+candidate. Existing replace awaits MediaPipeline.prepare before saving; the
+integrator must re-check that captured state at the post-await pre-save boundary,
+not just at the initial button action, then publish the player and one history
+entry. An exact unchanged target may be reviewed despite selection elsewhere;
+never redirect to the new selection or restore an old whole-project snapshot.
+Explicitly serialize Apply against mutation/background export, and share the
+existing scan lane rather than adding an independent decoder. Existing
+frameEdit's automatic MultiView canvas switch is not permitted for this adapter.
 Do not change whole-project canvas automatically. Persist only versioned plan JSON with actual rational observations and engine label
 using SmartReframePlan.encodeBounded/decodeBounded (2 MiB limit) in a separate review store, not through
 the shared project format until designated integrator agrees. Capture manual

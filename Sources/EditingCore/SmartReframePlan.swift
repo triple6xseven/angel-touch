@@ -533,6 +533,52 @@ public struct SmartReframePlan: Codable, Equatable, Sendable {
         return ClipVisualLayout(primary:primary,webcam:secondary,cameraFraction:fraction)
     }
 
+    /// Pure host transaction adapter. The caller must still check its live
+    /// workspace epoch, original-file stamp and reviewed revision immediately
+    /// before persistence, including after any asynchronous preparation.
+    /// Always start from the current project, not a scan-time project copy.
+    public func applyingReviewedGraph(to project:Project,reviewedClip:Clip,reviewedAsset:MediaAsset,
+                                      reviewedCanvas:EditingSize,currentSource:SmartReframeSource,
+                                      expectedRevision:UUID)->Project? {
+        guard let index=reviewedTarget(in:project,clip:reviewedClip,asset:reviewedAsset,canvas:reviewedCanvas) else{return nil}
+        switch graphProposal(clip:reviewedClip,canvas:reviewedCanvas,currentSource:currentSource,expectedRevision:expectedRevision) {
+        case .preserveFullFrame:return project
+        case .needsReview:return nil
+        case let .editable(layout,motion):
+            var candidate=project
+            candidate.clips[index].visualLayout=layout
+            candidate.clips[index].motion=motion
+            return (try? candidate.validate()) != nil ? candidate:nil
+        }
+    }
+
+    /// The human-confirmed static MultiZone uses the same transactional
+    /// boundary. No existing canvas dimensions, media, other clips, audio,
+    /// transitions or caption metadata are rewritten.
+    public func applyingConfirmedReaction(to project:Project,reviewedClip:Clip,reviewedAsset:MediaAsset,
+                                           reviewedCanvas:EditingSize,currentSource:SmartReframeSource,
+                                           expectedRevision:UUID,primary:UnitRegion,secondary:UnitRegion,
+                                           protectedPrimary:UnitRegion,protectedSecondary:UnitRegion,cameraFraction:Double,
+                                           allowUnobservedManualRange:Bool=false)->Project? {
+        guard let index=reviewedTarget(in:project,clip:reviewedClip,asset:reviewedAsset,canvas:reviewedCanvas),
+              let layout=confirmedReaction(primary:primary,secondary:secondary,protectedPrimary:protectedPrimary,
+                  protectedSecondary:protectedSecondary,canvas:reviewedCanvas,cameraFraction:cameraFraction,
+                  expectedRevision:expectedRevision,clip:reviewedClip,currentSource:currentSource,
+                  allowUnobservedManualRange:allowUnobservedManualRange) else{return nil}
+        var candidate=project
+        candidate.clips[index].visualLayout=layout
+        return (try? candidate.validate()) != nil ? candidate:nil
+    }
+
+    private func reviewedTarget(in project:Project,clip:Clip,asset:MediaAsset,canvas:EditingSize)->Int? {
+        guard (try? project.validate()) != nil,asset.kind == .video,
+              asset.id==source.assetID,clip.assetID==asset.id,
+              let range=source.range,range.upperBound<=asset.durationTicks,
+              project.assets.contains(asset),project.canvasWidth==canvas.width,project.canvasHeight==canvas.height,
+              let index=project.clips.firstIndex(where:{$0.id==clip.id}),project.clips[index]==clip else{return nil}
+        return index
+    }
+
     /// For an existing 9:16 canvas, translate a representable continuous
     /// source plan into the existing static primary crop plus CameraCurve.
     /// Unrepresentable wide sweep, discontinuity, or authored graph is review
