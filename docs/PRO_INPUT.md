@@ -23,6 +23,10 @@ Connect a keyboard, mouse or trackpad through the operating system. There is no 
 | [Review timeline](TIMELINE_REVIEW.md), compare two uses, inspect gaps | ⇧R |
 | [Extract original audio](AUDIO_FILES.md) from the selected video | ⇧E |
 | [Sound library](AUDIO_FILES.md#sound-library) | L |
+| Edit the window layout | ⇧U |
+| Cycle through tool sets | ⇧T |
+| Hide or restore timeline controls | ⇧H |
+| Pin or unpin the navigator on a wide window, open the list on a narrow window | ⇧B |
 | Commands and shortcuts | ⇧/ |
 
 ## Profiles and recovery
@@ -32,6 +36,18 @@ Choose **Keyboard profiles** in Commands and shortcuts. Name the active layout, 
 Use the ellipsis beside a saved profile to export a small JSON file or delete the saved copy. Deleting a copy leaves the active shortcuts in place. Import from Files checks the format, key choices and conflicts before showing the preview. Saving and applying an import are separate actions. Files contains any document providers enabled on the device. Pick a local folder to keep the transfer entirely offline. The JSON contains the profile name and bindings only.
 
 Stale changes from another window are rejected. If an active layout is damaged or from a newer format, the editor uses defaults for the session and prevents edits to the file. Try Reload first. **Back up and restore defaults** explicitly preserves the original bytes in a separate recovery file in the app's local support directory. Access errors, links and oversized inputs cannot be repaired through that button. An unreadable profile library stays intact.
+
+## Set up the timeline for this window
+
+Open **Timeline layout** at the right edge. **Commands and shortcuts** stays at the left edge while you scroll the tools. Long-press or right-click the layout button to switch sets quickly. Help text on each command reflects the active shortcut. The control shows the selected count when space allows. Its accessibility value includes the marked range and navigator state.
+
+Choose **Editing**, **Markers**, **Audio**, **Review** or **My tools**. In **Choose and order tools**, keep one to eight commands and move them up or down. Return to the layout sheet and tap **Done**. Cancel or swipe away to discard the draft. Changing the first tools retains access to the other common controls. The window remembers the arrangement via scene restoration. A new window can use a different tool set. A shortcut change still applies to all windows. Older saved layouts keep previously assigned keys.
+
+**Pin clips and gaps** places the existing indexed list beside the timeline at widths of at least 740 points, or 920 with accessibility text sizes. Choose an entry without closing the list. Use the segmented picker or **B** to switch between clips and gaps while pinned. Pinning uses horizontal space within the timeline. Narrow the window and the full-width timeline returns. Widen it again and the navigator returns. The manual pin is separate from selecting clips. The host still controls playback, presentation of projects and changes to media.
+
+**Hide tools** gives the current workspace more height by hiding the controls, the jog strip, the pinned panel and the hint. Tap the button in the ruler's left corner or use **⇧H** to restore them. The hide state is temporary. Neither hiding nor switching sets changes the selection, marker notes, work range or zoom. The optional compact track setting applies to regular layouts with standard text sizes. The timeline restores an offscreen selected clip when its interval moves with the same clip ID, including on Undo and Redo. Its playhead rounds to the same nearest 600 Hz tick as Split.
+
+The **iPad interaction fixture** exercises a 274-point pane, full width, a larger text setting, Russian controls, focus and restore, a moved clip at 64×, pointer clicks and keyboard control. Physical iPad, iPhone and the iPad app running on a Mac still need device checks. These changes do not create a native macOS target or change the project's window policy.
 
 ## Find a shot again
 
