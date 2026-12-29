@@ -26,6 +26,20 @@ public enum MediaIOIssue: LocalizedError, Equatable, Sendable {
     }
 }
 
+/// A container/codec match alone cannot establish that audio shape survived.
+/// The initial converter qualifies only a stable mono or stereo track. A
+/// changing, missing or multichannel description is not silently downmixed.
+public enum MediaIOAudioShape {
+    public static func admittedChannels(_ descriptions:[Int]) -> Int? {
+        if descriptions.isEmpty { return 0 }
+        guard let count=descriptions.first,(1...2).contains(count),descriptions.allSatisfy({$0==count}) else{return nil}
+        return count
+    }
+    public static func preserves(source:Int,output:Int)->Bool {
+        (0...2).contains(source) && source==output
+    }
+}
+
 public struct MediaIOPhotoDimensions: Equatable, Sendable {
     public static let maximumPixels: Int = 24_000_000
     public static let maximumSide: Int = 8192

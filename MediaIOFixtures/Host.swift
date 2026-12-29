@@ -82,6 +82,14 @@ private struct FixtureHost:View {
     private static func image(_ url:URL)throws->CGImage {
         guard let s=CGImageSourceCreateWithURL(url as CFURL,nil),let i=CGImageSourceCreateImageAtIndex(s,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary)else{throw Failure(message:"image decode")};return i
     }
+    private static func alphaControl(_ url:URL,translucent:Bool)throws {
+        guard let ctx=CGContext(data:nil,width:32,height:24,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue|CGBitmapInfo.byteOrder32Big.rawValue) else{throw Failure(message:"RGBA control")}
+        let rect=CGRect(x:0,y:0,width:32,height:24)
+        ctx.setFillColor(red:0,green:0.6,blue:0.8,alpha:1);ctx.fill(rect)
+        if translucent { let one=CGRect(x:16,y:12,width:1,height:1);ctx.clear(one);ctx.setFillColor(red:0,green:0.6,blue:0.8,alpha:0.5);ctx.fill(one) }
+        guard let cg=ctx.makeImage(),let writer=CGImageDestinationCreateWithURL(url as CFURL,UTType.png.identifier as CFString,1,nil) else{throw Failure(message:"RGBA fixture")}
+        CGImageDestinationAddImage(writer,cg,nil);try check(CGImageDestinationFinalize(writer),"RGBA control write")
+    }
     private static func photoChecks(_ root:URL) async throws->[String:Any] {
         // PNG under a misleading extension must be recognized by ImageIO.
         let source=root.appendingPathComponent("transparent.mov")
@@ -101,6 +109,21 @@ private struct FixtureHost:View {
         let jpg=try await MediaIOConverter.convertPhoto(input,format:.jpeg,alpha:.flattenWhite,in:root)
         let j=try image(jpg.url),white=try pixel(j,x:65,y:20)
         try check(j.width==80 && j.height==48 && white.prefix(3).allSatisfy{$0>235},"white matte or resolution invalid")
+        // An alpha plane with entirely opaque pixels need not be flattened.
+        // Just one translucent pixel is enough to reject an opaque target.
+        let opaque=root.appendingPathComponent("opaque-RGBA.png"),single=root.appendingPathComponent("one-translucent.png")
+        try alphaControl(opaque,translucent:false);try alphaControl(single,translucent:true)
+        let opaqueInput=try await MediaIOConverter.open(opaque,in:root);defer{opaqueInput.stage.discard()}
+        let opaqueJPG=try await MediaIOConverter.convertPhoto(opaqueInput,format:.jpeg,alpha:.preserve,in:root)
+        let oc=try image(opaqueJPG.url);try check(oc.width==32 && oc.height==24,"opaque RGBA refused or resized")
+        let singleImage=try image(single)
+        var translucentPixels=0
+        for y in 0..<24 {for x in 0..<32 {if try pixel(singleImage,x:x,y:y)[3]<255 {translucentPixels += 1}}}
+        try check(translucentPixels==1,"one-pixel alpha control invalid")
+        let singleInput=try await MediaIOConverter.open(single,in:root);defer{singleInput.stage.discard()}
+        var singleRefused=false
+        do {_=try await MediaIOConverter.convertPhoto(singleInput,format:.jpeg,alpha:.preserve,in:root)}catch MediaIOIssue.alpha{singleRefused=true}
+        try check(singleRefused,"single translucent pixel silently lost")
         var optional:[String:String]=[:]
         for format in [MediaIOImageFormat.tiff,.heic] {
             guard MediaIOConverter.imageFormats().contains(format) else {optional[format.rawValue]="not advertised";continue}
@@ -109,7 +132,7 @@ private struct FixtureHost:View {
             catch {optional[format.rawValue]="not qualified: \(error.localizedDescription)"}
         }
         try check(try digest(source)==before,"image original changed")
-        return ["PNG_alpha":true,"JPEG_explicit_matte":true,"content_detection":true,"formats_reported":MediaIOConverter.imageFormats().map(\.rawValue),"optional_formats":optional,"png_ms":png.seconds*1000,"jpeg_ms":jpg.seconds*1000]
+        return ["PNG_alpha":true,"JPEG_explicit_matte":true,"opaque_rgba_to_jpeg":true,"one_translucent_pixel_refused":true,"content_detection":true,"formats_reported":MediaIOConverter.imageFormats().map(\.rawValue),"optional_formats":optional,"png_ms":png.seconds*1000,"jpeg_ms":jpg.seconds*1000]
     }
     private static func movie(_ url:URL) async throws {
         let width=160,height=96,writer=try AVAssetWriter(outputURL:url,fileType:.mov)
@@ -135,10 +158,14 @@ private struct FixtureHost:View {
     }
     private static func movieWithAudio(_ picture:URL,to output:URL,root:URL) async throws {
         let wav=root.appendingPathComponent("diagnostic.wav")
-        guard let format=AVAudioFormat(commonFormat:.pcmFormatFloat32,sampleRate:48000,channels:1,interleaved:false),
-              let buffer=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:48000),let samples=buffer.floatChannelData?[0] else {throw Failure(message:"diagnostic PCM")}
+        guard let format=AVAudioFormat(commonFormat:.pcmFormatFloat32,sampleRate:48000,channels:2,interleaved:false),
+              let buffer=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:48000),let samples=buffer.floatChannelData else {throw Failure(message:"diagnostic stereo PCM")}
         buffer.frameLength=48000
-        for i in 0..<48000 { samples[i]=Float(0.15*sin(2*Double.pi*440*Double(i)/48000)) }
+        for i in 0..<48000 {
+            let t=Double(i)/48000
+            samples[0][i]=(0.10..<0.35).contains(t) ? Float(0.20*sin(2*Double.pi*440*t)):0
+            samples[1][i]=(0.60..<0.85).contains(t) ? Float(0.20*sin(2*Double.pi*660*t)):0
+        }
         do { let file=try AVAudioFile(forWriting:wav,settings:format.settings);try file.write(from:buffer) }
         let movie=AVURLAsset(url:picture),audio=AVURLAsset(url:wav),composition=AVMutableComposition()
         guard let v=try await movie.loadTracks(withMediaType:.video).first,let a=try await audio.loadTracks(withMediaType:.audio).first,
@@ -148,6 +175,46 @@ private struct FixtureHost:View {
         try pv.insertTimeRange(range,of:v,at:.zero);try pa.insertTimeRange(range,of:a,at:.zero)
         guard let session=AVAssetExportSession(asset:composition,presetName:AVAssetExportPresetHighestQuality),session.supportedFileTypes.contains(.mp4) else {throw Failure(message:"diagnostic audio export")}
         try await session.export(to:output,as:.mp4)
+    }
+    /// Independent native readback: stereo channel identity, not merely a
+    /// nonempty audio sample. Staggered diagnostic pulses are not music.
+    private static func stereoWitness(_ url:URL) async throws->[Double] {
+        let video=AVURLAsset(url:url)
+        let tracks=try await video.loadTracks(withMediaType:.audio)
+        guard let track=tracks.first,tracks.count==1 else{throw Failure(message:"stereo track lost")}
+        let reader=try AVAssetReader(asset:video)
+        let output=AVAssetReaderTrackOutput(track:track,outputSettings:[AVFormatIDKey:kAudioFormatLinearPCM,AVLinearPCMBitDepthKey:32,AVLinearPCMIsFloatKey:true,AVLinearPCMIsBigEndianKey:false,AVLinearPCMIsNonInterleaved:false])
+        guard reader.canAdd(output)else{throw Failure(message:"stereo reader")};reader.add(output)
+        guard reader.startReading()else{throw Failure(message:"stereo reader start")};defer{reader.cancelReading()}
+        var energy=[Double](repeating:0,count:4),counts=[Int](repeating:0,count:2),frames=0
+        while let sample=output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+            guard let desc=CMSampleBufferGetFormatDescription(sample),let asbd=CMAudioFormatDescriptionGetStreamBasicDescription(desc),
+                  asbd.pointee.mChannelsPerFrame==2,asbd.pointee.mBitsPerChannel==32,asbd.pointee.mBytesPerFrame==8,
+                  asbd.pointee.mFormatFlags & kAudioFormatFlagIsFloat != 0,
+                  asbd.pointee.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0,
+                  asbd.pointee.mFormatFlags & kAudioFormatFlagIsBigEndian == 0,
+                  let block=CMSampleBufferGetDataBuffer(sample) else{throw Failure(message:"decoded channel shape changed")}
+            let n=CMSampleBufferGetNumSamples(sample),pts=CMSampleBufferGetPresentationTimeStamp(sample).seconds,rate=asbd.pointee.mSampleRate
+            guard n>0,n<=48000,pts.isFinite,rate.isFinite,rate>=8000,rate<=192000,frames<=400000-n,CMBlockBufferGetDataLength(block)>=n*8 else{throw Failure(message:"stereo fixture bounds")}
+            frames+=n
+            var floats=[Float](repeating:0,count:n*2)
+            let result=floats.withUnsafeMutableBytes{raw -> OSStatus in
+                guard let base=raw.baseAddress else{return -1};return CMBlockBufferCopyDataBytes(block,atOffset:0,dataLength:n*8,destination:base)
+            }
+            try check(result==0,"stereo sample copy")
+            for i in 0..<n {
+                let t=pts+Double(i)/rate
+                let window=(0.16..<0.29).contains(t) ? 0 : (0.66..<0.79).contains(t) ? 1 : -1
+                guard window>=0 else{continue}
+                let l=Double(floats[2*i]),r=Double(floats[2*i+1]);guard l.isFinite,r.isFinite else{throw Failure(message:"nonfinite stereo samples")}
+                energy[window*2]+=l*l;energy[window*2+1]+=r*r;counts[window]+=1
+            }
+        }
+        try check(reader.status == .completed && counts.allSatisfy{$0>=800},"incomplete stereo readback")
+        let rms=(0..<4).map{sqrt(energy[$0]/Double(counts[$0/2]))}
+        try check(rms[0]>0.05 && rms[1]<0.025 && rms[2]<0.025 && rms[3]>0.05,"stereo identity/timing lost: \(rms)")
+        return rms
     }
     private static func videoChecks(_ root:URL) async throws->[String:Any] {
         let src=root.appendingPathComponent("colors.mov");try await movie(src)
@@ -165,15 +232,10 @@ private struct FixtureHost:View {
         let audioInput=try await MediaIOConverter.open(audioSource,in:root);defer{audioInput.stage.discard()}
         let moved=try await MediaIOConverter.convertVideo(audioInput,container:.mov,mode:.remux,in:root)
         let reencoded=try await MediaIOConverter.convertVideo(audioInput,container:.mp4,mode:.h264,in:root)
-        for result in [moved,reencoded] {
-            let video=AVURLAsset(url:result.url)
-            let tracks=try await video.loadTracks(withMediaType:.audio)
-            guard let track=tracks.first,tracks.count==1 else{throw Failure(message:"audio track lost")}
-            let reader=try AVAssetReader(asset:video),output=AVAssetReaderTrackOutput(track:track,outputSettings:[AVFormatIDKey:kAudioFormatLinearPCM])
-            guard reader.canAdd(output)else{throw Failure(message:"audio readback output")};reader.add(output)
-            guard reader.startReading(),let sample=output.copyNextSampleBuffer(),CMSampleBufferGetNumSamples(sample)>0 else{throw Failure(message:"audio PCM absent")};reader.cancelReading()
-        }
+        let sourceStereo=try await stereoWitness(audioSource)
+        let movedStereo=try await stereoWitness(moved.url)
+        let encodedStereo=try await stereoWitness(reencoded.url)
         try check(try digest(src)==hash,"video original changed")
-        return ["MOV_to_MP4_remux":true,"decoded_color_pts_probes":3,"remux_ms":remux.seconds*1000,"MP4_to_MOV_audio_PCM":true,"H264_reencode_audio_PCM":true,"scope":"synthetic H.264 and diagnostic PCM; HDR/HEVC/physical-device performance separate"]
+        return ["MOV_to_MP4_remux":true,"decoded_color_pts_probes":3,"remux_ms":remux.seconds*1000,"MP4_to_MOV_audio_PCM":true,"H264_reencode_audio_PCM":true,"stereo_RMS_source_LR_LR":sourceStereo,"stereo_RMS_remux_LR_LR":movedStereo,"stereo_RMS_encode_LR_LR":encodedStereo,"scope":"synthetic H.264 and staggered stereo diagnostic PCM; multichannel layouts, HDR/HEVC/physical-device performance separate"]
     }
 }

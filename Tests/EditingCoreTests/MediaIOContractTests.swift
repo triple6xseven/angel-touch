@@ -14,6 +14,17 @@ final class MediaIOContractTests: XCTestCase {
         XCTAssertFalse(MediaIOImageFormat.jpeg.admitsAlpha); XCTAssertTrue(MediaIOImageFormat.png.admitsAlpha)
     }
 
+    func testChannelShapeRefusesDownmixAndUnknownLayout() {
+        XCTAssertEqual(MediaIOAudioShape.admittedChannels([]),0)
+        XCTAssertEqual(MediaIOAudioShape.admittedChannels([1]),1)
+        XCTAssertEqual(MediaIOAudioShape.admittedChannels([2,2]),2)
+        for counts in [[0],[1,2],[6],[2,0]] { XCTAssertNil(MediaIOAudioShape.admittedChannels(counts)) }
+        XCTAssertTrue(MediaIOAudioShape.preserves(source:2,output:2))
+        XCTAssertFalse(MediaIOAudioShape.preserves(source:2,output:1))
+        XCTAssertFalse(MediaIOAudioShape.preserves(source:0,output:1))
+        XCTAssertFalse(MediaIOAudioShape.preserves(source:6,output:6))
+    }
+
     private func root() throws -> URL {
         let url=FileManager.default.temporaryDirectory.appendingPathComponent("angel-media-io-test-"+UUID().uuidString,isDirectory:true)
         try FileManager.default.createDirectory(at:url,withIntermediateDirectories:false); return url

@@ -59,7 +59,7 @@ private final class MediaIOCoordination: @unchecked Sendable {
         else {
             let video=try await videoFacts(stage.file,decodeProbe:true)
             probe = .init(kind:.video,type:"Video",width:video.width,height:video.height,bytes:count,
-                          detail:"\(video.videoCodes.map(fourCC).joined(separator:", ")) · \(video.audioCodes.count) audio format(s) · \(String(format:"%.2f",video.duration)) s · initial picture and any audio probed; hardware capability: \(video.videoCodes.allSatisfy{ VTIsHardwareDecodeSupported($0) } ? "yes" : "not reported")")
+                          detail:"\(video.videoCodes.map(fourCC).joined(separator:", ")) · \(video.audioChannels) audio channel(s) · \(String(format:"%.2f",video.duration)) s · initial picture and any audio probed; hardware capability: \(video.videoCodes.allSatisfy{ VTIsHardwareDecodeSupported($0) } ? "yes" : "not reported")")
         }
         try Task.checkCancellation(); keep=true
         return .init(stage:stage,probe:probe)
@@ -151,15 +151,24 @@ private final class MediaIOCoordination: @unchecked Sendable {
                        kCGImageSourceShouldCacheImmediately:true] as CFDictionary),
                   native.width==dims.width,native.height==dims.height,native.bitsPerComponent==8,
                   CGImageSourceGetStatusAtIndex(source,0) == .statusComplete else { throw MediaIOIssue.unsupported }
-            let transparent=hasAlpha(native)
-            if transparent && !format.admitsAlpha && alpha == .preserve { throw MediaIOIssue.alpha }
-            let preserve=transparent && alpha == .preserve
+            let keepPlane=hasAlpha(native) && alpha == .preserve
+            let info=(keepPlane ? CGImageAlphaInfo.premultipliedLast.rawValue : CGImageAlphaInfo.noneSkipLast.rawValue) | CGBitmapInfo.byteOrder32Big.rawValue
             guard let space=CGColorSpace(name:CGColorSpace.sRGB),
-                  let context=CGContext(data:nil,width:dims.width,height:dims.height,bitsPerComponent:8,bytesPerRow:0,space:space,
-                            bitmapInfo:preserve ? CGImageAlphaInfo.premultipliedLast.rawValue : CGImageAlphaInfo.noneSkipLast.rawValue) else { throw MediaIOIssue.limit }
+                  let context=CGContext(data:nil,width:dims.width,height:dims.height,bitsPerComponent:8,bytesPerRow:0,space:space,bitmapInfo:info) else { throw MediaIOIssue.limit }
             let rect=CGRect(x:0,y:0,width:dims.width,height:dims.height)
-            if !preserve { context.setFillColor(red:1,green:1,blue:1,alpha:1); context.fill(rect) } else { context.clear(rect) }
+            if !keepPlane { context.setFillColor(red:1,green:1,blue:1,alpha:1); context.fill(rect) } else { context.clear(rect) }
             context.draw(native,in:rect)
+            // An alpha plane does not mean any pixel is transparent. Check
+            // only when the requested output cannot carry alpha, using the
+            // existing bounded RGBA bitmap, not a second full-size allocation.
+            if keepPlane && !format.admitsAlpha {
+                guard let bytes=context.data?.assumingMemoryBound(to:UInt8.self) else{throw MediaIOIssue.failedVerification}
+                for y in 0..<dims.height {
+                    if y%32==0 {try Task.checkCancellation()}
+                    for x in 0..<dims.width where bytes[y*context.bytesPerRow+x*4+3] != 255 {throw MediaIOIssue.alpha}
+                }
+            }
+            let preserve=keepPlane && format.admitsAlpha
             try Task.checkCancellation()
             guard let normalized=context.makeImage(),let writer=CGImageDestinationCreateWithURL(output as CFURL,imageType(format) as CFString,1,nil) else { throw MediaIOIssue.unsupported }
             CGImageDestinationAddImage(writer,normalized,[kCGImagePropertyOrientation:1,kCGImageDestinationLossyCompressionQuality:0.92] as CFDictionary)
@@ -186,6 +195,7 @@ private final class MediaIOCoordination: @unchecked Sendable {
         let duration:Double
         let videoCodes:[FourCharCode], audioCodes:[FourCharCode]
         let audio:Bool
+        let audioChannels:Int
         let transform:CGAffineTransform
         let videoRange:CMTimeRange
         let audioRange:CMTimeRange?
@@ -206,8 +216,18 @@ private final class MediaIOCoordination: @unchecked Sendable {
         guard displayed.width.isFinite,displayed.height.isFinite,let w=Int(exactly:displayed.width),let h=Int(exactly:displayed.height),w>0,h>0 else { throw MediaIOIssue.unsupported }
         let vf=try await video.load(.formatDescriptions), codes=vf.map{CMFormatDescriptionGetMediaSubType($0)}
         guard !codes.isEmpty else { throw MediaIOIssue.unsupported }
-        var audioCodes:[FourCharCode]=[]; var audioRange:CMTimeRange?
-        if let audio=audios.first { audioCodes=try await audio.load(.formatDescriptions).map{CMFormatDescriptionGetMediaSubType($0)}; audioRange=try await audio.load(.timeRange); guard !audioCodes.isEmpty else { throw MediaIOIssue.unsupported } }
+        var audioCodes:[FourCharCode]=[]; var audioRange:CMTimeRange?; var channelDescriptions:[Int]=[]
+        if let audio=audios.first {
+            let formats=try await audio.load(.formatDescriptions)
+            audioCodes=formats.map{CMFormatDescriptionGetMediaSubType($0)}
+            channelDescriptions=try formats.map { description in
+                guard let asbd=CMAudioFormatDescriptionGetStreamBasicDescription(description) else {throw MediaIOIssue.unsupported}
+                return Int(asbd.pointee.mChannelsPerFrame)
+            }
+            audioRange=try await audio.load(.timeRange)
+            guard !audioCodes.isEmpty else {throw MediaIOIssue.unsupported}
+        }
+        guard let channels=MediaIOAudioShape.admittedChannels(channelDescriptions) else{throw MediaIOIssue.unsupported}
         let range=try await video.load(.timeRange)
         let hdr=vf.contains { description in
             let transfer=CMFormatDescriptionGetExtension(description,extensionKey:kCMFormatDescriptionExtension_TransferFunction) as? String ?? ""
@@ -217,14 +237,14 @@ private final class MediaIOCoordination: @unchecked Sendable {
             let generator=AVAssetImageGenerator(asset:asset); generator.appliesPreferredTrackTransform=true; generator.maximumSize=CGSize(width:512,height:512)
             _=try await generator.image(at:range.start)
             if !audios.isEmpty {
-                let worker=Task.detached(priority:.userInitiated) { try await probePCM(url) }
+                let worker=Task.detached(priority:.userInitiated) { try await probePCM(url,expectedChannels:channels) }
                 try await withTaskCancellationHandler(operation:{ try await worker.value },onCancel:{worker.cancel()})
             }
         }
         try Task.checkCancellation()
-        return .init(asset:asset,width:w,height:h,duration:duration,videoCodes:codes,audioCodes:audioCodes,audio:!audios.isEmpty,transform:transform,videoRange:range,audioRange:audioRange,hdr:hdr)
+        return .init(asset:asset,width:w,height:h,duration:duration,videoCodes:codes,audioCodes:audioCodes,audio:!audios.isEmpty,audioChannels:channels,transform:transform,videoRange:range,audioRange:audioRange,hdr:hdr)
     }
-    private nonisolated static func probePCM(_ url:URL) async throws {
+    private nonisolated static func probePCM(_ url:URL,expectedChannels:Int) async throws {
         let asset=AVURLAsset(url:url)
         guard let track=try await asset.loadTracks(withMediaType:.audio).first else { throw MediaIOIssue.failedVerification }
         let range=try await track.load(.timeRange)
@@ -237,7 +257,9 @@ private final class MediaIOCoordination: @unchecked Sendable {
         reader.timeRange=CMTimeRange(start:range.start,duration:CMTimeMinimum(range.duration,CMTime(value:1,timescale:5)))
         defer { reader.cancelReading() }
         guard reader.startReading(),let sample=output.copyNextSampleBuffer(),CMSampleBufferGetNumSamples(sample)>0,
-              CMSampleBufferGetDataBuffer(sample) != nil else { throw MediaIOIssue.failedVerification }
+              CMSampleBufferGetDataBuffer(sample) != nil,let description=CMSampleBufferGetFormatDescription(sample),
+              let asbd=CMAudioFormatDescriptionGetStreamBasicDescription(description),
+              Int(asbd.pointee.mChannelsPerFrame)==expectedChannels else { throw MediaIOIssue.failedVerification }
         try Task.checkCancellation()
     }
     private static func fileType(_ container:MediaIOVideoContainer)->AVFileType {
@@ -263,7 +285,7 @@ private final class MediaIOCoordination: @unchecked Sendable {
         try await session.export(to:out.file,as:type)
         try Task.checkCancellation()
         let actual=try await videoFacts(out.file,decodeProbe:true)
-        guard source.width==actual.width,source.height==actual.height,source.audio==actual.audio,
+        guard source.width==actual.width,source.height==actual.height,source.audio==actual.audio,MediaIOAudioShape.preserves(source:source.audioChannels,output:actual.audioChannels),
               abs(source.duration-actual.duration)<=0.1,matchesRange(source.videoRange,actual.videoRange),
               source.audioRange.map({ a in actual.audioRange.map({matchesRange(a,$0)}) ?? false }) ?? true else { throw MediaIOIssue.failedVerification }
         switch mode {
@@ -274,6 +296,6 @@ private final class MediaIOCoordination: @unchecked Sendable {
         try Task.checkCancellation()
         let destination=root.appendingPathComponent(name)
         let bytes=try out.publish(to:destination)
-        return .init(url:destination,bytes:bytes,detail:"\(container.rawValue.uppercased()) · \(actual.videoCodes.map(fourCC).joined(separator:", ")) · \(actual.width)×\(actual.height) · initial picture and any audio readback; not a full-stream integrity scan",seconds:ProcessInfo.processInfo.systemUptime-start)
+        return .init(url:destination,bytes:bytes,detail:"\(container.rawValue.uppercased()) · \(actual.videoCodes.map(fourCC).joined(separator:", ")) · \(actual.width)×\(actual.height) · \(actual.audioChannels) audio channels · initial picture and any audio readback; not a full-stream integrity scan",seconds:ProcessInfo.processInfo.systemUptime-start)
     }
 }
