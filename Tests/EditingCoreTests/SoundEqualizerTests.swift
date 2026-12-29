@@ -205,7 +205,10 @@ final class SoundEqualizerTests: XCTestCase {
 
     func testRejectedChunksNeverEmitAndFinishedStreamCannotBeReused() throws {
         let settings = try SoundEqualizer(gainPercent: 100, levels: flat)
-        for invalid in [[Float](repeating: 0, count: 32_770), [1, 2, 3], [.nan, 1], [0, .infinity], [-.infinity, 0]] {
+        let rejected: [[Float]] = [
+            [Float](repeating: 0, count: 32_770), [1, 2, 3], [.nan, 1], [0, .infinity], [-.infinity, 0]
+        ]
+        for invalid in rejected {
             var filter = try SoundEqualizerFilter(settings: settings, sampleRate: 48_000, channels: 2)
             XCTAssertThrowsError(try invalid.withUnsafeBufferPointer { pcm in
                 try filter.process(pcm) { _ in XCTFail("bad PCM emitted") }
