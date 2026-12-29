@@ -190,3 +190,45 @@ extension QuickPhotoRecipeTests {
         XCTAssertEqual(doc.subject,.all)
     }
 }
+
+extension QuickPhotoRecipeTests {
+    func testCopyBatchPinsRecipesAndDrainsOnlyCurrentPublicationOnStop() throws {
+        var current = MarkupDocument()
+        current.setCutout(.transparent)
+        let old=current
+        var batch=try XCTUnwrap(QuickPhotoCopyBatch(items:[
+            .init(index:2,document:old),.init(index:0,document:old),.init(index:1,document:old)
+        ]))
+        let first=try XCTUnwrap(batch.beginNext())
+        XCTAssertEqual(first.index,2)
+        XCTAssertNil(batch.beginNext())
+        current.setCutout(.stickerStrong)
+        XCTAssertNil(batch.accepted(index:0))
+        batch.requestStop()
+        let receipt=try XCTUnwrap(batch.accepted(index:2))
+        XCTAssertTrue(receipt.document.sameOutput(as:old))
+        XCTAssertEqual(QuickPhotoReviewStatus.read(document:current,saved:receipt.document,editedOriginal:false),.pending)
+        XCTAssertEqual(batch.completed,1)
+        XCTAssertNil(batch.accepted(index:2))
+        XCTAssertNil(batch.beginNext())
+    }
+
+    func testCopyBatchRejectsDuplicatesEmptyAndWrongReceipts() throws {
+        var doc=MarkupDocument();doc.rotate(by:1)
+        XCTAssertNil(QuickPhotoCopyBatch(items:[]))
+        XCTAssertNil(QuickPhotoCopyBatch(items:[.init(index:0,document:doc),.init(index:0,document:doc)]))
+        XCTAssertNil(QuickPhotoCopyBatch(items:[.init(index:10,document:doc)]))
+        XCTAssertNil(QuickPhotoCopyBatch(items:[.init(index:0,document:MarkupDocument())]))
+        var batch=try XCTUnwrap(QuickPhotoCopyBatch(items:[.init(index:5,document:doc),.init(index:3,document:doc)]))
+        XCTAssertEqual(batch.beginNext()?.index,5)
+        batch.fail(index:3)
+        XCTAssertFalse(batch.failed)
+        XCTAssertEqual(batch.accepted(index:5)?.index,5)
+        XCTAssertEqual(batch.beginNext()?.index,3)
+        batch.fail(index:3)
+        XCTAssertTrue(batch.failed)
+        XCTAssertEqual(batch.completed,1)
+        XCTAssertNil(batch.beginNext())
+        XCTAssertNil(batch.accepted(index:3))
+    }
+}

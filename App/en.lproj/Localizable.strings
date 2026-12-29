@@ -732,3 +732,9 @@
 "Tap the subject to keep. Two fingers navigate the original." = "Tap the subject to keep. Two fingers navigate the original.";
 "Choose subject" = "Choose subject";
 "Selected subject" = "Selected subject";
+
+"Finishing current photo…" = "Finishing current photo…";
+"Saving photo copies" = "Saving photo copies";
+"Stop after current photo" = "Stop after current photo";
+"Copy save stopped summary" = "Stopped after %d of %d copies. Originals unchanged.";
+"Copy save completed summary" = "Saved %d of %d copies. Originals unchanged.";

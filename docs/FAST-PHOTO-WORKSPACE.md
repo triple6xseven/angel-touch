@@ -50,6 +50,16 @@ background queue remains durable. The independently developed durable
 Batch Cutout queue is not duplicated here; its host and large-batch
 integration remain a separate qualification boundary.
 
+Copy saving admits immutable ordered recipes and their owned file handles
+at the user's tap, reports accepted copies out of the selected total, and
+keeps navigation, ink, crop adjustment and existing outline styles usable.
+New scans and additional saves remain excluded while the serial encoder and
+Photos transaction are busy. Stop drains the current admitted item and starts
+no more; successful receipts mark only that captured recipe as saved, never
+a newer edit. Closing remains blocked while a copy is being committed. This
+is a session-local queue, not a promise of background execution after iOS
+suspension or restart. Original edits remain separately confirmed and exclusive.
+
 Cutout results are deliberate new PNG copies (transparent canvas, optional
 white outline), not replacements of Photos originals. Current output
 settings still apply to crop/markup-only items, with explicit confirmed
@@ -73,6 +83,10 @@ Qualification:
 - QUICK_PHOTO_TARGET_V1 checks two different immutable target mattes for
   the same source, actual PNG alpha on opposing sides, independent subject
   fit, Undo restoration, unknown-target refusal and unchanged original.
+- QUICK_PHOTO_COPY_QUEUE_V1 exports an admitted snapshot while the visible
+  recipe changes, verifies actual PNG pixels against that snapshot, accepts
+  one stopped receipt, retains the newer edit as pending and admits no later
+  item. It does not write to the simulator or user's Photos library.
 - Vision accuracy, photo picker touch layout, actual Photos save permissions,
   real-phone performance and the durable large-batch cutout handoff still
   require native/device qualification. The deterministic matte is not

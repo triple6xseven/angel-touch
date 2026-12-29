@@ -732,3 +732,9 @@
 "Tap the subject to keep. Two fingers navigate the original." = "Коснитесь нужного объекта. Два пальца — навигация по оригиналу.";
 "Choose subject" = "Выбрать объект";
 "Selected subject" = "Выбранный объект";
+
+"Finishing current photo…" = "Завершение текущего фото…";
+"Saving photo copies" = "Сохранение копий";
+"Stop after current photo" = "Остановить после текущего фото";
+"Copy save stopped summary" = "Остановлено: %d из %d копий. Оригиналы не изменены.";
+"Copy save completed summary" = "Сохранено %d из %d копий. Оригиналы не изменены.";

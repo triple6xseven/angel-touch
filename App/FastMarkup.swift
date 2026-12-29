@@ -101,7 +101,9 @@ struct FastMarkup:View {
     @State private var originalEdited=Set<Int>()
     @State private var loadedIndex:Int?
     @State private var loading=false
-    @State private var saving=false
+    @State private var savingOriginals=false
+    @State private var copyBatch:QuickPhotoCopyBatch?
+    private var saving:Bool {savingOriginals || copyBatch != nil}
     @State private var loadingToken=UUID()
     @State private var retry=0
     @State private var notice:String?
@@ -164,6 +166,20 @@ struct FastMarkup:View {
                 HStack { ProgressView(); Text(scanProgress).font(.caption).lineLimit(1); Spacer()
                     Button("Cancel") { cancelScan() }.font(.caption.bold()).frame(minHeight:44) }
                     .padding(.horizontal,12)
+            }
+            if let batch=copyBatch {
+                HStack(spacing:8) {
+                    VStack(alignment:.leading,spacing:3) {
+                        Text(batch.stopRequested ? "Finishing current photo…" : "Saving photo copies")
+                            .font(.caption.weight(.semibold))
+                        ProgressView(value:Double(batch.completed),total:Double(batch.total))
+                    }
+                    Text("\(batch.completed) / \(batch.total)").font(.caption.monospacedDigit())
+                    Button("Stop") {
+                        copyBatch?.requestStop()
+                    }.frame(minWidth:44,minHeight:44).disabled(batch.stopRequested)
+                    .accessibilityLabel("Stop after current photo")
+                }.padding(.horizontal,12)
             }
             if let notice { Text(notice).font(.caption).foregroundStyle(.secondary).lineLimit(3).padding(.horizontal,12) }
             GeometryReader { area in
@@ -246,7 +262,7 @@ struct FastMarkup:View {
             } else if let image=visiblePreview {
                 MarkupSurface(image:image,source:sourceSize,document:documentBinding,viewport:viewportBinding,
                               tool:tool,color:color,width:width,drawingEnabled:activeTool == .markup)
-                    .id(index).disabled(saving || originalEdited.contains(index)).allowsHitTesting(!saving && !originalEdited.contains(index))
+                    .id(index).disabled(savingOriginals || originalEdited.contains(index)).allowsHitTesting(!savingOriginals && !originalEdited.contains(index))
             } else {
                 VStack(spacing:8) {
                     if let cutoutError {
@@ -314,14 +330,14 @@ struct FastMarkup:View {
                     }.disabled(!doc.canRedo || choosingSubject)
                 }.font(.caption.weight(.semibold)).buttonStyle(.plain)
             }
-        }.padding(9).modifier(EditorGlass(radius:16)).disabled(saving || loading || preview==nil || originalEdited.contains(index))
+        }.padding(9).modifier(EditorGlass(radius:16)).disabled(savingOriginals || loading || preview==nil || originalEdited.contains(index))
     }
 
     private var cropTools:some View {
         VStack(spacing:4) {
             HStack(spacing:6) {
-                Button {beginScan([index])} label:{Label("Auto crop",systemImage:"crop").frame(maxWidth:.infinity,minHeight:44)}
-                if count>1 { Button {beginScan(Array(0..<count))} label:{Label("Crop all",systemImage:"square.stack").frame(maxWidth:.infinity,minHeight:44)} }
+                Button {beginScan([index])} label:{Label("Auto crop",systemImage:"crop").frame(maxWidth:.infinity,minHeight:44)}.disabled(saving)
+                if count>1 { Button {beginScan(Array(0..<count))} label:{Label("Crop all",systemImage:"square.stack").frame(maxWidth:.infinity,minHeight:44)}.disabled(saving) }
                 Button {beginManualCrop()} label:{Image(systemName:"slider.horizontal.3").frame(width:44,height:44)}.accessibilityLabel("Adjust crop frame")
             }.font(.caption.bold()).buttonStyle(.plain).disabled(scanning || originalEdited.contains(index))
             HStack(spacing:6) {
@@ -404,25 +420,25 @@ struct FastMarkup:View {
                     Button {beginCutoutScan([index],style:selectedCutout,subject:.all)} label:{
                         Label(doc.cutout == nil ? "Remove background":"All subjects",systemImage:"wand.and.stars")
                             .frame(maxWidth:.infinity,minHeight:44)
-                    }.buttonStyle(.borderedProminent).tint(palette.mint).disabled(scanning)
+                    }.buttonStyle(.borderedProminent).tint(palette.mint).disabled(scanning || saving)
                     if count>1 {
                         Button {beginCutoutScan(Array(0..<count),style:selectedCutout)} label:{
                             Label("Cut out all",systemImage:"square.stack").frame(maxWidth:.infinity,minHeight:44)
-                        }.buttonStyle(.bordered).disabled(scanning)
+                        }.buttonStyle(.bordered).disabled(scanning || saving)
                     }
                 }.font(.caption.bold())
                 Button {
                     subjectViewport=MarkupViewport();choosingSubject=true
                 } label:{
                     Label("Choose subject",systemImage:"scope").frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
-                }.buttonStyle(.bordered).font(.caption.bold()).disabled(scanning)
+                }.buttonStyle(.bordered).font(.caption.bold()).disabled(scanning || saving)
                 if doc.cutout != nil {
                     if case .point=doc.subject {
                         Label("Selected subject",systemImage:"checkmark.circle").font(.caption).foregroundStyle(palette.mint)
                     }
                     HStack(spacing:4) {
                         Button("Fit subject",systemImage:"viewfinder") {fitSubject()}
-                            .frame(maxWidth:.infinity,minHeight:44)
+                            .frame(maxWidth:.infinity,minHeight:44).disabled(saving)
                         Button("Restore background",systemImage:"arrow.uturn.backward") {
                             var value=doc;value.setCutout(nil);documents[index]=value
                         }.frame(maxWidth:.infinity,minHeight:44)
@@ -435,7 +451,7 @@ struct FastMarkup:View {
     }
 
     private func jump(to i:Int) {
-        guard i>=0,i<count,i != index,!saving,manualCrop==nil else {return}
+        guard i>=0,i<count,i != index,!savingOriginals,manualCrop==nil else {return}
         choosingSubject=false;index=i
     }
     private func statusLabel(_ i:Int)->LocalizedStringKey {
@@ -463,14 +479,14 @@ struct FastMarkup:View {
         .accessibilityLabel(Text("Photo number \(i+1)"))
         .accessibilityValue(Text(statusLabel(i)))
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .disabled(saving || manualCrop != nil)
+        .disabled(savingOriginals || manualCrop != nil)
     }
     @ViewBuilder private var navigation:some View {
         if count>1 {
             HStack(spacing:4) {
                 Button {jump(to:index-1)} label:{
                     Image(systemName:"chevron.left").frame(width:44,height:44).contentShape(Rectangle())
-                }.disabled(index==0 || saving || manualCrop != nil).accessibilityLabel("Back")
+                }.disabled(index==0 || savingOriginals || manualCrop != nil).accessibilityLabel("Back")
                 ScrollViewReader { reader in
                     ScrollView(.horizontal,showsIndicators:false) {
                         HStack(spacing:4) {
@@ -483,7 +499,7 @@ struct FastMarkup:View {
                 }
                 Button {jump(to:index+1)} label:{
                     Image(systemName:"chevron.right").frame(width:44,height:44).contentShape(Rectangle())
-                }.disabled(index+1>=count || saving || manualCrop != nil).accessibilityLabel("Next")
+                }.disabled(index+1>=count || savingOriginals || manualCrop != nil).accessibilityLabel("Next")
                 if unsaved.count>1 {
                     Button {requestSave(unsaved,originals:batchOutput == .editOriginal)} label:{
                         VStack(spacing:3) {
@@ -702,21 +718,55 @@ struct FastMarkup:View {
             }
             guard Set(jobs.map(\.assetID)).count==jobs.count else {notice="Duplicate photo identities. No originals were edited.";return}
             pendingOriginals=jobs;confirmOriginals=true
-        } else {Task {await saveCopies(valid)}}
+        } else {
+            // Pin every approved recipe and file at admission, before the
+            // worker starts. Later edits must not be substituted into a
+            // previously approved PNG or marked saved by its receipt.
+            var files:[Int:PickerOwnedFile]=[:]
+            var recipes:[QuickPhotoCopyBatch.Item]=[]
+            for i in valid {
+                guard let file=owners[i],let document=documents[i],!originalEdited.contains(i) else {
+                    notice=String(localized:"Photo unavailable");return
+                }
+                files[i]=file;recipes.append(.init(index:i,document:document))
+            }
+            guard let batch=QuickPhotoCopyBatch(items:recipes) else {return}
+            copyBatch=batch;notice=nil
+            Task {await saveCopies(files)}
+        }
     }
-    @MainActor private func saveCopies(_ indices:[Int]) async {
-        guard !saving,!loading,!scanning else {return};saving=true;notice=nil
-        defer {saving=false}
-        var done=0
-        for i in indices {
-            guard let file=owners[i],let value=documents[i],value.hasEdits,!originalEdited.contains(i),!(saved[i]?.sameOutput(as:value) ?? false) else {continue}
+
+    @MainActor private func saveCopies(_ files:[Int:PickerOwnedFile]) async {
+        defer {copyBatch=nil}
+        while var batch=copyBatch,let item=batch.beginNext() {
+            copyBatch=batch
+            let i=item.index
             do {
-                let output=try await lab.export(file.url,document:value)
+                guard let file=files[i] else {throw MarkupIssue.load}
+                let output=try await lab.export(file.url,document:item.document)
                 defer {try? FileManager.default.removeItem(at:output.deletingLastPathComponent())}
                 try await StudioSource.save(output)
-                saved[i]=value;done+=1
-                notice="Saved \(done) new \(done==1 ? "copy":"copies") · originals unchanged"
-            } catch {notice="Saved \(done). Photo \(i+1): "+error.localizedDescription;return}
+                // Never cancel an admitted Photos write; persist its actual
+                // success even if Stop was tapped while awaiting the receipt.
+                saved[i]=item.document
+                if var latest=copyBatch {
+                    _=latest.accepted(index:i)
+                    copyBatch=latest
+                }
+            } catch {
+                if var latest=copyBatch {
+                    latest.fail(index:i);copyBatch=latest
+                }
+                notice="Saved \(copyBatch?.completed ?? 0). Photo \(i+1): "+error.localizedDescription
+                return
+            }
+        }
+        if let batch=copyBatch {
+            if batch.stopRequested && batch.completed<batch.total {
+                notice=String(format:String(localized:"Copy save stopped summary"),batch.completed,batch.total)
+            } else {
+                notice=String(format:String(localized:"Copy save completed summary"),batch.completed,batch.total)
+            }
         }
     }
     @MainActor private func saveOriginals(_ jobs:[MarkupOriginalJob]) async {
@@ -724,7 +774,7 @@ struct FastMarkup:View {
             job.document.cutout == nil && items.indices.contains(job.index) && !originalEdited.contains(job.index) && items[job.index].itemIdentifier==job.assetID &&
             owners[job.index] === job.file && (documents[job.index]?.sameOutput(as:job.document) ?? false)
         }) else {notice="Photo selection changed. Confirm again.";return}
-        saving=true;notice=nil;defer {saving=false}
+        savingOriginals=true;notice=nil;defer {savingOriginals=false}
         do {
             try await MarkupPhotosEditor.edit(jobs)
             for job in jobs {saved[job.index]=job.document;originalEdited.insert(job.index)}

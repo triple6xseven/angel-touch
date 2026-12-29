@@ -138,11 +138,29 @@ enum QuickPhotoQualification {
         guard missingRefused,try Data(contentsOf:source)==original else {
             throw Failure(errorDescription:"Unknown target fell back or source changed.")
         }
+        // The shipping copy queue takes the exact approved recipe values.
+        // Change the visible document before encoding; acknowledge that
+        // earlier snapshot and ensure the new edit is still pending.
+        var edited=leftSaved
+        guard var batch=QuickPhotoCopyBatch(items:[.init(index:0,document:edited),.init(index:1,document:edited)]),
+              let first=batch.beginNext() else {throw Failure(errorDescription:"Invalid copy queue fixture.")}
+        edited.setCutout(.transparent,subject:right)
+        let queuedURL=try await lab.export(source,document:first.document)
+        defer {try? fm.removeItem(at:queuedURL.deletingLastPathComponent())}
+        let queuedImage=try read(queuedURL)
+        batch.requestStop()
+        guard let accepted=batch.accepted(index:0),batch.completed==1,batch.beginNext()==nil,
+              try pixel(queuedImage,90,150)==pixel(leftImage,90,150),
+              try pixel(queuedImage,305,150)==pixel(leftImage,305,150),
+              QuickPhotoReviewStatus.read(document:edited,saved:accepted.document,editedOriginal:false) == .pending,
+              try Data(contentsOf:source)==original else {
+            throw Failure(errorDescription:"Queued copy changed with visible edits or stop admitted another item.")
+        }
         let documents=try fm.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
-        for (src,name) in [(leftURL,"Angel-quick-photo-left.png"),(rightURL,"Angel-quick-photo-right.png"),(clearURL,"Angel-quick-photo-cutout.png"),(stickerURL,"Angel-quick-photo-sticker.png"),(rotatedURL,"Angel-quick-photo-rotated.png")] {
+        for (src,name) in [(queuedURL,"Angel-quick-photo-queued.png"),(leftURL,"Angel-quick-photo-left.png"),(rightURL,"Angel-quick-photo-right.png"),(clearURL,"Angel-quick-photo-cutout.png"),(stickerURL,"Angel-quick-photo-sticker.png"),(rotatedURL,"Angel-quick-photo-rotated.png")] {
             let path=documents.appendingPathComponent(name);try? fm.removeItem(at:path);try fm.copyItem(at:src,to:path)
         }
-        return "QUICK_PHOTO_V1: actual 400×300 source; 360×260 cutout and outline, 260×360 rotated; source-space ink, foreground, alpha, outline, mixed Undo, subject-fit margin and unchanged original verified. Missing matte refused. QUICK_PHOTO_TARGET_V1: two independent mattes, exact alpha, distinct subject fit and Undo, unknown target refused. Synthetic matte, not Vision accuracy claim."
+        return "QUICK_PHOTO_V1: actual 400×300 source; 360×260 cutout and outline, 260×360 rotated; source-space ink, foreground, alpha, outline, mixed Undo, subject-fit margin and unchanged original verified. Missing matte refused. QUICK_PHOTO_TARGET_V1: two independent mattes, exact alpha, distinct subject fit and Undo, unknown target refused. QUICK_PHOTO_COPY_QUEUE_V1: actual pinned recipe PNG; edited current recipe remains pending; stop drains one receipt without admitting next. Synthetic matte, not Vision accuracy or Photos authorization claim."
     }
 }
 #endif
