@@ -4,6 +4,7 @@ import Foundation
 @preconcurrency import AVFoundation
 import AudioToolbox
 import CoreMedia
+import CoreVideo
 import EditingCore
 
 /// Independent frequency measurement of decoded synthetic test PCM.
@@ -23,13 +24,18 @@ enum DebugPitchSmoke {
     }
 
     private static func probe(asset: AVAsset, start: Double, mix: AVAudioMix? = nil,
-                              algorithm: AVAudioTimePitchAlgorithm? = nil) async throws -> Probe {
+                              algorithm: AVAudioTimePitchAlgorithm? = nil, window: Double = 0.4, allowSilence: Bool = false) async throws -> Probe {
         let tracks = try await asset.loadTracks(withMediaType: .audio)
         guard !tracks.isEmpty else { throw Failure(detail: "Pitch probe has no audio track.") }
         let reader = try AVAssetReader(asset: asset)
         let rate = 48_000
-        reader.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 48_000),
-                                       duration: CMTime(value: 19_200, timescale: 48_000))
+        // Decode the complete short synthetic fixture, then independently
+        // select by presentation time. A seek may return priming data outside
+        // the requested interval, which must not be concatenated as audio.
+        let first = Int64((start * Double(rate)).rounded())
+        let expectedCount = Int(window * Double(rate))
+        guard first >= 0, expectedCount > 0 else { throw Failure(detail: "Invalid probe range.") }
+        let limit = first+Int64(expectedCount)
         let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate,
             AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 16,
@@ -43,29 +49,45 @@ enum DebugPitchSmoke {
         reader.add(output)
         guard reader.startReading() else { throw reader.error ?? Failure(detail: "Pitch probe did not start.") }
         defer { if reader.status == .reading { reader.cancelReading() } }
-        var pcm: [Double] = []
-        pcm.reserveCapacity(24_000)
+        var pcm = [Double](repeating: 0, count: expectedCount)
+        var covered = [Bool](repeating: false, count: expectedCount)
+        func index(_ time: CMTime) throws -> Int64 {
+            let native = CMTimeConvertScale(time, timescale: 48_000, method: .roundHalfAwayFromZero)
+            guard time.isNumeric, native.isNumeric, time.epoch == 0 else { throw Failure(detail: "Bad probe PTS.") }
+            return native.value
+        }
         while let sample = output.copyNextSampleBuffer() {
             try Task.checkCancellation()
             guard let block = CMSampleBufferGetDataBuffer(sample) else { throw Failure(detail: "Missing pitch PCM.") }
             let bytes = CMBlockBufferGetDataLength(block)
-            guard bytes > 0, bytes.isMultiple(of: 4), pcm.count + bytes/4 <= 24_000 else {
+            guard bytes > 0, bytes.isMultiple(of: 4), bytes <= 48_000*4*4 else {
                 throw Failure(detail: "Unexpected PCM bounds.")
             }
-            var buffer = [Int16](repeating: 0, count: bytes/2)
-            let result = buffer.withUnsafeMutableBytes { raw -> OSStatus in
-                guard let address = raw.baseAddress else { return -1 }
-                return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: bytes, destination: address)
+            let raw = try index(CMSampleBufferGetPresentationTimeStamp(sample))
+            let start = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+            let low = max(first,raw,try index(start))
+            let high = min(limit,raw+Int64(bytes/4),try index(start+CMSampleBufferGetOutputDuration(sample)))
+            if high <= low { continue }
+            let count = Int(high-low)
+            var buffer = [Int16](repeating: 0, count: count*2)
+            let result = buffer.withUnsafeMutableBytes { rawBytes -> OSStatus in
+                guard let address = rawBytes.baseAddress else { return -1 }
+                return CMBlockBufferCopyDataBytes(block, atOffset: Int(low-raw)*4, dataLength: count*4, destination: address)
             }
             guard result == noErr else { throw Failure(detail: "PCM copy failed.") }
-            for index in stride(from: 0, to: buffer.count, by: 2) {
-                pcm.append(Double(Int16(littleEndian: buffer[index])) / 32768)
+            for i in 0..<count {
+                let position = Int(low-first)+i
+                guard !covered[position] else { throw Failure(detail: "Duplicate decoded pitch sample at \(position).") }
+                pcm[position] = Double(Int16(littleEndian: buffer[2*i])) / 32768
+                covered[position] = true
             }
         }
-        guard reader.status == .completed, (17_000...22_000).contains(pcm.count) else {
-            throw Failure(detail: "Pitch probe truncated: \(pcm.count) frames.")
+        let actualCount = covered.filter { $0 }.count
+        guard reader.status == .completed, actualCount >= expectedCount-2 else {
+            throw Failure(detail: "Pitch probe truncated: \(actualCount)/\(expectedCount) frames at \(start)s.")
         }
         let rms = sqrt(pcm.reduce(0) { $0 + $1*$1 } / Double(pcm.count))
+        if allowSilence { return Probe(frequency: 0, ratio: 0, rms: rms, count: actualCount, concentration: 0) }
         guard rms > 0.01 else { throw Failure(detail: "Pitch probe silent.") }
         // Hann-windowed Goertzel search around independently expected bands.
         let samples = pcm.enumerated().map { index, value in
@@ -81,7 +103,7 @@ enum DebugPitchSmoke {
             return max(0, prior*prior + older*older - coefficient*prior*older)
         }
         var bands: [(Int,Double)] = []
-        for center in [220,440,880] {
+        for center in [220,330,440,495,660,880,990] {
             var best = (center,0.0)
             for frequency in stride(from:center-20, through:center+20, by:5) {
                 let power = energy(frequency)
@@ -91,12 +113,77 @@ enum DebugPitchSmoke {
         }
         bands.sort { $0.1 > $1.1 }
         let total = samples.reduce(0) { $0 + $1*$1 } * Double(samples.count)
-        return Probe(frequency: bands[0].0, ratio: bands[0].1/max(1e-12,bands[1].1), rms: rms, count: pcm.count, concentration: bands[0].1/max(1e-12,total))
+        return Probe(frequency: bands[0].0, ratio: bands[0].1/max(1e-12,bands[1].1), rms: rms, count: actualCount, concentration: bands[0].1/max(1e-12,total))
     }
 
-    static func run(video: MediaAsset, audio: MediaAsset, root: URL) async throws -> String {
+    private static func checkCaptionFrames(_ asset: AVAsset, terminalMarker: Bool = false) async throws {
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        guard tracks.count == 1, let track = tracks.first,
+              var sequence = CaptionFrameSequence(durationTicks: 3000) else {
+            throw Failure(detail: "Missing captioned picture.")
+        }
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+        ])
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { throw Failure(detail: "Caption picture verification unavailable.") }
+        reader.add(output)
+        guard reader.startReading() else { throw reader.error ?? Failure(detail: "Caption picture reader failed.") }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        var penultimate: (Int,Int,Int)?
+        var final: (Int,Int,Int)?
+        while let sample = autoreleasepool(invoking: { output.copyNextSampleBuffer() }) {
+            try Task.checkCancellation()
+            let pts = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+            guard pts.isNumeric, pts.epoch == 0, let picture = CMSampleBufferGetImageBuffer(sample),
+                  sequence.acceptNative(value: pts.value, timescale: pts.timescale) != nil else {
+                throw Failure(detail: "Caption picture grid mismatch at \(sequence.acceptedCount), \(pts.value)/\(pts.timescale).")
+            }
+            if terminalMarker && sequence.acceptedCount >= 149 {
+                guard CVPixelBufferGetWidth(picture) == 320, CVPixelBufferGetHeight(picture) == 180,
+                      CVPixelBufferLockBaseAddress(picture, .readOnly) == kCVReturnSuccess else {
+                    throw Failure(detail: "Cannot inspect terminal pixels.")
+                }
+                let color: (Int,Int,Int)? = {
+                    defer { CVPixelBufferUnlockBaseAddress(picture, .readOnly) }
+                    guard let base = CVPixelBufferGetBaseAddress(picture)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+                    let offset = 90*CVPixelBufferGetBytesPerRow(picture)+275*4
+                    return (Int(base[offset+2]),Int(base[offset+1]),Int(base[offset]))
+                }()
+                if sequence.acceptedCount == 149 { penultimate = color } else { final = color }
+            }
+        }
+        guard reader.status == .completed, sequence.isComplete else {
+            throw Failure(detail: "Captioned output decoded \(sequence.acceptedCount)/150 frames.")
+        }
+        if terminalMarker {
+            guard let a = penultimate, let b = final, a.2 > a.1+40,
+                  b.1 > b.2+40, b.1 > b.0+40 else {
+                throw Failure(detail: "Final picture marker not recovered: \(String(describing: penultimate)) → \(String(describing: final)).")
+            }
+        }
+    }
+
+    static func run(video: MediaAsset, audio _: MediaAsset, root: URL) async throws -> String {
+        // This fixture owns a distinct late-frequency marker and intentional
+        // silence; the earlier speed/gain fixture remains untouched.
+        let pictureWitness = root.appendingPathComponent("pitch-picture.mov")
+        try await DebugPrivacySmoke.writeFixture(pictureWitness, showUntil: 60, pitchTailMarker: true)
+        let pictureAsset = try await MediaPipeline.importFile(pictureWitness)
+        defer { try? MediaPipeline.discardUncommittedImport(pictureAsset) }
+        var markedVideo = pictureAsset
+        markedVideo.captionCues = [CaptionCue(startTicks: 600, durationTicks: 600, text: "LATE")]
+        let witness = root.appendingPathComponent("pitch-witness.wav")
+        try DebugAudioMixSmoke.writeDiagnosticWave(witness, frequency: 440, early: 0.1,
+                                                    later: 0.32, length: 2, pitchTailWitness: true)
+        let witnessAsset = try await MediaPipeline.importFile(witness)
+        defer { try? MediaPipeline.discardUncommittedImport(witnessAsset) }
+        let audio = witnessAsset
         let source = try MediaPipeline.mediaURL(for: audio)
         let original = try Data(contentsOf: source)
+        let originalPictureURL = try MediaPipeline.mediaURL(for: pictureAsset)
+        let originalPicture = try Data(contentsOf: originalPictureURL)
         let reference = try await probe(asset: AVURLAsset(url:source),start:0.3)
         guard abs(reference.frequency-440)<=5, reference.concentration>0.15 else { throw Failure(detail: "Reference test tone is invalid.") }
         let fast = Clip(assetID: video.id, sourceDurationTicks: 1200, playbackSpeed: .double)
@@ -161,6 +248,7 @@ enum DebugPitchSmoke {
                     let asset = AVURLAsset(url: captioned)
                     let length = try await asset.load(.duration).seconds
                     guard abs(length-5)<0.08 else { throw Failure(detail: "Captioned pitch duration \(length).") }
+                    try await checkCaptionFrames(asset)
                     inputs.append(("captioned", asset,nil,nil))
                 } catch { try recordFailure("captioned",error) }
             }
@@ -177,14 +265,67 @@ enum DebugPitchSmoke {
                           a.ratio>4,b.ratio>4, a.concentration>0.04,b.concentration>0.04 else {
                         throw Failure(detail: "frequency \(a.frequency)/\(b.frequency) Hz, ratios \(a.ratio)/\(b.ratio), concentration \(a.concentration)/\(b.concentration), expected \(expectedA)/\(expectedB).")
                     }
-                    details.append("\(stem) \(name): \(a.frequency)/\(b.frequency) Hz, RMS \(a.rms)/\(b.rms), ratio \(a.ratio)/\(b.ratio), samples \(a.count)/\(b.count), concentration \(a.concentration)/\(b.concentration)")
+                    let tail = try await probe(asset: av,start: 4.42,mix:mix,algorithm:algorithm,window:0.30)
+                    let final = try await probe(asset: av,start: 4.86,mix:mix,algorithm:algorithm,window:0.11)
+                    let silent = try await probe(asset: av,start: 4.02,mix:mix,algorithm:algorithm,
+                                                 window: 0.12,allowSilence:true)
+                    let expectedTail = mode == .preserve ? 660 : 330
+                    let expectedFinal = mode == .preserve ? 990 : 495
+                    guard abs(tail.frequency-expectedTail)<=15, tail.ratio>4,tail.concentration>0.04,
+                          abs(final.frequency-expectedFinal)<=15, final.ratio>4, final.concentration>0.04,
+                          silent.rms < 0.035 else {
+                        throw Failure(detail: "Tail marker \(tail.frequency) Hz (expected \(expectedTail)), RMS \(tail.rms), final marker \(final.frequency) Hz, RMS \(final.rms), authored gap RMS \(silent.rms).")
+                    }
+                    details.append("\(stem) \(name): \(a.frequency)/\(b.frequency) Hz, RMS \(a.rms)/\(b.rms), ratio \(a.ratio)/\(b.ratio), samples \(a.count)/\(b.count), concentration \(a.concentration)/\(b.concentration), tail \(tail.frequency) Hz RMS \(tail.rms), final \(final.frequency) Hz RMS \(final.rms), gap RMS \(silent.rms)")
                 } catch { try recordFailure(name+" probe",error) }
             }
+        }
+        do {
+            // Distinct control: real clip-free leading, interior and trailing
+            // gaps, not just silent PCM in a continuous source clip. Keep the
+            // original two-speed 24 fps fixture above to reproduce the bug.
+            let markedFast = Clip(assetID: markedVideo.id, sourceDurationTicks: 1200, playbackSpeed: .double)
+            let markedSlow = Clip(assetID: markedVideo.id, sourceDurationTicks: 1200, timelineStartTicks: 600, playbackSpeed: .half)
+            let early = Clip(assetID: audio.id, sourceDurationTicks: 1200, timelineStartTicks: 240, track: 1, playbackSpeed: .double)
+            let late = Clip(assetID: audio.id, sourceDurationTicks: 600, timelineStartTicks: 1200, track: 2, playbackSpeed: .half)
+            let control = Project(assets:[markedVideo,audio], clips:[markedFast,markedSlow,early,late],
+                                  canvasWidth:320,canvasHeight:180,audioPitch:.followSpeed)
+            let prepared = try await MediaPipeline.prepare(control)
+            let sound = root.appendingPathComponent("pitch-gaps.m4a")
+            let movie = root.appendingPathComponent("pitch-gaps.mp4")
+            _ = try await QuickOutput.audio(prepared,durationTicks:3000,to:sound)
+            guard let plan = try CaptionBurnPlan.make(project:control,style:.classic) else {
+                throw Failure(detail:"Gap control captions missing.")
+            }
+            try await MediaPipeline.export(prepared,to:movie,captionPlan:plan)
+            try await checkCaptionFrames(AVURLAsset(url:movie),terminalMarker:true)
+            for url in [sound,movie] {
+                let asset = AVURLAsset(url:url)
+                guard abs(try await asset.load(.duration).seconds-5)<0.065 else {
+                    throw Failure(detail:"Gap control duration changed.")
+                }
+                let leading = try await probe(asset:asset,start:0.05,window:0.20,allowSilence:true)
+                let middle = try await probe(asset:asset,start:1.55,window:0.25,allowSilence:true)
+                let trailing = try await probe(asset:asset,start:4.60,window:0.25,allowSilence:true)
+                let audible = try await probe(asset:asset,start:2.4)
+                guard max(leading.rms,middle.rms,trailing.rms)<0.01,
+                      abs(audible.frequency-220)<=15, audible.rms>0.01 else {
+                    throw Failure(detail:"Gap control PCM: \(leading.rms)/\(middle.rms)/\(trailing.rms), audible \(audible.frequency)Hz.")
+                }
+                let proof = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-"+url.lastPathComponent)
+                if FileManager.default.fileExists(atPath:proof.path) { try FileManager.default.removeItem(at:proof) }
+                try FileManager.default.copyItem(at:url,to:proof)
+                details.append("Actual clip-free gaps and terminal picture marker: \(url.pathExtension) \(leading.rms)/\(middle.rms)/\(trailing.rms), audible \(audible.frequency)Hz")
+            }
+        } catch {
+            try Task.checkCancellation()
+            failures.append("Gap/last-frame control: "+error.localizedDescription)
         }
         guard failures.isEmpty else {
             throw Failure(detail: failures.joined(separator:" | ") + " | Passed independent probes: " + details.joined(separator:"; "))
         }
-        guard try Data(contentsOf: source) == original else { throw Failure(detail: "Pitch edit modified original.") }
+        guard try Data(contentsOf: source) == original,
+              try Data(contentsOf: originalPictureURL) == originalPicture else { throw Failure(detail: "Pitch edit modified original.") }
         return " | AUDIO_PITCH_V1: 440Hz test tone at 2×/0.5×; shared spectral/varispeed policy; 5s duration preserved; original unchanged. " + details.joined(separator:"; ")
     }
 }

@@ -47,15 +47,22 @@ enum QuickOutput {
         let tracks = try await item.asset.loadTracks(withMediaType: .audio)
         guard !tracks.isEmpty else { throw QuickOutputIssue.noAudio }
         let duration = CMTime(value: durationTicks, timescale: Project.timescale)
-        guard let session = AVAssetExportSession(asset: item.asset, presetName: AVAssetExportPresetAppleM4A),
-              session.supportedFileTypes.contains(.m4a) else { throw QuickOutputIssue.cannotRender }
-        session.audioMix = item.audioMix
-        if let timePitch = prepared.timePitch { session.audioTimePitchAlgorithm = timePitch }
-        session.timeRange = CMTimeRange(start: .zero, duration: duration)
         var finished = false
         defer { if !finished { try? FileManager.default.removeItem(at: destination) } }
         try Task.checkCancellation()
-        try await session.export(to: destination, as: .m4a)
+        if let pitch = prepared.timePitch {
+            // The native spectral M4A preset returned 5.111875 s for a
+            // five-second timeline. Encode the actual mixed PCM directly
+            // instead of accepting an enlarged container or shortening audio.
+            try await TimelinePCMExport.audio(asset: item.asset, mix: item.audioMix,
+                                              pitch: pitch, duration: duration, to: destination)
+        } else {
+            guard let session = AVAssetExportSession(asset: item.asset, presetName: AVAssetExportPresetAppleM4A),
+                  session.supportedFileTypes.contains(.m4a) else { throw QuickOutputIssue.cannotRender }
+            session.audioMix = item.audioMix
+            session.timeRange = CMTimeRange(start: .zero, duration: duration)
+            try await session.export(to: destination, as: .m4a)
+        }
         try Task.checkCancellation()
         let out = AVURLAsset(url: destination, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let actual = try await out.load(.duration)

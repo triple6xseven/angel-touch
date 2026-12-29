@@ -235,6 +235,10 @@ enum CaptionBurnExport {
             videoOutput = actualOutput
             retainedPicture = pictureAsset
         }
+        let scaledAudioEnd: Int64? = input.timePitch == nil ? nil : try TimelinePCMExport.index(input.duration)
+        let expectedScaledAudio = try scaledAudioEnd.map {
+            try TimelinePCMExport.expectedRanges(tracks: audioTracks, timelineEnd: $0)
+        } ?? []
         let audioReader: AVAssetReader?
         if audioTracks.isEmpty { audioReader = nil } else {
             let original = try AVAssetReader(asset: input.composition)
@@ -345,7 +349,12 @@ enum CaptionBurnExport {
             throw CaptionStreamIssue.invalidTimeline
         }
         var pendingVideo: CMSampleBuffer?
+        var recoveredFinal: CIImage?
+        var pictureReaderEnded = false
+        var pictureReaderEndedWithRecovery = false
         var pendingAudio: CMSampleBuffer?
+        var audioReaderEnded = false
+        var lastAudioFormat: CMFormatDescription?
         var videoFinished = false
         var audioFinished = audioOutput == nil
         var audioCount = 0
@@ -370,36 +379,73 @@ enum CaptionBurnExport {
                 videoFinished = true
                 videoInput.markAsFinished()
             }
-            if pendingVideo == nil, !videoFinished, let videoOutput, let reader {
-                pendingVideo = autoreleasepool { videoOutput.copyNextSampleBuffer() }
+            if pendingVideo == nil, recoveredFinal == nil, !videoFinished, let videoOutput, let reader {
+                if !pictureReaderEnded { pendingVideo = autoreleasepool { videoOutput.copyNextSampleBuffer() } }
                 try Task.checkCancellation()
                 if pendingVideo == nil {
                     guard reader.status == .reading || reader.status == .completed else {
                         throw reader.error ?? CaptionStreamIssue.cannotRead
                     }
-                    videoFinished = true
-                    videoInput.markAsFinished()
+                    pictureReaderEnded = true
+                    if cursor.acceptedCount + 1 == cursor.frameCount, !pictureReaderEndedWithRecovery {
+                        // The silent native preset can omit precisely the final
+                        // CFR tick (observed 149/150). Recover only that actual
+                        // frame from the ORIGINAL graph, never repeat a frame
+                        // or synthesize missing interior content.
+                        let tick = cursor.acceptedCount * CaptionBurnPlan.frameTicks
+                        let time = CMTime(value: tick, timescale: Project.timescale)
+                        let generator = AVAssetImageGenerator(asset: input.composition)
+                        generator.videoComposition = input.visuals
+                        generator.requestedTimeToleranceBefore = .zero
+                        generator.requestedTimeToleranceAfter = .zero
+                        let result = try await withTaskCancellationHandler(operation: {
+                            try await generator.image(at: time)
+                        }, onCancel: { generator.cancelAllCGImageGeneration() })
+                        try Task.checkCancellation()
+                        var check = cursor
+                        guard result.actualTime.isNumeric, result.actualTime.epoch == 0,
+                              check.acceptNative(value: result.actualTime.value, timescale: result.actualTime.timescale) == tick,
+                              result.image.width == input.overlay.width, result.image.height == input.overlay.height else {
+                            throw CaptionStreamIssue.frameGrid("Exact final-frame recovery failed at \(tick)/600.")
+                        }
+                        recoveredFinal = CIImage(cgImage: result.image)
+                        pictureReaderEndedWithRecovery = true
+                    } else {
+                        videoFinished = true
+                        videoInput.markAsFinished()
+                    }
                 }
             }
             if pendingAudio == nil, !audioFinished, let audioOutput, let audioReader {
-                pendingAudio = autoreleasepool { audioOutput.copyNextSampleBuffer() }
+                if !audioReaderEnded { pendingAudio = autoreleasepool { audioOutput.copyNextSampleBuffer() } }
                 try Task.checkCancellation()
                 if pendingAudio == nil {
                     guard audioReader.status == .reading || audioReader.status == .completed else {
                         throw audioReader.error ?? CaptionStreamIssue.cannotRead
                     }
-                    audioFinished = true
-                    audioInput?.markAsFinished()
+                    audioReaderEnded = true
+                    if let end = scaledAudioEnd, let previousAudioEnd, let lastAudioFormat {
+                        let prior = try TimelinePCMExport.index(previousAudioEnd)
+                        if prior < end {
+                            try TimelinePCMExport.requireNoMissingSource(prior..<end, expected: expectedScaledAudio)
+                            pendingAudio = try TimelinePCMExport.silence(format: lastAudioFormat, start: prior, end: end).0
+                        }
+                    }
+                    if pendingAudio == nil {
+                        audioFinished = true
+                        audioInput?.markAsFinished()
+                    }
                 }
             }
             if videoFinished && audioFinished { break }
-            let videoReady = !videoFinished && (input.blackOnly || pendingVideo != nil) && videoInput.isReadyForMoreMediaData
+            let videoReady = !videoFinished && (input.blackOnly || pendingVideo != nil || recoveredFinal != nil) && videoInput.isReadyForMoreMediaData
             let audioReady = pendingAudio != nil && audioInput?.isReadyForMoreMediaData == true
             let preferAudio: Bool
             if videoReady, audioReady, let a = pendingAudio {
                 let v = pendingVideo.map { CMSampleBufferGetOutputPresentationTimeStamp($0) }
                     ?? CMTime(value: cursor.acceptedCount * CaptionBurnPlan.frameTicks, timescale: Project.timescale)
-                preferAudio = CMTimeCompare(CMSampleBufferGetOutputPresentationTimeStamp(a), v) <= 0
+                let audioPTS = scaledAudioEnd == nil ? CMSampleBufferGetOutputPresentationTimeStamp(a) : (previousAudioEnd ?? .zero)
+                preferAudio = CMTimeCompare(audioPTS, v) <= 0
             } else { preferAudio = audioReady && !videoReady }
 
             var progress = false
@@ -407,6 +453,9 @@ enum CaptionBurnExport {
                 var next = cursor
                 let tick: Int64
                 if input.blackOnly {
+                    tick = cursor.acceptedCount * CaptionBurnPlan.frameTicks
+                    guard next.accept(tick: tick) else { throw CaptionStreamIssue.invalidTimeline }
+                } else if recoveredFinal != nil {
                     tick = cursor.acceptedCount * CaptionBurnPlan.frameTicks
                     guard next.accept(tick: tick) else { throw CaptionStreamIssue.invalidTimeline }
                 } else {
@@ -426,7 +475,7 @@ enum CaptionBurnExport {
                 let appended: Bool
                 do {
                     appended = try autoreleasepool {
-                        try appendVideo(pendingVideo, blackOnly: input.blackOnly, time: time, tick: tick, overlay: input.overlay,
+                        try appendVideo(pendingVideo, recoveredFinal: recoveredFinal, blackOnly: input.blackOnly, time: time, tick: tick, overlay: input.overlay,
                                         adaptor: adaptor, pool: pool, poolLimit: poolLimit, context: ci, color: color,
                                         transfer: bufferTransfer)
                     }
@@ -436,17 +485,43 @@ enum CaptionBurnExport {
                 if appended {
                     cursor = next
                     pendingVideo = nil
+                    recoveredFinal = nil
                     progress = true
                 }
             }
             if !progress, audioReady, let sample = pendingAudio, let track = audioInput {
-                let timing = try validateAudio(sample, duration: input.duration,
-                                               previousPTS: previousAudioPTS, previousEnd: previousAudioEnd)
-                guard track.append(sample) else { throw writer.error ?? CaptionStreamIssue.cannotWrite }
-                previousAudioPTS = timing.pts
-                previousAudioEnd = timing.end
-                audioCount += 1
-                pendingAudio = nil
+                var consumeAudio = true
+                if let end = scaledAudioEnd {
+                    let prior = try previousAudioEnd.map { try TimelinePCMExport.index($0) }
+                    if let (buffer, span) = try TimelinePCMExport.normalized(sample, timelineEnd: end, previousEnd: prior) {
+                        let start = prior ?? 0
+                        guard let format = CMSampleBufferGetFormatDescription(buffer) else { throw CaptionStreamIssue.unsupportedAudio }
+                        lastAudioFormat = format
+                        if start < span.start {
+                            try TimelinePCMExport.requireNoMissingSource(start..<span.start, expected: expectedScaledAudio)
+                            let (silence, next) = try TimelinePCMExport.silence(format: format, start: start, end: span.start)
+                            guard track.append(silence) else { throw writer.error ?? CaptionStreamIssue.cannotWrite }
+                            previousAudioPTS = CMTime(value: start, timescale: TimelinePCMExport.rate)
+                            previousAudioEnd = CMTime(value: next, timescale: TimelinePCMExport.rate)
+                            // Retain original pending PCM until every legal gap
+                            // sample is written; never skip or re-time source.
+                            consumeAudio = false
+                        } else {
+                            guard track.append(buffer) else { throw writer.error ?? CaptionStreamIssue.cannotWrite }
+                            previousAudioPTS = CMTime(value: span.start, timescale: TimelinePCMExport.rate)
+                            previousAudioEnd = CMTime(value: span.end, timescale: TimelinePCMExport.rate)
+                            audioCount += 1
+                        }
+                    }
+                } else {
+                    let timing = try validateAudio(sample, duration: input.duration,
+                                                   previousPTS: previousAudioPTS, previousEnd: previousAudioEnd)
+                    guard track.append(sample) else { throw writer.error ?? CaptionStreamIssue.cannotWrite }
+                    previousAudioPTS = timing.pts
+                    previousAudioEnd = timing.end
+                    audioCount += 1
+                }
+                if consumeAudio { pendingAudio = nil }
                 progress = true
             }
             if progress {
@@ -460,6 +535,10 @@ enum CaptionBurnExport {
         }
         try Task.checkCancellation()
         guard cursor.isComplete else { throw CaptionStreamIssue.frameGrid("Reader ended after \(cursor.acceptedCount) of \(cursor.frameCount) expected frames.") }
+        if let end = scaledAudioEnd, audioOutput != nil {
+            let previous = try previousAudioEnd.map { try TimelinePCMExport.index($0) } ?? 0
+            try TimelinePCMExport.requireNoMissingSource(previous..<end, expected: expectedScaledAudio)
+        }
         guard audioOutput == nil || audioCount > 0 else { throw CaptionStreamIssue.audioTiming("No PCM buffers were emitted.") }
         let readerDeadline = ProcessInfo.processInfo.systemUptime + 30
         while reader?.status == .reading || audioReader?.status == .reading {
@@ -489,14 +568,17 @@ enum CaptionBurnExport {
 
     /// Returns false only for temporary pool backpressure. Do not advance the
     /// timestamp cursor or remove the pending sample until writer append succeeds.
-    private nonisolated static func appendVideo(_ sample: CMSampleBuffer?, blackOnly: Bool, time: CMTime, tick: Int64,
+    private nonisolated static func appendVideo(_ sample: CMSampleBuffer?, recoveredFinal: CIImage? = nil, blackOnly: Bool, time: CMTime, tick: Int64,
                                                overlay: CaptionFrameOverlay, adaptor: AVAssetWriterInputPixelBufferAdaptor,
                                                pool: CVPixelBufferPool, poolLimit: CFDictionary,
                                                context: CIContext, color: CGColorSpace, transfer: CFString) throws -> Bool {
         try Task.checkCancellation()
         let bounds = CGRect(x: 0, y: 0, width: overlay.width, height: overlay.height)
         let frame: CIImage
-        if let sample {
+        if let recoveredFinal {
+            guard !blackOnly, sample == nil, recoveredFinal.extent == bounds else { throw CaptionStreamIssue.invalidBuffer }
+            frame = recoveredFinal
+        } else if let sample {
             guard !blackOnly, CMSampleBufferDataIsReady(sample), CMSampleBufferGetNumSamples(sample) == 1,
                   let source = CMSampleBufferGetImageBuffer(sample),
                   CVPixelBufferGetPixelFormatType(source) == kCVPixelFormatType_32BGRA,
