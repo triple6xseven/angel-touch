@@ -141,7 +141,7 @@ private struct ReframeFixtureView:View {
 
     /// Independent serial decode of every authored output picture, not just
     /// image-generator seeks. Never retain a decoded frame beyond its check.
-    private static func checkCompleteExport(_ url:URL,project:Project,plan:SmartReframePlan) async throws->Int {
+    private static func checkCompleteExport(_ url:URL,project:Project,plan:SmartReframePlan?) async throws->[String:Any] {
         let asset=AVURLAsset(url:url)
         let tracks=try await asset.loadTracks(withMediaType:.video)
         guard tracks.count==1,let track=tracks.first else{throw Failure(message:"export video track")}
@@ -153,7 +153,10 @@ private struct ReframeFixtureView:View {
         try check(reader.startReading(),"export reader start")
         defer{if reader.status == .reading{reader.cancelReading()}}
         let expectedFrames=75 // 600 source ticks at 2x + 600 at 0.5x = 1500/20
+        let assetDuration=try await asset.load(.duration)
+        let trackRange=try await track.load(.timeRange)
         var count=0
+        var lastPTS:CMTime?
         while true {
             try Task.checkCancellation()
             let hasFrame=try autoreleasepool{()->Bool in
@@ -175,7 +178,7 @@ private struct ReframeFixtureView:View {
                 }
                 let stride=CVPixelBufferGetBytesPerRow(buffer)
                 try check(stride>=360*4,"decoded BGRA row stride")
-                for (j,m) in try expectedMarkers(at:tick,project:project,plan:plan).enumerated() {
+                if let plan { for (j,m) in try expectedMarkers(at:tick,project:project,plan:plan).enumerated() {
                     let px=Int(m.0*360),py=Int(m.1*640),color=markerColors[j]
                     var found=false
                     for dy in [-8,0,8] {for dx in [-8,0,8] {
@@ -187,14 +190,20 @@ private struct ReframeFixtureView:View {
                             abs(Int(bytes[offset])-color[2])<55 {found=true}
                     }}
                     try check(found,"sequential MP4 lost marker \(j) at \(tick)")
-                }
+                }}
+                lastPTS=pts
                 return true
             }
             if !hasFrame{break}
             count+=1
         }
-        try check(reader.status == .completed && count==expectedFrames,"complete 75-frame export required")
-        return count
+        return ["complete":reader.status == .completed && count==expectedFrames,
+                "frames":count,"expected_frames":expectedFrames,"reader_status":reader.status.rawValue,
+                "reader_error":reader.error?.localizedDescription ?? "",
+                "last_pts_value":lastPTS?.value ?? -1,"last_pts_timescale":lastPTS?.timescale ?? 0,
+                "container_duration_seconds":assetDuration.seconds.isFinite ? assetDuration.seconds : -1,
+                "video_start_seconds":trackRange.start.seconds.isFinite ? trackRange.start.seconds : -1,
+                "video_duration_seconds":trackRange.duration.seconds.isFinite ? trackRange.duration.seconds : -1]
     }
 
     /// Separate small native orientation/identity fixture, never a face recall
@@ -498,19 +507,45 @@ private struct ReframeFixtureView:View {
                     }
                 }
             }
-            let sequentialFrames=try await checkCompleteExport(out,project:reopened,plan:plan)
+            let witness=try await checkCompleteExport(out,project:reopened,plan:plan)
+            receipt["motion_export_witness"]=witness
+            var failures:[String]=[]
+            if witness["complete"] as? Bool != true {
+                failures.append("Motion: complete 75-frame export required; actual \(witness["frames"] ?? "unknown")")
+                // Same timing and split, no reframe layout or CameraCurve.
+                // A failed control distinguishes a shared export limitation
+                // from the new planner without weakening the motion gate.
+                do {
+                    var control=reopened
+                    for i in control.clips.indices {control.clips[i].visualLayout=nil;control.clips[i].motion=nil}
+                    try control.validate()
+                    let controlURL=folder.appendingPathComponent("velocity-control.mp4")
+                    let controlMedia=try await MediaPipeline.prepare(control)
+                    try await MediaPipeline.export(controlMedia,to:controlURL)
+                    receipt["velocity_control_witness"]=try await checkCompleteExport(controlURL,project:control,plan:nil)
+                } catch is CancellationError {throw CancellationError()}
+                catch {receipt["velocity_control_error"]=error.localizedDescription}
+            }
+            let sequentialFrames=witness["frames"] as? Int ?? 0
             try check(try hash(original)==digest,"original changed")
             receipt["graph"]=["decoded_marker_checks":checks,"sequential_export_frames":sequentialFrames,
                               "sequential_export_marker_checks":sequentialFrames*4,"velocity_split_reopen":true,"original_unchanged":true,
                               "gold_observations_injected":true,"native_render_with_existing_graph":true]
-            let rotated=try await checkOrientation(folder,name:"rotate-90",transform:CGAffineTransform(a:0,b:1,c:-1,d:0,tx:CGFloat(height),ty:0),
+            do {let rotated=try await checkOrientation(folder,name:"rotate-90",transform:CGAffineTransform(a:0,b:1,c:-1,d:0,tx:CGFloat(height),ty:0),
                 displayWidth:height,displayHeight:width,orientation:"0,1,-1,0",expected:[160,32,230,90])
             receipt["rotated_source"]=rotated
-            let mirrored=try await checkOrientation(folder,name:"horizontal-mirror",transform:CGAffineTransform(a:-1,b:0,c:0,d:1,tx:CGFloat(width),ty:0),
+            } catch is CancellationError {throw CancellationError()}
+            catch {failures.append("Rotation: \(error.localizedDescription)")}
+            do {let mirrored=try await checkOrientation(folder,name:"horizontal-mirror",transform:CGAffineTransform(a:-1,b:0,c:0,d:1,tx:CGFloat(width),ty:0),
                 displayWidth:width,displayHeight:height,orientation:"-1,0,0,1",expected:[90,32,230,160])
             receipt["mirrored_source"]=mirrored
-            receipt["multizone"]=try await checkStaticMultiZone(folder)
-            receipt["ok"]=true
+            } catch is CancellationError {throw CancellationError()}
+            catch {failures.append("Mirror: \(error.localizedDescription)")}
+            do {receipt["multizone"]=try await checkStaticMultiZone(folder)}
+            catch is CancellationError {throw CancellationError()}
+            catch {failures.append("MultiZone: \(error.localizedDescription)")}
+            receipt["ok"]=failures.isEmpty
+            if !failures.isEmpty {receipt["error"]=failures.joined(separator:" | ");receipt["failures"]=failures}
         } catch {receipt["error"]=error.localizedDescription}
         return receipt
     }
