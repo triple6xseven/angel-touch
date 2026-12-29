@@ -2,6 +2,7 @@ name: Creator tools fixtures
 on:
   push:
     branches:
+      - 'codex/angel-creator-tools-metadata-*'
       - 'codex/angel-creator-tools-timeline-*'
       - 'codex/angel-creator-tools-selection-*'
       - 'codex/angel-creator-tools-pro-*'
@@ -47,7 +48,10 @@ jobs:
           xcodegen generate --spec creator-fixture.yml
           export MODEL=iPhone
           tests=()
-          if [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-pro-* ]]; then
+          if [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-metadata-* ]]; then
+            export MODEL=iPad
+            tests=(-only-testing:CreatorInteractions/MediaDetailsInteractions -only-testing:CreatorInteractions/WorkbenchInteractions -only-testing:CreatorInteractions/ReviewPlaybackInteractions)
+          elif [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-pro-* ]]; then
             export MODEL=iPad
             tests=(-only-testing:CreatorInteractions/ProInteractions)
           elif [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-workspace-* ]]; then

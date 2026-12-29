@@ -137,6 +137,15 @@ public struct TimelineEditSession: Sendable {
         lastSnap = nil
     }
 
+    /// One-clip commands must agree with the visible highlight. During
+    /// multi-selection the host keeps its original primary for Undo and Redo.
+    /// Neither an empty group nor several clips imply a hidden fallback.
+    public func commandTarget(hostID: UUID?) -> UUID? {
+        let candidate = isSelecting ? (selectedIDs.count == 1 ? selectedIDs.first : nil) : hostID
+        guard let candidate, placements[candidate] != nil else { return nil }
+        return candidate
+    }
+
     public mutating func toggle(_ id: UUID) {
         guard placements[id] != nil else { return }
         isSelecting = true

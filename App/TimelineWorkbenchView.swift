@@ -75,6 +75,7 @@ extension TimelineCommand {
         case .review: "checklist"
         case .extractAudio: "waveform.badge.plus"
         case .soundLibrary: "music.note.list"
+        case .mediaDetails: "info.circle"
         case .layout: "slider.horizontal.3"
         case .cycleTools: "arrow.triangle.2.circlepath"
         case .focusWorkspace: "arrow.up.left.and.arrow.down.right"

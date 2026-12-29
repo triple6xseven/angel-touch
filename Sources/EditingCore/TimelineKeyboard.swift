@@ -8,7 +8,7 @@ public enum TimelineCommand: String, CaseIterable, Identifiable, Sendable {
     case zoomOut, zoomIn, fit, focusClip, jog
     case markIn, markOut, markClip, clearRange, goIn, goOut, addMarker, previousMarker, nextMarker
     case toggleSnap, selectRange, selectTrack, toggleMulti, finishSelecting
-    case find, timecode, clipList, help, review, extractAudio, soundLibrary
+    case find, timecode, clipList, help, review, extractAudio, soundLibrary, mediaDetails
     case layout, cycleTools, focusWorkspace, toggleNavigator
     public var id: String { rawValue }
 }
@@ -93,7 +93,7 @@ public struct TimelineKeyboard: Equatable, Sendable {
             (.toggleMulti, "v", []), (.finishSelecting, "d", []),
             (.find, "f", .command), (.timecode, "g", []), (.clipList, "b", []), (.help, "/", .shift),
             (.review, "r", .shift), (.extractAudio, "e", .shift), (.soundLibrary, "l", []),
-            (.layout, "u", .shift), (.cycleTools, "t", .shift),
+            (.mediaDetails, "d", .shift), (.layout, "u", .shift), (.cycleTools, "t", .shift),
             (.focusWorkspace, "h", .shift), (.toggleNavigator, "b", .shift)
         ]
         for (command, key, flags) in defaults { keys[command] = try? TimelineShortcut(key, flags) }

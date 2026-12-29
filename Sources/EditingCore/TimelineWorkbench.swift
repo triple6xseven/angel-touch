@@ -101,7 +101,7 @@ public struct TimelineWorkbench: Equatable, Sendable {
         .command(.zoomIn), .command(.focusClip), .command(.previousCut),
         .command(.clipStart), .command(.clipEnd), .command(.nextCut),
         .command(.stepBack), .command(.stepForward), .waveform, .command(.find),
-        .command(.review), .command(.soundLibrary), .command(.timecode), .command(.jog)
+        .command(.review), .command(.mediaDetails), .command(.soundLibrary), .command(.timecode), .command(.jog)
     ]
 
     public var tools: [Item] {
@@ -116,7 +116,7 @@ public struct TimelineWorkbench: Equatable, Sendable {
             priority = [.command(.soundLibrary), .waveform, .command(.extractAudio), .command(.jog),
                         .command(.focusClip), .command(.playPause), .command(.addMarker)]
         case .review:
-            priority = [.command(.review), .command(.find), .command(.clipList),
+            priority = [.command(.review), .command(.mediaDetails), .command(.find), .command(.clipList),
                         .command(.previousCut), .command(.nextCut), .command(.timecode),
                         .command(.stepBack), .command(.stepForward), .command(.addMarker)]
         case .custom:
