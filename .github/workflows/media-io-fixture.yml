@@ -8,12 +8,41 @@ permissions:
   contents: read
 jobs:
   media-io-fixture:
-    runs-on: macos-26-intel
+    runs-on: macos-15
     timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      EXPECTED_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-18-5
+      EXPECTED_DEVICE: iPhone SE (3rd generation)
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Qualify exact installed iOS runtime
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/media-io-receipt"
+          xcodebuild -version | tee "$RUNNER_TEMP/media-io-receipt/xcode.txt"
+          uname -m | tee "$RUNNER_TEMP/media-io-receipt/arch.txt"
+          xcrun simctl list -j runtimes > "$RUNNER_TEMP/media-io-runtimes.json"
+          xcrun simctl list -j devices available > "$RUNNER_TEMP/media-io-devices.json"
+          python3 - <<'PY'
+          import os,json,pathlib
+          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          expected=os.environ["EXPECTED_RUNTIME"]
+          name=os.environ["EXPECTED_DEVICE"]
+          runtimes=json.loads((temp/"media-io-runtimes.json").read_text())["runtimes"]
+          matches=[r for r in runtimes if r["identifier"]==expected and r.get("isAvailable")]
+          if len(matches)!=1: raise SystemExit(f"Required runtime not available: {expected}")
+          runtime=matches[0]
+          devices=json.loads((temp/"media-io-devices.json").read_text())["devices"].get(expected,[])
+          matches=[d for d in devices if d["name"]==name and d.get("isAvailable")]
+          if not matches: raise SystemExit(f"Required device {name} not available in {expected}")
+          device=sorted(matches,key=lambda d:d["udid"])[0]
+          meta={"source_sha":os.environ["GITHUB_SHA"],"runtime_id":runtime["identifier"],"runtime_version":runtime["version"],"runtime_build":runtime.get("buildversion"),"model":device["name"],"udid":device["udid"],"runner_arch":(temp/"media-io-receipt/arch.txt").read_text().strip(),"xcode":(temp/"media-io-receipt/xcode.txt").read_text().strip()}
+          (temp/"media-io-receipt/environment.json").write_text(json.dumps(meta,indent=2)+"\n")
+          print(json.dumps(meta,indent=2))
+          PY
       - name: Build isolated fixture
         run: |
           set -euo pipefail
@@ -24,8 +53,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/media-io-receipt"
-          xcrun simctl list -j devices available > "$RUNNER_TEMP/media-io-devices.json"
-          UDID=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(next(x["udid"] for k,v in sorted(d["devices"].items(),reverse=True) if "iOS" in k for x in v if x.get("isAvailable") and "iPhone" in x["name"]))' "$RUNNER_TEMP/media-io-devices.json")
+          UDID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["udid"])' "$RUNNER_TEMP/media-io-receipt/environment.json")
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$RUNNER_TEMP/media-io-build/Build/Products/Debug-iphonesimulator/MediaIOFixture.app"

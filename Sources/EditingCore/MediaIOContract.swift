@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MIT
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 /// Standalone source conversion is not an edit or timeline export. Choices
 /// are explicit; the native adapter must qualify capability and read back output.
@@ -13,12 +18,13 @@ public enum MediaIOVideoMode: String, CaseIterable, Hashable, Sendable { case re
 public enum MediaIOAlphaPolicy: String, CaseIterable, Hashable, Sendable { case preserve, flattenWhite }
 
 public enum MediaIOIssue: LocalizedError, Equatable, Sendable {
-    case badPath, unsupported, limit, alpha, conflict, failedVerification
+    case badPath, unsupported, limit, storageLimit, alpha, conflict, failedVerification
     public var errorDescription: String? {
         switch self {
         case .badPath: return "Choose a regular local file and a private destination."
         case .unsupported: return "This format or track configuration is not supported on this device."
         case .limit: return "The original exceeds this converter's bounded decode budget. No smaller copy was made."
+        case .storageLimit: return "The input could not be staged within the available storage budget."
         case .alpha: return "This format cannot preserve transparency. Choose PNG/TIFF or explicitly flatten on white."
         case .conflict: return "A file with that name already exists. It was not overwritten."
         case .failedVerification: return "The converted media did not pass readback validation. No file was published."
@@ -38,6 +44,104 @@ public enum MediaIOAudioShape {
     public static func preserves(source:Int,output:Int)->Bool {
         (0...2).contains(source) && source==output
     }
+}
+
+/// Registration before exclusive same-volume publication. The staged inode
+/// becomes the result inode. Keep parent identity as well, so a deleted or
+/// replaced workspace cannot be confused with a legitimately absent output.
+/// The app owns the private directory and serializes all mutation; this is not
+/// an arbitrary shared-directory race protection contract.
+public struct MediaIOOwnedOutput: Sendable {
+    public enum Release: Equatable, Sendable { case removed, alreadyAbsent }
+    private struct Identity: Equatable, Sendable {
+        let device:UInt64
+        let inode:UInt64
+        init(_ value:stat) {device=UInt64(truncatingIfNeeded:value.st_dev);inode=UInt64(truncatingIfNeeded:value.st_ino)}
+    }
+    public let url:URL
+    private let parent:Identity
+    private let file:Identity
+    private static func regular(_ value:stat)->Bool { (value.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) }
+    private static func failure(_ code:Int32)->NSError {NSError(domain:NSPOSIXErrorDomain,code:Int(code))}
+    private static func parentFD(_ url:URL)throws->Int32 {
+        let fd=url.withUnsafeFileSystemRepresentation{path -> Int32 in
+            guard let path else{return -1};return open(path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW)
+        }
+        guard fd>=0 else{throw failure(errno)};return fd
+    }
+    public init(staged:URL,destination:URL)throws {
+        guard staged.isFileURL,destination.isFileURL,MediaIOOwnedStage.isSafeName(destination.lastPathComponent) else{throw MediaIOIssue.badPath}
+        var source=stat(),directory=stat()
+        let status=staged.withUnsafeFileSystemRepresentation{path -> Int32 in guard let path else{return -1};return lstat(path,&source)}
+        guard status==0,Self.regular(source),source.st_size>0 else{throw MediaIOIssue.badPath}
+        let fd=try Self.parentFD(destination.deletingLastPathComponent());defer{_ = close(fd)}
+        guard fstat(fd,&directory)==0,source.st_dev==directory.st_dev else{throw MediaIOIssue.badPath}
+        url=destination;parent=Identity(directory);file=Identity(source)
+    }
+    private func checkedParent()throws->Int32 {
+        let fd=try Self.parentFD(url.deletingLastPathComponent());var directory=stat()
+        guard fstat(fd,&directory)==0,Identity(directory)==parent else{_ = close(fd);throw MediaIOIssue.badPath}
+        return fd
+    }
+    private func present(_ fd:Int32)throws->Bool {
+        var value=stat()
+        let rc=url.lastPathComponent.withCString{fstatat(fd,$0,&value,AT_SYMLINK_NOFOLLOW)}
+        if rc != 0 {let reason=errno;if reason==ENOENT{return false};throw Self.failure(reason)}
+        guard Self.regular(value),Identity(value)==file else{throw MediaIOIssue.failedVerification}
+        return true
+    }
+    public func isPresent()throws->Bool {
+        let fd=try checkedParent();defer{_ = close(fd)};return try present(fd)
+    }
+    /// Call only after all sharing/worker leases end. Never delete an
+    /// unexpected replacement; a specific ENOENT is different from denial.
+    public func release()throws->Release {
+        let fd=try checkedParent();defer{_ = close(fd)}
+        guard try present(fd) else{return .alreadyAbsent}
+        let rc=url.lastPathComponent.withCString{unlinkat(fd,$0,0)}
+        if rc==0{return .removed}
+        let reason=errno
+        if reason==ENOENT,try !present(fd){return .alreadyAbsent}
+        throw Self.failure(reason)
+    }
+}
+
+/// Single-result workspace admission. A native share owns a token until its
+/// completion callback, so neither another conversion nor cleanup can remove
+/// the result while the recipient is still operating on it. No disk I/O here;
+/// the caller acknowledges discard only after its owned file is removed.
+public struct MediaIOResultOwnership: Equatable, Sendable {
+    private enum Phase: Equatable, Sendable { case idle, working, retained, sharing(UUID) }
+    private var phase: Phase = .idle
+    public private(set) var closed = false
+    public init() {}
+    public var canStart: Bool { !closed && phase == .idle }
+    public var busy: Bool { phase == .working }
+    public var canDiscard: Bool { !closed && phase == .retained }
+    public var sharing: Bool { if case .sharing = phase { return true }; return false }
+    public var mayCleanup: Bool { closed && !busy && !sharing }
+
+    @discardableResult public mutating func beginWork() -> Bool {
+        guard canStart else { return false }
+        phase = .working; return true
+    }
+    @discardableResult public mutating func finishWork(published: Bool) -> Bool {
+        guard busy else { return false }
+        phase = published ? .retained : .idle; return true
+    }
+    @discardableResult public mutating func acknowledgeDiscard() -> Bool {
+        guard canDiscard else { return false }
+        phase = .idle; return true
+    }
+    @discardableResult public mutating func beginShare(token: UUID) -> Bool {
+        guard canDiscard else { return false }
+        phase = .sharing(token); return true
+    }
+    @discardableResult public mutating func finishShare(token: UUID) -> Bool {
+        guard phase == .sharing(token) else { return false }
+        phase = .retained; return true
+    }
+    public mutating func close() { closed = true }
 }
 
 public struct MediaIOPhotoDimensions: Equatable, Sendable {
@@ -110,5 +214,18 @@ public struct MediaIOOwnedStage: Sendable {
         return bytes
     }
 
-    public func discard() { try? FileManager.default.removeItem(at:directory) }
+    /// Strict retirement for transaction callers. The stage directory is
+    /// private and app-owned; nobody else may mutate it during retirement.
+    public func discardChecked() throws {
+        var info=stat()
+        let rc=directory.withUnsafeFileSystemRepresentation{path -> Int32 in guard let path else{return -1};return lstat(path,&info)}
+        if rc != 0 {
+            let reason=errno
+            if reason==ENOENT{return}
+            throw NSError(domain:NSPOSIXErrorDomain,code:Int(reason))
+        }
+        guard (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) else{throw MediaIOIssue.badPath}
+        try FileManager.default.removeItem(at:directory)
+    }
+    public func discard() { try? discardChecked() }
 }

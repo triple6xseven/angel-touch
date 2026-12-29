@@ -23,10 +23,18 @@ struct MediaIOInput: Sendable {
     let probe: MediaIOProbe
 }
 struct MediaIOReceipt: Sendable {
-    let url: URL
+    let output: MediaIOOwnedOutput
+    var url:URL {output.url}
     let bytes: Int64
     let detail: String
     let seconds: Double
+    let pendingRetirement: MediaIOOwnedStage?
+}
+
+struct MediaIOStageRetirementFailure: LocalizedError, Sendable {
+    let stage:MediaIOOwnedStage
+    let message:String
+    var errorDescription:String? {message}
 }
 
 private final class MediaIOCoordination: @unchecked Sendable {
@@ -45,27 +53,32 @@ private final class MediaIOCoordination: @unchecked Sendable {
         return root
     }
 
-    static func open(_ source: URL, in root: URL) async throws -> MediaIOInput {
+    static func open(_ source: URL, in root: URL, writeLimit: Int64? = nil) async throws -> MediaIOInput {
         let stage = try MediaIOOwnedStage.create(in:root,filename:source.lastPathComponent)
-        var keep=false
-        defer { if !keep { stage.discard() } }
-        let coordination=MediaIOCoordination()
-        let worker=Task.detached(priority:.userInitiated) { try copyBorrowed(source,to:stage.file,coordination:coordination) }
-        try await withTaskCancellationHandler(operation:{ try await worker.value },onCancel:{ worker.cancel(); coordination.cancel() })
-        try Task.checkCancellation()
-        let count = try stage.verifiedBytes()
-        let probe:MediaIOProbe
-        if let photo = try await photoProbe(stage.file,bytes:count) { probe=photo }
-        else {
-            let video=try await videoFacts(stage.file,decodeProbe:true)
-            probe = .init(kind:.video,type:"Video",width:video.width,height:video.height,bytes:count,
-                          detail:"\(video.videoCodes.map(fourCC).joined(separator:", ")) · \(video.audioChannels) audio channel(s) · \(String(format:"%.2f",video.duration)) s · initial picture and any audio probed; hardware capability: \(video.videoCodes.allSatisfy{ VTIsHardwareDecodeSupported($0) } ? "yes" : "not reported")")
+        do {
+            let coordination=MediaIOCoordination()
+            let worker=Task.detached(priority:.userInitiated) { try copyBorrowed(source,to:stage.file,coordination:coordination,writeLimit:writeLimit) }
+            try await withTaskCancellationHandler(operation:{ try await worker.value },onCancel:{ worker.cancel(); coordination.cancel() })
+            try Task.checkCancellation()
+            let count = try stage.verifiedBytes()
+            let probe:MediaIOProbe
+            if let photo = try await photoProbe(stage.file,bytes:count) { probe=photo }
+            else {
+                let video=try await videoFacts(stage.file,decodeProbe:true)
+                probe = .init(kind:.video,type:"Video",width:video.width,height:video.height,bytes:count,
+                              detail:"\(video.videoCodes.map(fourCC).joined(separator:", ")) · \(video.audioChannels) audio channel(s) · \(String(format:"%.2f",video.duration)) s · initial picture and any audio probed; hardware capability: \(video.videoCodes.allSatisfy{ VTIsHardwareDecodeSupported($0) } ? "yes" : "not reported")")
+            }
+            try Task.checkCancellation()
+            return .init(stage:stage,probe:probe)
+        } catch {
+            let original=error
+            do {try stage.discardChecked()}
+            catch {throw MediaIOStageRetirementFailure(stage:stage,message:"Staging failed (\(original.localizedDescription)); temporary cleanup requires retry (\(error.localizedDescription)).")}
+            throw original
         }
-        try Task.checkCancellation(); keep=true
-        return .init(stage:stage,probe:probe)
     }
 
-    private nonisolated static func copyBorrowed(_ source:URL,to target:URL,coordination:MediaIOCoordination) throws {
+    private nonisolated static func copyBorrowed(_ source:URL,to target:URL,coordination:MediaIOCoordination,writeLimit:Int64?) throws {
         guard source.isFileURL else { throw MediaIOIssue.badPath }
         let scope=source.startAccessingSecurityScopedResource(); defer { if scope { source.stopAccessingSecurityScopedResource() } }
         var error:NSError?, failure:Error?, didCopy=false
@@ -84,6 +97,8 @@ private final class MediaIOCoordination: @unchecked Sendable {
                     guard let chunk=try input.read(upToCount:1024*1024),!chunk.isEmpty else { break }
                     total += Int64(chunk.count)
                     guard total<=Int64(size) else { throw MediaIOIssue.failedVerification }
+                    // Fixture can inject a short write budget without filling the disk.
+                    if let writeLimit,total>writeLimit {throw MediaIOIssue.storageLimit}
                     try output.write(contentsOf:chunk)
                 }
                 try Task.checkCancellation()
@@ -117,19 +132,35 @@ private final class MediaIOCoordination: @unchecked Sendable {
         let available=CGImageDestinationCopyTypeIdentifiers() as? [String] ?? []
         return MediaIOImageFormat.allCases.filter { available.contains(imageType($0)) }
     }
+    /// Publication and removal have different terminal states. A verified
+    /// output stays available, but a failed stage retirement is retained as a
+    /// cleanup obligation to prevent silently accumulating staging links.
+    private static func publish(_ stage:MediaIOOwnedStage,to destination:URL,detail:String,started:Double)throws->MediaIOReceipt {
+        let ownership=try MediaIOOwnedOutput(staged:stage.file,destination:destination)
+        let bytes=try stage.publish(to:destination)
+        let pending:MediaIOOwnedStage?
+        do {try stage.discardChecked();pending=nil} catch {pending=stage}
+        return .init(output:ownership,bytes:bytes,detail:detail,seconds:ProcessInfo.processInfo.systemUptime-started,pendingRetirement:pending)
+    }
+    private static func retireFailed(_ stage:MediaIOOwnedStage,error original:Error)throws->Never {
+        do {try stage.discardChecked()}
+        catch {throw MediaIOStageRetirementFailure(stage:stage,message:"Conversion failed (\(original.localizedDescription)); temporary cleanup requires retry (\(error.localizedDescription)).")}
+        throw original
+    }
+
     static func convertPhoto(_ input:MediaIOInput,format:MediaIOImageFormat,alpha:MediaIOAlphaPolicy,in root:URL) async throws -> MediaIOReceipt {
         guard input.probe.kind == .image,imageFormats().contains(format) else { throw MediaIOIssue.unsupported }
         let start=ProcessInfo.processInfo.systemUptime
         let name="Converted-"+UUID().uuidString+"."+format.fileExtension
-        let out=try MediaIOOwnedStage.create(in:root,filename:name); defer{out.discard()}
-        let task=Task.detached(priority:.userInitiated) {
-            try photoWrite(input.stage.file,to:out.file,format:format,alpha:alpha)
-        }
-        try await withTaskCancellationHandler(operation:{ try await task.value },onCancel:{task.cancel()})
-        try Task.checkCancellation()
-        let destination=root.appendingPathComponent(name)
-        let bytes=try out.publish(to:destination)
-        return .init(url:destination,bytes:bytes,detail:"\(format.rawValue.uppercased()) · \(input.probe.width)×\(input.probe.height) · SDR sRGB · metadata not copied",seconds:ProcessInfo.processInfo.systemUptime-start)
+        let out=try MediaIOOwnedStage.create(in:root,filename:name)
+        do {
+            let task=Task.detached(priority:.userInitiated) {
+                try photoWrite(input.stage.file,to:out.file,format:format,alpha:alpha)
+            }
+            try await withTaskCancellationHandler(operation:{ try await task.value },onCancel:{task.cancel()})
+            try Task.checkCancellation()
+            return try publish(out,to:root.appendingPathComponent(name),detail:"\(format.rawValue.uppercased()) · \(input.probe.width)×\(input.probe.height) · SDR sRGB · metadata not copied",started:start)
+        } catch {try retireFailed(out,error:error)}
     }
     private nonisolated static func hasAlpha(_ image:CGImage)->Bool {
         switch image.alphaInfo { case .first,.last,.premultipliedFirst,.premultipliedLast,.alphaOnly:return true; default:return false }
@@ -205,8 +236,19 @@ private final class MediaIOCoordination: @unchecked Sendable {
         let bytes=[UInt8((code>>24)&255),UInt8((code>>16)&255),UInt8((code>>8)&255),UInt8(code&255)]
         return bytes.allSatisfy{ (32...126).contains($0) } ? String(decoding:bytes,as:UTF8.self) : String(format:"0x%08x",code)
     }
+    /// Only the privately staged container may supply media bytes. Legacy
+    /// reference movies must not trigger reads outside this selected file.
+    private nonisolated static func localAsset(_ url:URL) throws -> AVURLAsset {
+        let asset=AVURLAsset(url:url,options:[AVURLAssetPreferPreciseDurationAndTimingKey:true,
+            AVURLAssetReferenceRestrictionsKey:AVAssetReferenceRestrictions.forbidAll.rawValue,
+            AVURLAssetShouldSupportAliasDataReferencesKey:false])
+        guard asset.referenceRestrictions == .forbidAll else {throw MediaIOIssue.failedVerification}
+        return asset
+    }
     private static func videoFacts(_ url:URL,decodeProbe:Bool) async throws -> VideoFacts {
-        let asset=AVURLAsset(url:url,options:[AVURLAssetPreferPreciseDurationAndTimingKey:true])
+        guard url.isFileURL else {throw MediaIOIssue.badPath}
+        let asset=try localAsset(url)
+        guard !(try await asset.load(.hasProtectedContent)),try await asset.load(.isReadable) else {throw MediaIOIssue.unsupported}
         let duration=try await asset.load(.duration).seconds
         let tracks=try await asset.load(.tracks),videos=tracks.filter{$0.mediaType == .video},audios=tracks.filter{$0.mediaType == .audio}
         guard duration.isFinite,duration>0,duration<=24*3600,try await asset.load(.isPlayable),videos.count==1,audios.count<=1,
@@ -245,7 +287,9 @@ private final class MediaIOCoordination: @unchecked Sendable {
         return .init(asset:asset,width:w,height:h,duration:duration,videoCodes:codes,audioCodes:audioCodes,audio:!audios.isEmpty,audioChannels:channels,transform:transform,videoRange:range,audioRange:audioRange,hdr:hdr)
     }
     private nonisolated static func probePCM(_ url:URL,expectedChannels:Int) async throws {
-        let asset=AVURLAsset(url:url)
+        guard url.isFileURL else {throw MediaIOIssue.badPath}
+        let asset=try localAsset(url)
+        guard !(try await asset.load(.hasProtectedContent)),try await asset.load(.isReadable) else {throw MediaIOIssue.unsupported}
         guard let track=try await asset.loadTracks(withMediaType:.audio).first else { throw MediaIOIssue.failedVerification }
         let range=try await track.load(.timeRange)
         try Task.checkCancellation()
@@ -280,22 +324,22 @@ private final class MediaIOCoordination: @unchecked Sendable {
         let type=fileType(container)
         guard let session=AVAssetExportSession(asset:source.asset,presetName:preset), session.supportedFileTypes.contains(type) else { throw MediaIOIssue.unsupported }
         let name="Converted-"+UUID().uuidString+"."+container.rawValue
-        let out=try MediaIOOwnedStage.create(in:root,filename:name); defer{out.discard()}
-        session.shouldOptimizeForNetworkUse=false
-        try await session.export(to:out.file,as:type)
-        try Task.checkCancellation()
-        let actual=try await videoFacts(out.file,decodeProbe:true)
-        guard source.width==actual.width,source.height==actual.height,source.audio==actual.audio,MediaIOAudioShape.preserves(source:source.audioChannels,output:actual.audioChannels),
-              abs(source.duration-actual.duration)<=0.1,matchesRange(source.videoRange,actual.videoRange),
-              source.audioRange.map({ a in actual.audioRange.map({matchesRange(a,$0)}) ?? false }) ?? true else { throw MediaIOIssue.failedVerification }
-        switch mode {
-        case .remux: guard Set(source.videoCodes)==Set(actual.videoCodes),Set(source.audioCodes)==Set(actual.audioCodes),source.transform==actual.transform else { throw MediaIOIssue.failedVerification }
-        case .h264: guard actual.videoCodes.allSatisfy({$0==kCMVideoCodecType_H264}) else { throw MediaIOIssue.failedVerification }
-        case .hevc: guard actual.videoCodes.allSatisfy({$0==kCMVideoCodecType_HEVC}) else { throw MediaIOIssue.failedVerification }
-        }
-        try Task.checkCancellation()
-        let destination=root.appendingPathComponent(name)
-        let bytes=try out.publish(to:destination)
-        return .init(url:destination,bytes:bytes,detail:"\(container.rawValue.uppercased()) · \(actual.videoCodes.map(fourCC).joined(separator:", ")) · \(actual.width)×\(actual.height) · \(actual.audioChannels) audio channels · initial picture and any audio readback; not a full-stream integrity scan",seconds:ProcessInfo.processInfo.systemUptime-start)
+        let out=try MediaIOOwnedStage.create(in:root,filename:name)
+        do {
+            session.shouldOptimizeForNetworkUse=false
+            try await session.export(to:out.file,as:type)
+            try Task.checkCancellation()
+            let actual=try await videoFacts(out.file,decodeProbe:true)
+            guard source.width==actual.width,source.height==actual.height,source.audio==actual.audio,MediaIOAudioShape.preserves(source:source.audioChannels,output:actual.audioChannels),
+                  abs(source.duration-actual.duration)<=0.1,matchesRange(source.videoRange,actual.videoRange),
+                  source.audioRange.map({ a in actual.audioRange.map({matchesRange(a,$0)}) ?? false }) ?? true else { throw MediaIOIssue.failedVerification }
+            switch mode {
+            case .remux: guard Set(source.videoCodes)==Set(actual.videoCodes),Set(source.audioCodes)==Set(actual.audioCodes),source.transform==actual.transform else { throw MediaIOIssue.failedVerification }
+            case .h264: guard actual.videoCodes.allSatisfy({$0==kCMVideoCodecType_H264}) else { throw MediaIOIssue.failedVerification }
+            case .hevc: guard actual.videoCodes.allSatisfy({$0==kCMVideoCodecType_HEVC}) else { throw MediaIOIssue.failedVerification }
+            }
+            try Task.checkCancellation()
+            return try publish(out,to:root.appendingPathComponent(name),detail:"\(container.rawValue.uppercased()) · \(actual.videoCodes.map(fourCC).joined(separator:", ")) · \(actual.width)×\(actual.height) · \(actual.audioChannels) audio channels · initial picture and any audio readback; not a full-stream integrity scan",started:start)
+        } catch {try retireFailed(out,error:error)}
     }
 }

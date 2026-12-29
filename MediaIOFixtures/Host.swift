@@ -36,6 +36,7 @@ private struct FixtureHost:View {
             details["copy_benchmark"] = try copyBenchmark(root)
             details["photos"] = try await photoChecks(root)
             details["video"] = try await videoChecks(root)
+            details["storage_fault"] = try await storageFaultChecks(root)
             details["ok"]=true
         } catch {details["ok"]=false;details["error"]=error.localizedDescription}
         return details
@@ -100,6 +101,7 @@ private struct FixtureHost:View {
         let before=try digest(source), input=try await MediaIOConverter.open(source,in:root);defer{input.stage.discard()}
         try check(input.probe.kind == .image && input.probe.width==80 && input.probe.height==48,"format guessed by extension")
         let png=try await MediaIOConverter.convertPhoto(input,format:.png,alpha:.preserve,in:root)
+        try check(png.pendingRetirement==nil,"unexpected PNG staging retirement failure")
         let p=try image(png.url);try check(p.width==80 && p.height==48,"PNG resolution changed")
         let transparent=try pixel(p,x:65,y:20),red=try pixel(p,x:15,y:20)
         try check(transparent[3]==0 && red[0]>200 && red[3]>240,"PNG alpha/color lost")
@@ -107,6 +109,7 @@ private struct FixtureHost:View {
         do {_=try await MediaIOConverter.convertPhoto(input,format:.jpeg,alpha:.preserve,in:root)}catch MediaIOIssue.alpha{refused=true}
         try check(refused,"opaque format silently discarded alpha")
         let jpg=try await MediaIOConverter.convertPhoto(input,format:.jpeg,alpha:.flattenWhite,in:root)
+        try check(jpg.pendingRetirement==nil,"unexpected JPEG staging retirement failure")
         let j=try image(jpg.url),white=try pixel(j,x:65,y:20)
         try check(j.width==80 && j.height==48 && white.prefix(3).allSatisfy{$0>235},"white matte or resolution invalid")
         // An alpha plane with entirely opaque pixels need not be flattened.
@@ -134,6 +137,43 @@ private struct FixtureHost:View {
         try check(try digest(source)==before,"image original changed")
         return ["PNG_alpha":true,"JPEG_explicit_matte":true,"opaque_rgba_to_jpeg":true,"one_translucent_pixel_refused":true,"content_detection":true,"formats_reported":MediaIOConverter.imageFormats().map(\.rawValue),"optional_formats":optional,"png_ms":png.seconds*1000,"jpeg_ms":jpg.seconds*1000]
     }
+    private static func storageFaultChecks(_ root:URL) async throws->[String:Any] {
+        let fm=FileManager.default,workspace=root.appendingPathComponent("storage-fixture",isDirectory:true)
+        try fm.createDirectory(at:workspace,withIntermediateDirectories:false)
+        let a=root.appendingPathComponent("storage-A.png"),b=root.appendingPathComponent("storage-B.png")
+        try alphaControl(a,translucent:false)
+        // Deterministic noisy RGB PNG exceeds a 1 MiB injected ceiling; no
+        // actual disk filling. A valid B is retried using the same real path.
+        guard let ctx=CGContext(data:nil,width:1024,height:1024,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue|CGBitmapInfo.byteOrder32Big.rawValue),
+              let data=ctx.data?.assumingMemoryBound(to:UInt8.self) else{throw Failure(message:"storage fixture allocation")}
+        var random:UInt32=0x9e3779b9
+        for y in 0..<1024 {for x in 0..<1024 {let offset=y*ctx.bytesPerRow+x*4;for channel in 0..<3 {random=1664525 &* random &+ 1013904223;data[offset+channel]=UInt8(truncatingIfNeeded:random>>24)};data[offset+3]=255}}
+        guard let img=ctx.makeImage(),let writer=CGImageDestinationCreateWithURL(b as CFURL,UTType.png.identifier as CFString,1,nil) else{throw Failure(message:"storage fixture PNG")}
+        CGImageDestinationAddImage(writer,img,nil);try check(CGImageDestinationFinalize(writer),"storage PNG write")
+        let aHash=try digest(a),bHash=try digest(b),bSize=try b.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
+        try check(bSize>1024*1024,"injected failure must occur after first 1MiB write")
+        let first=try await MediaIOConverter.open(a,in:workspace);defer{first.stage.discard()}
+        let before=Set(try fm.contentsOfDirectory(atPath:workspace.path))
+        var refused=false
+        do {let unexpected=try await MediaIOConverter.open(b,in:workspace,writeLimit:1024*1024);unexpected.stage.discard()}
+        catch MediaIOIssue.storageLimit {refused=true}
+        try check(refused,"injected storage limit did not refuse B")
+        try check(Set(try fm.contentsOfDirectory(atPath:workspace.path))==before,"failed B left a partial directory")
+        try check(try digest(first.stage.file)==aHash,"A changed after B write failure")
+        let stillUsable=try await MediaIOConverter.convertPhoto(first,format:.png,alpha:.preserve,in:workspace)
+        let decoded=try image(stillUsable.url);try check(decoded.width==32 && decoded.height==24,"A no longer converts after B failure")
+        try check(try stillUsable.output.release() == .removed,"release A output")
+        try check(try stillUsable.output.release() == .alreadyAbsent,"missing output was not acknowledged")
+        let second=try await MediaIOConverter.open(b,in:workspace);defer{second.stage.discard()}
+        let firstBytes=try first.stage.verifiedBytes(),secondBytes=try second.stage.verifiedBytes()
+        let peak=firstBytes+secondBytes
+        try check(try digest(second.stage.file)==bHash,"retry B changed source bytes")
+        try first.stage.discardChecked();try check(Set(try fm.contentsOfDirectory(atPath:workspace.path))==Set([second.stage.directory.lastPathComponent]),"A retirement or B retention failed")
+        let aAfter=try digest(a),bAfter=try digest(b)
+        try check(aAfter==aHash && bAfter==bHash,"borrowed originals changed")
+        return ["partial_write_refusal":true,"prior_input_conversion":true,"retry_B":true,"already_absent_output":true,"observed_peak_logical_input_bytes":peak,"originals_unchanged":true,"scope":"injected 1MiB write ceiling; not physical low-disk or mounted UI proof"]
+    }
+
     private static func movie(_ url:URL) async throws {
         let width=160,height=96,writer=try AVAssetWriter(outputURL:url,fileType:.mov)
         let input=AVAssetWriterInput(mediaType:.video,outputSettings:[AVVideoCodecKey:AVVideoCodecType.h264,AVVideoWidthKey:width,AVVideoHeightKey:height])
@@ -156,15 +196,18 @@ private struct FixtureHost:View {
         }
         writer.endSession(atSourceTime:CMTime(value:1,timescale:1));input.markAsFinished();await writer.finishWriting();guard writer.status == .completed else{throw writer.error ?? Failure(message:"video finish")};done=true
     }
-    private static func movieWithAudio(_ picture:URL,to output:URL,root:URL) async throws {
-        let wav=root.appendingPathComponent("diagnostic.wav")
+    private static func movieWithAudio(_ picture:URL,to output:URL,root:URL,reverseStereo:Bool=false) async throws {
+        let wav=root.appendingPathComponent("diagnostic-"+UUID().uuidString+".wav")
+        defer{try? FileManager.default.removeItem(at:wav)}
         guard let format=AVAudioFormat(commonFormat:.pcmFormatFloat32,sampleRate:48000,channels:2,interleaved:false),
               let buffer=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:48000),let samples=buffer.floatChannelData else {throw Failure(message:"diagnostic stereo PCM")}
         buffer.frameLength=48000
         for i in 0..<48000 {
             let t=Double(i)/48000
-            samples[0][i]=(0.10..<0.35).contains(t) ? Float(0.20*sin(2*Double.pi*440*t)):0
-            samples[1][i]=(0.60..<0.85).contains(t) ? Float(0.20*sin(2*Double.pi*660*t)):0
+            let early:Float=(0.10..<0.35).contains(t) ? Float(0.20*sin(2*Double.pi*440*t)):0
+            let late:Float=(0.60..<0.85).contains(t) ? Float(0.20*sin(2*Double.pi*660*t)):0
+            samples[0][i]=reverseStereo ? late : early
+            samples[1][i]=reverseStereo ? early : late
         }
         do { let file=try AVAudioFile(forWriting:wav,settings:format.settings);try file.write(from:buffer) }
         let movie=AVURLAsset(url:picture),audio=AVURLAsset(url:wav),composition=AVMutableComposition()
@@ -182,6 +225,11 @@ private struct FixtureHost:View {
         let video=AVURLAsset(url:url)
         let tracks=try await video.loadTracks(withMediaType:.audio)
         guard let track=tracks.first,tracks.count==1 else{throw Failure(message:"stereo track lost")}
+        let result=try await stereoLevels(asset:video,track:track)
+        try check(result[0]>0.05 && result[1]<0.025 && result[2]<0.025 && result[3]>0.05,"stereo identity/timing lost: \(result)")
+        return result
+    }
+    private static func stereoLevels(asset video:AVURLAsset,track:AVAssetTrack) async throws->[Double] {
         let reader=try AVAssetReader(asset:video)
         let output=AVAssetReaderTrackOutput(track:track,outputSettings:[AVFormatIDKey:kAudioFormatLinearPCM,AVLinearPCMBitDepthKey:32,AVLinearPCMIsFloatKey:true,AVLinearPCMIsBigEndianKey:false,AVLinearPCMIsNonInterleaved:false])
         guard reader.canAdd(output)else{throw Failure(message:"stereo reader")};reader.add(output)
@@ -213,14 +261,53 @@ private struct FixtureHost:View {
         }
         try check(reader.status == .completed && counts.allSatisfy{$0>=800},"incomplete stereo readback")
         let rms=(0..<4).map{sqrt(energy[$0]/Double(counts[$0/2]))}
-        try check(rms[0]>0.05 && rms[1]<0.025 && rms[2]<0.025 && rms[3]>0.05,"stereo identity/timing lost: \(rms)")
         return rms
     }
+    /// Distinct audio tracks are not interchangeable with stereo channels.
+    /// A native two-stream MOV is verified before the public open entry point
+    /// is exercised; a failed fixture construction cannot count as refusal.
+    private static func multiTrackRefusal(picture:URL,first:URL,root:URL) async throws->[String:Any] {
+        let fm=FileManager.default
+        let second=root.appendingPathComponent("reverse-diagnostic.mp4")
+        defer{try? fm.removeItem(at:second)}
+        try await movieWithAudio(picture,to:second,root:root,reverseStereo:true)
+        let original=root.appendingPathComponent("two-distinct-stereo-tracks.mov")
+        defer{try? fm.removeItem(at:original)}
+        let a=AVURLAsset(url:first),b=AVURLAsset(url:second),composition=AVMutableComposition()
+        for (asset,type) in [(a,AVMediaType.video),(a,AVMediaType.audio),(b,AVMediaType.audio)] {
+            guard let track=try await asset.loadTracks(withMediaType:type).first,
+                  let lane=composition.addMutableTrack(withMediaType:type,preferredTrackID:kCMPersistentTrackID_Invalid) else{throw Failure(message:"two-track fixture assembly")}
+            let range=try await track.load(.timeRange)
+            try lane.insertTimeRange(CMTimeRange(start:range.start,duration:CMTimeMinimum(range.duration,CMTime(value:1,timescale:1))),of:track,at:.zero)
+        }
+        guard let session=AVAssetExportSession(asset:composition,presetName:AVAssetExportPresetPassthrough),session.supportedFileTypes.contains(.mov) else{throw Failure(message:"two-track fixture passthrough")}
+        try await session.export(to:original,as:.mov)
+        let source=AVURLAsset(url:original),tracks=try await source.loadTracks(withMediaType:.audio)
+        try check(tracks.count==2 && Set(tracks.map(\.trackID)).count==2,"fixture must contain two independent audio tracks")
+        var patterns=Set<Int>(),witnesses:[[Double]]=[]
+        for lane in tracks {
+            let rms=try await stereoLevels(asset:source,track:lane)
+            let active=rms.indices.filter{rms[$0]>0.05}
+            try check((active==[0,3] || active==[1,2]) && rms.indices.allSatisfy{active.contains($0) || rms[$0]<0.025},"unexpected independent track pattern \(rms)")
+            patterns.insert(active[0]);witnesses.append(rms)
+        }
+        try check(patterns==Set([0,1]),"two distinct tracks not independently decoded")
+        let before=Set(try fm.contentsOfDirectory(atPath:root.path)),hash=try digest(original)
+        var refused=false
+        do {let unexpected=try await MediaIOConverter.open(original,in:root);unexpected.stage.discard()}
+        catch MediaIOIssue.unsupported {refused=true}
+        try check(refused,"multi-track input admitted for conversion")
+        try check(Set(try fm.contentsOfDirectory(atPath:root.path))==before,"refused multi-track input left staged/public file")
+        try check(try digest(original)==hash,"multi-track source changed")
+        return ["two_distinct_tracks":true,"track_RMS_witnesses":witnesses,"whole_file_conversion_refused":true,"no_result_or_stage":true,"source_unchanged":true]
+    }
+
     private static func videoChecks(_ root:URL) async throws->[String:Any] {
         let src=root.appendingPathComponent("colors.mov");try await movie(src)
         let hash=try digest(src),input=try await MediaIOConverter.open(src,in:root);defer{input.stage.discard()}
         try check(input.probe.kind == .video && input.probe.width==160 && input.probe.height==96,"video metadata")
         let remux=try await MediaIOConverter.convertVideo(input,container:.mp4,mode:.remux,in:root)
+        try check(remux.pendingRetirement==nil,"unexpected remux staging retirement failure")
         let gen=AVAssetImageGenerator(asset:AVURLAsset(url:remux.url));gen.requestedTimeToleranceBefore = .zero;gen.requestedTimeToleranceAfter = .zero
         for (frame,color) in [(2,0),(12,1),(22,2)] {
             let image=try await gen.image(at:CMTime(value:Int64(frame),timescale:30))
@@ -236,6 +323,7 @@ private struct FixtureHost:View {
         let movedStereo=try await stereoWitness(moved.url)
         let encodedStereo=try await stereoWitness(reencoded.url)
         try check(try digest(src)==hash,"video original changed")
-        return ["MOV_to_MP4_remux":true,"decoded_color_pts_probes":3,"remux_ms":remux.seconds*1000,"MP4_to_MOV_audio_PCM":true,"H264_reencode_audio_PCM":true,"stereo_RMS_source_LR_LR":sourceStereo,"stereo_RMS_remux_LR_LR":movedStereo,"stereo_RMS_encode_LR_LR":encodedStereo,"scope":"synthetic H.264 and staggered stereo diagnostic PCM; multichannel layouts, HDR/HEVC/physical-device performance separate"]
+        let multi=try await multiTrackRefusal(picture:src,first:audioSource,root:root)
+        return ["multi_track_refusal":multi,"MOV_to_MP4_remux":true,"decoded_color_pts_probes":3,"remux_ms":remux.seconds*1000,"MP4_to_MOV_audio_PCM":true,"H264_reencode_audio_PCM":true,"stereo_RMS_source_LR_LR":sourceStereo,"stereo_RMS_remux_LR_LR":movedStereo,"stereo_RMS_encode_LR_LR":encodedStereo,"scope":"synthetic H.264 and staggered stereo diagnostic PCM; multichannel layouts, HDR/HEVC/physical-device performance separate"]
     }
 }

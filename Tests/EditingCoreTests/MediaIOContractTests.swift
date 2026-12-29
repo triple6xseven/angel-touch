@@ -25,6 +25,87 @@ final class MediaIOContractTests: XCTestCase {
         XCTAssertFalse(MediaIOAudioShape.preserves(source:6,output:6))
     }
 
+    func testOneRetainedResultBlocksRepeatedConversionsUntilDiscard() throws {
+        let fm=FileManager.default, folder=try root(); defer { try? fm.removeItem(at:folder) }
+        let borrowed=folder.appendingPathComponent("original.bin")
+        let original=Data([1,2,3]);try original.write(to:borrowed)
+        var owner=MediaIOResultOwnership()
+        for iteration in 0..<4 {
+            XCTAssertTrue(owner.beginWork());XCTAssertFalse(owner.beginWork())
+            let stage=try MediaIOOwnedStage.create(in:folder,filename:"output.bin")
+            try Data(repeating:UInt8(iteration),count:4096).write(to:stage.file)
+            let output=folder.appendingPathComponent("result-\(iteration).bin")
+            _=try stage.publish(to:output);stage.discard()
+            XCTAssertTrue(owner.finishWork(published:true));XCTAssertFalse(owner.beginWork())
+            XCTAssertTrue(owner.canDiscard)
+            // A failed deletion must not acknowledge discard or admit another output.
+            XCTAssertThrowsError(try fm.removeItem(at:folder.appendingPathComponent("missing-\(iteration)")))
+            XCTAssertTrue(fm.fileExists(atPath:output.path));XCTAssertFalse(owner.beginWork())
+            try fm.removeItem(at:output);XCTAssertTrue(owner.acknowledgeDiscard())
+            XCTAssertEqual(try fm.contentsOfDirectory(atPath:folder.path),["original.bin"])
+            XCTAssertEqual(try Data(contentsOf:borrowed),original)
+        }
+        XCTAssertTrue(owner.beginWork());XCTAssertTrue(owner.finishWork(published:false))
+        XCTAssertTrue(owner.canStart)
+    }
+
+    func testSharingRejectsStaleCallbacksAndDefersCloseCleanup() {
+        var owner=MediaIOResultOwnership();let first=UUID(),second=UUID()
+        XCTAssertTrue(owner.beginWork());XCTAssertTrue(owner.finishWork(published:true))
+        XCTAssertTrue(owner.beginShare(token:first));XCTAssertFalse(owner.beginShare(token:second))
+        XCTAssertFalse(owner.acknowledgeDiscard());XCTAssertFalse(owner.beginWork())
+        XCTAssertFalse(owner.finishShare(token:second));XCTAssertTrue(owner.sharing)
+        XCTAssertTrue(owner.finishShare(token:first));XCTAssertTrue(owner.beginShare(token:second))
+        owner.close();XCTAssertFalse(owner.mayCleanup)
+        XCTAssertFalse(owner.finishShare(token:first));XCTAssertFalse(owner.mayCleanup)
+        XCTAssertTrue(owner.finishShare(token:second));XCTAssertTrue(owner.mayCleanup)
+        XCTAssertFalse(owner.beginWork());XCTAssertFalse(owner.acknowledgeDiscard())
+        XCTAssertFalse(owner.finishShare(token:second))
+    }
+
+    func testClosingWhileWorkIsInFlightWaitsForTerminalResult() {
+        for published in [false,true] {
+            var owner=MediaIOResultOwnership();XCTAssertTrue(owner.beginWork())
+            owner.close();XCTAssertFalse(owner.mayCleanup);XCTAssertFalse(owner.beginWork())
+            XCTAssertFalse(owner.beginShare(token:UUID()));XCTAssertTrue(owner.finishWork(published:published))
+            XCTAssertTrue(owner.mayCleanup);XCTAssertFalse(owner.finishWork(published:false))
+            XCTAssertFalse(owner.beginWork())
+        }
+    }
+
+    func testOwnedOutputDistinguishesAbsenceReplacementAndWorkspaceChange() throws {
+        let fm=FileManager.default, folder=try root();defer{try? fm.removeItem(at:folder)}
+        let workspace=folder.appendingPathComponent("workspace",isDirectory:true)
+        try fm.createDirectory(at:workspace,withIntermediateDirectories:false)
+        let original=folder.appendingPathComponent("original.bin");try Data([21]).write(to:original)
+        let stage=try MediaIOOwnedStage.create(in:workspace,filename:"out.bin");defer{stage.discard()}
+        try Data([42]).write(to:stage.file)
+        let dest=workspace.appendingPathComponent("published.bin")
+        let owner=try MediaIOOwnedOutput(staged:stage.file,destination:dest)
+        _=try stage.publish(to:dest);XCTAssertTrue(try owner.isPresent())
+        try fm.moveItem(at:dest,to:workspace.appendingPathComponent("parked.bin"))
+        try Data([99]).write(to:dest)
+        XCTAssertThrowsError(try owner.isPresent());XCTAssertThrowsError(try owner.release())
+        XCTAssertEqual(try Data(contentsOf:dest),Data([99]))
+        try fm.removeItem(at:dest);XCTAssertFalse(try owner.isPresent())
+        XCTAssertEqual(try owner.release(),.alreadyAbsent)
+        let moved=folder.appendingPathComponent("moved",isDirectory:true)
+        try fm.moveItem(at:workspace,to:moved);try fm.createDirectory(at:workspace,withIntermediateDirectories:false)
+        XCTAssertThrowsError(try owner.release()) // parent generation changed; not absent
+        XCTAssertEqual(try Data(contentsOf:original),Data([21]))
+    }
+
+    func testOwnedOutputRemovesOnlyRegisteredFile() throws {
+        let fm=FileManager.default,folder=try root();defer{try? fm.removeItem(at:folder)}
+        let stage=try MediaIOOwnedStage.create(in:folder,filename:"out.bin");defer{stage.discard()}
+        try Data([42]).write(to:stage.file)
+        let dest=folder.appendingPathComponent("published.bin")
+        let owner=try MediaIOOwnedOutput(staged:stage.file,destination:dest)
+        _=try stage.publish(to:dest)
+        XCTAssertEqual(try owner.release(),.removed);XCTAssertEqual(try owner.release(),.alreadyAbsent)
+        XCTAssertEqual(try Data(contentsOf:stage.file),Data([42]))
+    }
+
     private func root() throws -> URL {
         let url=FileManager.default.temporaryDirectory.appendingPathComponent("angel-media-io-test-"+UUID().uuidString,isDirectory:true)
         try FileManager.default.createDirectory(at:url,withIntermediateDirectories:false); return url
