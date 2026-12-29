@@ -278,3 +278,11 @@
 "⇧ Shift" = "⇧ Shift";
 "⌥ Option" = "⌥ Option";
 "⌃ Control" = "⌃ Control";
+"Reload shortcut settings" = "Reload shortcut settings";
+"Back up and restore defaults" = "Back up and restore defaults";
+"Keep a backup and restore defaults?" = "Keep a backup and restore defaults?";
+"Back up and reset" = "Back up and reset";
+"A copy of the unreadable file stays on this device. Your saved profiles are unchanged." = "A copy of the unreadable file stays on this device. Your saved profiles are unchanged.";
+"Shortcuts changed while you were editing. Reopen this command to review the new keys." = "Shortcuts changed while you were editing. Reopen this command to review the new keys.";
+"Profile actions" = "Profile actions";
+"Shortcut settings changed. Review the current layout and try again." = "Shortcut settings changed. Review the current layout and try again.";

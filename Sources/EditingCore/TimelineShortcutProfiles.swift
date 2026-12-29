@@ -137,6 +137,65 @@ public struct TimelineShortcutProfiles: Equatable, Sendable {
         }
     }
 
+    /// The editor opens a particular byte snapshot, including the absence of a
+    /// settings file. A fallback layout has no implicit permission to overwrite
+    /// unreadable settings or a newer format from another version of the app.
+    public struct ActiveKeys: Sendable {
+        private static let writeLock = NSLock()
+        private let file: URL
+        private let original: Data?
+        public let layout: TimelineKeyboard
+        public let needsRecovery: Bool
+
+        public init(file: URL) throws {
+            self.file = file
+            let current = try Wire.readFile(file, limit: maximumProfileBytes)
+            original = current
+            if let current, let root = try? Wire.object(current, limit: maximumProfileBytes),
+               let decoded = try? Wire.layout(root) {
+                layout = decoded
+                needsRecovery = false
+            } else {
+                layout = TimelineKeyboard()
+                needsRecovery = current != nil
+            }
+        }
+
+        private init(file: URL, original: Data, layout: TimelineKeyboard) {
+            self.file = file
+            self.original = original
+            self.layout = layout
+            needsRecovery = false
+        }
+
+        public func saving(_ updated: TimelineKeyboard) throws -> Self {
+            guard !needsRecovery else { throw Issue.invalidArchive }
+            return try replace(with: updated)
+        }
+
+        public func recoverDefaults() throws -> Self {
+            guard needsRecovery, original != nil else { throw Issue.stale }
+            return try replace(with: TimelineKeyboard())
+        }
+
+        private func replace(with updated: TimelineKeyboard) throws -> Self {
+            let bytes = try updated.encoded()
+            return try Self.writeLock.withLock {
+                let directory = file.deletingLastPathComponent()
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                guard try Wire.readFile(file, limit: maximumProfileBytes) == original else { throw Issue.stale }
+                if needsRecovery, let original {
+                    let backup = directory.appendingPathComponent("TimelineKeys-recovery-\(UUID().uuidString).json")
+                    try original.write(to: backup, options: .withoutOverwriting)
+                    guard try Wire.readFile(backup, limit: maximumProfileBytes) == original,
+                          try Wire.readFile(file, limit: maximumProfileBytes) == original else { throw Issue.stale }
+                }
+                try bytes.write(to: file, options: .atomic)
+                return Self(file: file, original: bytes, layout: updated)
+            }
+        }
+    }
+
     private enum Wire {
         static func bytes(_ object: [String: Any]) throws -> Data {
             try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])

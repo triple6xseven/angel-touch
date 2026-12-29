@@ -9,12 +9,36 @@ struct CreatorHarness: App {
         WindowGroup {
             if ProcessInfo.processInfo.arguments.contains("--audio") {
                 AudioFixture().preferredColorScheme(.dark)
+            } else if ProcessInfo.processInfo.arguments.contains("--jog") {
+                JogInteractionFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--batch") {
                 TimelineBatchFixture()
             } else {
                 FixtureTimeline().preferredColorScheme(.dark)
             }
         }
+    }
+}
+
+/// Send real pointer input to the production dial over a scroll view. A fixed
+/// midpoint makes both scroll directions observable without decoding a movie.
+private struct JogInteractionFixture: View {
+    @State private var response = "Idle"
+
+    var body: some View {
+        VStack {
+            Text(verbatim: response).accessibilityIdentifier("jog.response")
+            Button("Reset result") { response = "Idle" }
+                .accessibilityIdentifier("jog.clear")
+            ScrollView {
+                TimelineJogStrip(playhead: { 3_000 }, duration: 6_000, seekPending: false,
+                                 seek: { response = "Requested \($0)" },
+                                 zoom: { response = $0 ? "Zoom in" : "Zoom out" })
+                    .padding()
+                Color.clear.frame(height: 1_500)
+            }
+        }
+        .preferredColorScheme(.dark)
     }
 }
 
@@ -29,6 +53,15 @@ private struct FixtureTimeline: View {
     }
 
     private static func testPreferences(_ directory: URL) -> TimelineKeyPreferences {
+        if ProcessInfo.processInfo.arguments.contains("--damaged-keys") {
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let file = directory.appendingPathComponent("TimelineKeys-v1.json")
+                try Data(#"{"version":99,"keys":{}}"#.utf8).write(to: file, options: .withoutOverwriting)
+            } catch {
+                assertionFailure("Could not seed keyboard settings")
+            }
+        }
         let keys = TimelineKeyPreferences(directory: directory)
         if ProcessInfo.processInfo.arguments.contains("--seed-profile"), keys.profiles.profiles.isEmpty {
             var alternative = TimelineKeyboard()

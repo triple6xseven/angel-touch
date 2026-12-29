@@ -328,7 +328,8 @@ struct TimelineBatchFixture: View {
         if let history {
             VStack {
                 Text("Count \(history.current.clips.count)")
-                Text("Playhead \(tick) · \(session.selectedIDs.count) selected")
+                Text(verbatim: "Playhead \(tick) · \(session.selectedIDs.count) selected")
+                    .accessibilityIdentifier("fixture.batch.bookmark")
                 ForEach(history.current.clips) { clip in
                     Button("Clip at \(clip.timelineStartTicks)") { session.toggle(clip.id) }
                 }

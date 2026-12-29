@@ -77,40 +77,41 @@ extension TimelineCommand {
 @MainActor
 final class TimelineKeyPreferences: ObservableObject {
     static let shared = TimelineKeyPreferences()
-    @Published private(set) var layout = TimelineKeyboard()
-    @Published private(set) var warning: String?
+    @Published private var keys: TimelineShortcutProfiles.ActiveKeys?
     @Published private(set) var profiles = TimelineShortcutProfiles()
     @Published private(set) var profilesUnavailable = false
     private let profileFile: URL?
     private let file: URL?
 
+    var layout: TimelineKeyboard { keys?.layout ?? TimelineKeyboard() }
+    var canRecover: Bool { keys?.needsRecovery == true }
+    var canSave: Bool { keys?.needsRecovery == false }
+    var warning: String? {
+        canSave ? nil : proText("Shortcut settings could not be read. Defaults are active.")
+    }
+
     init(directory: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first) {
         file = directory?.appendingPathComponent("TimelineKeys-v1.json")
         profileFile = directory?.appendingPathComponent("TimelineProfiles-v1.json")
-        if let profileFile {
-            do { profiles = try TimelineShortcutProfiles.load(from: profileFile) }
-            catch { profilesUnavailable = true }
-        } else { profilesUnavailable = true }
-        guard let file, FileManager.default.fileExists(atPath: file.path) else { return }
-        do {
-            let info = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
-            guard info.isRegularFile == true, info.isSymbolicLink == false, let size = info.fileSize, size <= 16_384
-            else { throw TimelineKeyboard.Issue.invalidSettings }
-            layout = try TimelineKeyboard(saved: Data(contentsOf: file))
-        } catch { warning = proText("Shortcut settings could not be read. Defaults are active.") }
+        reload()
     }
 
-    func save(_ value: TimelineKeyboard) throws {
-        guard let file else { throw TimelineKeyboard.Issue.invalidSettings }
-        let manager = FileManager.default
-        try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if manager.fileExists(atPath: file.path) {
-            let info = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            guard info.isRegularFile == true, info.isSymbolicLink == false else { throw TimelineKeyboard.Issue.invalidSettings }
-        }
-        try value.encoded().write(to: file, options: .atomic)
-        layout = value
-        warning = nil
+    func reload() {
+        keys = file.flatMap { try? TimelineShortcutProfiles.ActiveKeys(file: $0) }
+        if let profileFile, let library = try? TimelineShortcutProfiles.load(from: profileFile) {
+            profiles = library
+            profilesUnavailable = false
+        } else { profilesUnavailable = true }
+    }
+
+    func save(_ value: TimelineKeyboard, replacing baseline: TimelineKeyboard) throws {
+        guard let keys, keys.layout == baseline else { throw TimelineShortcutProfiles.Issue.stale }
+        self.keys = try keys.saving(value)
+    }
+
+    func recoverDefaults() throws {
+        guard let keys, keys.needsRecovery else { throw TimelineShortcutProfiles.Issue.stale }
+        self.keys = try keys.recoverDefaults()
     }
 
     private func update(_ body: (inout TimelineShortcutProfiles) throws -> Void) throws {
@@ -127,10 +128,14 @@ final class TimelineKeyPreferences: ObservableObject {
 
     /// The preview describes a particular active mapping. Never silently replace a newer one.
     func activate(_ proposed: TimelineKeyboard, replacing baseline: TimelineKeyboard) throws {
-        guard !profilesUnavailable, let profileFile, layout == baseline else { throw TimelineKeyboard.Issue.invalidSettings }
+        guard !profilesUnavailable, let profileFile, canSave, let keys, keys.layout == baseline else {
+            throw TimelineShortcutProfiles.Issue.stale
+        }
         try FileManager.default.createDirectory(at: profileFile.deletingLastPathComponent(), withIntermediateDirectories: true)
         var next = profiles
-        try next.install(proposed, replacing: baseline, at: profileFile) { try self.save($0) }
+        var committed = keys
+        try next.install(proposed, replacing: baseline, at: profileFile) { committed = try keys.saving($0) }
+        self.keys = committed
         profiles = next
     }
 }

@@ -17,6 +17,8 @@ struct TimelineProfilesView: View {
     @State private var preview: Preview?
     @State private var pendingRemoval: Profile?
     @State private var issue: String?
+    @State private var previewIssue: String?
+    @State private var importURL: URL?
 
     private struct Preview: Identifiable {
         let id = UUID()
@@ -49,28 +51,33 @@ struct TimelineProfilesView: View {
                         Text(proText("No saved keyboard profiles.")).foregroundStyle(.secondary)
                     }
                     ForEach(preferences.profiles.profiles, id: \.name) { profile in
-                        Button { show(profile.name, profile.layout) } label: {
-                            HStack {
-                                Text(verbatim: profile.name)
-                                Spacer()
-                                if profile.layout == preferences.layout {
-                                    Image(systemName: "checkmark").accessibilityLabel(proText("Matches current layout"))
-                                }
-                            }.frame(minHeight: 44).contentShape(Rectangle())
+                        HStack(spacing: 8) {
+                            Button { show(profile.name, profile.layout) } label: {
+                                HStack {
+                                    Text(verbatim: profile.name)
+                                    Spacer()
+                                    if profile.layout == preferences.layout {
+                                        Image(systemName: "checkmark").accessibilityLabel(proText("Matches current layout"))
+                                    }
+                                }.frame(minHeight: 44).contentShape(Rectangle())
+                            }
+                            .accessibilityIdentifier("timeline.profiles.saved." + profile.name)
+                            Menu { actions(for: profile) } label: {
+                                Image(systemName: "ellipsis.circle")
+                                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                            }
+                            .accessibilityLabel(proText("Profile actions") + " · " + profile.name)
+                            .accessibilityIdentifier("timeline.profiles.actions." + profile.name)
                         }
-                        .accessibilityIdentifier("timeline.profiles.saved." + profile.name)
-                        .swipeActions {
-                            Button(proText("Delete"), role: .destructive) { pendingRemoval = profile }
-                            Button(proText("Export JSON")) { export(profile) }
-                        }
-                        .contextMenu {
-                            Button(proText("Export JSON")) { export(profile) }
-                            Button(proText("Delete"), role: .destructive) { pendingRemoval = profile }
-                        }
+                        .buttonStyle(.borderless)
+                        .swipeActions { actions(for: profile) }
+                        .contextMenu { actions(for: profile) }
                     }
                 }
                 Section {
                     Button(proText("Import profile from Files")) { importing = true }
+                        .disabled(importURL != nil)
+                    if importURL != nil { ProgressView() }
                     if let previous = preferences.profiles.previous, previous != preferences.layout {
                         Button(proText("Preview previous layout")) { show(proText("Previous layout"), previous) }
                             .accessibilityIdentifier("timeline.profiles.previous")
@@ -83,13 +90,18 @@ struct TimelineProfilesView: View {
         .navigationTitle(proText("Keyboard profiles"))
         .navigationBarTitleDisplayMode(.inline)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
+            do { importURL = try result.get() }
+            catch { failure(error) }
+        }
+        .task(id: importURL) {
+            guard let url = importURL else { return }
+            defer { if importURL == url { importURL = nil } }
             do {
-                let url = try result.get()
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let candidate = try Profile.read(from: url)
+                let candidate = try await Self.readProfile(url)
+                try Task.checkCancellation()
+                guard importURL == url else { return }
                 show(candidate.name, candidate.layout, imported: candidate)
-            } catch { failure(error) }
+            } catch { if !Task.isCancelled { failure(error) } }
         }
         .fileExporter(isPresented: $exporting, document: exportDocument, contentType: .json,
                       defaultFilename: exportName) { result in
@@ -115,22 +127,26 @@ struct TimelineProfilesView: View {
                         if let imported = candidate.imported {
                             Button(proText("Save imported profile")) {
                                 do { try preferences.add(imported); preview = nil }
-                                catch { preview = nil; failure(error) }
+                                catch { previewIssue = message(error) }
                             }
                         }
                         Button(proText("Apply this layout")) {
                             do {
                                 try preferences.activate(candidate.proposed, replacing: candidate.baseline)
                                 preview = nil
-                            } catch { preview = nil; failure(error) }
+                            } catch { previewIssue = message(error) }
                         }
-                        .disabled(changes.isEmpty)
+                        .disabled(changes.isEmpty || !preferences.canSave)
                         .accessibilityIdentifier("timeline.profiles.apply")
                     }
                 }
                 .navigationTitle(candidate.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button(proText("Close")) { preview = nil } }
+                .alert(proText("Keyboard profiles"), isPresented: Binding(
+                    get: { previewIssue != nil }, set: { if !$0 { previewIssue = nil } })) {
+                        Button("OK") { previewIssue = nil }
+                    } message: { Text(previewIssue ?? "") }
             }
         }
         .confirmationDialog(proText("Delete saved profile?"), isPresented: Binding(
@@ -147,7 +163,21 @@ struct TimelineProfilesView: View {
             } message: { Text(issue ?? "") }
     }
 
+    private nonisolated static func readProfile(_ url: URL) async throws -> TimelineShortcutProfiles.Profile {
+        try Task.checkCancellation()
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return try TimelineShortcutProfiles.Profile.read(from: url)
+    }
+
+    @ViewBuilder
+    private func actions(for profile: Profile) -> some View {
+        Button(proText("Export JSON"), systemImage: "square.and.arrow.up") { export(profile) }
+        Button(proText("Delete"), systemImage: "trash", role: .destructive) { pendingRemoval = profile }
+    }
+
     private func show(_ title: String, _ layout: TimelineKeyboard, imported: Profile? = nil) {
+        previewIssue = nil
         preview = Preview(title: title, baseline: preferences.layout, proposed: layout, imported: imported)
     }
 
@@ -162,12 +192,19 @@ struct TimelineProfilesView: View {
     private func failure(_ error: Error) {
         if (error as NSError).domain == NSCocoaErrorDomain,
            (error as NSError).code == NSUserCancelledError { return }
-        if let reason = error as? TimelineShortcutProfiles.Issue, reason == .duplicateName {
-            issue = proText("This profile name is already in use.")
+        issue = message(error)
+    }
+
+    private func message(_ error: Error) -> String {
+        if let reason = error as? TimelineShortcutProfiles.Issue, reason == .stale {
+            preferences.reload()
+            return proText("Shortcut settings changed. Review the current layout and try again.")
+        } else if let reason = error as? TimelineShortcutProfiles.Issue, reason == .duplicateName {
+            return proText("This profile name is already in use.")
         } else if let reason = error as? TimelineShortcutProfiles.Issue, reason == .full {
-            issue = proText("The profile library is full.")
+            return proText("The profile library is full.")
         } else {
-            issue = proText("The profile operation failed. Check the name or file, then try again.")
+            return proText("The profile operation failed. Check the name or file, then try again.")
         }
     }
 }

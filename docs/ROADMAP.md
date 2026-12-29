@@ -1,29 +1,43 @@
-# Angel Touch — native, AI-first editing roadmap
+# Angel Touch roadmap
 
-Status: 2026-12-28. This is a living engineering plan, not a list of claims
-about the released binary. The goal is a competitive everyday iPhone video
-and photo editor: every suggested edit is a real, editable timeline operation,
-not an irreversible generated MP4. Build and test together with the owner on
-his iPhone XS Max; simulator evidence is not a physical-device benchmark.
+## Current state · 29 December 2026
 
-## Product and engineering constraints
+**Owner-tested (qualitative).** The owner reports successful use on a real iPhone. The version they tried felt polished and responsive, with smooth interaction and no noticeable lag. Feedback on 28 December highlighted the resizable landscape workspace, compact preview and transport controls. The exact build was unspecified. Device measurements and testing of open pull requests remain separate work.
 
-- Native iOS 18+ application. No Electron, Python runtime, browser/web
-  shell, mandatory account, mandatory server or mandatory paid inference.
-  Larger local models and GPU pipelines are welcome when they provide a real
-  feature; load them only on demand and retain the lightweight manual editor.
-- Original media stays local and immutable. Explicit file sharing only.
-  All edits are undoable, versioned and reproducible; preview and export use
-  the same render graph. Unknown analysis is not a confident result.
-- Keep the existing application identity
-  `io.github.triple6xseven.zxctouch`, even as the app and repo are Angel Touch.
-  Patch old projects deliberately. A new format containing unsupported
-  effects must be rejected by an older reader, not silently lose edits.
-- Every release: passing portable tests and actual iOS simulator media
-  decode/preview/export checks; independently inspect the output, original
-  bytes and release IPA. Test responsiveness, memory, thermals, energy and
-  quality on the XS Max with real media before publishing performance claims.
-  Experimental capabilities have explicit limits, opt-in and cancellation.
+**Shipped on main / released.** [0.3.29 · build 161](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-161) maps to [`a930818efceb05c9ef553dba789a27a51f7bbfa3`](https://github.com/triple6xseven/angel-touch/commit/a930818efceb05c9ef553dba789a27a51f7bbfa3). Both CI jobs passed. The baseline regression run passed 324 Swift and 5 Python tests. The [build record](../README.md#get-the-build) includes the unsigned IPA digest.
+
+- **Editing.** Local draft library, portable editable backups, ordered import, multi-lane timeline, ripple operations, one playback clock, clip mix and fade through black. Constant rates, editable velocity sections, Smooth Join, freeze frames, camera paths, effect keyframes and ordered picture effects are part of the baseline.
+- **Photo and picture.** Vision cutout and brush correction, Retouch, Fast Crop, Fast Markup, source framing, masks and static-camera background repair. The landscape workspace includes adjustable panels, compact controls and Quick Pocket.
+- **Review and output.** Highlight suggestions, quiet-gap review, Game Events, Motion picks, Beat Guide and supported on-device transcription. Clean or captioned MP4, SRT, M4A, clean PNG and a single background movie snapshot up to 1080p.
+
+**Simulator-qualified.** The [native checks](../scripts/capture-simulator.sh) exercise synthetic media and selected real encode/decode paths, including audio, speed, freeze, effects, privacy and backup restoration. The current evidence cannot establish real iPhone frame pacing, memory use, thermal behavior, OCR accuracy across games or speech support across locales.
+
+**Unsupported in this release.** General video reversal, cross-dissolves with overlapping source handles, generative removal, persistent multi-job background rendering, guaranteed background execution after suspension and universal high-resolution codec support.
+
+## In review / next
+
+These proposals are outside build 161. Check the linked reviews and exact main commit before moving a feature to released status.
+
+| Area | Scope | Integration boundary |
+| --- | --- | --- |
+| [#57](https://github.com/triple6xseven/angel-touch/pull/57) | Creative transitions, audio pitch policy, inspection preview and bounded reverse copy | Coordinate project decoding, playback and export together. |
+| [#54](https://github.com/triple6xseven/angel-touch/pull/54) | Director 2.0, local media analysis and speech, batch cutout | Keep suggestions reviewable and tied to the correct source. |
+| [#56](https://github.com/triple6xseven/angel-touch/pull/56) | Dynamic Captions 2.0, based on #54 | Verify saved projects, compositing and frame-level output after integration. |
+
+### Creator Tools priorities
+
+1. **[Timeline navigation in #58](https://github.com/triple6xseven/angel-touch/pull/58).** Offer Fit, step zoom, pinch, zoom to clip and adjacent-cut jumps in compact and regular layouts. Keep real gaps and sorted lanes in a derived index. Compare visible ranges against a full scan, including exact boundaries and 8,192 clips. Exercise controls at 44 pt or larger with VoiceOver and Dynamic Type.
+2. **Markers and range.** Start with session-only notes, color, IN/OUT and snap to nearby cuts, playhead and markers. Provide exact manual steps. Select whole clips by range or track. Before enabling batch edits, verify one undoable transaction, selection and playhead restoration, collision rejection, retained source curves and transitions. Keep persistence and track mix controls behind a coordinated project and render change.
+3. **Export Studio.** Queue immutable snapshots for the existing 1080p route, validate options before work and make cancellation, failure, retry and interrupted state explicit. Require a decoded file and audio check before expanding the encoder or resolution matrix. A range selector alone cannot authorize a partial export.
+4. **Audio timeline.** Derive a bounded waveform from measured local PCM. Preserve unknown spans, invalidate on source replacement and map retimed clips through `ClipTimeMap`. Check scrolling, cancellation and memory use with large inputs.
+
+## Release and device checks
+
+- Preserve the native iOS 18+ application, bundle ID `io.github.triple6xseven.zxctouch` and editable projects. Accept compatible older documents and reject unsupported formats. Resolve concurrent schema changes before assigning versions.
+- Keep provider imports, original files and project references safe. Test the backup boundary with 512 and 513 assets, 4 GiB payloads and 8 MiB manifests. Plan an early size check and recovery after interrupted operations without automatically discarding media.
+- Require green `editing-core` and `ios-native` for the exact revision. Inspect the final unsigned package, executable, identifier, minimum OS, assets and checksum. Keep previously published releases immutable.
+- On a physical iPhone XS Max, repeat portrait and landscape editing, rotate during resizing, test the narrow layout and confirm the preview stays usable. Measure before and after with the same clips. Record seek latency, dropped frames, peak memory, battery and thermal state separately from user impressions.
+- Verify local and provider-backed media, interruptions, offline recognition, original bytes and decoded output. Keep personal recordings and credentials out of public fixtures.
 
 ## Technology decisions
 
@@ -39,15 +53,20 @@ his iPhone XS Max; simulator evidence is not a physical-device benchmark.
 | Captions | On-device Apple Speech (existing), evaluate whisper.cpp and Core ML | Test local multilingual ASR including word timestamps and confidence; optional model packs, no Python. Compare word error rate, latency, peak memory and energy on owned device. Faster Whisper is a research baseline, not an iOS Python dependency. |
 | Project storage | Versioned Codable JSON + separately owned media and portable backups | Keep canonical JSON, typed edits, atomic transactions. Consider SwiftData only as a derived search/cache index after measurement, not a second source of truth. |
 | CI/build | XcodeGen, GitHub Actions | Keep unsigned IPA and native/portable tests; preserve separate simulator and physical-device facts. |
-| Monetization | StoreKit 2 and optional AdMob later | Design for free core editing, export and local-first use. Evaluate optional subscription/add-ons and limited advertising only once core usability is proven; separate privacy/consent/offline behavior, no tracking SDK by default and no purchase flow now. |
 
-## Baseline and active work
+---
+
+# Archived planning notes · through 29 December 2026
+
+The following entries preserve earlier proposals, build checkpoints and experiment results in their original sequence. References to *candidate*, *pending*, *next* and *current* below describe those historical checkpoints. Use the dated summary above for the release baseline and current priorities.
+
+## Historical build 80 baseline and follow-up candidates
 
 - **Released baseline (build 80, 0.2.1):** local timeline, import/export,
   crop/pixel magnet, synchronized MultiView, highlights/pacing/game-event
   analysis, beat guide, local captions/SRT/burn-in, clip audio gain/fades,
   grade, green screen/overlay, timeline M4A and clean PNG. Native proofs are
-  synthetic and device tests are pending.
+  synthetic. At the time of this entry, owner feedback was still pending.
 - **#20, merged source:** reorder, ripple trim and delete, extended photos,
   Motion Picks for silent footage, pinned manual shots. PR native and portable
   green (203 tests); main build #83 publication retry pending at this checkpoint.

@@ -144,7 +144,7 @@ private struct JogSurface: UIViewRepresentable {
         uiView.onAction = nil
     }
 
-    final class Surface: UIView {
+    final class Surface: UIView, UIGestureRecognizerDelegate {
         var onAction: ((TimelineJog.Action) -> Void)?
         private let drag = UIPanGestureRecognizer()
         private let wheel = UIPanGestureRecognizer()
@@ -160,6 +160,8 @@ private struct JogSurface: UIViewRepresentable {
             wheel.allowedScrollTypesMask = .discrete
             trackpad.allowedTouchTypes = []
             trackpad.allowedScrollTypesMask = .continuous
+            wheel.delegate = self
+            trackpad.delegate = self
             for recognizer in [drag, wheel, trackpad] {
                 recognizer.addTarget(self, action: #selector(pan(_:)))
                 addGestureRecognizer(recognizer)
@@ -173,6 +175,17 @@ private struct JogSurface: UIViewRepresentable {
             let speed = drag.velocity(in: self)
             let velocity = speed == .zero ? drag.translation(in: self) : speed
             return abs(velocity.x) > abs(velocity.y) && !drag.buttonMask.contains(.secondary)
+        }
+
+        // Only the two pointer recognizers have this delegate. Let them
+        // consume wheel movement inside the dial before the ancestor scroller.
+        // Ordinary vertical finger drags still belong to the editor.
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard gestureRecognizer === wheel || gestureRecognizer === trackpad,
+                  let scroll = otherGestureRecognizer.view as? UIScrollView,
+                  scroll.panGestureRecognizer === otherGestureRecognizer else { return false }
+            return isDescendant(of: scroll)
         }
 
         @objc private func pan(_ sender: UIPanGestureRecognizer) {

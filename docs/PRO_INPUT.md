@@ -22,6 +22,14 @@ Connect a keyboard, mouse or trackpad through the operating system. There is no 
 | Find in timeline, enter timecode, browse clips and gaps | ⌘F, G, B |
 | Commands and shortcuts | ⇧/ |
 
+## Profiles and recovery
+
+Choose **Keyboard profiles** in Commands and shortcuts. Name the active layout, then save it to this device. Keep up to 12 layouts. Tap a name for a list of changes, including commands about to lose a shortcut. Applying a layout keeps one previous layout for a quick switch back. A single-key change or individual reset still requires confirmation if it would transfer an occupied key.
+
+Use the ellipsis beside a saved profile to export a small JSON file or delete the saved copy. Deleting a copy leaves the active shortcuts in place. Import from Files checks the format, key choices and conflicts before showing the preview. Saving and applying an import are separate actions. Files contains any document providers enabled on the device. Pick a local folder to keep the transfer entirely offline. The JSON contains the profile name and bindings only.
+
+Stale changes from another window are rejected. If an active layout is damaged or from a newer format, the editor uses defaults for the session and prevents edits to the file. Try Reload first. **Back up and restore defaults** explicitly preserves the original bytes in a separate recovery file in the app's local support directory. Access errors, links and oversized inputs cannot be repaired through that button. An unreadable profile library stays intact.
+
 ## Find a shot again
 
 Search local filenames, captions or effect names, or filter by lane, media and edit type. **Same file** finds repetitions. **Match frame** projects a source tick through each clip's time map, excluding skipped samples and clips trimmed past it. It reports project positions on the existing clock. It does not claim that a decoded picture exists at every tick.

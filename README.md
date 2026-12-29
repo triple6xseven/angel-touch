@@ -1,246 +1,73 @@
 # Angel Touch
 
-Free, local-first video and photo editor for iOS 18+. Open a local file and edit without an account, AI credits, subscriptions or an export watermark.
+A native iPhone and iPad editor for local videos, photos and audio. Bring media into a project, keep the originals and choose which edits to apply. Editing works offline once your files are on the device. An iCloud or Files provider may need to download an original first.
 
-[Development roadmap and architecture decisions](docs/ROADMAP.md)
+**Owner-tested (qualitative) · 29 December 2026.** The owner used the editor on a real iPhone and described it as smooth, responsive and polished, with no noticeable lag. The 28 December feedback singled out the resizable landscape workspace, compact preview and transport controls. The owner did not identify an exact build. This feedback covers the version they used. It supplies no measurements of FPS, memory or thermals.
 
-## 0.3.0 — Photo studio and camera motion
+**Shipped on main / released.** [Angel Touch 0.3.29, build 161](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-161) corresponds to [`a930818efceb05c9ef553dba789a27a51f7bbfa3`](https://github.com/triple6xseven/angel-touch/commit/a930818efceb05c9ef553dba789a27a51f7bbfa3). Both [CI jobs](https://github.com/triple6xseven/angel-touch/commit/a930818efceb05c9ef553dba789a27a51f7bbfa3/checks) passed. The baseline regression run passed 324 Swift and 5 Python tests.
 
-- Choose **Photo studio** from the start screen or Projects. You can also use the filters icon above a video preview. In **Frame**, open the selected original photo or extract a source frame from inside the selected video. Extraction reads the uncomposited source at the playhead, before timeline crops, motion and captions.
-- **Cutout → Magnet** uses Apple Vision on demand. Tap one subject, use **Add** to keep another, or choose **Remove background** for all detected subjects. **Erase** and **Restore** work even when Vision cannot find a subject. A magnifier helps place each stroke. Use clear, blurred or solid backdrops, adjust the edges, add a white outline or choose another background photo from Photos or Files. Replacement photos fill the final frame from the center.
-- **Looks** previews nine effects on your image. **Adjust** changes exposure, contrast, saturation, warmth and vignette. **Crop** supports five aspect options, rotation, mirroring, zoom and drag to reframe. Compare against **Original**, undo or redo edits and reset.
-- **Export** creates a fresh sRGB PNG with alpha. Save to Photos, share to Files or add a new three-second still to the active timeline. Video uses a black background for transparency. For a smaller file, prepare a JPEG copy at 60–100% quality. Choose the full output size, 2048 px or 1080 px when the source is large enough. Transparent areas become white in JPEG. Check the actual file size before sharing.
-- Photo edits last for the current session, so save a copy before closing. Inputs are decoded up to 1600 pixels on the long side for preview and up to 4096 for output, before cropping. Vision runs on preview pixels. On export, the original helps refine the resized mask and the brush strokes are drawn at output resolution.
-- **Frame → Motion** adds push in, pull out, four drift directions and punch on forward-playing photos and videos with one view. Trimming within the original range and splitting preserve the original motion curve; restoring source beyond its anchor reapplies the same preset across the new selection. Motion remains active with color grade and green screen. Pick **None** to remove it. Motion projects use format v4 and require this build. Projects without motion use v1/v2, or v3 when a photo has extended virtual duration. v4 supports both extended photos and motion. Existing grade, key, audio and captions are retained on save.
-- For a slideshow, use **Motion** to alternate zoom or drift across unanimated photos on one track. **Edit → Close gaps** moves clips on that track only. Both actions support one-step undo.
-- **Projects** shows cover thumbnails, clip counts and durations. Search, sort, rename or save an independent copy without copying media. The start screen, library, photo tools and key timeline controls support Russian and English. Some detailed editor panels still use English.
+| Status at this checkpoint | Scope |
+| --- | --- |
+| Simulator-qualified | Synthetic media checks cover examples of playback, rendered pixels and audio, speed changes, freeze frames, effects, captions and project recovery. Real-world media and device performance vary. |
+| In review / next | [#54](https://github.com/triple6xseven/angel-touch/pull/54), [#56](https://github.com/triple6xseven/angel-touch/pull/56) and [#57](https://github.com/triple6xseven/angel-touch/pull/57) are separate proposals. The [roadmap](docs/ROADMAP.md) tracks Creator Tools, including timeline navigation and an export queue. |
+| Unsupported in build 161 | General reverse rendering, multiple queued background exports, guaranteed completion after iOS suspension and universal device or language coverage. |
 
-Editing and rendering run on device. iCloud-only originals may need to download through the system picker first. The app never sends an image to a server when recognition fails. Review [the design notes and device test plan](docs/RESEARCH.md#photo-studio-and-motion) before distribution.
+## Get the build
 
-**Early development.** The first native editor includes Files import (video, still image and audio), Photos video import, non-destructive clip edits, undo/redo, canvas presets, local project persistence, AVFoundation preview and MP4 export. These are implemented in source; CI compiles the app, and real-device validation is still required.
+Download the [unsigned build 161 IPA](https://github.com/triple6xseven/angel-touch/releases/download/angel-build-161/Angel-Touch-unsigned.ipa) for iOS 18+ arm64. The file is 7,372,369 bytes. Compare its SHA-256 with [the published checksum](https://github.com/triple6xseven/angel-touch/releases/download/angel-build-161/SHA256SUMS).
 
-The next native stage adds Smart Crop (local image/video samples), manual source framing, and MultiView from two synchronized regions of the same original, with one shared audio track. These edits are persisted on individual clips, non-destructive, and use the same AVFoundation composition for preview and export. The simulator workflow exercises synthetic crop and two-view export and captures actual app screenshots. Physical-device speed and media-format coverage still need qualification.
+```text
+7d93158acf551edfddceb3657b785621559b6bb77d25d4c7cb48690fa79cf63c
+```
 
-The next iteration integrates the local highlight ranker with audio-RMS and bounded visual-motion extraction from a recorded clip (up to 15 minutes). Users can review candidates and append selected cuts while preserving the original; no verified kill detection or cloud upload. Manual framing adds a true source-pixel grid and 1-pixel edge nudges when the original dimensions are known. Corner-only marks do not trigger unsafe automatic edge removal. For oversized stills, the current rendered proxy differs from the original pixel grid. Native synthetic audio/video/trim-range checks are run by the simulator workflow; actual device performance is not yet measured.
+Use local signing with your own Apple account. Keep the same signing identity and bundle ID (`io.github.triple6xseven.zxctouch`) when updating. An older installation using the separate `angeltouch` identifier has its own data container. Back up important drafts before removing any installation. The [release list](https://github.com/triple6xseven/angel-touch/releases) and [AltStore Classic source](https://github.com/triple6xseven/angel-touch/releases/latest/download/altstore-source.json) follow subsequent releases.
 
-The Smart Media Index stores bounded local scalar evidence for reuse between highlight and quiet-gap workflows, with explicit cache-hit reporting and original-media preservation. Review can export just the selected gapless montage as a separate MP4, without altering the project. See [research and design rationale](docs/RESEARCH.md). Green-screen compositing uses the source matte in the native picture pipeline; see the Green screen and overlays section for scope and limits. Reverse is supported in timeline metadata, not media rendering. The caption stage adds opt-in local speech recognition where the iPhone supports the selected language, review and correction, source-timed persistence, preview captions, and a separate SRT export. MP4 export can explicitly include frame-aligned captions in a selected local style, or keep video clean; SRT remains a separate option. Burn-in supports up to UHD 4K; for larger Original or 8K canvases use clean MP4 plus SRT, or explicitly choose a smaller canvas. Unsupported on-device recognition never falls back to uploading media. See the [architecture](docs/ARCHITECTURE.md).
+## Make a first edit
 
-Game Events adds an explicit on-device Vision OCR pass (at most five minutes of selected footage), recognizes a bounded game-banner vocabulary and requires a newly confirmed phrase plus independent sound or motion evidence. Ordinary highlights and quiet-gap analysis do not run OCR. The game-event score is a review ranking, not verified gameplay intent, kill count, or accuracy. A first-draft selector offers whole candidate windows under a 15/30/60-second ceiling; it preserves originals and exports separately. See [research notes](docs/RESEARCH.md) for limitations.
+1. Open **Projects**, start a draft and add video or pictures from Photos. Files also accepts audio. Ordered multi-selection imports in sequence and commits as one undoable edit.
+2. Rotate to landscape to resize the workspace. Use the timeline ruler to seek, select a clip, then trim or split. The clip menu includes segments too narrow to tap. **Arrange** moves a clip earlier or later on its lane. Ripple edits shift later clips on that lane and preserve other tracks.
+3. Set a still to 0.25–60 seconds. Use **Frame → Motion** for a push, pull, drift or punch. Apply a slideshow pattern to unanimated photos, or **Close gaps** to compact one lane. Select the second picture at an adjacent main-track cut to add a fade through black.
+4. Adjust gain, mute and fades per clip. Change forward playback with constant rates, stepped velocity sections or Smooth Join. A freeze frame inserts a still at a supported boundary and shifts all lanes to keep them aligned.
+5. Export a clean or captioned MP4. For a separate soundtrack choose M4A. For a clean frame pause and export PNG, up to 1920 pixels on the longest edge. Share completed files to keep them.
 
-Beat Guide analyzes a selected local soundtrack or recorded clip (up to five minutes), marks observed periodic attacks and provides optional estimated tempo. Navigate to markers or explicitly split a selected clip at a nearby legal beat, even when the guide belongs to another audio track. No automatic retiming, licensed-music dependency or fabricated beat grid.
+### Picture tools
 
-The editor workspace uses a time-proportional, zoomable multi-lane timeline, a real playback clock and transport, source thumbnails, and grouped contextual editing tools. Responsive layout and reduced-motion support are designed for mobile use; physical-device performance still needs verification.
+- **Frame → Green screen** previews the selected source on a checkerboard. Adjust the threshold, softness and shadows. **Overlay at playhead** places the picture on an available upper lane. A keyed area reveals the lower picture or the black canvas.
+- Adjust exposure, contrast, saturation and warmth. Timed effects include glow, RGB split, camera shake, camera motion blur, film grain, vignette and tilt shift. Set keyframes or use an envelope. Stack up to three compatible effects. Camera blur already includes shake.
+- **Privacy mask** lets you cover, blur or pixelate one region. On forward video, try **Find face** or track the selected region for up to 30 seconds. Review the entire result, especially occlusions. Source files, source-frame tools and thumbnails remain unmasked. A mask cannot guarantee anonymity.
+- **Background repair** copies a patch from a frame where an object is absent. Choose a fixed shot with stable lighting. Movement or changing backgrounds can expose the patch.
 
-The audio mixer adds independent clip volume (0–100%), mute, and linear fade-in/fade-out in the Audio tools. These are non-destructive, source-time edits shared by native playback and MP4 export. Cutting or duplicating a clip keeps its existing gain curve instead of restarting its fades; applying new settings deliberately re-anchors the curve. Overlapping audio lanes are mixed independently; no loudness normalization or automatic limiter is implied. Local highlight, speech and beat analysis still reads the original source. See [architecture](docs/ARCHITECTURE.md).
+### Cut out a photo and refine the edges
 
-The Color Grade tool offers non-destructive per-picture exposure, contrast, saturation and warmth, plus editable presets. Applying changes uses the same native composition in playback and MP4 export, including captioned output. Neutral editing retains the original built-in composition path. Graded rendering is an explicitly SDR, square-pixel workflow up to UHD 4K; unsupported formats fail clearly rather than silently dropping the grade.
+Open **Photo studio** and choose a local image or source frame. With **Cutout → Magnet**, tap a subject to select it with Apple Vision. Use **Add** or **Remove** to change the selection, then **Erase** and **Restore** to correct fine edges. Compare with the original and inspect the outline on a contrasting background. Use Retouch, Looks or Adjust as needed.
 
-## 0.2 device-feedback update
+Export PNG to keep transparency. You can also create a JPEG copy or add a copy to the timeline. Save before closing the session. **Fast Markup** supports up to ten photos with independent stroke histories and saves new PNG copies up to 4096 pixels. For screenshot borders, **Fast Crop** also offers an explicit reversible Photos edit when access and source identity permit.
 
-- Photos and video import are explicitly available from the system Photos
-  chooser; Files accepts stills, movies and audio. Ordered multi-selection
-  stages one item at a time and commits the selection as one undoable edit.
-  The original remains an app-owned source; an extensionless image provider
-  file is identified before media import.
-- Projects: the Back button leaves the editor and opens a local draft
-  library with New and reopen. Old project.json is preserved, and other
-  drafts have independent UUID documents. Cancel or leave during an operation;
-  the editor does not accept a replacement edit while cancellation drains.
-  A cloud-backed provider copy may take time to drain.
-- Select the second visual clip of an adjacent primary-track cut and tap
-  Fade through black (or Remove fade). The transition is rendered in the
-  shared native preview/export composition and does not change original
-  audio or duration. Older builds cannot read transition-bearing v2 drafts.
-  Cross-dissolve, wipe and other transition styles are not yet implemented.
-- Highlights adds a sensitive dual-cue fallback when strict review has no
-  candidates; single-channel peaks still do not claim a highlight. The
-  scan reports how much audio, motion and text evidence it measured.
-  Short game-event scans sample text more often. A missing decoded frame
-  no longer automatically aborts a scan or creates motion across the gap.
-  These remain deterministic, reviewable candidates, not a game-specific
-  neural event classifier.
-- The portable core and native simulator receipt cover transition timing,
-  old draft preservation, provider bridge / actual still MP4, dual-cue
-  controls, and decoded transition pixels. Actual PhotosPicker gestures,
-  long iCloud imports, real iPhone performance and speech recognition still
-  require physical-device confirmation.
+### Find an edit in a long recording
 
-## Develop
+- **Highlights** looks for both sound and motion. **Motion picks** also works on silent footage. Review the suggested windows in a 15, 30 or 60 second draft. **Keep this shot** reserves a manual selection even when the scanner finds nothing.
+- **Game Events** checks visible text against other measured cues. OCR may miss short banners or misread overlays. **Beat Guide** uses detected attacks from a selected local source. Review a nearby beat before splitting at it.
+- **Captions** uses on-device Apple Speech when the device and language support it. Select up to 60 seconds, correct the text, then export UTF-8 SRT or a captioned MP4. There is no online recognition fallback.
 
-* Swift 6: `swift test` runs the portable core on Linux or macOS.
-* macOS with Xcode supporting iOS 18: `brew install xcodegen`, `xcodegen generate`, open `AngelTouch.xcodeproj`.
-* GitHub Actions creates an unsigned device IPA artifact; sign locally with your own Apple account before installation. No credentials in this repository. A successful build alone is not a real iPhone test.
+## Export and backup limits
 
-License: MIT.
+| Route | What to expect in build 161 |
+| --- | --- |
+| Regular movie | 30 fps. A clean export can request up to UHD 8K with compatible media and an available encoder. A larger canvas cannot add missing source detail. Hardware support for 8K on the XS Max remains unverified. |
+| Captions and custom picture effects | Supported routes are bounded to UHD 4K. Color effects use an SDR workflow. |
+| Background movie | One immutable snapshot, up to 1920 pixels per side and 1920 × 1080 pixels total. Later edits stay separate. iOS can end the available background time. |
+| Editable backup | Up to 512 originals, 4 GiB total original bytes and an 8 MiB manifest. A valid project with 513 assets exceeds the archive limit even if its clips are short. |
 
-## 0.2.1 — Angel Touch, original canvas and update channel
+From **Projects → … → Create project backup**, share the `.angeltouch` file to Files. It includes the edit and originals, with integrity checks and no encryption. Keep it private. **Restore project backup** creates a separate project. Leave free space for both files and restored originals. If an archive exceeds a limit, keep the existing installation and original files intact. A movie export preserves the result but cannot restore an editable timeline.
 
-The repository, build target, executable and display name use Angel Touch.
-The original iOS bundle identifier (io.github.triple6xseven.zxctouch) is
-retained so subsequent local signing can reuse the existing app identity.
-Use the same signing account and provisioning identity as the original
-installation. Builds briefly published with the alternate angeltouch
-identifier have a separate private container; iOS does not automatically
-transfer their projects. Do not remove any installation containing media
-or projects that have not been backed up. Internal media folder names are
-unchanged.
+Back up **before** trying newer effects. An older reader may reject a newly introduced effect or curve even within format v9. Effect stacks require v10. Restoring a pre-edit backup gives you a compatible copy.
 
-The canvas menu accepts the selected source's original upright dimensions
-when even and within UHD 8K (7680 × 4320 or its portrait equivalent), plus
-720p, 1080p, 1440p, 4K and 8K landscape/portrait options. The preview's render
-scale is limited separately to 1920 pixels on the longest side; the exported
-composition uses its requested size. High-quality export creates bounded
-still intermediates from the owned originals instead of relying on the
-1920-pixel preview image. Choosing an oversized preset for a small input
-cannot invent source detail. Timing currently remains 30 fps.
+## Develop and verify
 
-Above UHD the explicit HEVC reader/writer path checks actual local encoder
-availability, streams composited frames and PCM/AAC audio with cancellation,
-and verifies decoded/encoded video dimensions and duration before publishing
-the MP4. A device that cannot encode those dimensions reports an error, not
-a fake 8K file. 8K hardware support and physical-device performance are not
-established on iPhone XS Max. Test the actual exported file on a capable
-device; simulator qualification is only a smaller encoder/geometry witness.
+- Run `swift test` with Swift 6, then `python3 -m unittest discover -s scripts -p 'test_*.py'`.
+- On macOS with an iOS 18-capable Xcode and XcodeGen, run `xcodegen generate` and open `AngelTouch.xcodeproj`.
+- [CI](.github/workflows/ios.yml) runs `editing-core` and `ios-native`. The latter builds unsigned arm64 Release, then runs the Debug Simulator app with generated media. Publication requires both jobs to pass on the current main commit.
 
-**Updates:** approved public CI releases are created only after both portable
-and native simulator jobs succeed, and only for the current main. The IPA is
-unsigned: use Sideloadly or AltStore Classic with your own Apple account.
-Once a release has been verified, the stable download/source locations are:
+Read the [architecture](docs/ARCHITECTURE.md), [research and test design](docs/RESEARCH.md) and [roadmap](docs/ROADMAP.md).
 
-- [Releases](https://github.com/triple6xseven/angel-touch/releases)
-- [Unsigned IPA](https://github.com/triple6xseven/angel-touch/releases/latest/download/Angel-Touch-unsigned.ipa)
-- [AltStore Classic source](https://github.com/triple6xseven/angel-touch/releases/latest/download/altstore-source.json)
-
-AltStore must be paired with AltServer; a free Apple ID still requires the
-usual periodic refresh. The editor itself does not install executable code.
-The publisher embeds the CI build number, validates the real IPA metadata,
-publishes a build-pinned URL and hash, and makes the release visible only
-after all assets have been uploaded.
-
-### Quick outputs for everyday edits
-
-The Export menu offers clean/captioned MP4, timeline audio as M4A using the actual mix, and a clean PNG from the paused playhead (up to 1920 px). Share each completed output into Photos/Files/other apps. The source and project remain unchanged; this is not a screenshot of the editor.
-
-### Green screen and overlays
-
-Select a picture clip, scrub to the intended timeline time and use **Frame → Overlay at playhead** to place it on an available upper picture lane without copying its audio. Open **Frame → Green screen** to review a local source sample on a checkerboard, adjust green threshold, edge softness and shadow protection, then Apply. The actual lower picture appears through keyed areas; without a lower picture the canvas stays black. Undo restores edit state, not the original file. Native SDR effect canvases are bounded to 4K.
-
-
-## 0.2.2 — basic timeline editing
-
-- Arrange moves a selected clip earlier/later within its lane and can delete
-  it while closing the time it occupied. Original media, unrelated gaps and
-  other lanes are unchanged; all edits participate in Undo/Redo.
-- Ripple trim opens the entire source range again, allowing previously
-  removed footage to be restored. It keeps the selected clip anchored and
-  shifts later clips on that lane by the exact duration delta. Disable
-  ripple to trim within the current interval without moving other clips.
-- A photo duration can be set from 0.25 to 60 seconds. Its native still proxy
-  is stretched in the actual AVFoundation composition, not padded with black.
-  Extended photo projects use format v3 to avoid silent misrender in old
-  versions; other photo instances, source bytes and separate audio remain
-  unchanged.
-- The portable core tests ordering, gap preservation, undo, overflow and
-  atomic rejection. Native simulator smoke exports a reordered green 3-second
-  still + red 7-second still and checks the actual red frame at second 8.
-  Physical iPhone touch/codec performance is separate.
-
-## 0.2.3 — Motion picks for silent/visually active videos
-
-Select a video, open AI, and choose **Motion picks**. This mode scans
-observed visual movement alone, without decoding sound or running OCR, ranks
-whole nonoverlapping 2–5 second windows, and opens an editable 15-second
-draft by default. Change its budget to 30/60 seconds, preview each shot,
-export a separate MP4 or append the chosen windows. No originals are changed.
-
-Motion picks is deliberately distinct from dual-cue Highlights and
-Game Events. A candidate is not a classified event or promise of virality.
-Repeated motion across time bins and sufficient known-frame coverage are
-required; static video, one-frame flashes, duplicate timestamps, unknown
-frames and audio-only peaks cannot manufacture a suggestion. The small
-visual-only cache cannot be mistaken for a full audio/motion evidence tape.
-The portable test exercises silent, static, sparse and continuous inputs,
-and native CI uses a real generated silent video plus MP4 export/readback.
-Physical gameplay still needs testing; for some very slow scenes a manual
-selection may be more appropriate.
-
-## 0.2.4 — Keep this shot
-
-In AI → Motion picks, **Keep this shot** starts from the paused playhead
-in the selected video. Adjust the source start and 1/2/3/5/8-second duration,
-use ±0.1-second nudges, then **Pin and preview**. The chosen source interval
-remains whole in the 15/30/60-second auto draft, before time is allocated to
-ranked detections. If it overlaps a detection, that detection is temporarily
-excluded rather than duplicated or cut. Removing the pin restores the
-original ranked candidates. This also works when motion scanning returns
-no suggestions. The pin is a manual creative decision, not an AI event.
-
-The portable planner checks exact budget reservation, overlap and invalid
-ranges. Native CI checks a real quiet source interval mixed with motion
-candidates, including the resulting decoded MP4 image. The original source
-and timeline remain untouched until an explicit append. Physical phone
-interaction and real-gameplay editorial quality still require testing.
-
-### Portable editable project backups (local)
-From **Projects → … → Create project backup**, save the resulting
-`.angeltouch` file to Files using Share. **Restore project backup** creates
-a separate draft and new original-media references; it never replaces the
-current project. The backup includes the selected draft's original media and
-editable timeline, including captions, transitions, color grade, chroma key,
-motion and audio envelopes. No cloud service or external library is required.
-The bounded uncompressed stream stores exact lengths and SHA-256 digests of
-the manifest and each original; corrupt files, unknown versions and incorrect
-source metadata are rejected. The format is not encrypted: keep copies private.
-Current limit: 4 GiB of originals, 512 assets, 8 MiB project manifest. Keep enough
-free disk for temporary files and restored originals. Share into Files rather
-than relying on the temporary export. Native CI checks real source bytes,
-independent IDs, decoded MP4 and rejected corruption; physical XS Max remains
-untested.
-
-**Before testing newer effects on an important project:** create an editable
-backup *before* applying the new effect. New readers preserve older drafts,
-but older IPAs may reject newer effect styles or curves even when the
-project still declares v9; stacked effects declare v10. Restoring a compatible
-pre-edit backup creates a separate project. A backup made after applying
-new effects does not make the project compatible with an older reader.
-A rendered MP4 is not an editable rollback point.
-
-### Privacy masks for recorded media
-Select a forward photo or video and open **Frame → Privacy mask**.
-Choose a raw source region (portrait footage may appear sideways in this
-picker because it uses encoded coordinates) and blur, pixelate or apply an
-opaque cover. On video, **Find face** proposes the largest visible face at
-the chosen source frame; adjust it manually. To follow a face, plate or
-other selected object, go to the start, select it and choose **Track selected
-region** (up to 30 seconds; samples at 6 Hz, up to 512px, with padded unions
-and confidence rejection). If tracking loses the object, the partial track
-is not applied. Review the entire preview and **export**, especially
-occlusions and motion between samples. These are editing tools, not
-guaranteed anonymization; opaque covers are strongest. The original source,
-source-frame tools and thumbnails remain unmasked. Masks are one region per
-clip, non-destructive, source anchored, validated on restore and preserved by
-split/trim/duplicate; expanding a tracked clip beyond its evidence is rejected.
-Projects with a mask use format v5; earlier v1–v4 remain readable, while
-older apps cannot silently discard a mask. Preview, MP4 and timeline PNG use
-the same custom compositor, with the established 4K/square-pixel limits.
-Native CI checks blur/pixelation and tracking with a **synthetic** moving target.
-No automatic number plate recognition, guaranteed face coverage, or
-generative object removal is claimed.
-
-Native API references:
-[Apple Vision object tracking](https://developer.apple.com/documentation/vision/vntrackobjectrequest)
-and [raw encoded image aperture](https://developer.apple.com/documentation/avfoundation/avassetimagegenerator/aperturemode-swift.struct/encodedpixels).
-
-### Background repair (static camera)
-In **Frame → Background repair**, choose a clean reference frame from the
-original video where the object is absent, mark the region in the target,
-review the target frames and Apply. Real pixels from the clean frame replace
-only the selected region before grade/key/mask/crop/motion. This is a true
-clean-plate composite, not a blur or a generative inpainting model. It works
-best with a fixed camera and stable lighting; moving camera, changing
-background or objects present in every frame require a future method.
-Only the copied reference patch is retained in the render graph. The bounds
-are 4K source geometry, no more than half of a frame per patch, up to 8 unique
-patches and a total 8 Mi pixels. Source bytes remain untouched. Editable
-format v6 preserves privacy masks, motion and every previous field; older
-apps refuse the document rather than silently dropping the repair.
+License [MIT](LICENSE).

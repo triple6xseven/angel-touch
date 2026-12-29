@@ -9,7 +9,8 @@ final class ProInteractions: XCTestCase {
         app.launchEnvironment["CREATOR_FIXTURE_KEY_SUITE"] = UUID().uuidString
         app.launchArguments = ["-AppleLanguages", "(\(language))", "-AppleLocale", language == "ru" ? "ru_RU" : "en_US"] + flags
         app.launch()
-        XCTAssertTrue(app.buttons["timeline.keyboard"].waitForExistence(timeout: 20))
+        let entry = flags.contains("--jog") ? "jog.clear" : "timeline.keyboard"
+        XCTAssertTrue(app.buttons[entry].waitForExistence(timeout: 20))
         return app
     }
 
@@ -76,7 +77,7 @@ final class ProInteractions: XCTestCase {
         XCTAssertTrue(record.waitForExistence(timeout: 5))
         record.tap()
         app.typeKey("g", modifierFlags: [])
-        let chord = app.staticTexts["timeline.keyboard.chord"]
+        let chord = app.descendants(matching: .any)["timeline.keyboard.chord"]
         XCTAssertTrue(chord.wait(for: \.label, toEqual: "G", timeout: 5))
         let save = app.buttons["timeline.keyboard.save"]
         save.tap()
@@ -123,6 +124,20 @@ final class ProInteractions: XCTestCase {
         commands.tap()
         XCTAssertTrue(binding.waitForExistence(timeout: 5))
         XCTAssertEqual(binding.value as? String, "⇧⌘F")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(binding.waitForNonExistence(timeout: 5))
+        let keyboard = app.buttons["timeline.keyboard"]
+        keyboard.tap()
+        XCTAssertEqual(keyboard.value as? String, "Active")
+        let find = app.buttons["timeline.find.all"]
+        app.typeKey("f", modifierFlags: .command)
+        XCTAssertFalse(find.waitForExistence(timeout: 1), "The old binding still opened Find")
+        app.typeKey("f", modifierFlags: [.shift, .command])
+        XCTAssertTrue(find.waitForExistence(timeout: 6))
+        app.buttons["Close"].tap()
+        XCTAssertTrue(find.waitForNonExistence(timeout: 5))
+        commands.tap()
+        XCTAssertTrue(binding.waitForExistence(timeout: 5))
         binding.tap()
         let original = app.buttons["Use default for this command"]
         if !original.isHittable { app.swipeUp() }
@@ -133,11 +148,43 @@ final class ProInteractions: XCTestCase {
     }
 
     @MainActor
+    func testUnreadableKeyFileRequiresExplicitBackupBeforeReassignment() {
+        let app = start(["--damaged-keys"])
+        app.launchArguments.removeAll { $0 == "--damaged-keys" }
+        let commands = app.buttons["timeline.commands"]
+        let recover = app.buttons["timeline.keyboard.recover"]
+        let binding = app.buttons["timeline.bind.find"]
+        commands.tap()
+        XCTAssertTrue(recover.waitForExistence(timeout: 6))
+        XCTAssertTrue(binding.waitForExistence(timeout: 5))
+        XCTAssertFalse(binding.isEnabled)
+        recover.tap()
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(recover.waitForExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(commands.waitForExistence(timeout: 10))
+        commands.tap()
+        XCTAssertTrue(recover.waitForExistence(timeout: 6))
+        recover.tap()
+        app.buttons["Back up and reset"].tap()
+        XCTAssertTrue(recover.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(binding.isEnabled)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(commands.waitForExistence(timeout: 10))
+        commands.tap()
+        XCTAssertTrue(binding.waitForExistence(timeout: 6))
+        XCTAssertFalse(recover.exists)
+        XCTAssertTrue(binding.isEnabled)
+    }
+
+    @MainActor
     func testRussianTimelineAndProfilesPersistWithoutMutatingActiveKeys() {
         let app = start(language: "ru")
         let commands = app.buttons["timeline.commands"]
         commands.tap()
-        let profiles = app.buttons["timeline.profiles.open"]
+        let profiles = app.descendants(matching: .any)["timeline.profiles.open"]
         XCTAssertTrue(profiles.waitForExistence(timeout: 5))
         profiles.tap()
         let name = app.textFields["timeline.profiles.name"]
@@ -154,6 +201,7 @@ final class ProInteractions: XCTestCase {
         profiles.tap()
         let saved = app.buttons["timeline.profiles.saved.Montage"]
         XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["timeline.profiles.actions.Montage"].waitForExistence(timeout: 5))
         saved.tap()
         XCTAssertTrue(app.staticTexts["Совпадает с текущей раскладкой."].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["timeline.profiles.apply"].isEnabled)
@@ -162,8 +210,9 @@ final class ProInteractions: XCTestCase {
     @MainActor
     func testProfilePreviewApplyRelaunchAndRestore() {
         let app = start(["--seed-profile"])
+        app.launchArguments.removeAll { $0 == "--seed-profile" }
         let commands = app.buttons["timeline.commands"]
-        let profiles = app.buttons["timeline.profiles.open"]
+        let profiles = app.descendants(matching: .any)["timeline.profiles.open"]
         commands.tap()
         profiles.tap()
         let alternate = app.buttons["timeline.profiles.saved.Offline"]
@@ -172,6 +221,7 @@ final class ProInteractions: XCTestCase {
         let apply = app.buttons["timeline.profiles.apply"]
         XCTAssertTrue(app.staticTexts["⌘F → Unassigned"].waitForExistence(timeout: 5))
         app.buttons["Close"].tap()
+        XCTAssertTrue(apply.waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.buttons["timeline.profiles.previous"].exists)
         alternate.tap()
         apply.tap()
@@ -196,17 +246,40 @@ final class ProInteractions: XCTestCase {
     }
 
     @MainActor
-    func testPointerJogAndContextMenu() {
+    func testOpposingScrollEventsMoveInOppositeDirectionsOnGrid() throws {
+        let app = start(["--jog"])
+        let jog = app.descendants(matching: .any)["timeline.jog"]
+        XCTAssertTrue(jog.waitForExistence(timeout: 6))
+        let point = jog.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let response = app.staticTexts["jog.response"]
+        let moved = NSPredicate(format: "label BEGINSWITH 'Requested '")
+        let reset = app.buttons["jog.clear"]
+        var movements: [Int] = []
+        for delta in [-200.0, 200.0] {
+            point.hover()
+            point.scroll(byDeltaX: CGFloat(delta), deltaY: 0)
+            XCTAssertTrue(response.waitForExistence(timeout: 5))
+            let changed = XCTNSPredicateExpectation(predicate: moved, object: response)
+            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 6), .completed, response.label)
+            let target = try XCTUnwrap(Int(response.label.dropFirst("Requested ".count)))
+            XCTAssertTrue((0...6_000).contains(target))
+            XCTAssertTrue(target.isMultiple(of: 20))
+            XCTAssertNotEqual(target, 3_000)
+            movements.append(target - 3_000)
+            reset.tap()
+            XCTAssertTrue(response.wait(for: \.label, toEqual: "Idle", timeout: 5))
+        }
+        XCTAssertLessThan(movements[0] * movements[1], 0)
+    }
+
+    @MainActor
+    func testJogContextMenuFromTheTimeline() {
         let app = start()
         app.buttons["timeline.keyboard"].click()
         app.typeKey("j", modifierFlags: [])
         let jog = app.descendants(matching: .any)["timeline.jog"]
         XCTAssertTrue(jog.waitForExistence(timeout: 6))
         guard jog.exists else { return }
-        let point = jog.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        point.scroll(byDeltaX: 48, deltaY: 0)
-        let requested = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Requested '")).firstMatch
-        XCTAssertTrue(requested.waitForExistence(timeout: 5))
         jog.rightClick()
         let next = app.buttons["Forward five steps"]
         XCTAssertTrue(next.waitForExistence(timeout: 6))
