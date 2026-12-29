@@ -33,6 +33,14 @@ final class TimelineInteractions: XCTestCase {
         XCTAssertTrue(app.staticTexts["Selected 900"].waitForExistence(timeout: 4))
         app.buttons["timeline.end"].tap()
         XCTAssertTrue(app.staticTexts["Requested 920"].waitForExistence(timeout: 4))
+        app.buttons["timeline.list"].tap()
+        let gaps = app.buttons["Gaps"]
+        XCTAssertTrue(gaps.waitForExistence(timeout: 3))
+        gaps.tap()
+        let gap = app.buttons["timeline.gap.0.600"]
+        XCTAssertTrue(gap.waitForExistence(timeout: 3))
+        gap.tap()
+        XCTAssertTrue(app.staticTexts["Requested 600"].waitForExistence(timeout: 4))
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.lifetime = .keepAlways
         add(shot)
