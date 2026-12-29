@@ -16,10 +16,12 @@ The large recoverable Fast Crop
 queue (up to 50) remains accessible from the same Home card.
 
 A session-owned serial Vision worker uses the existing MagneticCutout adapter
-and PhotoRenderer, rather than a second segmentation engine. Only one owned
-8-bit grayscale matte PNG per source is retained (up to ten at a 1,600px
-proxy); whole-image decoder surfaces and Vision observations are not retained
-for every item. The mask and outline are rendered in upright source space,
+and PhotoRenderer, rather than a second segmentation engine. Owned 8-bit grayscale matte PNGs are keyed by immutable source and
+subject selection. The ten all-subject results have a reserved budget,
+alongside up to twenty explicitly selected target mattes across the session
+(at a 1,600px proxy). Accepted history results are never evicted or silently
+recomputed. Only the most recent source's Vision observation is retained for
+reuse; no per-photo resident decoder cache. The mask and outline are rendered in upright source space,
 then markup, crop and quarter-turns use the single existing raster path.
 Both crop and cutout commit each finished item independently. No result is
 applied if cancelled before that item's commit or the relevant recipe was
@@ -31,9 +33,15 @@ matte is an error; never render the original while claiming to have cut it
 out. Unsupported >4096-pixel sources are refused for Quick Cutout rather than
 silently reducing their dimensions.
 
-The quick matte keeps all foreground instances returned by Vision; selecting
-a specific object remains a Photo Studio operation. Transparent PNG export
-does not imply that re-importing the still into a video preserves alpha.
+Remove background keeps all foreground instances returned by Vision. Choose
+subject temporarily displays the full original, even after crop or cutout;
+tap one foreground instance to keep it. The review viewport is preserved.
+The same source's recognition is reused across taps. Background misses leave
+the previous target unchanged; outline changes and batch updates preserve
+explicit per-photo targets. All subjects restores the automatic full selection.
+Undo, subject fit, preview and exported pixels all use the same immutable
+target key. Transparent PNG export does not imply that re-importing the still
+into a video preserves alpha.
 
 The interactive batch stays usable during an in-app scan; it does not claim
 durable execution after closing the workspace, iOS suspension or process
@@ -62,6 +70,9 @@ Qualification:
   and 260×360; an asymmetric synthetic matte verifies orientation, clear
   background, white outline, retained ink and foreground, and unchanged
   source bytes; missing matte must be refused.
+- QUICK_PHOTO_TARGET_V1 checks two different immutable target mattes for
+  the same source, actual PNG alpha on opposing sides, independent subject
+  fit, Undo restoration, unknown-target refusal and unchanged original.
 - Vision accuracy, photo picker touch layout, actual Photos save permissions,
   real-phone performance and the durable large-batch cutout handoff still
   require native/device qualification. The deterministic matte is not

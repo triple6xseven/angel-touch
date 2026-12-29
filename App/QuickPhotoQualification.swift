@@ -91,11 +91,58 @@ enum QuickPhotoQualification {
         guard doc.cutout == .transparent,doc.quarterTurns==0,doc.crop==crop,doc.strokes==[line] else {
             throw Failure(errorDescription:"Mixed tool history did not restore the same recipe.")
         }
+        // Two separate source-owned instances. Changing just the target
+        // changes output, fit and Undo. A missing target must never fall
+        // back to the all-subject matte. Use actual encoded PNGs, not an
+        // assertion about the simulator's Vision model.
+        guard let leftPoint=MarkupPoint(x:0.23,y:0.50),
+              let rightPoint=MarkupPoint(x:0.77,y:0.50),
+              let missingPoint=MarkupPoint(x:0.50,y:0.15) else {
+            throw Failure(errorDescription:"Invalid subject targets.")
+        }
+        let left=QuickPhotoSubject.point(leftPoint),right=QuickPhotoSubject.point(rightPoint)
+        let black=CIImage(color:.black).cropped(to:extent)
+        try await lab.seedCutoutForQualification(CIImage(color:.white).cropped(to:CGRect(x:60,y:95,width:70,height:110)).composited(over:black),url:source,subject:left)
+        try await lab.seedCutoutForQualification(CIImage(color:.white).cropped(to:CGRect(x:270,y:95,width:70,height:110)).composited(over:black),url:source,subject:right)
+        var targets=MarkupDocument()
+        targets.setCutout(.transparent,subject:left)
+        let leftSaved=targets
+        let leftURL=try await lab.export(source,document:targets)
+        defer {try? fm.removeItem(at:leftURL.deletingLastPathComponent())}
+        let leftImage=try read(leftURL)
+        let leftFit=try await lab.subjectFrame(source,size:size,style:.transparent,subject:left)
+        targets.setCutout(.transparent,subject:right)
+        let rightURL=try await lab.export(source,document:targets)
+        defer {try? fm.removeItem(at:rightURL.deletingLastPathComponent())}
+        let rightImage=try read(rightURL)
+        let rightFit=try await lab.subjectFrame(source,size:size,style:.transparent,subject:right)
+        guard !targets.sameOutput(as:leftSaved), leftFit.x < rightFit.x,
+              try pixel(leftImage,90,150)[3]>245,try pixel(leftImage,305,150)[3]<5,
+              try pixel(rightImage,90,150)[3]<5,try pixel(rightImage,305,150)[3]>245 else {
+            throw Failure(errorDescription:"Subject identity fell back to another matte.")
+        }
+        targets.undo()
+        let undoURL=try await lab.export(source,document:targets)
+        defer {try? fm.removeItem(at:undoURL.deletingLastPathComponent())}
+        let undoImage=try read(undoURL)
+        guard targets.sameOutput(as:leftSaved),try pixel(undoImage,90,150)==pixel(leftImage,90,150),
+              try pixel(undoImage,305,150)==pixel(leftImage,305,150) else {
+            throw Failure(errorDescription:"Undo did not restore the original target.")
+        }
+        targets.setCutout(.transparent,subject:.point(missingPoint))
+        var missingRefused=false
+        do {
+            let unexpected=try await lab.export(source,document:targets)
+            try? fm.removeItem(at:unexpected.deletingLastPathComponent())
+        } catch {missingRefused=true}
+        guard missingRefused,try Data(contentsOf:source)==original else {
+            throw Failure(errorDescription:"Unknown target fell back or source changed.")
+        }
         let documents=try fm.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
-        for (src,name) in [(clearURL,"Angel-quick-photo-cutout.png"),(stickerURL,"Angel-quick-photo-sticker.png"),(rotatedURL,"Angel-quick-photo-rotated.png")] {
+        for (src,name) in [(leftURL,"Angel-quick-photo-left.png"),(rightURL,"Angel-quick-photo-right.png"),(clearURL,"Angel-quick-photo-cutout.png"),(stickerURL,"Angel-quick-photo-sticker.png"),(rotatedURL,"Angel-quick-photo-rotated.png")] {
             let path=documents.appendingPathComponent(name);try? fm.removeItem(at:path);try fm.copyItem(at:src,to:path)
         }
-        return "QUICK_PHOTO_V1: actual 400×300 source; 360×260 cutout and outline, 260×360 rotated; source-space ink, foreground, alpha, outline, mixed Undo, subject-fit margin and unchanged original verified. Missing matte refused. Synthetic matte, not Vision accuracy claim."
+        return "QUICK_PHOTO_V1: actual 400×300 source; 360×260 cutout and outline, 260×360 rotated; source-space ink, foreground, alpha, outline, mixed Undo, subject-fit margin and unchanged original verified. Missing matte refused. QUICK_PHOTO_TARGET_V1: two independent mattes, exact alpha, distinct subject fit and Undo, unknown target refused. Synthetic matte, not Vision accuracy claim."
     }
 }
 #endif

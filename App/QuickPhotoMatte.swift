@@ -15,26 +15,58 @@ actor QuickPhotoMatteLab {
         .workingColorSpace: NSNull(), .outputColorSpace: NSNull(), .cacheIntermediates: false
     ])
     private let renderer = PhotoRenderer()
-    private var files: [URL: PickerOwnedFile] = [:]
-    private var supports: [URL: (PixelRect,EditingSize)] = [:]
-    private static let limit = 10
+    private struct Key: Hashable {
+        let source: URL
+        let subject: QuickPhotoSubject
+    }
+    private var files: [Key: PickerOwnedFile] = [:]
+    private var supports: [Key: (PixelRect,EditingSize)] = [:]
+    // Preserve all accepted history mattes. Never evict a recipe that Undo
+    // or an already approved Save may still reference; refuse new selections
+    // once their independently reserved budget is exhausted.
+    private static let allLimit = 10
+    private static let selectedLimit = 20
+    private var currentDetector: (URL, MagneticCutout)?
+    private var preparing = false
 
-    func prepare(_ source: URL) async throws {
-        if let file=files[source] {
-            if FileManager.default.fileExists(atPath:file.url.path) { return }
-            files.removeValue(forKey:source);supports.removeValue(forKey:source)
-        }
-        guard files.count < Self.limit else { throw Issue.capacity }
-        let proxy = try renderer.load(source, maxPixelSize: 1600)
-        let detector = try await MagneticCutout(image: proxy)
-        try Task.checkCancellation()
-        let matte = try await detector.mask(at: [] as [CGPoint])
-        try Task.checkCancellation()
-        if files[source] == nil { try store(matte, for: source) }
+    private func hasRoom(_ key: Key) -> Bool {
+        let allCount = files.keys.filter { $0.subject == .all }.count
+        return key.subject == .all ? allCount < Self.allLimit : files.count - allCount < Self.selectedLimit
     }
 
-    private func store(_ matte: CIImage, for source: URL) throws {
-        guard files.count < Self.limit else { throw Issue.capacity }
+    func prepare(_ source: URL, subject: QuickPhotoSubject = .all) async throws {
+        let key = Key(source:source,subject:subject)
+        if let file=files[key] {
+            if FileManager.default.fileExists(atPath:file.url.path) { return }
+            // An accepted recipe must not be silently reconstructed with a
+            // different model result after its stored matte disappears.
+            throw Issue.mask
+        }
+        guard !preparing,hasRoom(key) else { throw Issue.capacity }
+        preparing = true
+        defer { preparing = false }
+        let detector: MagneticCutout
+        if let currentDetector, currentDetector.0 == source {
+            detector = currentDetector.1
+        } else {
+            currentDetector = nil
+            let proxy = try renderer.load(source, maxPixelSize: 1600)
+            detector = try await MagneticCutout(image: proxy)
+            try Task.checkCancellation()
+            currentDetector = (source,detector)
+        }
+        let points: [CGPoint]
+        switch subject {
+        case .all: points = []
+        case .point(let p): points = [CGPoint(x:p.x,y:p.y)]
+        }
+        let matte = try await detector.mask(at: points)
+        try Task.checkCancellation()
+        try store(matte, for: key)
+    }
+
+    private func store(_ matte: CIImage, for key: Key) throws {
+        guard files[key] == nil, hasRoom(key) else { throw Issue.capacity }
         let area = matte.extent
         guard area.origin == .zero, let w = Int(exactly: area.width), let h = Int(exactly: area.height),
               w > 0, h > 0, max(w, h) <= 1600 else { throw Issue.mask }
@@ -68,18 +100,19 @@ actor QuickPhotoMatteLab {
         let owner = PickerOwnedFile(url: folder.appendingPathComponent("matte.png"), directory: folder)
         try renderer.writePNG(image, to: owner.url)
         try Task.checkCancellation()
-        files[source] = owner;supports[source]=(support,size)
+        files[key] = owner;supports[key]=(support,size)
     }
 
-    func suggestedFrame(source:URL,size:EditingSize,style:QuickPhotoCutout)throws->UnitRegion {
-        guard let (support,mask)=supports[source],files[source] != nil,
+    func suggestedFrame(source:URL,size:EditingSize,style:QuickPhotoCutout,subject:QuickPhotoSubject = .all)throws->UnitRegion {
+        let key = Key(source:source,subject:subject)
+        guard let (support,mask)=supports[key],files[key] != nil,
               let rect=QuickPhotoSubjectFit.rect(support:support,mask:mask,source:size,style:style),
               let region=MarkupCropGeometry(source:size,rect:rect)?.region else {throw Issue.mask}
         return region
     }
 
-    func render(_ original: CGImage, source: URL, style: QuickPhotoCutout) throws -> CGImage {
-        guard let file = files[source],
+    func render(_ original: CGImage, source: URL, style: QuickPhotoCutout, subject: QuickPhotoSubject = .all) throws -> CGImage {
+        guard let file = files[Key(source:source,subject:subject)],
               let reader = CGImageSourceCreateWithURL(file.url as CFURL, nil),
               let mask = CGImageSourceCreateImageAtIndex(reader, 0, nil),
               mask.bitsPerComponent == 8, mask.width > 0, mask.height > 0,
@@ -108,6 +141,6 @@ actor QuickPhotoMatteLab {
 
 #if DEBUG
     /// Deterministic proof only. No injected mask is used in production.
-    func seedForQualification(_ matte: CIImage, source: URL) throws { try store(matte, for: source) }
+    func seedForQualification(_ matte: CIImage, source: URL, subject: QuickPhotoSubject = .all) throws { try store(matte, for: Key(source:source,subject:subject)) }
 #endif
 }

@@ -122,21 +122,21 @@ actor MarkupLab {
             return MarkupCropGeometry(source:size,rect:rect)?.region
         }
     }
-    func prepareCutout(_ url:URL) async throws {
+    func prepareCutout(_ url:URL,subject:QuickPhotoSubject = .all) async throws {
         guard let size=renderer.uprightDimensions(url),max(size.width,size.height)<=4096 else {
             throw QuickPhotoMatteLab.Issue.fullResolution
         }
-        try await matteLab.prepare(url)
+        try await matteLab.prepare(url,subject:subject)
     }
-    func subjectFrame(_ url:URL,size:EditingSize,style:QuickPhotoCutout) async throws -> UnitRegion {
-        try await matteLab.suggestedFrame(source:url,size:size,style:style)
+    func subjectFrame(_ url:URL,size:EditingSize,style:QuickPhotoCutout,subject:QuickPhotoSubject = .all) async throws -> UnitRegion {
+        try await matteLab.suggestedFrame(source:url,size:size,style:style,subject:subject)
     }
-    func cutoutPreview(_ image:CGImage,url:URL,style:QuickPhotoCutout) async throws -> CGImage {
-        try await matteLab.render(image,source:url,style:style)
+    func cutoutPreview(_ image:CGImage,url:URL,style:QuickPhotoCutout,subject:QuickPhotoSubject = .all) async throws -> CGImage {
+        try await matteLab.render(image,source:url,style:style,subject:subject)
     }
 #if DEBUG
-    func seedCutoutForQualification(_ matte:CIImage,url:URL) async throws {
-        try await matteLab.seedForQualification(matte,source:url)
+    func seedCutoutForQualification(_ matte:CIImage,url:URL,subject:QuickPhotoSubject = .all) async throws {
+        try await matteLab.seedForQualification(matte,source:url,subject:subject)
     }
 #endif
     func export(_ url:URL,document:MarkupDocument) async throws -> URL {
@@ -146,7 +146,7 @@ actor MarkupLab {
             guard let exact=renderer.uprightDimensions(url),exact.width==CGFloat(full.width),exact.height==CGFloat(full.height) else {
                 throw QuickPhotoMatteLab.Issue.fullResolution
             }
-            prepared=try await matteLab.render(full,source:url,style:style)
+            prepared=try await matteLab.render(full,source:url,style:style,subject:document.subject)
         } else { prepared=full }
         let edited=try MarkupPainter.render(prepared,document:document,cutoutPrepared:document.cutout != nil)
         let fm=FileManager.default, folder=fm.temporaryDirectory.appendingPathComponent("Angel-Photo-"+UUID().uuidString,isDirectory:true)

@@ -141,3 +141,52 @@ extension QuickPhotoRecipeTests {
         XCTAssertEqual(MarkupOutputMode.batch(for:.editOriginal,allowsOriginals:true,documents:[]),.copies)
     }
 }
+
+
+extension QuickPhotoRecipeTests {
+    func testDifferentSubjectsAreDifferentOutputsAndUndoRestoresTarget() throws {
+        let left = QuickPhotoSubject.point(try XCTUnwrap(MarkupPoint(x:0.2,y:0.65)))
+        let right = QuickPhotoSubject.point(try XCTUnwrap(MarkupPoint(x:0.8,y:0.32)))
+        var doc = MarkupDocument()
+        doc.setCutout(.transparent,subject:left)
+        let saved=doc
+        let stamp=doc.scanStamp
+        doc.setCutout(.transparent,subject:right)
+        XCTAssertFalse(doc.sameOutput(as:saved))
+        XCTAssertFalse(doc.scanStamp.permitsCutout(from:stamp))
+        XCTAssertEqual(QuickPhotoReviewStatus.read(document:doc,saved:saved,editedOriginal:false),.pending)
+        doc.undo()
+        XCTAssertTrue(doc.sameOutput(as:saved))
+        XCTAssertFalse(doc.scanStamp.permitsCutout(from:stamp))
+        doc.redo()
+        XCTAssertEqual(doc.subject,right)
+        doc.setCutout(.stickerThin)
+        XCTAssertEqual(doc.subject,right)
+        doc.setCutout(nil)
+        XCTAssertEqual(doc.subject,.all)
+        doc.undo()
+        XCTAssertEqual(doc.subject,right)
+        doc.setCutout(.stickerThin,subject:.all)
+        XCTAssertEqual(doc.subject,.all)
+        doc.undo()
+        XCTAssertEqual(doc.subject,right)
+    }
+
+    func testNoOpSelectionAndImmutableHistoryAcrossUnrelatedEdits() throws {
+        let point = QuickPhotoSubject.point(try XCTUnwrap(MarkupPoint(x:0.22,y:0.47)))
+        var doc = MarkupDocument()
+        doc.setCutout(nil,subject:point)
+        XCTAssertFalse(doc.hasEdits)
+        XCTAssertFalse(doc.canUndo)
+        doc.setCutout(.stickerStrong,subject:point)
+        let ticket=doc.scanStamp
+        doc.setCutout(.stickerStrong,subject:point)
+        XCTAssertEqual(doc.scanStamp,ticket)
+        doc.rotate(by:1)
+        XCTAssertEqual(doc.subject,point)
+        XCTAssertTrue(doc.scanStamp.permitsCutout(from:ticket))
+        doc.undo(); doc.undo()
+        XCTAssertNil(doc.cutout)
+        XCTAssertEqual(doc.subject,.all)
+    }
+}

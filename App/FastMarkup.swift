@@ -64,6 +64,8 @@ struct FastMarkup:View {
     @State private var index=0
     @State private var activeTool:QuickPhotoTool = .crop
     @State private var selectedCutout:QuickPhotoCutout = .transparent
+    @State private var choosingSubject=false
+    @State private var subjectViewport=MarkupViewport()
     @State private var cutoutImage:CGImage?
     @State private var cutoutKey:CutoutPreviewKey?
     @State private var cutoutError:String?
@@ -72,6 +74,7 @@ struct FastMarkup:View {
         let index:Int
         let loadingToken:UUID
         let style:QuickPhotoCutout?
+        let subject:QuickPhotoSubject
         let retry:Int
     }
     @State private var owners:[Int:PickerOwnedFile]=[:]
@@ -148,7 +151,7 @@ struct FastMarkup:View {
         localSources.isEmpty && doc.cutout == nil && MarkupOutputMode(rawValue:outputMode) == .editOriginal
     }
     private var requestedCutout:CutoutPreviewKey {
-        CutoutPreviewKey(index:index,loadingToken:loadingToken,style:doc.cutout,retry:cutoutRetry)
+        CutoutPreviewKey(index:index,loadingToken:loadingToken,style:doc.cutout,subject:doc.subject,retry:cutoutRetry)
     }
     private var visiblePreview:CGImage? {
         doc.cutout == nil ? preview : (cutoutKey == requestedCutout ? cutoutImage : nil)
@@ -211,7 +214,7 @@ struct FastMarkup:View {
             Button { let i=index; requestSave([i],originals:editOriginals) } label: {
                 Text(editOriginals ? "Edit in Photos" : "Save copy").font(.caption.weight(.bold)).padding(.horizontal,10)
                     .frame(minHeight:44).foregroundStyle(palette.ground).background(palette.mint,in:Capsule()).contentShape(Capsule())
-            }.disabled(loading || saving || scanning || manualCrop != nil || visiblePreview == nil || !unsaved.contains(index))
+            }.disabled(loading || saving || scanning || manualCrop != nil || choosingSubject || visiblePreview == nil || !unsaved.contains(index))
             Menu {
                 Text("PNG copies, up to 4096 px. Originals unchanged.")
                 if doc.cutout != nil { Text("Cutouts are saved as separate transparent PNGs.") }
@@ -220,7 +223,7 @@ struct FastMarkup:View {
                     requestSave(unsaved,originals:batchOutput == .editOriginal)
                 }.disabled(unsaved.isEmpty)
             } label: {Image(systemName:"ellipsis.circle").frame(width:44,height:44).contentShape(Rectangle())}
-            .disabled(saving || scanning || loading || manualCrop != nil).accessibilityLabel("Markup output options")
+            .disabled(saving || scanning || loading || manualCrop != nil || choosingSubject).accessibilityLabel("Markup output options")
         }.buttonStyle(.plain).padding(.horizontal,8)
     }
 
@@ -230,6 +233,16 @@ struct FastMarkup:View {
                 PhotoCropFrameCanvas(edit:edit,original:preview,sourceSize:sourceSize) { value in
                     guard manualIndex==index else { return };manualCrop=value
                 }.id(index)
+            } else if choosingSubject {
+                // Pick from the entire original, not the current crop or
+                // the already-transparent result. Navigation in this mode
+                // must never modify the saved editing viewport.
+                MarkupSurface(image:preview,source:sourceSize,document:.constant(MarkupDocument()),viewport:$subjectViewport,
+                              tool:.ink,color:color,width:width,drawingEnabled:false,selectSubject:{ point in
+                    guard choosingSubject,!scanning,loadedIndex==index else {return}
+                    let i=index;choosingSubject=false
+                    beginCutoutScan([i],style:selectedCutout,subject:.point(point))
+                }).id("subject-\(index)")
             } else if let image=visiblePreview {
                 MarkupSurface(image:image,source:sourceSize,document:documentBinding,viewport:viewportBinding,
                               tool:tool,color:color,width:width,drawingEnabled:activeTool == .markup)
@@ -271,6 +284,7 @@ struct FastMarkup:View {
                 HStack(spacing:4) {
                     ForEach(QuickPhotoTool.allCases,id:\.self) { mode in
                         Button {
+                            choosingSubject=false
                             activeTool=mode
                         } label:{
                             VStack(spacing:3) {
@@ -291,13 +305,13 @@ struct FastMarkup:View {
                 HStack {
                     Button {var d=doc;d.undo();documents[index]=d} label: {
                         Label("Undo",systemImage:"arrow.uturn.backward").frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
-                    }.disabled(!doc.canUndo)
-                    Button {viewports[index]=MarkupViewport()} label:{
+                    }.disabled(!doc.canUndo || choosingSubject)
+                    Button {if choosingSubject {subjectViewport=MarkupViewport()} else {viewports[index]=MarkupViewport()}} label:{
                         Image(systemName:"arrow.up.left.and.arrow.down.right").frame(width:44,height:44)
                     }.accessibilityLabel("Reset photo view")
                     Button {var d=doc;d.redo();documents[index]=d} label: {
                         Label("Redo",systemImage:"arrow.uturn.forward").frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
-                    }.disabled(!doc.canRedo)
+                    }.disabled(!doc.canRedo || choosingSubject)
                 }.font(.caption.weight(.semibold)).buttonStyle(.plain)
             }
         }.padding(9).modifier(EditorGlass(radius:16)).disabled(saving || loading || preview==nil || originalEdited.contains(index))
@@ -362,52 +376,67 @@ struct FastMarkup:View {
     }
     private var cutoutTools:some View {
         VStack(spacing:5) {
-            ScrollView(.horizontal,showsIndicators:false) {
-                HStack(spacing:5) {
-                    ForEach(QuickPhotoCutout.allCases,id:\.self) {style in
-                        Button {
-                            selectedCutout=style
-                            if doc.cutout != nil { var value=doc;value.setCutout(style);documents[index]=value }
-                        } label:{
-                            VStack(spacing:3) {
-                                Image(systemName:style == .transparent ? "checkerboard.rectangle":"person.crop.circle.badge.checkmark")
-                                Text(cutoutTitle(style)).font(.caption2.weight(.semibold))
-                            }.frame(minWidth:50,minHeight:44).padding(.horizontal,4)
-                            .foregroundStyle(selectedCutout == style ? palette.mint:.white)
-                            .background(selectedCutout == style ? palette.mint.opacity(0.15):palette.raised,in:RoundedRectangle(cornerRadius:10))
-                        }.buttonStyle(.plain).accessibilityAddTraits(selectedCutout == style ? .isSelected:[])
-                        .disabled(scanning)
+            if choosingSubject {
+                Text("Tap the subject to keep. Two fingers navigate the original.")
+                    .font(.caption).foregroundStyle(palette.mint).fixedSize(horizontal:false,vertical:true)
+                Button("Cancel subject selection") {choosingSubject=false}
+                    .frame(maxWidth:.infinity,minHeight:44).buttonStyle(.bordered)
+            } else {
+                ScrollView(.horizontal,showsIndicators:false) {
+                    HStack(spacing:5) {
+                        ForEach(QuickPhotoCutout.allCases,id:\.self) {style in
+                            Button {
+                                selectedCutout=style
+                                if doc.cutout != nil { var value=doc;value.setCutout(style);documents[index]=value }
+                            } label:{
+                                VStack(spacing:3) {
+                                    Image(systemName:style == .transparent ? "checkerboard.rectangle":"person.crop.circle.badge.checkmark")
+                                    Text(cutoutTitle(style)).font(.caption2.weight(.semibold))
+                                }.frame(minWidth:50,minHeight:44).padding(.horizontal,4)
+                                .foregroundStyle(selectedCutout == style ? palette.mint:.white)
+                                .background(selectedCutout == style ? palette.mint.opacity(0.15):palette.raised,in:RoundedRectangle(cornerRadius:10))
+                            }.buttonStyle(.plain).accessibilityAddTraits(selectedCutout == style ? .isSelected:[])
+                            .disabled(scanning)
+                        }
                     }
                 }
-            }
-            HStack(spacing:6) {
-                Button {beginCutoutScan([index],style:selectedCutout)} label:{
-                    Label(doc.cutout == nil ? "Remove background":"Apply cutout",systemImage:"wand.and.stars")
-                        .frame(maxWidth:.infinity,minHeight:44)
-                }.buttonStyle(.borderedProminent).tint(palette.mint).disabled(scanning)
-                if count>1 {
-                    Button {beginCutoutScan(Array(0..<count),style:selectedCutout)} label:{
-                        Label("Cut out all",systemImage:"square.stack").frame(maxWidth:.infinity,minHeight:44)
-                    }.buttonStyle(.bordered).disabled(scanning)
+                HStack(spacing:6) {
+                    Button {beginCutoutScan([index],style:selectedCutout,subject:.all)} label:{
+                        Label(doc.cutout == nil ? "Remove background":"All subjects",systemImage:"wand.and.stars")
+                            .frame(maxWidth:.infinity,minHeight:44)
+                    }.buttonStyle(.borderedProminent).tint(palette.mint).disabled(scanning)
+                    if count>1 {
+                        Button {beginCutoutScan(Array(0..<count),style:selectedCutout)} label:{
+                            Label("Cut out all",systemImage:"square.stack").frame(maxWidth:.infinity,minHeight:44)
+                        }.buttonStyle(.bordered).disabled(scanning)
+                    }
+                }.font(.caption.bold())
+                Button {
+                    subjectViewport=MarkupViewport();choosingSubject=true
+                } label:{
+                    Label("Choose subject",systemImage:"scope").frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+                }.buttonStyle(.bordered).font(.caption.bold()).disabled(scanning)
+                if doc.cutout != nil {
+                    if case .point=doc.subject {
+                        Label("Selected subject",systemImage:"checkmark.circle").font(.caption).foregroundStyle(palette.mint)
+                    }
+                    HStack(spacing:4) {
+                        Button("Fit subject",systemImage:"viewfinder") {fitSubject()}
+                            .frame(maxWidth:.infinity,minHeight:44)
+                        Button("Restore background",systemImage:"arrow.uturn.backward") {
+                            var value=doc;value.setCutout(nil);documents[index]=value
+                        }.frame(maxWidth:.infinity,minHeight:44)
+                    }.font(.caption.weight(.medium)).buttonStyle(.plain).disabled(scanning)
                 }
-            }.font(.caption.bold())
-            if doc.cutout != nil {
-                HStack(spacing:4) {
-                    Button("Fit subject",systemImage:"viewfinder") {fitSubject()}
-                        .frame(maxWidth:.infinity,minHeight:44)
-                    Button("Restore background",systemImage:"arrow.uturn.backward") {
-                        var value=doc;value.setCutout(nil);documents[index]=value
-                    }.frame(maxWidth:.infinity,minHeight:44)
-                }.font(.caption.weight(.medium)).buttonStyle(.plain).disabled(scanning)
+                Text("One local subject scan, reusable outline styles. Review every photo; transparent PNG copies keep originals.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
-            Text("One local subject scan, reusable outline styles. Review every photo; transparent PNG copies keep originals.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }
     }
 
     private func jump(to i:Int) {
         guard i>=0,i<count,i != index,!saving,manualCrop==nil else {return}
-        index=i
+        choosingSubject=false;index=i
     }
     private func statusLabel(_ i:Int)->LocalizedStringKey {
         switch reviewStatus(i) {
@@ -464,7 +493,7 @@ struct FastMarkup:View {
                             .foregroundStyle(palette.mint)
                             .background(palette.mint.opacity(0.12),in:RoundedRectangle(cornerRadius:10))
                             .contentShape(Rectangle())
-                    }.disabled(saving || scanning || loading || manualCrop != nil)
+                    }.disabled(saving || scanning || loading || manualCrop != nil || choosingSubject)
                     .accessibilityLabel(Text(LocalizedStringKey(batchOutput == .editOriginal ? "Edit all marked photos" : "Save all marked copies")))
                 }
             }.buttonStyle(.plain).padding(.horizontal,8)
@@ -474,6 +503,7 @@ struct FastMarkup:View {
     }
 
     @MainActor private func openCurrent() async {
+        choosingSubject=false
         let i=index,token=UUID();loadingToken=token;preview=nil;sourceSize=nil;loadedIndex=nil;loading=true;notice=nil
         cutoutImage=nil;cutoutKey=nil;cutoutError=nil
         if let style=documents[i]?.cutout { selectedCutout=style }
@@ -582,10 +612,11 @@ struct FastMarkup:View {
             notice="Auto crop: \(applied) changed · \(unchanged) unchanged · \(unavailable) unavailable. Review before saving."
         }
     }
-    private func beginCutoutScan(_ indices:[Int],style:QuickPhotoCutout) {
+    private func beginCutoutScan(_ indices:[Int],style:QuickPhotoCutout,subject:QuickPhotoSubject?=nil) {
         guard !scanning,!saving,!loading,manualCrop==nil else {return}
         let token=UUID();scanToken=token;scanning=true;notice=nil;scanProgress=String(localized:"Preparing…")
         let before=Dictionary(uniqueKeysWithValues:indices.map{($0,(documents[$0] ?? MarkupDocument()).scanStamp)})
+        let targets=Dictionary(uniqueKeysWithValues:indices.map{($0,subject ?? (documents[$0] ?? MarkupDocument()).subject)})
         scanTask=Task { @MainActor in
             var applied=0,skipped=0,failed=0;var firstFailure:String?
             defer {if scanToken==token {scanning=false;scanTask=nil}}
@@ -595,14 +626,15 @@ struct FastMarkup:View {
                 if originalEdited.contains(i) {skipped+=1;continue}
                 do {
                     let file=try await ownedFile(i)
-                    try await lab.prepareCutout(file.url)
+                    guard let target=targets[i] else {skipped+=1;continue}
+                    try await lab.prepareCutout(file.url,subject:target)
                     try Task.checkCancellation()
                     guard scanToken==token,!originalEdited.contains(i) else {return}
                     var value=documents[i] ?? MarkupDocument()
                     // Do not overwrite another edit or an undo performed
                     // while the read-only Vision task was in flight.
                     guard let snapshot=before[i],value.scanStamp.permitsCutout(from:snapshot) else {skipped+=1;continue}
-                    if value.cutout != style {value.setCutout(style);documents[i]=value;applied+=1}
+                    if value.cutout != style || value.subject != target {value.setCutout(style,subject:target);documents[i]=value;applied+=1}
                     else {skipped+=1;if index==i {cutoutRetry+=1}}
                 } catch is CancellationError {return}
                 catch {failed+=1;if firstFailure == nil {firstFailure=error.localizedDescription}}
@@ -615,12 +647,12 @@ struct FastMarkup:View {
 
     private func fitSubject() {
         guard !scanning,!saving,!loading,let style=doc.cutout,let size=sourceSize,let file=owners[index] else {return}
-        let i=index,previous=doc.scanStamp,token=UUID()
+        let i=index,previous=doc.scanStamp,subject=doc.subject,token=UUID()
         scanToken=token;scanning=true;scanProgress=String(localized:"Preparing…")
         scanTask=Task { @MainActor in
             defer {if scanToken==token {scanning=false;scanTask=nil}}
             do {
-                let frame=try await lab.subjectFrame(file.url,size:size,style:style)
+                let frame=try await lab.subjectFrame(file.url,size:size,style:style,subject:subject)
                 try Task.checkCancellation()
                 guard scanToken==token,!originalEdited.contains(i) else {return}
                 var value=documents[i] ?? MarkupDocument()
@@ -636,7 +668,7 @@ struct FastMarkup:View {
         cutoutImage=nil;cutoutKey=nil;cutoutError=nil
         guard let style=key.style,loadedIndex==key.index,let original=preview,let file=owners[key.index] else {return}
         do {
-            let image=try await lab.cutoutPreview(original,url:file.url,style:style)
+            let image=try await lab.cutoutPreview(original,url:file.url,style:style,subject:key.subject)
             try Task.checkCancellation()
             guard key==requestedCutout,loadedIndex==key.index else {return}
             cutoutImage=image;cutoutKey=key
@@ -653,7 +685,7 @@ struct FastMarkup:View {
     }
 
     @MainActor private func requestSave(_ indices:[Int],originals:Bool) {
-        guard !saving,!loading,!scanning,manualCrop==nil else {return}
+        guard !saving,!loading,!scanning,manualCrop==nil,!choosingSubject else {return}
         let valid=indices.filter {unsaved.contains($0)}
         guard !valid.isEmpty else {return}
         if originals {
@@ -712,6 +744,7 @@ private struct MarkupSurface:View {
     let color:MarkupColor
     let width:Double
     let drawingEnabled:Bool
+    var selectSubject:((MarkupPoint)->Void)? = nil
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var points:[MarkupPoint]=[]
@@ -792,11 +825,20 @@ private struct MarkupSurface:View {
                 withAnimation(reduceMotion ? nil:.easeOut(duration:0.18)) {viewport=next}
             }
         case .began(let p):
-            cancel();guard drawingEnabled,Date()>=snapUntil,document.strokes.count<MarkupDocument.maximumStrokes,
+            cancel()
+            if selectSubject != nil {
+                if point(p,area:area,size:size,geometry:geometry,turns:turns) != nil {anchor=p;active=true}
+                return
+            }
+            guard drawingEnabled,Date()>=snapUntil,document.strokes.count<MarkupDocument.maximumStrokes,
                            let q=point(p,area:area,size:size,geometry:geometry,turns:turns) else {return}
             points=[q];active=true;anchor=p
         case .moved(let p):
             guard active else {return}
+            if selectSubject != nil {
+                if let a=anchor,hypot(p.x-a.x,p.y-a.y)>10 {cancel()}
+                return
+            }
             guard let q=point(p,area:area,size:size,geometry:geometry,turns:turns) else {cancel();return}
             if let a=anchor,hypot(p.x-a.x,p.y-a.y)>6 {
                 anchor=p;snapped=nil;timer?.cancel();token=UUID()
@@ -813,6 +855,13 @@ private struct MarkupSurface:View {
             }
         case .ended(let p):
             guard active else {return}
+            if let selectSubject {
+                let target=point(p,area:area,size:size,geometry:geometry,turns:turns)
+                let isTap=anchor.map{hypot(p.x-$0.x,p.y-$0.y)<=10} ?? false
+                cancel()
+                if isTap,let target {selectSubject(target)}
+                return
+            }
             guard let q=point(p,area:area,size:size,geometry:geometry,turns:turns) else {cancel();return}
             if let a=anchor,hypot(p.x-a.x,p.y-a.y)>6 {snapped=nil}
             if snapped==nil,points.last != q {
