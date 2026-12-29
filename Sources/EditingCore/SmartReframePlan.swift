@@ -113,6 +113,7 @@ public struct SmartReframePlan: Codable, Equatable, Sendable {
     }
     public struct ReactionSuggestion:Codable,Equatable,Sendable {
         public let region:UnitRegion
+        /// Envelope of all measured faces in the qualifying interval.
         public let face:UnitRegion
         public let observationTicks:[Int64]
         /// Human-only decision. This never establishes webcam provenance.
@@ -337,7 +338,7 @@ public struct SmartReframePlan: Codable, Equatable, Sendable {
     /// logo/face or global movement alone cannot pass. Still only a possible
     /// reaction inset; a human must choose and review the actual crop.
     private static func possibleReaction(_ observations:[SmartReframeObservation])->ReactionSuggestion? {
-        struct Track {var first:SmartReframeInset;var last:SmartReframeInset;var ticks:[Int64];var differential:Int;var outside:Bool}
+        struct Track {var first:SmartReframeInset;var last:SmartReframeInset;var protectedFace:UnitRegion;var ticks:[Int64];var differential:Int;var outside:Bool}
         var tracks:[Track]=[],completed:[Track]=[],last:Int64?
         for observation in observations {
             guard let tick=observation.pts.tick else{continue}
@@ -354,8 +355,8 @@ public struct SmartReframePlan: Codable, Equatable, Sendable {
                 let independent=inset.localChange != nil && inset.outsideChange != nil && delta>=0.07
                 let activity=(inset.outsideChange ?? 0)>=0.025
                 if possible.count==1,let i=possible.first {
-                    var track=tracks[i];used.insert(i);track.last=inset;track.ticks.append(tick);track.differential += independent ? 1:0;track.outside = track.outside || activity;next.append(track)
-                } else{next.append(.init(first:inset,last:inset,ticks:[tick],differential:independent ? 1:0,outside:activity))}
+                    var track=tracks[i];used.insert(i);track.last=inset;track.protectedFace=union(track.protectedFace,inset.face);track.ticks.append(tick);track.differential += independent ? 1:0;track.outside = track.outside || activity;next.append(track)
+                } else{next.append(.init(first:inset,last:inset,protectedFace:inset.face,ticks:[tick],differential:independent ? 1:0,outside:activity))}
             }
             // Only a continuous supported interval can create a suggestion.
             // Ended tracks are retained as candidates, never carried into a new shot.
@@ -364,8 +365,9 @@ public struct SmartReframePlan: Codable, Equatable, Sendable {
         }
         completed+=tracks
         let qualifying=completed.filter{$0.ticks.count>=3 && ($0.ticks.last!-$0.ticks.first!)>=600 && $0.differential>=2 && $0.outside}
-        guard qualifying.count==1,let track=qualifying.first else{return nil}
-        return .init(region:track.last.region,face:track.last.face,observationTicks:track.ticks)
+        guard qualifying.count==1,let track=qualifying.first,
+              contains(track.last.region,track.protectedFace) else{return nil}
+        return .init(region:track.last.region,face:track.protectedFace,observationTicks:track.ticks)
     }
 
     public func decision(atSourceTick tick:Int64)->Key? {
@@ -440,6 +442,12 @@ public struct SmartReframePlan: Codable, Equatable, Sendable {
               let a=CompositionGeometry.place(source:layers[0].source,sourceSize:size,destination:layers[0].destination,canvasSize:canvas),
               let b=CompositionGeometry.place(source:layers[1].source,sourceSize:size,destination:layers[1].destination,canvasSize:canvas),
               Self.contains(a.source,protectedSecondary),Self.contains(b.source,protectedPrimary) else{return nil}
+        // A fitting user-selected rectangle is not enough: the actual cell
+        // fill must also retain every observed reaction face, not just the
+        // final frame. Manual out-of-evidence mode remains explicit.
+        if !allowUnobservedManualRange {
+            guard let reaction,Self.contains(a.source,reaction.face) else{return nil}
+        }
         return ClipVisualLayout(primary:primary,webcam:secondary,cameraFraction:fraction)
     }
 

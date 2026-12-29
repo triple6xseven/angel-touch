@@ -52,7 +52,9 @@ crop is never inferred from audio activity or gaming text.
   mutually exclusive per Timeline validation. A confirmed static stack uses
   CompositionGeometry's actual fill visibility in both cells (rounded seam);
   .full primary does not mean full gameplay visible. Default protected source
-  and observed inset range must fit; manual out-of-evidence override is
+  and observed inset range must fit; the actual filled camera cell retains
+  the union of every measured face in the qualifying interval, not just the
+  final face; manual out-of-evidence override is
   explicit. Both layers sample the same frame and use existing single audio.
 
 ## Host handoff

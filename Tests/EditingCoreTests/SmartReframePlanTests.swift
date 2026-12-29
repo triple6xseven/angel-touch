@@ -167,6 +167,29 @@ final class SmartReframePlanTests:XCTestCase {
         XCTAssertNil(possible.confirmedReaction(primary:.full,secondary:region,protectedPrimary:primary,protectedSecondary:subject,canvas:portrait,cameraFraction:0.3,expectedRevision:possible.revision,clip:authored,currentSource:s))
     }
 
+    func testReactionProtectsEarlierFaceAfterActualCellFill()throws {
+        let s=source()
+        let region=box(0.70,0.05,0.25,0.28)
+        let early=box(0.78,0.05,0.06,0.04),late=box(0.78,0.12,0.06,0.10)
+        let rows=[early,late,late].enumerated().map { i,subject in
+            row(Int64(i*300),[face(0.78)],insets:[.init(region:region,face:subject,
+                rectangleConfidence:0.9,localChange:0.2,outsideChange:0.04)])
+        }
+        let plan=try XCTUnwrap(SmartReframePlan.make(source:s,observations:rows))
+        let reaction=try XCTUnwrap(plan.reaction)
+        XCTAssertTrue(SmartReframePlan.contains(reaction.face,early))
+        XCTAssertTrue(SmartReframePlan.contains(reaction.face,late))
+        let clip=Clip(assetID:s.assetID,sourceDurationTicks:600)
+        let primary=box(0.3,0.3,0.2,0.3)
+        // 30% camera cell cuts the earlier face's top 0.0215 source units.
+        // The last face alone would pass; the 36% cell retains both.
+        XCTAssertNil(plan.confirmedReaction(primary:.full,secondary:region,protectedPrimary:primary,
+            protectedSecondary:late,canvas:portrait,cameraFraction:0.3,expectedRevision:plan.revision,clip:clip,currentSource:s))
+        XCTAssertNotNil(plan.confirmedReaction(primary:.full,secondary:region,protectedPrimary:primary,
+            protectedSecondary:late,canvas:portrait,cameraFraction:0.36,expectedRevision:plan.revision,clip:clip,currentSource:s))
+        XCTAssertEqual(try SmartReframePlan.decodeBounded(plan.encodeBounded()).reaction,reaction)
+    }
+
     func testNativeGoldMotionIsRepresentableAndUndoIsAtomic()throws {
         let s=source(640,360,duration:1200)
         let rows=(0..<4).map{i->SmartReframeObservation in
