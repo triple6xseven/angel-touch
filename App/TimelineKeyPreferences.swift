@@ -51,6 +51,11 @@ extension TimelineCommand {
         case .review: proText("Review timeline")
         case .extractAudio: proText("Extract original audio")
         case .soundLibrary: proText("Sound library")
+        case .mediaDetails: tagText("Media details and tags")
+        case .layout: proText("Timeline layout")
+        case .cycleTools: proText("Next tool set")
+        case .focusWorkspace: proText("Hide or restore tools")
+        case .toggleNavigator: proText("Toggle clip navigator")
         }
     }
 
@@ -58,10 +63,10 @@ extension TimelineCommand {
         switch self {
         case .playPause, .pause, .stepBack, .stepForward, .secondBack, .secondForward: .transport
         case .previousCut, .nextCut, .projectStart, .projectEnd, .clipStart, .clipEnd: .navigation
-        case .zoomOut, .zoomIn, .fit, .focusClip, .jog: .display
+        case .zoomOut, .zoomIn, .fit, .focusClip, .jog, .layout, .cycleTools, .focusWorkspace, .toggleNavigator: .display
         case .markIn, .markOut, .markClip, .clearRange, .goIn, .goOut, .addMarker, .previousMarker, .nextMarker: .marks
         case .toggleSnap, .selectRange, .selectTrack, .toggleMulti, .finishSelecting: .selection
-        case .find, .timecode, .clipList, .help, .review, .extractAudio, .soundLibrary: .tools
+        case .find, .timecode, .clipList, .help, .review, .extractAudio, .soundLibrary, .mediaDetails: .tools
         }
     }
 

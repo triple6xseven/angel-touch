@@ -45,6 +45,7 @@ struct SoundShelfView: View {
     @State private var failure: String?
     @State private var deleting: Item?
     @State private var editing: Item?
+    @State private var details: Item?
     @State private var converting: Item?
     @State private var processing: Item?
     @State private var picker = false
@@ -94,6 +95,7 @@ struct SoundShelfView: View {
                                               favorite: { begin(.favorite(item)) },
                                               edit: { editing = item }, convert: { player.stop(); converting = item },
                                               process: { player.stop(); processing = item },
+                                              showDetails: { player.stop(); details = item },
                                               remove: { deleting = item },
                                               insert: insertAction(for: item))
                                     .disabled(busy)
@@ -157,6 +159,9 @@ struct SoundShelfView: View {
         } onCancellation: {
             choosingFile = false
         }
+        .sheet(item: $details, onDismiss: { begin(.refresh) }) { selected in
+            MediaDetailsSheet(library: selected, store: store).id(selected.revision)
+        }
         .sheet(item: $processing, onDismiss: { begin(.refresh) }) { selected in
             SoundEditSheet(item: selected).id(selected.revision)
         }
@@ -182,7 +187,8 @@ struct SoundShelfView: View {
         .task(id: request?.id) { if let request { await execute(request) } }
         .onChange(of: phase) { _, value in
             if value != .active { player.pause() }
-            else if !busy && !choosingFile && editing == nil && processing == nil && converting == nil && deleting == nil { begin(.refresh) }
+            else if !busy && !choosingFile && editing == nil && details == nil &&
+                processing == nil && converting == nil && deleting == nil { begin(.refresh) }
         }
         .onDisappear { stopDrop(); player.stop() }
     }

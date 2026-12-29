@@ -118,9 +118,29 @@ final class SoundShelfDrop: Transferable, @unchecked Sendable {
 /// unchanged. Naming the library item never renames the sender's file.
 @MainActor
 struct SaveSoundButton: View {
-    let item: SharedAudioFile
-    var proposedName: String? = nil
-    var onSaved: () -> Void = {}
+    private let url: URL
+    private let proposedName: String
+    private let current: @Sendable () -> Bool
+    private let onRetentionChanged: (Bool) -> Void
+
+    init(item: SharedAudioFile, proposedName: String? = nil,
+         onRetentionChanged: @escaping (Bool) -> Void = { _ in }) {
+        url = item.url
+        self.proposedName = proposedName ?? item.plan.map {
+            soundFormat("Track %lld", Int64($0.ordinal))
+        } ?? soundText("Clip audio")
+        current = { item.isCurrent }
+        self.onRetentionChanged = onRetentionChanged
+    }
+
+    /// Retain the checked tag copy's own lease, including during an async add.
+    init(tagged: TaggedMediaFile, proposedName: String, onRetentionChanged: @escaping (Bool) -> Void) {
+        url = tagged.url
+        self.proposedName = proposedName
+        current = { (tagged.kind == .wave || tagged.kind == .audio) && tagged.current }
+        self.onRetentionChanged = onRetentionChanged
+    }
+
     @Environment(\.soundShelfStore) private var store
     @State private var adding = false
     @State private var naming = false
@@ -132,10 +152,13 @@ struct SaveSoundButton: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                if saved != nil { browsing = true }
+                if saved != nil {
+                    onRetentionChanged(false)
+                    browsing = true
+                }
                 else {
                     if name.isEmpty {
-                        name = proposedName ?? item.plan.map { soundFormat("Track %lld", Int64($0.ordinal)) } ?? soundText("Clip audio")
+                        name = proposedName
                     }
                     naming = true
                 }
@@ -165,9 +188,9 @@ struct SaveSoundButton: View {
             guard adding else { return }
             defer { adding = false }
             do {
-                guard item.isCurrent else { throw SoundShelf.Issue.unavailable }
-                saved = try await store.add(item.url, title: name, validating: { [item] in item.isCurrent })
-                onSaved()
+                guard current() else { throw SoundShelf.Issue.unavailable }
+                saved = try await store.add(url, title: name, validating: current)
+                onRetentionChanged(true)
             } catch {
                 if !Task.isCancelled { failure = soundIssue(error) }
             }
@@ -180,9 +203,11 @@ struct SaveSoundButton: View {
                 let rows = try await store.list()
                 guard !Task.isCancelled, !browsing, saved?.id == prior.id else { return }
                 saved = rows.first { $0.digest == prior.digest }
+                onRetentionChanged(saved != nil)
             } catch {
                 guard !Task.isCancelled, !browsing, saved?.id == prior.id else { return }
                 saved = nil
+                onRetentionChanged(false)
                 failure = soundIssue(error)
             }
         }

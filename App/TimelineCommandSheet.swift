@@ -98,7 +98,7 @@ struct TimelineCommandSheet: View {
                     Text(proText("Connect in system settings or use a wired device. Tap the keyboard on the timeline to focus it. Press Esc to release it."))
                     Text(proText("Use Jog for the wheel or a horizontal drag. Shift moves five frames. Command with the wheel changes zoom. Right-click a clip for actions."))
                     Text(proText("⌘ Command   ⇧ Shift   ⌥ Option   ⌃ Control"))
-                    Text(proText("The grid is 30 fps. Markers and ranges belong to the open workspace. Only your shortcut settings are saved."))
+                    Text(proText("The grid is 30 fps. Markers and ranges belong to this session. Layout choices belong to this window. Shortcuts are shared across windows."))
                 }
                 .font(.footnote).foregroundStyle(.secondary)
                 .padding(.vertical, 8)

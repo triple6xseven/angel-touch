@@ -43,10 +43,11 @@ struct SoundEditSheet: View {
     // A render is temporary. Only a successful Files export or library
     // transaction confirms that this particular copy has been kept.
     @State private var savedResult: UUID?
+    @State private var libraryResult: UUID?
     @State private var discard = false
 
     private var unsaved: Bool {
-        if let output { return savedResult != output.id }
+        if let output { return savedResult != output.id && libraryResult != output.id }
         guard let input else { return false }
         return settings != SoundEditSettings(frames: input.recording.plan.frames)
     }
@@ -281,11 +282,12 @@ struct SoundEditSheet: View {
         } label: {
             Label(proText("Save to Files"), systemImage: "folder").frame(maxWidth: .infinity, minHeight: 44)
         }.buttonStyle(.bordered).accessibilityIdentifier("soundEdit.save")
-        SaveSoundButton(item: result.file, proposedName: proposedName) {
+        SaveSoundButton(item: result.file, proposedName: proposedName) { kept in
             guard output?.id == result.id else { return }
-            savedResult = result.id
+            libraryResult = kept ? result.id : nil
         }
-        if savedResult == result.id {
+        .id(result.id)
+        if savedResult == result.id || libraryResult == result.id {
             Label(proText("Copy saved"), systemImage: "checkmark.circle")
                 .accessibilityIdentifier("soundEdit.saved")
         } else {
@@ -296,6 +298,7 @@ struct SoundEditSheet: View {
             player.stop()
             output = nil
             savedResult = nil
+            libraryResult = nil
             failure = nil
         }.frame(minHeight: 44).disabled(saving).accessibilityIdentifier("soundEdit.back")
     }
