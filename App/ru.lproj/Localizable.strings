@@ -738,3 +738,13 @@
 "Stop after current photo" = "Остановить после текущего фото";
 "Copy save stopped summary" = "Остановлено: %d из %d копий. Оригиналы не изменены.";
 "Copy save completed summary" = "Сохранено %d из %d копий. Оригиналы не изменены.";
+
+"Find plates" = "Найти номера";
+"Possible plate regions. Choose one and verify the whole plate is covered." = "Возможные номера. Выберите область и проверьте, что весь номер закрыт.";
+"Region %lld" = "Область %lld";
+"No reliable plate text found. Choose the region manually." = "Надёжно читаемый номер не найден. Выберите область вручную.";
+"Local plate suggestions are unavailable. Choose the region manually." = "Локальный поиск номеров недоступен. Выберите область вручную.";
+"Track from this frame" = "Отслеживать с этого кадра";
+"Draw region" = "Нарисовать область";
+"Cancel drawing" = "Отменить выделение";
+"Drag a rectangle around what you want to cover." = "Проведите рамку вокруг области, которую нужно закрыть.";

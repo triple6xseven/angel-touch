@@ -738,3 +738,13 @@
 "Stop after current photo" = "Stop after current photo";
 "Copy save stopped summary" = "Stopped after %d of %d copies. Originals unchanged.";
 "Copy save completed summary" = "Saved %d of %d copies. Originals unchanged.";
+
+"Find plates" = "Find plates";
+"Possible plate regions. Choose one and verify the whole plate is covered." = "Possible plate regions. Choose one and verify the whole plate is covered.";
+"Region %lld" = "Region %lld";
+"No reliable plate text found. Choose the region manually." = "No reliable plate text found. Choose the region manually.";
+"Local plate suggestions are unavailable. Choose the region manually." = "Local plate suggestions are unavailable. Choose the region manually.";
+"Track from this frame" = "Track from this frame";
+"Draw region" = "Draw region";
+"Cancel drawing" = "Cancel drawing";
+"Drag a rectangle around what you want to cover." = "Drag a rectangle around what you want to cover.";
