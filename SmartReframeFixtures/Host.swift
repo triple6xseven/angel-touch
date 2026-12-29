@@ -109,6 +109,74 @@ private struct ReframeFixtureView:View {
         return false
     }
 
+    private static func expectedMarkers(at tick:Int64,project:Project,plan:SmartReframePlan)throws->[(Double,Double)] {
+        guard let c=project.clips.first(where:{$0.timeMap.map{tick >= $0.timelineStart && tick < $0.timelineEnd} ?? false}),
+              let st=c.timeMap?.sourceSample(atTimelineTick:tick),
+              let viewport=plan.decision(clip:c,timelineTick:tick,currentSource:plan.source)?.crop else {
+            throw Failure(message:"source sample missing")
+        }
+        let index=min(frames-1,Int(st/20))
+        return markers(index).map{m in ((m.0-viewport.x)/viewport.width,(m.1-viewport.y)/viewport.height)}
+    }
+
+    /// Independent serial decode of every authored output picture, not just
+    /// image-generator seeks. Never retain a decoded frame beyond its check.
+    private static func checkCompleteExport(_ url:URL,project:Project,plan:SmartReframePlan) async throws->Int {
+        let asset=AVURLAsset(url:url)
+        let tracks=try await asset.loadTracks(withMediaType:.video)
+        guard tracks.count==1,let track=tracks.first else{throw Failure(message:"export video track")}
+        let reader=try AVAssetReader(asset:asset)
+        let output=AVAssetReaderTrackOutput(track:track,outputSettings:[
+            kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA])
+        output.alwaysCopiesSampleData=false
+        try check(reader.canAdd(output),"export reader output");reader.add(output)
+        try check(reader.startReading(),"export reader start")
+        defer{if reader.status == .reading{reader.cancelReading()}}
+        let expectedFrames=75 // 600 source ticks at 2x + 600 at 0.5x = 1500/20
+        var count=0
+        while true {
+            try Task.checkCancellation()
+            let hasFrame=try autoreleasepool{()->Bool in
+                guard let sample=output.copyNextSampleBuffer() else{return false}
+                try check(count<expectedFrames,"extra decoded output picture")
+                let tick=Int64(count*20)
+                let pts=CMSampleBufferGetPresentationTimeStamp(sample)
+                try check(pts.isNumeric && pts.epoch==0 && CMTimeCompare(pts,CMTime(value:tick,timescale:600))==0,
+                          "sequential MP4 PTS at \(count)")
+                guard let buffer=CMSampleBufferGetImageBuffer(sample),
+                      CVPixelBufferGetPixelFormatType(buffer)==kCVPixelFormatType_32BGRA,
+                      CVPixelBufferGetWidth(buffer)==360,CVPixelBufferGetHeight(buffer)==640,
+                      CVPixelBufferLockBaseAddress(buffer,.readOnly)==kCVReturnSuccess else {
+                    throw Failure(message:"decoded BGRA frame geometry")
+                }
+                defer{CVPixelBufferUnlockBaseAddress(buffer,.readOnly)}
+                guard let bytes=CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to:UInt8.self) else {
+                    throw Failure(message:"decoded BGRA base")
+                }
+                let stride=CVPixelBufferGetBytesPerRow(buffer)
+                try check(stride>=360*4,"decoded BGRA row stride")
+                for (j,m) in try expectedMarkers(at:tick,project:project,plan:plan).enumerated() {
+                    let px=Int(m.0*360),py=Int(m.1*640),color=markerColors[j]
+                    var found=false
+                    for dy in [-8,0,8] {for dx in [-8,0,8] {
+                        let x=px+dx,y=py+dy
+                        guard x>=0,x<360,y>=0,y<640 else{continue}
+                        let offset=y*stride+x*4
+                        if abs(Int(bytes[offset+2])-color[0])<55 &&
+                            abs(Int(bytes[offset+1])-color[1])<55 &&
+                            abs(Int(bytes[offset])-color[2])<55 {found=true}
+                    }}
+                    try check(found,"sequential MP4 lost marker \(j) at \(tick)")
+                }
+                return true
+            }
+            if !hasFrame{break}
+            count+=1
+        }
+        try check(reader.status == .completed && count==expectedFrames,"complete 75-frame export required")
+        return count
+    }
+
     static func run() async ->[String:Any] {
         var receipt:[String:Any]=["ok":false,"scope":"Separate synthetic native qualification, not physical-device or Vision face recall proof."]
         do {
@@ -174,19 +242,16 @@ private struct ReframeFixtureView:View {
                     let frame=try await gen.image(at:time)
                     try check(CMTimeCompare(frame.actualTime,time)==0,"native preview/export PTS")
                     try check(frame.image.width==360 && frame.image.height==640,"native portrait canvas")
-                    guard let c=reopened.clips.first(where:{$0.timeMap.map{tick >= $0.timelineStart && tick < $0.timelineEnd} ?? false}),
-                          let st=c.timeMap?.sourceSample(atTimelineTick:tick),
-                          let viewport=plan.decision(clip:c,timelineTick:tick,currentSource:plan.source)?.crop else{throw Failure(message:"source sample missing")}
-                    let index=min(frames-1,Int(st/20))
-                    for (j,m) in markers(index).enumerated() {
-                        let x=(m.0-viewport.x)/viewport.width,y=(m.1-viewport.y)/viewport.height
-                        try check(try markerPresent(frame.image,x:x,y:y,color:markerColors[j]),"lost gold marker \(j) at \(tick)")
+                    for (j,m) in try expectedMarkers(at:tick,project:reopened,plan:plan).enumerated() {
+                        try check(try markerPresent(frame.image,x:m.0,y:m.1,color:markerColors[j]),"lost gold marker \(j) at \(tick)")
                         checks+=1
                     }
                 }
             }
+            let sequentialFrames=try await checkCompleteExport(out,project:reopened,plan:plan)
             try check(try hash(original)==digest,"original changed")
-            receipt["graph"]=["decoded_marker_checks":checks,"velocity_split_reopen":true,"original_unchanged":true,
+            receipt["graph"]=["decoded_marker_checks":checks,"sequential_export_frames":sequentialFrames,
+                              "sequential_export_marker_checks":sequentialFrames*4,"velocity_split_reopen":true,"original_unchanged":true,
                               "gold_observations_injected":true,"native_render_with_existing_graph":true]
             receipt["ok"]=true
         } catch {receipt["error"]=error.localizedDescription}

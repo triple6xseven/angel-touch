@@ -285,6 +285,33 @@ final class SmartReframePlanTests:XCTestCase {
         history.redo();XCTAssertEqual(history.current,edited)
         let reopened=try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(edited))
         XCTAssertEqual(reopened,edited)
+        var split=reopened
+        _=try split.split(clipID:clip.id,atTimelineTick:300)
+        // The authored 60-frame motion fixture has 75 output frames after
+        // 2x / 0.5x velocity. Check all actual graph poses, including the
+        // held final observation interval, rather than only control knots.
+        var checked=0
+        for tick in stride(from:Int64(0),to:1500,by:20) {
+            let frameClip=try XCTUnwrap(split.clips.first{c in
+                c.timeMap.map{tick >= $0.timelineStart && tick < $0.timelineEnd} ?? false
+            })
+            let map=try XCTUnwrap(frameClip.timeMap),st=try XCTUnwrap(map.sourceSample(atTimelineTick:tick))
+            let base=try XCTUnwrap(frameClip.visualLayout?.primary),path=try XCTUnwrap(MotionPath(clip:frameClip))
+            let pose=path.pose(elapsedTicks:Double(tick-map.timelineStart))
+            let k=min(1080/(base.width*640),1920/(base.height*360))
+            let w=1080/(k*pose.zoom*640),h=1920/(k*pose.zoom*360)
+            let cx=base.x+base.width*(0.5-pose.x/pose.zoom),cy=base.y+base.height*(0.5-pose.y/pose.zoom)
+            let actual=try XCTUnwrap(UnitRegion(x:cx-w/2,y:cy-h/2,width:w,height:h))
+            XCTAssertTrue(SmartReframePlan.contains(base,actual,tolerance:1e-7),"exposed bars at \(tick)")
+            let index=min(59,Int(st/20)),x=0.35+0.12*Double(index)/59
+            for signX in [-1.0,1.0] {for signY in [-1.0,1.0] {
+                let mx=x+signX*0.045,my=0.5+signY*0.10
+                let marker=box(mx-8.0/640,my-8.0/360,16.0/640,16.0/360)
+                XCTAssertTrue(SmartReframePlan.contains(actual,marker),"marker clipped at \(tick)")
+                checked+=1
+            }}
+        }
+        XCTAssertEqual(checked,300)
     }
 
     func testReviewPersistsActualEvidenceAndRejectsFutureVersion()throws {

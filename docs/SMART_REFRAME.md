@@ -105,7 +105,10 @@ counts, elapsed time, thumbnail estimate and process lifetime high-water). It
 separately injects the known synthetic target as a graph oracle, rather than
 claiming a colored target is a real face detection. Tests exact 9:16 output and
 actual source-sampled marker locations in preview/export at multiple PTS through
-velocity and split/reopen; original SHA checked. A native failure is a real
+velocity and split/reopen. An independent serial AVAssetReader lane also requires
+all 75 exact output PTS and all 300 marker pixel checks, including the terminal
+picture, without retaining decoded frames. Portable geometry checks the same 75
+actual graph poses and marker bounds; original SHA checked. A native failure is a real
 qualification blocker, not grounds for silently weakening the test.
 
 When the integrator authorizes the Mac runner:
