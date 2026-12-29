@@ -95,14 +95,30 @@ public enum SmartCrop {
 
         // offset indexes only already-validated coordinates. We never discard lines on the
         // strength of a few sparse samples: every pixel on a proposed border is checked.
-        func band(axisLength: Int, span: Int, offset: (Int, Int) -> Int) -> Band {
+        func band(axisLength: Int, span: Int, contiguous: Bool = false, offset: (Int, Int) -> Int) -> Band {
             guard span >= 4 else { return .none }
             let boundary = offset(0, span / 2)
             guard let tone = seedTone(boundary) ?? seedTone(offset(0, span / 4))
                     ?? seedTone(offset(0, span - 1 - span / 4)) else { return .none }
             let cap = max(1, (axisLength / 5) * 2 + (axisLength % 5) * 2 / 5)
             let permittedSoftPixels = span / 128
+            // Only reuse a fully verified adjacent line if every byte matches.
+            // Horizontal rows are contiguous even with padding between rows.
+            // No sampled acceptance: non-identical lines take the full validator.
             func isBorder(_ line: Int) -> Bool {
+                if contiguous, line > 0 {
+                    let current = offset(line, 0), previous = offset(line-1, 0)
+                    let identical = rgba.withUnsafeBytes { bytes in
+                        guard let base = bytes.baseAddress else { return false }
+                        return memcmp(base.advanced(by: current), base.advanced(by: previous), span * 4) == 0
+                    }
+                    if identical { return true }
+                }
+                // A hard outlier can reject a row immediately. Soft samples
+                // still require the exact whole-line budget below.
+                if match(offset(line,span/2),tone) == 2 ||
+                    match(offset(line,span/4),tone) == 2 ||
+                    match(offset(line,span-1-span/4),tone) == 2 { return false }
                 var soft = 0
                 for pos in 0..<span {
                     switch match(offset(line, pos), tone) {
@@ -128,16 +144,69 @@ public enum SmartCrop {
             return Band(depth: depth, strength: strength)
         }
 
-        let top = band(axisLength: height, span: width) { line, pos in line * stride + pos * 4 }
-        let bottom = band(axisLength: height, span: width) { line, pos in (height - 1 - line) * stride + pos * 4 }
-        let remainingHeight = height - top.depth - bottom.depth
-        let left = band(axisLength: width, span: remainingHeight) { line, pos in (top.depth + pos) * stride + line * 4 }
-        let right = band(axisLength: width, span: remainingHeight) { line, pos in (top.depth + pos) * stride + (width - 1 - line) * 4 }
-        let cropped = PixelRect(x: left.depth, y: top.depth, width: width - left.depth - right.depth, height: remainingHeight)
+        // A nested matte can have different colors at the corners. The
+        // earlier horizontal-first pass could see vertical strips but never
+        // revisit the now-visible horizontal ones. Evaluate both legal
+        // removal orders, reusing full-edge scans when no crop changes a span.
+        func horizontal(left: Int, right: Int) -> (Band, Band) {
+            let span = width - left - right
+            return (
+                band(axisLength: height, span: span, contiguous: true) { line, pos in line * stride + (left + pos) * 4 },
+                band(axisLength: height, span: span, contiguous: true) { line, pos in (height - 1 - line) * stride + (left + pos) * 4 }
+            )
+        }
+        func vertical(top: Int, bottom: Int) -> (Band, Band) {
+            let span = height - top - bottom
+            return (
+                band(axisLength: width, span: span) { line, pos in (top + pos) * stride + line * 4 },
+                band(axisLength: width, span: span) { line, pos in (top + pos) * stride + (width - 1 - line) * 4 }
+            )
+        }
+        struct Candidate {
+            let top, bottom, left, right: Band
+            var minimumStrength: Double {
+                [top,bottom,left,right].filter { $0.depth > 0 }.map { $0.strength }.min() ?? 0
+            }
+            func contains(_ other: Candidate) -> Bool {
+                top.depth <= other.top.depth && bottom.depth <= other.bottom.depth &&
+                    left.depth <= other.left.depth && right.depth <= other.right.depth
+            }
+        }
+        let (top, bottom) = horizontal(left: 0, right: 0)
+        let (left, right) = vertical(top: 0, bottom: 0)
+        let (innerLeft, innerRight) = top.depth == 0 && bottom.depth == 0
+            ? (left, right) : vertical(top: top.depth, bottom: bottom.depth)
+        let (innerTop, innerBottom) = left.depth == 0 && right.depth == 0
+            ? (top, bottom) : horizontal(left: left.depth, right: right.depth)
+        let rowsFirst = Candidate(top: top, bottom: bottom, left: innerLeft, right: innerRight)
+        let columnsFirst = Candidate(top: innerTop, bottom: innerBottom, left: left, right: right)
+
+        // If one independently verified result is contained in the other,
+        // select that complete proof. Otherwise keep the union of both
+        // retained content rectangles; never combine aggressive edge maxima
+        // from two incompatible scans, which could discard unverified pixels.
+        let chosen: Candidate
+        if rowsFirst.contains(columnsFirst) && columnsFirst.contains(rowsFirst) {
+            // Same geometry; retain the more conservative evidence score.
+            chosen = rowsFirst.minimumStrength <= columnsFirst.minimumStrength ? rowsFirst : columnsFirst
+        } else if rowsFirst.contains(columnsFirst) {
+            chosen = columnsFirst
+        } else if columnsFirst.contains(rowsFirst) {
+            chosen = rowsFirst
+        } else {
+            func keep(_ a: Band, _ b: Band) -> Band {
+                let depth = min(a.depth,b.depth)
+                return depth == 0 ? .none : Band(depth: depth, strength: min(a.strength,b.strength))
+            }
+            chosen = Candidate(top: keep(rowsFirst.top,columnsFirst.top),bottom: keep(rowsFirst.bottom,columnsFirst.bottom),
+                               left: keep(rowsFirst.left,columnsFirst.left),right: keep(rowsFirst.right,columnsFirst.right))
+        }
+        let cropped = PixelRect(x: chosen.left.depth, y: chosen.top.depth,
+                                width: width - chosen.left.depth - chosen.right.depth,
+                                height: height - chosen.top.depth - chosen.bottom.depth)
         guard cropped != full, min(cropped.width, cropped.height) >= 2 else { return unchanged }
-        let minContrast = [top,bottom,left,right].filter { $0.depth > 0 }.map { $0.strength }.min() ?? 0
         return SmartCropResult(sourceWidth: width, sourceHeight: height, rect: cropped,
-                               confidence: 0.55 + 0.40 * minContrast, reason: .detected)
+                               confidence: 0.55 + 0.40 * chosen.minimumStrength, reason: .detected)
     }
 
     /// Returns only edges that can be removed in *all* sampled frames. Never intersect

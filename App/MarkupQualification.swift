@@ -82,12 +82,40 @@ enum MarkupQualification {
               try pixel(77,55,in:rotatedImage)==line,try Data(contentsOf:input.url)==before else {
             throw Failure(errorDescription:"Rotated PNG lost crop or source-space ink.")
         }
+        // A real encoded mixed-tone frame with vertical corners. Confirm
+        // both independent pixel axes and a retained corner of the content.
+        let nestedFolder=FileManager.default.temporaryDirectory.appendingPathComponent("Angel-Nested-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at:nestedFolder,withIntermediateDirectories:false)
+        defer {try? FileManager.default.removeItem(at:nestedFolder)}
+        let nestedURL=nestedFolder.appendingPathComponent("input.png")
+        guard let context=CGContext(data:nil,width:160,height:120,bitsPerComponent:8,bytesPerRow:160*4,
+            space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
+        else {throw Failure(errorDescription:"Nested frame fixture context")}
+        context.setFillColor(red:0,green:0,blue:0,alpha:1);context.fill(CGRect(x:0,y:0,width:160,height:120))
+        context.setFillColor(red:1,green:1,blue:1,alpha:1);context.fill(CGRect(x:12,y:0,width:140,height:120))
+        context.setFillColor(red:0.25,green:0.47,blue:0.69,alpha:1);context.fill(CGRect(x:12,y:11,width:140,height:102))
+        guard let nested=context.makeImage() else {throw Failure(errorDescription:"Nested fixture image")}
+        try PhotoRenderer().writePNG(nested,to:nestedURL)
+        let nestedBytes=try Data(contentsOf:nestedURL)
+        guard let nestedRegion=try await lab.border(nestedURL) else {throw Failure(errorDescription:"Nested matte missed")}
+        var nestedDoc=MarkupDocument();nestedDoc.setCrop(nestedRegion)
+        guard nestedDoc.cropRect(width:160,height:120)==PixelRect(x:12,y:7,width:140,height:102) else {
+            throw Failure(errorDescription:"Nested matte crop incomplete")
+        }
+        let nestedOutput=try await lab.export(nestedURL,document:nestedDoc)
+        defer {try? FileManager.default.removeItem(at:nestedOutput.deletingLastPathComponent())}
+        guard let nestedReader=CGImageSourceCreateWithURL(nestedOutput as CFURL,nil),
+              let nestedImage=CGImageSourceCreateImageAtIndex(nestedReader,0,nil),nestedImage.width==140,nestedImage.height==102,
+              try pixel(0,0,in:nestedImage)==pixel(12,7,in:nested),try Data(contentsOf:nestedURL)==nestedBytes else {
+            throw Failure(errorDescription:"Nested matte PNG output incorrect")
+        }
         let docs=try FileManager.default.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
-        for (src,name) in [(input.url,"Angel-markup-source.png"),(result,"Angel-markup-result.png"),(cropOutput,"Angel-markup-crop.png"),(rotatedOutput,"Angel-markup-rotated.png")] {
+        for (src,name) in [(input.url,"Angel-markup-source.png"),(result,"Angel-markup-result.png"),(cropOutput,"Angel-markup-crop.png"),(rotatedOutput,"Angel-markup-rotated.png"),(nestedURL,"Angel-nested-source.png"),(nestedOutput,"Angel-nested-crop.png")] {
             let path=docs.appendingPathComponent(name)
             try? FileManager.default.removeItem(at:path);try FileManager.default.copyItem(at:src,to:path)
         }
-        return "MARKUP_PNG_V1: actual 240×120 source and PNG, line/arrow/rectangle/ellipse pixel witnesses, clear corner, empty shape center, original bytes intact. MARKUP_CROP_V2: exact 220×96 crop, 96×220 rotated PNG, source-space ink and original bytes retained."
+        let quickPhoto=try await QuickPhotoQualification.qualify()
+        return "MARKUP_PNG_V1: actual 240×120 source and PNG, line/arrow/rectangle/ellipse pixel witnesses, clear corner, empty shape center, original bytes intact. MARKUP_CROP_V2: exact 220×96 crop, 96×220 rotated PNG, source-space ink and original bytes retained. PIXELSNAP_NESTED_V2: actual 160×120 mixed-tone source, 140×102 output, source corner pixel and source bytes verified." + " | " + quickPhoto
     }
 }
 #endif
