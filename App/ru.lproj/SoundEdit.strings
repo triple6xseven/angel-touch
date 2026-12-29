@@ -48,6 +48,7 @@
 "Edit audio and EQ" = "Редактор звука и эквалайзер";
 "Discard audio edits?" = "Сбросить правки звука?";
 "Discard edits" = "Сбросить правки";
+"This WAV is temporary. Save it to Files or your sound library to keep it. Any copies you shared will stay available." = "Этот WAV хранится временно. Чтобы оставить его, сохраните копию в «Файлы» или аудиотеку. Уже отправленные копии сохранятся.";
 "Reading original waveform" = "Чтение волны оригинала";
 "WAV · 32-bit float" = "WAV · 32 бита с плавающей точкой";
 "Selected audio before processing and verified output" = "Уровни после монтажа и в проверенном файле";

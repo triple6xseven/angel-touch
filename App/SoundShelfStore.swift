@@ -16,8 +16,11 @@ actor SoundShelfStore {
         try await run { try $0.snapshot().items }
     }
 
-    func add(_ url: URL, title: String? = nil) async throws -> SoundShelf.Item {
-        try await run { try await $0.add(url, title: title) }
+    /// A temporary export retains its owner while the store validates the
+    /// separate copy. User-picked files use the coordinated import alone.
+    func add(_ url: URL, title: String? = nil, validating current: (@Sendable () -> Bool)? = nil)
+        async throws -> SoundShelf.Item {
+        try await run { try await $0.add(url, title: title, validating: current) }
     }
 
     func update(_ item: SoundShelf.Item, title: String, tags: [String],

@@ -94,7 +94,10 @@ final class SoundEditInteractions: XCTestCase {
         XCTAssertTrue(app.alerts.buttons["Save copy"].waitForExistence(timeout: 8))
         app.alerts.buttons["Save copy"].tap()
         wait(app, "sound.browse")
+        wait(app, "soundEdit.saved")
         app.buttons["soundEdit.close"].tap()
+        XCTAssertTrue(app.buttons["soundEdit.close"].waitForNonExistence(timeout: 8))
+        XCTAssertFalse(app.alerts.buttons["Discard edits"].exists)
         let sounds = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'sound.play.'"))
         XCTAssertTrue(sounds.element(boundBy: 1).waitForExistence(timeout: 15))
         XCTAssertEqual(sounds.count, 2)
@@ -126,7 +129,21 @@ final class SoundEditInteractions: XCTestCase {
         app.buttons["soundEdit.copy"].tap()
         XCTAssertEqual(play.value as? String, "Paused")
         app.buttons["sound.player.close"].tap()
-        app.buttons["soundEdit.close"].tap()
+        // A verified WAV is still temporary. Keeping it must restore the
+        // exact receipt. A second, explicit discard returns to the library.
+        let close = app.buttons["soundEdit.close"]
+        close.tap()
+        let discard = app.alerts.buttons["Discard edits"]
+        XCTAssertTrue(discard.waitForExistence(timeout: 8))
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertTrue(discard.waitForNonExistence(timeout: 8))
+        wait(app, "soundEdit.ready")
+        XCTAssertTrue(app.buttons["sound.copy"].exists)
+        close.tap()
+        XCTAssertTrue(discard.waitForExistence(timeout: 8))
+        discard.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        wait(app, "sound.summary")
     }
 
     @MainActor
@@ -136,15 +153,25 @@ final class SoundEditInteractions: XCTestCase {
         let cut = app.buttons["soundEdit.mode.cut"]
         XCTAssertEqual(cut.label, "Вырезать")
         cut.tap()
+        // Vertical movement over the waveform must remain a scroll, even
+        // when starting far from the handles with a slight sideways drift.
+        let wave = app.descendants(matching: .any)["soundEdit.wave"]
+        XCTAssertTrue(wave.waitForExistence(timeout: 5))
+        let range = wave.value as? String
+        XCTAssertNotNil(range)
+        let high = wave.coordinate(withNormalizedOffset: CGVector(dx: 0.26, dy: 0.18))
+        let low = wave.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.85))
+        high.press(forDuration: 0.2, thenDragTo: low)
+        XCTAssertEqual(wave.value as? String, range)
         app.buttons["soundEdit.tab.save"].tap()
         wait(app, "soundEdit.empty")
         XCTAssertFalse(app.buttons["soundEdit.render"].exists)
         app.buttons["soundEdit.tab.region"].tap()
-        let wave = app.descendants(matching: .any)["soundEdit.wave"]
         XCTAssertTrue(wave.waitForExistence(timeout: 5))
         let left = wave.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.50))
         let right = wave.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.50))
         left.press(forDuration: 0.2, thenDragTo: right)
+        XCTAssertNotEqual(wave.value as? String, range)
         app.buttons["soundEdit.zoom"].tap()
         capture(app, "Russian waveform with an excluded span")
         app.buttons["soundEdit.tab.save"].tap()
@@ -152,5 +179,9 @@ final class SoundEditInteractions: XCTestCase {
         app.buttons["soundEdit.render"].tap()
         wait(app, "soundEdit.ready")
         app.buttons["soundEdit.close"].tap()
+        let discard = app.alerts.buttons["Сбросить правки"]
+        XCTAssertTrue(discard.waitForExistence(timeout: 8))
+        discard.tap()
+        XCTAssertTrue(app.buttons["soundEdit.close"].waitForNonExistence(timeout: 8))
     }
 }

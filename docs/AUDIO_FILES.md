@@ -60,6 +60,10 @@ Select **Edit audio and EQ** in the sound’s menu. This working copy lives outs
 
 The Release Swift tests exercise impulse response, channel linking, over-range inputs, time parsing and boundary edits. The iPad test app checks ten generated native edits with planar readback, file preservation and actual UI actions. Device latency, energy use and Bluetooth output require physical tests.
 
+A temporary result is marked as saved only after Files or the sound library confirms that exact copy. Closing an unsaved render asks for confirmation. Cancelling leaves the waveform, edits and WAV available. A share destination may already have copied a file, but the app cannot verify what the recipient kept. **Continue editing** returns to the settings for another render.
+
+Dragging vertically over the waveform scrolls the page. A horizontal drag moves the closest boundary. Each completed change to the selection has one Undo step. The library checks an exported file's identity before copying, after staging and just before publication. A replacement cancels the add even when its byte count matches.
+
 ### Other transfers
 
 In **Projects**, use the existing backup action for an editable project and **Share project backup** when the archive is ready. This includes original media. It can expose untrimmed material and is unencrypted. Use a rendered movie for a viewing copy. Review reports and keyboard profiles also have explicit export controls.

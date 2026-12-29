@@ -51,7 +51,12 @@ struct SoundEditWaveform: View {
     @ObservedObject var player: SoundShelfPlayer
     let commit: () -> Void
     @Environment(\.editorPalette) private var palette
-    @State private var changing: Point?
+    private enum Stroke {
+        case scroll
+        case trim(Point, Range<Int64>)
+    }
+    @State private var stroke: Stroke?
+    @GestureState private var tracking = false
 
     private var selection: Range<Int64> { settings.selection }
     private var accent: Color { settings.mode == .keep ? palette.mint : .orange }
@@ -60,6 +65,7 @@ struct SoundEditWaveform: View {
         VStack(spacing: 6) {
             GeometryReader { area in
                 let width = max(1, area.size.width)
+                let origin = area.frame(in: .global).minX
                 let left = width * window.fraction(selection.lowerBound)
                 let right = width * window.fraction(selection.upperBound)
                 let bounds = window.visible.lowerBound...window.visible.upperBound
@@ -81,20 +87,14 @@ struct SoundEditWaveform: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 1).onChanged { drag in
-                    guard let down = window.frame(at: Double(drag.startLocation.x / width)),
-                          let position = window.frame(at: Double(drag.location.x / width)) else { return }
-                    let handle = changing ?? window.closest(to: down, in: selection, preferred: active)
-                    guard let limits = handle.limits(settings, frames: window.frames) else { return }
-                    let frame = min(limits.upperBound, max(limits.lowerBound, position))
-                    guard let value = handle.setting(frame, in: settings, frames: window.frames) else { return }
-                    changing = handle
-                    active = handle
-                    settings = value
-                }.onEnded { _ in
-                    changing = nil
-                    commit()
-                })
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 10, coordinateSpace: .global)
+                        .updating($tracking) { _, flag, _ in flag = true }
+                        .onChanged { drag in
+                            move(drag, origin: origin, width: width)
+                        }
+                        .onEnded { _ in finishStroke() }
+                )
                 .onTapGesture { location in
                     guard let frame = window.frame(at: Double(location.x / width)) else { return }
                     active = window.closest(to: frame, in: selection, preferred: active)
@@ -141,9 +141,37 @@ struct SoundEditWaveform: View {
             }
         }
         .tint(palette.mint)
-        .onDisappear {
-            if changing != nil { changing = nil; commit() }
+        // A system interruption can cancel a drag without calling onEnded.
+        .onChange(of: tracking) { _, value in if !value { finishStroke() } }
+        .onDisappear { finishStroke() }
+    }
+
+    private func move(_ drag: DragGesture.Value, origin: CGFloat, width: CGFloat) {
+        // Decide once on screen coordinates. The waveform may itself move
+        // while the surrounding ScrollView tracks a vertical pan.
+        if stroke == nil {
+            let delta = drag.translation
+            guard abs(delta.width) > abs(delta.height),
+                  let down = window.frame(at: Double((drag.startLocation.x - origin) / width)) else {
+                stroke = .scroll
+                return
+            }
+            stroke = .trim(window.closest(to: down, in: selection, preferred: active), selection)
         }
+        guard let stroke, case let .trim(handle, _) = stroke,
+              let position = window.frame(at: Double((drag.location.x - origin) / width)),
+              let limits = handle.limits(settings, frames: window.frames) else { return }
+        let frame = min(limits.upperBound, max(limits.lowerBound, position))
+        guard let value = handle.setting(frame, in: settings, frames: window.frames) else { return }
+        active = handle
+        if settings != value { settings = value }
+    }
+
+    private func finishStroke() {
+        guard let finished = stroke else { return }
+        stroke = nil
+        guard case let .trim(_, initial) = finished, selection != initial else { return }
+        commit()
     }
 
     private func position(_ frame: Int64) -> String {

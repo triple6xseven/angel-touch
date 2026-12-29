@@ -57,8 +57,19 @@ final class SoundConversionInteractions: XCTestCase {
         wait(app, "fixture.shelf.checked", timeout: 240)
         let value = app.staticTexts["fixture.shelf.checked"].label
         print("[Audio conversion] \(value)")
-        XCTAssertTrue(value.hasPrefix("Conversion verified · "))
+        XCTAssertTrue(value.hasPrefix("Conversion verified · WAV 4 · "))
         XCTAssertTrue(value.contains("SHA-256 unchanged"))
+        // Distinguish an unavailable encoder from a verified round trip.
+        // Every format offered for either probe must have passed readback.
+        for rate in [48_000, 44_100] {
+            for (name, maximum) in [("AAC", 5), ("ALAC", 2)] {
+                let key = "\(rate) Hz \(name) "
+                let verified = (1...maximum).contains { value.contains(key + "\($0) verified") }
+                let unavailable = value.contains(key + "unavailable, not tested")
+                XCTAssertNotEqual(verified, unavailable, "Missing or ambiguous encoder report for \(key)")
+                if unavailable { print("[Audio conversion] \(key)unavailable, not tested") }
+            }
+        }
         capture(app, "Independent reads of each available encoding")
     }
 

@@ -40,11 +40,14 @@ struct SoundEditSheet: View {
     @State private var failure: String?
     @State private var output: ResultFile?
     @State private var saving = false
-    @State private var saved = false
+    // A render is temporary. Only a successful Files export or library
+    // transaction confirms that this particular copy has been kept.
+    @State private var savedResult: UUID?
     @State private var discard = false
 
     private var unsaved: Bool {
-        guard let input, output == nil else { return false }
+        if let output { return savedResult != output.id }
+        guard let input else { return false }
         return settings != SoundEditSettings(frames: input.recording.plan.frames)
     }
 
@@ -88,15 +91,19 @@ struct SoundEditSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(proText("Close")) {
-                        if unsaved { discard = true } else { close() }
+                        if unsaved { player.pause(); discard = true } else { close() }
                     }.accessibilityIdentifier("soundEdit.close")
                 }
             }
         }
-        .interactiveDismissDisabled(request != nil || unsaved)
-        .confirmationDialog(soundEditText("Discard audio edits?"), isPresented: $discard, titleVisibility: .visible) {
+        .interactiveDismissDisabled(request != nil || saving || unsaved)
+        .alert(soundEditText("Discard audio edits?"), isPresented: $discard) {
             Button(soundEditText("Discard edits"), role: .destructive) { close() }
             Button(proText("Cancel"), role: .cancel) {}
+        } message: {
+            if output != nil {
+                Text(soundEditText("This WAV is temporary. Save it to Files or your sound library to keep it. Any copies you shared will stay available."))
+            }
         }
         .task(id: preparation) { if let preparation { await load(preparation) } }
         .task(id: request?.id) { if let request, let input { await run(request, input) } }
@@ -108,9 +115,10 @@ struct SoundEditSheet: View {
         .fileExporter(isPresented: $saving, item: output?.file,
                       contentTypes: output.map { [$0.file.contentType] } ?? [],
                       defaultFilename: output?.file.url.deletingPathExtension().lastPathComponent,
-                      onCompletion: { response in
+                      onCompletion: { [resultID = output?.id] response in
+            guard let resultID, output?.id == resultID else { return }
             switch response {
-            case .success: saved = true
+            case .success: savedResult = resultID
             case .failure(let error):
                 if (error as NSError).domain != NSCocoaErrorDomain || (error as NSError).code != NSUserCancelledError {
                     failure = proText("The audio file could not be saved. Try another location.")
@@ -268,19 +276,26 @@ struct SoundEditSheet: View {
                 return
             }
             player.pause()
-            saved = false
+            failure = nil
             saving = true
         } label: {
             Label(proText("Save to Files"), systemImage: "folder").frame(maxWidth: .infinity, minHeight: 44)
         }.buttonStyle(.bordered).accessibilityIdentifier("soundEdit.save")
-        SaveSoundButton(item: result.file, proposedName: proposedName)
-        if saved { Label(proText("Copy saved"), systemImage: "checkmark.circle") }
-        Text(convertText("Save or share the copy before closing. Your original stays in the library."))
-            .font(.footnote).foregroundStyle(.secondary)
+        SaveSoundButton(item: result.file, proposedName: proposedName) {
+            guard output?.id == result.id else { return }
+            savedResult = result.id
+        }
+        if savedResult == result.id {
+            Label(proText("Copy saved"), systemImage: "checkmark.circle")
+                .accessibilityIdentifier("soundEdit.saved")
+        } else {
+            Text(convertText("Save or share the copy before closing. Your original stays in the library."))
+                .font(.footnote).foregroundStyle(.secondary)
+        }
         Button(soundEditText("Continue editing")) {
             player.stop()
             output = nil
-            saved = false
+            savedResult = nil
             failure = nil
         }.frame(minHeight: 44).disabled(saving).accessibilityIdentifier("soundEdit.back")
     }

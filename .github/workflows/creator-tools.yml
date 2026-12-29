@@ -67,7 +67,7 @@ jobs:
             tests=(-only-testing:CreatorInteractions/SoundConversionInteractions -only-testing:CreatorInteractions/SoundShelfInteractions/testAuditionAndRepeatRegion)
           elif [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-equalizer-* ]]; then
             export MODEL=iPad
-            tests=(-only-testing:CreatorInteractions/SoundEditInteractions -only-testing:CreatorInteractions/SoundConversionInteractions)
+            tests=(-only-testing:CreatorInteractions/SoundEditInteractions -only-testing:CreatorInteractions/SoundConversionInteractions -only-testing:CreatorInteractions/SoundShelfInteractions/testLibraryOnDiskAndOriginals -only-testing:CreatorInteractions/SoundShelfInteractions/testUnsavedMixToLibraryAndReAddAfterRemoval)
           fi
           udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys,os; print(next(d["udid"] for r, group in sorted(json.load(sys.stdin)["devices"].items(),reverse=True) if ".iOS-" in r for d in group if d["name"].startswith(os.environ["MODEL"])))')
           echo "Running on $MODEL ($udid)"

@@ -73,8 +73,8 @@ final class SoundShelfStorage {
 
     /// The caller imports through a read-only Files scope into a fresh inode.
     /// No path provided by Files is ever persisted in the shelf.
-    func add(_ source: URL, title: String?) async throws -> Item {
-        guard Self.local(source) else { throw Issue.unavailable }
+    func add(_ source: URL, title: String?, validating current: (@Sendable () -> Bool)? = nil) async throws -> Item {
+        guard Self.local(source), current?() != false else { throw Issue.unavailable }
         let ext = try SoundShelf.fileExtension(source.pathExtension)
         let display: String
         if let title { display = try SoundShelf.title(title) }
@@ -101,6 +101,7 @@ final class SoundShelfStorage {
         let output = try stage.create(filename)
         media = output
         let receipt = try await Self.importFile(source, to: output, remaining: SoundShelf.maximumBytes - shelf.bytes)
+        guard current?() != false else { throw Issue.unavailable }
         guard !shelf.items.contains(where: { $0.digest == receipt.digest }) else { throw Issue.duplicate }
         try stage.check()
         guard try stage.check(output, filename).st_size == receipt.bytes else { throw Issue.writeFailed }
@@ -118,6 +119,7 @@ final class SoundShelfStorage {
         _ = Darwin.fsync(stage.fd)
         try checkLease()
         try Task.checkCancellation()
+        guard current?() != false else { throw Issue.unavailable }
         try temp.move(stage, into: root, as: id.uuidString)
         published = true
         return item
@@ -253,7 +255,8 @@ final class SoundShelfStorage {
 
     static func same(_ a: stat, _ b: stat) -> Bool {
         a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_mode == b.st_mode && a.st_size == b.st_size &&
-        a.st_mtimespec.tv_sec == b.st_mtimespec.tv_sec && a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec
+        a.st_mtimespec.tv_sec == b.st_mtimespec.tv_sec && a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec &&
+        a.st_ctimespec.tv_sec == b.st_ctimespec.tv_sec && a.st_ctimespec.tv_nsec == b.st_ctimespec.tv_nsec
     }
 
     static func hash(_ input: FileHandle, size: Int64, copyingTo output: FileHandle? = nil) throws -> Data {

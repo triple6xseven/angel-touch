@@ -48,6 +48,7 @@
 "Edit audio and EQ" = "Edit audio and EQ";
 "Discard audio edits?" = "Discard audio edits?";
 "Discard edits" = "Discard edits";
+"This WAV is temporary. Save it to Files or your sound library to keep it. Any copies you shared will stay available." = "This WAV is temporary. Save it to Files or your sound library to keep it. Any copies you shared will stay available.";
 "Reading original waveform" = "Reading original waveform";
 "WAV · 32-bit float" = "WAV · 32-bit float";
 "Selected audio before processing and verified output" = "Selected audio before processing and verified output";
