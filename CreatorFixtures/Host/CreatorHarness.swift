@@ -84,6 +84,11 @@ private struct FixtureTimeline: View {
     @State private var selection: UUID?
     @State private var report = "Mounted"
     @State private var pending = ProcessInfo.processInfo.arguments.contains("--pending")
+    private static let desk = ProcessInfo.processInfo.arguments.contains("--workspace")
+    @State private var history: ProjectHistory?
+    private var snapshot: Project { history?.current ?? Self.project }
+    @State private var testWidth: CGFloat = .infinity
+    @State private var largeType = false
     private static let project: Project = {
         if ProcessInfo.processInfo.arguments.contains("--dense") {
             let video = MediaAsset(filename: "Small.mov", kind: .video, durationTicks: 20)
@@ -93,11 +98,17 @@ private struct FixtureTimeline: View {
             return Project(assets: [video], clips: clips)
         }
         let asset = MediaAsset(filename: "Fixture.mov", kind: .video, durationTicks: 6_000)
-        return Project(assets: [asset], clips: [
+        var clips = [
             Clip(assetID: asset.id, sourceDurationTicks: 600),
             Clip(assetID: asset.id, sourceDurationTicks: 20, timelineStartTicks: 900),
             Clip(assetID: asset.id, sourceDurationTicks: 3_000, timelineStartTicks: 3_000)
-        ])
+        ]
+        if desk {
+            clips.append(Clip(assetID: asset.id, sourceDurationTicks: 2_280, timelineStartTicks: 480, track: 1))
+            clips.append(Clip(assetID: asset.id, sourceDurationTicks: 3_000, timelineStartTicks: 1_560, track: 2))
+            clips.append(Clip(assetID: asset.id, sourceDurationTicks: 4_200, timelineStartTicks: 1_020, track: 3))
+        }
+        return Project(assets: [asset], clips: clips)
     }()
 
     var body: some View {
@@ -106,13 +117,45 @@ private struct FixtureTimeline: View {
                 Text(report)
                 Button("Pending") { pending.toggle() }
             }
+            if Self.desk {
+                HStack {
+                    Button("Small window") { testWidth = 274 }.accessibilityIdentifier("desk.small")
+                    Button("Full window") { testWidth = .infinity }.accessibilityIdentifier("desk.large")
+                    Button("Change type") { largeType.toggle() }.accessibilityIdentifier("desk.text")
+                }
+                .buttonStyle(.bordered)
+                HStack {
+                    Button("Move first") {
+                        do {
+                            var value = try ProjectHistory(Self.project)
+                            try value.edit { $0.clips[0].timelineStartTicks = 2_300 }
+                            history = value
+                        } catch { report = "Move failed" }
+                    }.accessibilityIdentifier("desk.move")
+                    Button("Undo move") { history?.undo() }.accessibilityIdentifier("desk.undo")
+                    Button("Redo move") { history?.redo() }.accessibilityIdentifier("desk.redo")
+                    let edge = workspaceTick(CMTime(value: 159, timescale: 2_400), duration: 6_000)
+                    let before = workspaceTick(CMTime(value: 157, timescale: 2_400), duration: 6_000)
+                    Text(verbatim: "\(before) / \(edge)").accessibilityIdentifier("desk.rounding")
+                }
+            }
             ScrollView {
-                TimelineWorkspace(project: Self.project, selectedID: selection ?? Self.project.clips.first?.id,
+                TimelineWorkspace(project: snapshot, selectedID: selection ?? snapshot.clips.first?.id,
                                   player: player, seekPending: pending, choose: {
                     selection = $0.id
                     report = "Selected \($0.timelineStartTicks)"
-                }, seek: { report = "Requested \($0)" }, compact: true, keyboard: keys)
+                }, seek: { report = "Requested \($0)" }, compact: !Self.desk, keyboard: keys)
+                    .frame(maxWidth: testWidth)
+                    .modifier(FixtureTypeOverride(large: largeType))
             }
         }
+    }
+}
+
+private struct FixtureTypeOverride: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var inherited
+    let large: Bool
+    func body(content: Content) -> some View {
+        content.environment(\.dynamicTypeSize, large ? .accessibility2 : inherited)
     }
 }

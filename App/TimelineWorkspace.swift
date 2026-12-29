@@ -47,6 +47,43 @@ struct TimelineWorkspace: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .caption) private var scaledLaneHeight: CGFloat = 66
+    @SceneStorage("angel.creator.timeline.workbench.v1") private var storedLayout = ""
+    @State private var workbench = TimelineWorkbench()
+    @State private var toolsHidden = false
+    @State private var workspaceWidth: CGFloat = 0
+
+    private var arrangement: TimelineWorkbench.Layout {
+        TimelineWorkbench.Layout(width: Double(workspaceWidth), settings: workbench,
+                                 largeText: typeSize.isAccessibilitySize, focus: toolsHidden)
+    }
+
+    private var canDock: Bool {
+        var candidate = workbench
+        candidate.preferNavigator = true
+        return TimelineWorkbench.Layout(width: Double(workspaceWidth), settings: candidate,
+                                        largeText: typeSize.isAccessibilitySize, focus: false).docked
+    }
+
+    private var restoreTools: some View {
+        Button { toolsHidden = false } label: {
+            Image(systemName: "rectangle.expand.vertical")
+                .font(.body.weight(.medium))
+                .foregroundStyle(palette.mint)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityLabel(proText("Restore tools"))
+        .accessibilityIdentifier("timeline.restoreTools")
+        .help(toolHelp(.focusWorkspace))
+        .contextMenu {
+            Button(TimelineCommand.layout.title, systemImage: "slider.horizontal.3") { perform(.layout) }
+            Button(proText("Keyboard focus"), systemImage: "keyboard") { keyboardActive.toggle() }
+            Button(TimelineCommand.help.title, systemImage: "command") { perform(.help) }
+        }
+    }
+
     @State private var zoom: Double = 1
     @State private var scrollPosition = ScrollPosition(idType: UUID.self, edge: .leading)
     @State private var visible = TimelineVisibleWindow(start: 0, width: 0)
@@ -63,14 +100,14 @@ struct TimelineWorkspace: View {
     private let maximumZoom = TimelineNavigationPlan.maximumZoom
     private let rulerHeight: CGFloat = 44
     private let rowSpacing: CGFloat = 4
-    private var laneHeight: CGFloat { compact ? 44 : min(118, max(58, scaledLaneHeight)) }
+    private var laneHeight: CGFloat { compact || (workbench.shortLanes && !typeSize.isAccessibilitySize) ? 44 : min(118, max(58, scaledLaneHeight)) }
     private var labelWidth: CGFloat { compact ? 44 : (typeSize.isAccessibilitySize ? 74 : 62) }
     var body: some View {
         let tracks = index.lanes
         VStack(alignment: .leading, spacing: compact ? 3 : 9) {
             if duration > 0, !tracks.isEmpty {
-                controls
-                if showJog {
+                if !toolsHidden { controls }
+                if showJog && !toolsHidden {
                     TimelineJogStrip(playhead: { playhead }, duration: duration, seekPending: seekPending,
                                      seek: jump, zoom: { setZoom($0 ? zoom * 2 : zoom / 2) })
                         .id(cache.revision)
@@ -98,7 +135,8 @@ struct TimelineWorkspace: View {
                 .background(palette.ground, in: RoundedRectangle(cornerRadius: 10))
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(palette.hairline) }
-                if !compact {
+                .overlay(alignment: .topTrailing) { feedbackBubble.padding(.trailing, 4) }
+                if !compact && !toolsHidden {
                     Text(proText("Pinch to zoom. Tap the ruler to seek or choose a clip or gap from the list."))
                         .font(.caption2).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -109,6 +147,23 @@ struct TimelineWorkspace: View {
                     .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
             }
         }
+        // Reserve only horizontal space for the pinned browser. Neither the
+        // tracks nor the host's preview gain an extra row when it is open.
+        .padding(.trailing, arrangement.docked && duration > 0 ? arrangement.navigator + 8 : 0)
+        .overlay(alignment: .trailing) {
+            if duration > 0 && arrangement.docked {
+                navigator.frame(width: arrangement.navigator)
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { workspaceWidth = $0 }
+        .onChange(of: storedLayout, initial: true) { _, payload in
+            let restored = TimelineWorkbench(restoring: payload)
+            if restored != workbench { workbench = restored }
+        }
+        .onChange(of: workbench) { _, settings in
+            if settings.saved != storedLayout { storedLayout = settings.saved }
+        }
+        .sheet(isPresented: $showList, onDismiss: runAfterDismissal) { browser }
         .onChange(of: project, initial: true) { _, snapshot in
             session.reconcile(with: snapshot)
             keySteps.reset()
@@ -118,8 +173,9 @@ struct TimelineWorkspace: View {
             sheet = nil
             snapMessage = nil
         }
-        .onChange(of: selectedID) { _, id in
-            if let id, let entry = index[id] { reveal(entry) }
+        .onChange(of: selectedEntry.map(SelectedPlacement.init)) { _, target in
+            // A move, ripple or Undo can change the span without changing ID.
+            if let target, let entry = index[target.id] { reveal(entry) }
             finishHit()
         }
         .onChange(of: seekPending) { _, _ in finishHit() }
@@ -148,6 +204,16 @@ struct TimelineWorkspace: View {
         .onChange(of: pinching) { _, active in if !active { pinchOrigin = nil } }
     }
 
+    private struct SelectedPlacement: Equatable {
+        let id: UUID
+        let span: Range<Int64>
+
+        init(_ entry: TimelinePresentationIndex.Entry) {
+            id = entry.id
+            span = entry.range
+        }
+    }
+
     private var selectedEntry: TimelinePresentationIndex.Entry? {
         selectedID.flatMap { index[$0] }
     }
@@ -155,99 +221,150 @@ struct TimelineWorkspace: View {
     private var playhead: Int64 { workspaceTick(player.currentTime(), duration: duration) }
 
     private var controls: some View {
-        HStack(spacing: 2) {
-            ScrollView(.horizontal) {
-                HStack(spacing: 2) {
-                    commandControls
-                    tool("list.bullet.rectangle", "Clips and gaps", "list", disabled: seekPending) {
-                        perform(.clipList)
-                    }
-                    TimelineSelectionPanel(project: project, session: binding, playhead: { playhead },
-                                           seek: { jump($0) }, selectedID: selectedID,
-                                           seekPending: seekPending, applyBatch: applyBatch,
-                                           onPresentation: { keyboardSuspended = $0 })
-                        .disabled(seekPending)
-                        .foregroundStyle(session.isSelecting ? palette.mint : Color.primary)
-                    if session.isSelecting {
-                        Button { session.clearSelection() } label: {
-                            Label("\(session.selectedIDs.count)", systemImage: "xmark.circle")
-                                .font(.caption.monospacedDigit()).frame(minWidth: 44, minHeight: 44)
-                        }
-                        .accessibilityLabel(proText("Finish selecting clips"))
-                        .accessibilityValue("\(session.selectedIDs.count) selected")
-                    }
-                    tool("minus.magnifyingglass", "Zoom out", "zoomOut", disabled: zoom <= 1) {
-                        setZoom(zoom / 2)
-                    }
-                    Button { setZoom(1) } label: {
-                        HStack(spacing: 4) {
-                            Text(proText("Fit")).font(.caption.weight(.semibold))
-                            Text(scaleLabel).font(.caption2.monospacedDigit()).foregroundStyle(palette.mint)
-                        }.padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                    }
-                    .accessibilityLabel(proText("Fit timeline")).accessibilityValue(Text(scaleLabel))
-                    .accessibilityIdentifier("timeline.fit")
-                    tool("plus.magnifyingglass", "Zoom in", "zoomIn", disabled: zoom >= maximumZoom) {
-                        setZoom(zoom * 2)
-                    }
-                    tool("scope", "Fit selected clip", "focus", disabled: selectedEntry == nil) {
-                        if let range = selectedEntry?.range {
-                            setZoom(TimelineNavigationPlan.focus(range, duration: duration),
-                                    pin: (range.lowerBound, 0))
-                        }
-                    }
-                    Divider().frame(height: 22)
-                    Group {
-                        tool("backward.end.fill", "Previous cut", "previous") { moveCut(false) }
-                        tool("arrow.left.to.line", "Start of selected clip", "start", disabled: selectedEntry == nil) {
-                            if let entry = selectedEntry { jump(entry.range.lowerBound) }
-                        }
-                        tool("arrow.right.to.line", "End of selected clip", "end", disabled: selectedEntry == nil) {
-                            if let entry = selectedEntry { jump(entry.range.upperBound) }
-                        }
-                        tool("forward.end.fill", "Next cut", "next") { moveCut(true) }
-                        Divider().frame(height: 22)
-                        tool("chevron.left", "Previous composition step, 1/30 second", "back") { step(false) }
-                        Text(proText("1/30 s")).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                        tool("chevron.right", "Next composition step, 1/30 second", "forward") { step(true) }
-                    }.disabled(seekPending)
-                    tool("waveform", "Source waveforms", "waveforms") { showWaveforms.toggle() }
-                        .foregroundStyle(showWaveforms ? palette.lavender : Color.secondary)
-                        .accessibilityValue(proText(showWaveforms ? "On" : "Off"))
-                        .help(proText("Source peak and RMS before gain. Dots mark unmeasured audio."))
-                    quickTools
-                }
+        let layout = arrangement
+        return HStack(spacing: 2) {
+            commandControls
                 .buttonStyle(.plain)
-            }
-            .scrollIndicators(.hidden)
-            if measuredWidth >= 325 {
-                overview.frame(width: min(164, max(80, measuredWidth * 0.18)))
-            }
-        }
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
-        .overlay(alignment: .trailing) {
-            if let commandMessage {
-                Text(commandMessage).font(.caption.weight(.medium)).padding(8)
-                    .background(palette.ground, in: Capsule())
-                    .allowsHitTesting(false)
-                    .accessibilityIdentifier("timeline.command.result")
-                    .task(id: commandMessage) {
-                        do { try await Task.sleep(for: .seconds(1.45)) } catch { return }
-                        self.commandMessage = nil
+                .background(palette.mint.opacity(0.08), in: RoundedRectangle(cornerRadius: 11))
+            ScrollViewReader { reader in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 2) {
+                        Color.clear.frame(width: 1, height: 1).id("tools.start")
+                        ForEach(workbench.tools, id: \.self) { item in
+                            stripControl(item)
+                        }
                     }
-            } else if let snapMessage, session.snapEnabled {
-                Label(snapMessage, systemImage: "scope")
-                    .font(.caption.weight(.medium)).padding(8)
-                    .background(palette.ground, in: Capsule())
-                    .accessibilityIdentifier("timeline.snap.result")
-                    .allowsHitTesting(false)
-                    .task(id: snapMessage) {
-                        do { try await Task.sleep(for: .seconds(1.35)) } catch { return }
-                        self.snapMessage = nil
-                    }
+                    .buttonStyle(.plain)
+                }
+                .scrollIndicators(.hidden)
+                .onChange(of: workbench.tools) { _, _ in
+                    reader.scrollTo("tools.start", anchor: .leading)
+                }
             }
+            if layout.overview > 0 {
+                overview.frame(width: layout.overview)
+                    .accessibilityIdentifier("timeline.overview")
+            }
+            TimelineWorkbenchButton(settings: workbench, layout: layout,
+                                    selectionCount: session.selectedIDs.count, hasRange: session.range != nil,
+                                    open: { perform(.layout) }, change: { workbench.mode = $0 }, perform: perform)
         }
-        .sheet(isPresented: $showList, onDismiss: runAfterDismissal) { browser }
+        .background(palette.panel, in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12).strokeBorder(palette.hairline).allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
+    private func stripControl(_ item: TimelineWorkbench.Item) -> some View {
+        switch item {
+        case .selection:
+            TimelineSelectionPanel(project: project, session: binding, playhead: { playhead },
+                                   seek: { jump($0) }, selectedID: selectedID, seekPending: seekPending,
+                                   applyBatch: applyBatch, onPresentation: { keyboardSuspended = $0 })
+                .disabled(seekPending)
+                .foregroundStyle(session.isSelecting ? palette.mint : Color.primary)
+            if session.isSelecting && !workbench.tools.contains(.command(.finishSelecting)) {
+                Button { session.clearSelection() } label: {
+                    Label("\(session.selectedIDs.count)", systemImage: "xmark.circle")
+                        .font(.caption.monospacedDigit()).frame(minWidth: 46, minHeight: 44)
+                }
+                .accessibilityLabel(proText("Finish selecting clips"))
+                .accessibilityValue(proFormat("Selected clips %lld", Int64(session.selectedIDs.count)))
+            }
+        case .waveform:
+            tool("waveform", "Source waveforms", "waveforms") { showWaveforms.toggle() }
+                .foregroundStyle(showWaveforms ? palette.lavender : Color.secondary)
+                .accessibilityValue(proText(showWaveforms ? "On" : "Off"))
+                .help(proText("Source peak and RMS before gain. Dots mark unmeasured audio."))
+        case .command(.fit):
+            Button { perform(.fit) } label: {
+                HStack(spacing: 4) {
+                    Text(proText("Fit")).font(.caption.weight(.semibold))
+                    Text(scaleLabel).font(.caption2.monospacedDigit()).foregroundStyle(palette.mint)
+                }.padding(.horizontal, 6).frame(minWidth: 46, minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel(proText("Fit timeline")).accessibilityValue(Text(scaleLabel))
+            .accessibilityIdentifier("timeline.fit")
+            .help(toolHelp(.fit))
+            .hoverEffect(.highlight)
+        case .command(let action):
+            if action == .previousCut || action == .find {
+                Divider().frame(height: 22)
+            }
+            commandButton(action)
+        }
+    }
+
+    private func toolHelp(_ command: TimelineCommand) -> String {
+        guard let key = keyboard.layout[command]?.label else { return command.toolLabel }
+        return command.toolLabel + " · " + key
+    }
+
+    private func isLit(_ command: TimelineCommand) -> Bool {
+        switch command {
+        case .toggleSnap: session.snapEnabled
+        case .toggleMulti: session.isSelecting
+        case .markIn: session.inTick != nil
+        case .markOut: session.outTick != nil
+        case .markClip: session.range != nil
+        case .clipList: arrangement.docked
+        case .jog: showJog
+        default: false
+        }
+    }
+
+    private func commandButton(_ action: TimelineCommand) -> some View {
+        let lit = isLit(action)
+        return Button { perform(action) } label: {
+            Group {
+                if action == .markIn || action == .markOut {
+                    Text(verbatim: action == .markIn ? "IN" : "OUT").font(.caption.bold().monospaced())
+                } else if action == .stepForward || action == .stepBack {
+                    VStack(spacing: 1) {
+                        Image(systemName: action.workbenchIcon)
+                        Text(verbatim: "1/30").font(.system(size: 10, weight: .medium, design: .monospaced))
+                    }
+                } else {
+                    Image(systemName: action.workbenchIcon)
+                }
+            }
+            .font(.callout.weight(.medium))
+            .foregroundStyle(lit ? palette.mint : Color.primary)
+            .frame(width: 46, height: 44)
+            .contentShape(Rectangle())
+            .background(lit ? palette.mint.opacity(0.09) : .clear, in: RoundedRectangle(cornerRadius: 10))
+        }
+        .hoverEffect(.highlight)
+        .disabled(!canPerform(action) || (seekPending && [.stepBack, .stepForward].contains(action)))
+        .accessibilityLabel(action.toolLabel)
+        .accessibilityAddTraits(lit ? .isSelected : [])
+        .accessibilityIdentifier("timeline." + action.toolIdentifier)
+        .help(toolHelp(action))
+    }
+
+    @ViewBuilder
+    private var feedbackBubble: some View {
+        if let commandMessage {
+            Text(commandMessage).font(.caption.weight(.medium)).padding(8)
+                .background(palette.ground, in: Capsule())
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("timeline.command.result")
+                .task(id: commandMessage) {
+                    do { try await Task.sleep(for: .seconds(1.45)) } catch { return }
+                    self.commandMessage = nil
+                }
+        } else if let snapMessage, session.snapEnabled {
+            Label(snapMessage, systemImage: "scope")
+                .font(.caption.weight(.medium)).padding(8)
+                .background(palette.ground, in: Capsule())
+                .accessibilityIdentifier("timeline.snap.result")
+                .allowsHitTesting(false)
+                .task(id: snapMessage) {
+                    do { try await Task.sleep(for: .seconds(1.35)) } catch { return }
+                    self.snapMessage = nil
+                }
+        }
     }
 
     private var scaleLabel: String {
@@ -270,42 +387,100 @@ struct TimelineWorkspace: View {
     private var browser: some View {
         NavigationStack {
             List {
-                Picker(proText("Navigate"), selection: $showGaps) {
-                    Text(proText("Clips")).tag(false)
-                    Text(proText("Gaps")).tag(true)
-                }.pickerStyle(.segmented)
-                if showGaps && index.lanes.allSatisfy({ $0.gaps.isEmpty }) {
-                    Text(proText("No empty intervals on these tracks."))
-                }
-                ForEach(index.lanes) { lane in
-                    if !showGaps || !lane.gaps.isEmpty {
-                        Section(proFormat("Track %lld", Int64(lane.track))) {
-                            if showGaps {
-                                ForEach(lane.gaps) { gap in
-                                    Button {
-                                        showList = false
-                                        jump(gap.range.lowerBound)
-                                    } label: {
-                                        Label(intervalLabel(gap.range), systemImage: "rectangle.dashed")
-                                            .frame(minHeight: 44)
-                                    }
-                                    .accessibilityIdentifier("timeline.gap.\(lane.track).\(gap.id)")
-                                }
-                            } else {
-                                ForEach(lane.entries) { entry in
-                                    pickButton(entry)
-                                }
-                            }
-                        }
-                        .disabled(seekPending)
-                    }
-                }
+                listPicker
+                navigatorContents
             }
             .navigationTitle(proText("Clips and gaps"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button(proText("Done")) { showList = false } }
+            .toolbar {
+                if canDock {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button {
+                            workbench.preferNavigator = true
+                            toolsHidden = false
+                            showList = false
+                        } label: { Label(proText("Pin clips and gaps"), systemImage: "sidebar.right") }
+                        .accessibilityIdentifier("timeline.pinNavigator")
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(proText("Done")) { showList = false }
+                }
+            }
         }
         .presentationDetents([.large])
+    }
+
+    private var listPicker: some View {
+        Picker(proText("Navigate"), selection: $showGaps) {
+            Text(proText("Clips")).tag(false)
+            Text(proText("Gaps")).tag(true)
+        }
+        .pickerStyle(.segmented)
+    }
+
+    private var navigator: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 2) {
+                listPicker.padding(.leading, 7)
+                Button { workbench.preferNavigator = false } label: {
+                    Image(systemName: "sidebar.right")
+                        .foregroundStyle(palette.mint)
+                        .frame(width: 46, height: 46)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(proText("Unpin navigator"))
+                .accessibilityIdentifier("timeline.navigator.close")
+                .help(proText("Unpin navigator"))
+                .hoverEffect(.highlight)
+            }
+            Divider()
+            ScrollViewReader { reader in
+                List { navigatorContents }
+                    .listStyle(.plain).scrollContentBackground(.hidden)
+                    .onChange(of: selectedID, initial: true) { _, selected in
+                        if !showGaps, let selected { reader.scrollTo(selected, anchor: .center) }
+                    }
+                    .onChange(of: showGaps) { _, showing in
+                        if !showing, let selectedID { reader.scrollTo(selectedID, anchor: .center) }
+                    }
+            }
+        }
+        .background(palette.panel, in: RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12).strokeBorder(palette.hairline).allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
+    private var navigatorContents: some View {
+        if showGaps && index.lanes.allSatisfy({ $0.gaps.isEmpty }) {
+            Text(proText("No empty intervals on these tracks."))
+        }
+        ForEach(index.lanes) { lane in
+            if !showGaps || !lane.gaps.isEmpty {
+                Section(proFormat("Track %lld", Int64(lane.track))) {
+                    if showGaps {
+                        ForEach(lane.gaps) { gap in
+                            Button {
+                                showList = false
+                                jump(gap.range.lowerBound)
+                            } label: {
+                                Label(intervalLabel(gap.range), systemImage: "rectangle.dashed")
+                                    .font(.subheadline.monospacedDigit())
+                                    .frame(minHeight: 44)
+                            }
+                            .accessibilityIdentifier("timeline.gap.\(lane.track).\(gap.id)")
+                        }
+                    } else {
+                        ForEach(lane.entries) { entry in pickButton(entry) }
+                    }
+                }
+                .disabled(seekPending)
+            }
+        }
     }
 
     private func pickButton(_ entry: TimelinePresentationIndex.Entry) -> some View {
@@ -323,6 +498,7 @@ struct TimelineWorkspace: View {
                 }
             }.frame(minHeight: 44)
         }
+        .accessibilityAddTraits(isSelected(entry.id) ? .isSelected : [])
         .accessibilityIdentifier("timeline.pick.\(entry.range.lowerBound)")
     }
 
@@ -448,7 +624,8 @@ struct TimelineWorkspace: View {
 
     private func trackLabels(_ tracks: [TimelineLane]) -> some View {
         VStack(spacing: rowSpacing) {
-            keyboardButton.frame(height: rulerHeight)
+            Group { if toolsHidden { restoreTools } else { keyboardButton } }
+                .frame(height: rulerHeight)
             ForEach(tracks) { lane in
                 let kinds = lane.kinds
                 VStack(spacing: 4) {
@@ -456,7 +633,7 @@ struct TimelineWorkspace: View {
                         .foregroundStyle(kinds == ["audio"] ? palette.lavender : palette.mint)
                     Text("T\(lane.track)").font(.caption2.monospacedDigit().weight(.medium))
                         .lineLimit(1).minimumScaleFactor(0.5)
-                    if !compact {
+                    if !compact && laneHeight > 44 {
                         Text(proText(kinds == ["audio"] ? "Audio" : kinds == ["image"] ? "Still" : kinds == ["video"] ? "Video" : "Mixed"))
                             .font(.caption2).foregroundStyle(.secondary)
                             .lineLimit(1).minimumScaleFactor(0.65)
@@ -748,9 +925,10 @@ private func mediaSymbol(_ asset: MediaAsset?) -> String {
     }
 }
 
-private func workspaceTick(_ time: CMTime, duration: Int64) -> Int64 {
-    guard time.isNumeric else { return 0 }
-    let scaled = CMTimeConvertScale(time, timescale: Project.timescale, method: .roundTowardZero)
+/// Match CutDesk.playheadTick and Split, including fractional media ticks.
+func workspaceTick(_ time: CMTime, duration: Int64) -> Int64 {
+    guard time.isNumeric, duration > 0 else { return 0 }
+    let scaled = CMTimeConvertScale(time, timescale: Project.timescale, method: .roundHalfAwayFromZero)
     guard scaled.isNumeric else { return 0 }
     return min(duration, max(0, scaled.value))
 }
@@ -906,7 +1084,7 @@ private struct TimelinePlayhead: View {
 
 private extension TimelineWorkspace {
     enum ToolSheet: String, Identifiable {
-        case commands, find, timecode, review, extractAudio, soundLibrary
+        case commands, find, timecode, review, extractAudio, soundLibrary, layout
         var id: String { rawValue }
     }
 
@@ -936,8 +1114,9 @@ private extension TimelineWorkspace {
     var commandControls: some View {
         tool("command.square", "Commands and shortcuts", "commands") { perform(.help) }
             .foregroundStyle(palette.mint)
-            .help(proText("Commands and shortcuts"))
+            .help(toolHelp(.help))
             .contextMenu {
+                Button(proText("Timeline layout"), systemImage: "slider.horizontal.3") { perform(.layout) }
                 Button(proText(showWaveforms ? "Hide waveforms" : "Show waveforms"), systemImage: "waveform") {
                     showWaveforms.toggle()
                 }
@@ -947,19 +1126,6 @@ private extension TimelineWorkspace {
                 Button(proText("Sound library"), systemImage: "music.note.list") { perform(.soundLibrary) }
                 Button(proText("Show or hide jog wheel"), systemImage: "dial.medium") { perform(.jog) }
             }
-    }
-
-    var quickTools: some View {
-        HStack(spacing: 2) {
-            tool("magnifyingglass", "Find in timeline", "find",
-                 disabled: seekPending) { perform(.find) }
-            tool("checklist", "Review timeline", "review", disabled: seekPending) { perform(.review) }
-            tool("timer", "Go to timecode", "timecode",
-                 disabled: seekPending) { perform(.timecode) }
-            tool("music.note.list", "Sound library", "library", disabled: seekPending) { perform(.soundLibrary) }
-            tool("dial.medium", "Show or hide jog wheel", "dial") { perform(.jog) }
-                .foregroundStyle(showJog ? palette.mint : Color.primary)
-        }
     }
 
     @ViewBuilder
@@ -1005,6 +1171,14 @@ private extension TimelineWorkspace {
     @ViewBuilder
     func proSheet(_ page: ToolSheet) -> some View {
         switch page {
+        case .layout:
+            TimelineWorkbenchSheet(settings: workbench, keyboard: keyboard.layout, canDock: canDock, compact: compact) {
+                settings, hide in
+                guard sheet == .layout else { return }
+                workbench = settings
+                toolsHidden = hide
+                sheet = nil
+            }
         case .commands:
             TimelineCommandSheet(preferences: keyboard, available: canPerform) { action in
                 queuedCommand = action
@@ -1096,7 +1270,7 @@ private extension TimelineWorkspace {
     }
 
     func canPerform(_ action: TimelineCommand) -> Bool {
-        guard !seekPending || [.help, .zoomOut, .zoomIn, .fit, .focusClip, .pause, .jog].contains(action) else { return false }
+        guard !seekPending || [.help, .layout, .cycleTools, .focusWorkspace, .zoomOut, .zoomIn, .fit, .focusClip, .pause, .jog].contains(action) else { return false }
         switch action {
         case .extractAudio:
             guard let clip = selectedEntry?.clip else { return false }
@@ -1142,7 +1316,28 @@ private extension TimelineWorkspace {
         case .fit: setZoom(1)
         case .focusClip:
             if let selectedEntry { fitClip(selectedEntry) }
-        case .jog: showJog.toggle()
+        case .jog:
+            if toolsHidden { toolsHidden = false; showJog = true }
+            else { showJog.toggle() }
+        case .layout:
+            keyboardSuspended = true
+            sheet = .layout
+        case .cycleTools:
+            toolsHidden = false
+            workbench.cycle()
+            commandMessage = workbench.mode.title
+        case .focusWorkspace:
+            toolsHidden.toggle()
+            commandMessage = nil
+            snapMessage = nil
+        case .toggleNavigator:
+            if canDock {
+                workbench.preferNavigator = !arrangement.docked
+                toolsHidden = false
+            } else {
+                keyboardSuspended = true
+                showList = true
+            }
         case .markIn, .markOut, .markClip, .addMarker:
             do {
                 switch action {
@@ -1174,9 +1369,13 @@ private extension TimelineWorkspace {
         case .toggleMulti:
             if session.isSelecting { session.clearSelection() } else { session.isSelecting = true }
         case .clipList:
-            keyboardSuspended = true
-            showGaps = false
-            showList = true
+            if arrangement.docked {
+                showGaps.toggle()
+            } else {
+                keyboardSuspended = true
+                showGaps = false
+                showList = true
+            }
         case .extractAudio:
             if let clip = selectedEntry?.clip { openAudioFile(for: clip) }
         case .timecode, .find, .review, .soundLibrary, .help:
