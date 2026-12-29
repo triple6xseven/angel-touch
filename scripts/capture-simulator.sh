@@ -415,9 +415,9 @@ assert_alive
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 launch --angel-speed-smoke
 speed="$DATA/tmp/angel-speed-receipt.json"
-wait_file "$speed" 420
+wait_file "$speed" 540
 cp "$speed" "$OUT/Angel-speed-receipt.json"
-for fixture in Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4 Angel-pitch-preserve.mp4 Angel-pitch-preserve.m4a Angel-pitch-follow.mp4 Angel-pitch-follow.m4a Angel-pitch-captioned.mp4; do
+for fixture in Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4 Angel-pitch-preserve.mp4 Angel-pitch-preserve.m4a Angel-pitch-follow.mp4 Angel-pitch-follow.m4a Angel-pitch-captioned.mp4 Angel-reverse-copy.mp4 Angel-reverse-portrait.mp4; do
   if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
 done
 python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
@@ -434,8 +434,16 @@ if not any("FREEZE_FRAME_V1" in observation for observation in receipt.get("obse
     sys.exit("Freeze frame native smoke marker missing")
 if not any("AUDIO_PITCH_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Audio pitch native smoke marker missing")
-print("Native playback speed, velocity, freeze frame and audio pitch smoke receipt passed")
+if not any("REVERSE_COPY_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Reverse copy native smoke marker missing")
+if not any("PITCH_EDITOR_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Editor audio pitch invalidation smoke marker missing")
+if not any("REVERSE_EDITOR_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Reverse editor transaction smoke marker missing")
+print("Native speed, freeze, audio pitch and reverse copy smoke receipt passed")
 PYSPEED
+test -s "$OUT/Angel-reverse-copy.mp4"
+test -s "$OUT/Angel-reverse-portrait.mp4"
 assert_alive
 
 # Cold-start privacy must be measured with an existing valid project.

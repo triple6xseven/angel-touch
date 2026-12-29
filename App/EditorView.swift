@@ -488,6 +488,7 @@ private final class CutDesk: ObservableObject {
             }
         let mediaChanged = sourcesChanged || value.clips != project.clips || value.transitions != project.transitions ||
             value.canvasWidth != project.canvasWidth || value.canvasHeight != project.canvasHeight ||
+            value.audioPitch != project.audioPitch ||
             (!value.clips.isEmpty && prepared == nil)
         let next: PreparedMedia?
         if mediaChanged {
@@ -902,6 +903,32 @@ private final class CutDesk: ObservableObject {
             var value = project
             try value.setVelocityPlan(clipID: clip.id, plan: plan)
             try await commit(value, selecting: clip.id)
+        }
+    }
+
+    func reverseCopy(_ clip:Clip) async {
+        guard !backgroundRenderActive else {note="Finish or cancel the background export first.";return}
+        await run("Rendering reverse copy") { [self] in
+            guard selection==clip,let previous=prepared else {throw DeskError.selectionChanged}
+            let baseline=project,epoch=workspaceEpoch,at=player.currentTime()
+            let playhead=playheadTick()
+            // Verify limits before releasing the current thumbnail/player.
+            _ = try ReverseCopyPlan(project:baseline,selectedClipID:clip.id)
+            player.pause();player.replaceCurrentItem(with:nil)
+            defer {
+                if workspaceEpoch==epoch,player.currentItem==nil,isProjectOpen {
+                    player.replaceCurrentItem(with:previous.makePlayerItem())
+                    if at.isNumeric {player.seek(to:at)}
+                }
+            }
+            let copy=try await ReverseCopyMedia.create(project:baseline,selectedClipID:clip.id)
+            do {
+                guard workspaceEpoch==epoch,project==baseline,selection==clip else {throw DeskError.selectionChanged}
+                try await commit(copy.project,selecting:clip.id,preservingPlayhead:playhead)
+            } catch {
+                try? MediaPipeline.discardUncommittedImport(copy.imported)
+                throw error
+            }
         }
     }
 
@@ -1539,6 +1566,73 @@ private final class CutDesk: ObservableObject {
         let size=try await track.load(.naturalSize)
         guard abs(size.width)==320,abs(size.height)==180 else { throw DeskError.selectionChanged }
         return "BACKGROUND_MOVIE_SNAPSHOT_V1: actual independent 320×180 MP4 rendered while a real editor canvas edit to 360×200 succeeded, earlier snapshot receipt classified correctly, source bytes unchanged. No preview item replaced by export."
+    }
+
+    func debugReverseEditor() async throws -> String {
+        let test=CutDesk(recordsLastProject:false)
+        await test.newProject(persistEmpty:false)
+        guard test.isProjectOpen else {throw DeskError.empty}
+        let id=test.projectID
+        let fixture=FileManager.default.temporaryDirectory.appendingPathComponent("Angel-reverse-editor-"+UUID().uuidString+".mov")
+        var owned:[MediaAsset]=[]
+        defer {
+            test.closeProject()
+            do {
+                try WorkspaceProjects.remove(id)
+                for asset in owned {try? MediaPipeline.discardUncommittedImport(asset)}
+            } catch {}
+            try? FileManager.default.removeItem(at:fixture)
+        }
+        try await DebugPrivacySmoke.writeFixture(fixture,showUntil:24)
+        await test.importFiles([fixture])
+        owned=test.project.assets
+        await test.setCanvas(width:320,height:180)
+        guard let clip=test.selection,let source=test.asset(clip) else {throw DeskError.empty}
+        let before=test.project, bytes=try Data(contentsOf:MediaPipeline.mediaURL(for:source))
+        await test.reverseCopy(clip)
+        owned=test.project.assets
+        guard owned.count==2,test.selection?.id==clip.id,test.selection?.assetID != source.id,
+              test.player.currentItem != nil,test.canUndo else {
+            throw NSError(domain:"Angel.ReverseEditor",code:1,userInfo:[NSLocalizedDescriptionKey:test.note ?? "Reverse editor transaction failed."])
+        }
+        let after=test.project,derived=owned[1],url=try MediaPipeline.mediaURL(for:derived)
+        await test.undo(false)
+        guard test.project==before,FileManager.default.fileExists(atPath:url.path) else {throw DeskError.selectionChanged}
+        await test.undo(true)
+        guard test.project==after,FileManager.default.fileExists(atPath:url.path),
+              try Data(contentsOf:MediaPipeline.mediaURL(for:source))==bytes else {throw DeskError.selectionChanged}
+        return "REVERSE_EDITOR_V1: actual CutDesk transaction, native graph, one Undo/Redo, original and derived file retained."
+    }
+
+    func debugPitchEditor() async throws -> String {
+        let test=CutDesk(recordsLastProject:false)
+        await test.newProject(persistEmpty:false)
+        guard test.isProjectOpen else {throw DeskError.empty}
+        let id=test.projectID
+        let fixture=FileManager.default.temporaryDirectory.appendingPathComponent("Angel-pitch-editor-"+UUID().uuidString+".wav")
+        var owned:MediaAsset?
+        defer {
+            test.closeProject()
+            do {
+                try WorkspaceProjects.remove(id)
+                if let owned {try? MediaPipeline.discardUncommittedImport(owned)}
+            } catch {}
+            try? FileManager.default.removeItem(at:fixture)
+        }
+        try DebugAudioMixSmoke.writeDiagnosticWave(fixture,frequency:440,early:0.1,later:0.2,length:2)
+        await test.importFiles([fixture])
+        owned=test.project.assets.first
+        guard let clip=test.selection else {throw DeskError.empty}
+        await test.playbackSpeed(clip,speed:.half)
+        guard test.project.clips.first?.playbackSpeed == .half,
+              test.player.currentItem?.audioTimePitchAlgorithm == .spectral else {throw DeskError.selectionChanged}
+        let before=test.project,item=test.player.currentItem
+        await test.setAudioPitch(.followSpeed)
+        guard test.project.audioPitch == .followSpeed,test.player.currentItem !== item,
+              test.player.currentItem?.audioTimePitchAlgorithm == .varispeed else {throw DeskError.selectionChanged}
+        await test.undo(false)
+        guard test.project==before,test.player.currentItem?.audioTimePitchAlgorithm == .spectral else {throw DeskError.selectionChanged}
+        return "PITCH_EDITOR_V1: actual CutDesk mode change rebuilt preview and Undo restored spectral."
     }
 
     func debugBackgroundImport() async throws -> String {
@@ -2278,7 +2372,7 @@ struct EditorView: View {
             if ProcessInfo.processInfo.arguments.contains("--angel-speed-smoke") {
                 let receiptPath = FileManager.default.temporaryDirectory.appendingPathComponent("angel-speed-receipt.json")
                 let receipt: DebugHighlightSmoke.Receipt
-                do { receipt = .init(ok: true, observations: [try await DebugSpeedSmoke.run()]) }
+                do { receipt = .init(ok: true, observations: [try await DebugSpeedSmoke.run(),try await desk.debugPitchEditor(),try await desk.debugReverseEditor()]) }
                 catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
                 if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
             }
@@ -4105,11 +4199,17 @@ struct EditorView: View {
                         }
                     }
                     Text("Clean picture only; captions and audio pause during the hold.")
+                    Section("Reverse · rendered copy") {
+                        Button("Reverse picture and sound",systemImage:"backward.end") {
+                            Task { await desk.reverseCopy(clip) }
+                        }
+                        Text("Up to 10 seconds, 1080p. Bakes current edits; Undo restores the original.")
+                    }
                 } label: {
-                    ShelfTile(title: "Freeze", icon: "pause.rectangle", accent: palette.mint)
+                    ShelfTile(title: "Freeze / Reverse", icon: "pause.rectangle", accent: palette.mint)
                 }.buttonStyle(.plain)
                     .disabled(desk.seekPending)
-                    .accessibilityHint("Insert a silent freeze frame and shift all later tracks equally. Undo restores the timeline.")
+                    .accessibilityHint("Freeze the playhead or create a reverse copy. Original media stays intact.")
             }
             tool("Duplicate", icon: "plus.square.on.square") { Task { await desk.duplicate() } }
             if desk.project.containsGaps(on: clip.track) {

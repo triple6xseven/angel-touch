@@ -265,8 +265,9 @@ enum DebugSpeedSmoke {
         let freezeProof = try await qualifyFreeze(video: captioned, audio: audio, root: root,
                                                   originalVideo: vOriginal, originalAudio: aOriginal)
         let pitchProof = try await DebugPitchSmoke.run(video: captioned, audio: audio, root: root)
+        let reverseProof = try await qualifyReverse(video: video,root:root)
         let curveProof = " | VELOCITY_V1: actual single-clip three-rate MP4 2.75s, source caption 1200→1650, preview/decoded visual step, gain and A/V source energy step, v8 roundtrip and unchanged original; RMS \(varQuiet)→\(varLoud), 50% gain/control ratios \(quietRatio), \(middleRatio), \(loudRatio); independent pre-encode PCM ratio \(preRatio); three exact separate native source/target mappings."
-        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No optical-flow guarantee." + curveProof + smoothProof + freezeProof + pitchProof
+        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No optical-flow guarantee." + curveProof + smoothProof + freezeProof + pitchProof + reverseProof
     }
 
     private static func qualifySmooth(video: MediaAsset, audio: MediaAsset, root: URL,
@@ -404,6 +405,130 @@ enum DebugSpeedSmoke {
         if FileManager.default.fileExists(atPath: proof.path) { try FileManager.default.removeItem(at: proof) }
         try FileManager.default.copyItem(at: movie, to: proof)
         return " | FREEZE_FRAME_V1: actual clean frame held 1s, preview/MP4 contrast \(first)/\(last)/\(preview), resumed \(resumed), audio before/hold/after \(pre)/\(silent)/\(post), caption gap, held privacy cover in owned PNG and MP4, 3s total, undo/redo and source bytes verified."
+    }
+
+
+    /// Real stereo test tone with deliberately different energy per channel.
+    /// No soundtrack or model, just synthetic samples and known intervals.
+    private static func writeReverseTestWave(_ url:URL)throws {
+        let rate=48_000,count=rate*2
+        var data=Data();data.reserveCapacity(44+count*4)
+        func text(_ s:String){data.append(contentsOf:s.utf8)}
+        func u32(_ v:UInt32){var n=v.littleEndian;withUnsafeBytes(of:&n){data.append(contentsOf:$0)}}
+        func u16(_ v:UInt16){var n=v.littleEndian;withUnsafeBytes(of:&n){data.append(contentsOf:$0)}}
+        text("RIFF");u32(UInt32(36+count*4));text("WAVEfmt ");u32(16);u16(1);u16(2)
+        u32(UInt32(rate));u32(UInt32(rate*4));u16(4);u16(16);text("data");u32(UInt32(count*4))
+        for i in 0..<count {
+            let time=Double(i)/Double(rate), early=i<rate
+            let a=sin(time*2 * .pi*330)*(early ? 0.26:0.035)
+            let b=sin(time*2 * .pi*660)*(early ? 0.035:0.26)
+            u16(UInt16(bitPattern:Int16(a*32767)));u16(UInt16(bitPattern:Int16(b*32767)))
+        }
+        try data.write(to:url,options:.atomic)
+    }
+
+    private static func channelEnergy(_ url:URL,start:Double)async throws -> (Double,Double) {
+        let asset=AVURLAsset(url:url)
+        let tracks=try await asset.loadTracks(withMediaType:.audio)
+        guard tracks.count==1,let track=tracks.first else {throw Failure(detail:"Reverse evidence lacks audio.")}
+        let reader=try AVAssetReader(asset:asset)
+        reader.timeRange=CMTimeRange(start:CMTime(seconds:start,preferredTimescale:48_000),duration:CMTime(value:12_000,timescale:48_000))
+        let output=AVAssetReaderTrackOutput(track:track,outputSettings:[
+            AVFormatIDKey:kAudioFormatLinearPCM,AVSampleRateKey:48_000,AVNumberOfChannelsKey:2,
+            AVLinearPCMBitDepthKey:16,AVLinearPCMIsFloatKey:false,AVLinearPCMIsBigEndianKey:false,AVLinearPCMIsNonInterleaved:false
+        ])
+        guard reader.canAdd(output) else {throw Failure(detail:"Reverse evidence PCM decoder unavailable.")}
+        reader.add(output);guard reader.startReading() else {throw reader.error ?? Failure(detail:"Reverse evidence reader failed.")}
+        defer {if reader.status == .reading {reader.cancelReading()}}
+        var left=0.0,right=0.0,count=0
+        while let sample=output.copyNextSampleBuffer() {
+            guard let block=CMSampleBufferGetDataBuffer(sample) else {throw Failure(detail:"Reverse evidence PCM missing.")}
+            let bytes=CMBlockBufferGetDataLength(block)
+            guard bytes>0,bytes.isMultiple(of:4),bytes<=192_000 else {throw Failure(detail:"Reverse evidence invalid PCM size.")}
+            var audio=[Int16](repeating:0,count:bytes/2)
+            let status=audio.withUnsafeMutableBytes{raw -> OSStatus in
+                guard let address=raw.baseAddress else {return -1}
+                return CMBlockBufferCopyDataBytes(block,atOffset:0,dataLength:bytes,destination:address)
+            }
+            guard status==noErr else {throw Failure(detail:"Reverse evidence PCM copy failed.")}
+            for i in stride(from:0,to:audio.count,by:2){
+                let a=Double(Int16(littleEndian:audio[i]))/32768,b=Double(Int16(littleEndian:audio[i+1]))/32768
+                left+=a*a;right+=b*b;count+=1
+            }
+        }
+        guard reader.status == .completed,(10_000...14_000).contains(count) else {throw Failure(detail:"Reverse evidence PCM coverage \(count).")}
+        return (sqrt(left/Double(count)),sqrt(right/Double(count)))
+    }
+
+    private static func qualifyReverse(video:MediaAsset,root:URL) async throws -> String {
+        let sourceVideo=try MediaPipeline.mediaURL(for:video),originalBytes=try Data(contentsOf:sourceVideo)
+        let wav=root.appendingPathComponent("reverse-stereo.wav")
+        try writeReverseTestWave(wav)
+        let sound=try await MediaPipeline.importFile(wav)
+        defer {try? MediaPipeline.discardUncommittedImport(sound)}
+        let sourceProject=Project(assets:[video,sound],clips:[
+            Clip(assetID:video.id,sourceDurationTicks:1200),Clip(assetID:sound.id,sourceDurationTicks:1200,track:1)
+        ],canvasWidth:320,canvasHeight:180)
+        let sourceMovie=root.appendingPathComponent("reverse-source.mp4")
+        let prepared=try await MediaPipeline.prepare(sourceProject)
+        try await MediaPipeline.export(prepared,to:sourceMovie)
+        let input=try await MediaPipeline.importFile(sourceMovie)
+        defer {try? MediaPipeline.discardUncommittedImport(input)}
+        let originalURL=try MediaPipeline.mediaURL(for:input),sourceBytes=try Data(contentsOf:originalURL)
+        let front=try await channelEnergy(originalURL,start:0.25),back=try await channelEnergy(originalURL,start:1.40)
+        guard front.0>front.1*3,back.1>back.0*3 else {throw Failure(detail:"Reverse stereo source is not asymmetric: \(front)/\(back).")}
+        guard let region=UnitRegion(x:0.65,y:0.3,width:0.3,height:0.4),let mask=PrivacyMask(style:.cover,region:region) else {throw Failure(detail:"Reverse privacy witness invalid.")}
+        let clip=Clip(assetID:input.id,sourceStartTicks:120,sourceDurationTicks:900,privacyMask:mask)
+        let project=Project(assets:[input],clips:[clip],canvasWidth:320,canvasHeight:180)
+        let result=try await ReverseCopyMedia.create(project:project,selectedClipID:clip.id)
+        defer {try? MediaPipeline.discardUncommittedImport(result.imported)}
+        let direct=try MediaPipeline.mediaURL(for:result.imported)
+        let reversed=AVURLAsset(url:direct)
+        let earlyImage=try await frame(reversed,at:0.2),lateImage=try await frame(reversed,at:1.2)
+        let early=try contrast(earlyImage),late=try contrast(lateImage)
+        func brightness(_ image:CGImage)throws->Int {
+            guard let sample=image.cropping(to:CGRect(x:240,y:90,width:1,height:1)),
+                  let ctx=CGContext(data:nil,width:1,height:1,bitsPerComponent:8,bytesPerRow:4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue),
+                  let data=ctx.data?.assumingMemoryBound(to:UInt8.self) else {throw Failure(detail:"Cannot sample reverse mask.")}
+            ctx.draw(sample,in:CGRect(x:0,y:0,width:1,height:1))
+            return withExtendedLifetime(ctx){max(Int(data[0]),max(Int(data[1]),Int(data[2])))}
+        }
+        let firstAudio=try await channelEnergy(direct,start:0.15),lastAudio=try await channelEnergy(direct,start:1.05)
+        let duration=try await reversed.load(.duration).seconds
+        let reopened=try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(result.project))
+        guard early-late>1200,try brightness(earlyImage)<40,try brightness(lateImage)<40,
+              firstAudio.1>firstAudio.0*2,lastAudio.0>lastAudio.1*2,
+              abs(duration-1.5)<0.04,reopened==result.project,
+              reopened.clips[0].timelineDurationTicks==900,reopened.clips[0].id==clip.id,
+              reopened.clips[0].privacyMask==nil,reopened.assets.first==input else {
+            throw Failure(detail:"Reverse output mismatch: visual \(early)/\(late), stereo \(firstAudio)/\(lastAudio), duration \(duration).")
+        }
+        let playback=try await MediaPipeline.prepare(reopened)
+        let item=playback.makePlayerItem()
+        let preview=try contrast(await frame(item.asset,at:0.2,composition:item.videoComposition))
+        guard abs(preview-early)<650 else {throw Failure(detail:"Reverse derived asset/preview mismatch.")}
+        var history=try ProjectHistory(project)
+        try history.edit{$0=reopened};history.undo()
+        guard history.current==project else {throw Failure(detail:"Reverse undo failed.")}
+        history.redo()
+        guard history.current==reopened,try Data(contentsOf:originalURL)==sourceBytes,
+              try Data(contentsOf:sourceVideo)==originalBytes else {throw Failure(detail:"Reverse redo or original source failed.")}
+        // Also qualify a portrait, silent source. No phantom audio track.
+        let portraitClip=Clip(assetID:video.id,sourceStartTicks:0,sourceDurationTicks:600)
+        let portrait=Project(assets:[video],clips:[portraitClip],canvasWidth:180,canvasHeight:320)
+        let portraitResult=try await ReverseCopyMedia.create(project:portrait,selectedClipID:portraitClip.id)
+        defer {try? MediaPipeline.discardUncommittedImport(portraitResult.imported)}
+        let portraitURL=try MediaPipeline.mediaURL(for:portraitResult.imported)
+        let portraitAV=AVURLAsset(url:portraitURL)
+        let portraitTracks=try await portraitAV.loadTracks(withMediaType:.video)
+        let portraitAudio=try await portraitAV.loadTracks(withMediaType:.audio)
+        guard portraitTracks.count==1,let track=portraitTracks.first,portraitAudio.isEmpty,
+              try await track.load(.naturalSize)==CGSize(width:180,height:320) else {throw Failure(detail:"Reverse portrait or silence failed.")}
+        for (name,url) in [("Angel-reverse-copy.mp4",direct),("Angel-reverse-portrait.mp4",portraitURL)] {
+            let proof=FileManager.default.temporaryDirectory.appendingPathComponent(name)
+            try? FileManager.default.removeItem(at:proof);try FileManager.default.copyItem(at:url,to:proof)
+        }
+        return " | REVERSE_COPY_V1: actual trimmed 45-frame 1.5s reversed copy, picture \(early)/\(late), preview \(preview), stereo early \(firstAudio) late \(lastAudio), mask baked, silent 180×320 portrait, exact timeline, undo/redo and original bytes."
     }
 
 }

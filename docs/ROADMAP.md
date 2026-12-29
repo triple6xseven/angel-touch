@@ -97,6 +97,18 @@ his iPhone XS Max; simulator evidence is not a physical-device benchmark.
   unchanged duration, original and M4A/MP4; actual device listening/performance
   and musical transient quality remain separate tests. v12 only for explicit
   follow-speed, old project formats preserved; no external DSP dependency.
+  Reverse Copy candidate: replace a selected forward opaque base video with
+  an ordinary rendered local copy, 30 fps grid, up to 10 seconds/1080p,
+  preserving clip ID, exact timeline extent, neighbors, transition and Undo.
+  Current visual effects, privacy, speed and audio gain are baked; original
+  remains available. Refuse intersecting captions, overlapping pictures/transparent overlays,
+  unsupported SDR/geometry or missing decoded samples. Decode video in
+  descending six-frame NV12 chunks (32 MiB retained-data limit), reverse
+  original mixed stereo PCM frames with gap/trim handling (1.92 MB at 10s),
+  stream AAC/H.264, verify actual frame indices and track dimensions.
+  Native proof requires trimmed reverse picture and stereo landmark order,
+  preserved privacy cover, silent portrait canvas, actual editor Undo/Redo and unchanged source bytes.
+  Not arbitrary long/HDR reversal, no external server or model.
   Freeze Frame candidate: capture a clean, privacy-preserving composited canvas
   at the 30fps playhead, insert a 0.5–3s editable still with global ripple of
   all tracks, silence/caption gap during the hold, one Undo. Up to 1920px per
