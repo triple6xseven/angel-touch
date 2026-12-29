@@ -541,8 +541,18 @@ rm -f "$DATA/tmp/angel-director-host-ready"
 launch --angel-director-host-demo
 capture_landscape "$DATA/tmp/angel-director-host-ready" "$OUT/25-director-host.png"
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
-rm -f "$DATA/tmp/angel-batch-host-ready"
+rm -f "$DATA/tmp/angel-batch-host-ready" "$DATA/tmp/angel-batch-host-state.txt"
 launch --angel-batch-host-demo
+if ! wait_file "$DATA/tmp/angel-batch-host-ready" 90; then
+  # Preserve the actual failed presentation and queue state for diagnosis.
+  # This is NOT a passing screenshot; the original mandatory marker remains.
+  if [[ -s "$DATA/tmp/angel-batch-host-state.txt" ]]; then
+    cp "$DATA/tmp/angel-batch-host-state.txt" "$OUT/26-batch-host-state.txt"
+    cat "$OUT/26-batch-host-state.txt"
+  fi
+  xcrun simctl io "$DEVICE" screenshot "$OUT/26-batch-host-failure.png" || true
+  exit 1
+fi
 capture_landscape "$DATA/tmp/angel-batch-host-ready" "$OUT/26-batch-host.png"
 # The Velocity demo persists a retime; Director must be captured before it.
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"

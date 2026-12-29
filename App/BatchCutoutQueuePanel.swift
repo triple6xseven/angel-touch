@@ -43,7 +43,31 @@ struct BatchCutoutStatusTile: View {
         .accessibilityIdentifier("workspace.batchCutout")
 #if DEBUG
         .task {
-            if ProcessInfo.processInfo.arguments.contains("--angel-batch-host-demo") { details = true }
+            guard ProcessInfo.processInfo.arguments.contains("--angel-batch-host-demo") else { return }
+            // In a cold launch the tile can first mount in Home or portrait
+            // while setup rotates/replaces the workspace. Present only from
+            // the actual settled landscape tile, after the app-owned queue
+            // has restored. A disappearing tile cancels this DEBUG task.
+            let diagnostic = FileManager.default.temporaryDirectory.appendingPathComponent("angel-batch-host-state.txt")
+            for _ in 0..<300 {
+                guard !Task.isCancelled else { return }
+                let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                    .first(where: { $0.activationState == .foregroundActive })
+                let landscape = scene?.interfaceOrientation == .landscapeRight &&
+                    (scene?.coordinateSpace.bounds.width ?? 0) > (scene?.coordinateSpace.bounds.height ?? 0)
+                let state = "landscape=\(landscape) restored=\(controller.restored) busy=\(controller.isBusy) details=\(details) notice=\(controller.notice ?? "none")"
+                try? Data(state.utf8).write(to: diagnostic, options: .atomic)
+                if landscape && controller.restored && !controller.isBusy {
+                    // A scene geometry update may recreate the anchor. Give
+                    // the actual layout a short turn and recheck cancellation.
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    guard !Task.isCancelled else { return }
+                    details = true
+                    try? Data((state + " requested=true").utf8).write(to: diagnostic, options: .atomic)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
         }
 #endif
         .accessibilityLabel("Batch cutout")
