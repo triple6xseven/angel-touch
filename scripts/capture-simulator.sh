@@ -145,7 +145,7 @@ launch --angel-speed-smoke
 speed="$DATA/tmp/angel-speed-receipt.json"
 wait_file "$speed" 540
 cp "$speed" "$OUT/Angel-speed-receipt.json"
-for fixture in Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4 Angel-pitch-preserve.mp4 Angel-pitch-preserve.m4a Angel-pitch-follow.mp4 Angel-pitch-follow.m4a Angel-pitch-captioned.mp4 Angel-pitch-gaps.m4a Angel-pitch-gaps.mp4 Angel-pitch-gaps-clean.mp4 Angel-reverse-copy.mp4 Angel-reverse-portrait.mp4; do
+for fixture in Angel-speed-tail.mp4 Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4 Angel-pitch-preserve.mp4 Angel-pitch-preserve.m4a Angel-pitch-follow.mp4 Angel-pitch-follow.m4a Angel-pitch-captioned.mp4 Angel-pitch-gaps.m4a Angel-pitch-gaps.mp4 Angel-pitch-gaps-clean.mp4 Angel-reverse-copy.mp4 Angel-reverse-portrait.mp4; do
   if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
 done
 python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
@@ -154,6 +154,8 @@ with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native speed smoke did not pass; see Angel-speed-receipt.json")
+if not any("VIDEO_TERMINAL_GRID_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Terminal 405-frame native grid witness missing")
 if not any("VELOCITY_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Variable-rate native smoke marker missing")
 if not any("VELOCITY_SMOOTH_JOIN_V1" in observation for observation in receipt.get("observations", [])):
@@ -170,6 +172,7 @@ if not any("REVERSE_EDITOR_V1" in observation for observation in receipt.get("ob
     sys.exit("Reverse editor transaction smoke marker missing")
 print("Native speed, freeze, audio pitch and reverse copy smoke receipt passed")
 PYSPEED
+test -s "$OUT/Angel-speed-tail.mp4"
 test -s "$OUT/Angel-reverse-copy.mp4"
 test -s "$OUT/Angel-reverse-portrait.mp4"
 assert_alive
@@ -199,7 +202,7 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native render smoke test did not pass; see ZXC-smoke-receipt.json")
 if not any("FAST_CROP_BATCH_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Fast crop real pixel/journal fixture missing")
-for marker in ("MARKUP_PNG_V1", "CAMERA_PATH_V1", "BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1"):
+for marker in ("MARKUP_PNG_V1", "MARKUP_CROP_V2", "CAMERA_PATH_V1", "BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1"):
     if not any(marker in observation for observation in receipt.get("observations", [])):
         sys.exit("Missing required photo integration proof: " + marker)
 print("Native render, retouch, background blur, Photo Studio crop and fast crop batch smoke receipts passed")

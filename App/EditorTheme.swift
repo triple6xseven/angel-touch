@@ -120,6 +120,7 @@ struct EditorSettings: View {
     @AppStorage(EditorTheme.storageKey) private var selected = EditorTheme.classic.rawValue
     @AppStorage(WorkspaceStartup.resumeKey) private var resumeLastProject = false
     @AppStorage(FastCropOutputMode.storageKey) private var fastCropMode = FastCropOutputMode.copies.rawValue
+    @AppStorage(MarkupOutputMode.storageKey) private var markupMode = MarkupOutputMode.copies.rawValue
 
     private var palette: EditorPalette { (EditorTheme(rawValue: selected) ?? .classic).palette }
 
@@ -146,6 +147,12 @@ struct EditorSettings: View {
                     }.pickerStyle(.menu)
                         .padding(12).background(palette.raised,in:RoundedRectangle(cornerRadius:12))
                     Text("Every Photos edit requires a separate confirmation and exact source verification. No original is deleted.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("Fast Markup output").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Toggle("Edit the existing Photos photo",isOn:Binding(get:{MarkupOutputMode.read(markupMode) == .editOriginal},set:{markupMode=($0 ? MarkupOutputMode.editOriginal:MarkupOutputMode.copies).rawValue}))
+                        .padding(12).background(palette.raised,in:RoundedRectangle(cornerRadius:12))
+                        .accessibilityIdentifier("settings.markupEditOriginal")
+                    Text("Off by default: Save creates a PNG copy. On: confirm a reversible edit of the same selected asset, only when Photos supports a verified full-resolution PNG with compatible capture metadata.")
                         .font(.caption).foregroundStyle(.secondary)
                     Label("Native effects · Local editing", systemImage: "lock.shield")
                         .font(.footnote.weight(.medium)).foregroundStyle(.secondary)

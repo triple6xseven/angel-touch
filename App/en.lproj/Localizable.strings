@@ -671,3 +671,25 @@
 "Move later" = "Move later";
 "No effects selected. Add an effect, or Apply to clear this clip." = "No effects selected. Add an effect, or Apply to clear this clip.";
 "Effects render from top to bottom. Each follows source time through cuts and speed changes. Apply to the selected clip, then play the actual preview." = "Effects render from top to bottom. Each follows source time through cuts and speed changes. Apply to the selected clip, then play the actual preview.";
+
+"Fast Markup output" = "Fast Markup output";
+"Edit the existing Photos photo" = "Edit the existing Photos photo";
+"Off by default: Save creates a PNG copy. On: confirm a reversible edit of the same selected asset, only when Photos supports a verified full-resolution PNG with compatible capture metadata." = "Off by default: Save creates a PNG copy. On: confirm a reversible edit of the same selected asset, only when Photos supports a verified full-resolution PNG with compatible capture metadata.";
+"Edit selected photos in Photos?" = "Edit selected photos in Photos?";
+"Edit in Photos" = "Edit in Photos";
+"The same photo stays in your library. Photos retains the original for Revert. Unsupported formats or changed sources are refused, never converted to a new copy automatically." = "The same photo stays in your library. Photos retains the original for Revert. Unsupported formats or changed sources are refused, never converted to a new copy automatically.";
+"Edit all marked photos" = "Edit all marked photos";
+"Auto crop" = "Auto crop";
+"Crop all" = "Crop all";
+"Adjust crop frame" = "Adjust crop frame";
+"Apply crop" = "Apply crop";
+"Rotate photo" = "Rotate photo";
+"Apply snapped rotation" = "Apply snapped rotation";
+"Reset photo view" = "Reset photo view";
+"One finger draws. Two fingers move, zoom and rotate. Hold to straighten." = "One finger draws. Two fingers move, zoom and rotate. Hold to straighten.";
+"Drag to place a shape. Two fingers navigate." = "Drag to place a shape. Two fingers navigate.";
+"Editing in Photos requires explicit library access." = "Editing in Photos requires explicit library access.";
+"The selected photo changed. No originals were edited; select it again." = "The selected photo changed. No originals were edited; select it again.";
+"This photo or Photos configuration does not support a verified lossless PNG edit. Save a separate copy explicitly if needed." = "This photo or Photos configuration does not support a verified lossless PNG edit. Save a separate copy explicitly if needed.";
+"Could not verify the full-resolution edited PNG. No originals were edited." = "Could not verify the full-resolution edited PNG. No originals were edited.";
+"Compatible capture metadata could not be preserved. No originals were edited." = "Compatible capture metadata could not be preserved. No originals were edited.";

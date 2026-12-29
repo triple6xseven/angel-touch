@@ -356,7 +356,7 @@ enum CaptionBurnExport {
         var pendingVideo: CMSampleBuffer?
         var recoveredFinal: CIImage?
         var pictureReaderEnded = false
-        var pictureReaderEndedWithRecovery = false
+        var tailGenerator: AVAssetImageGenerator?
         var pendingAudio: CMSampleBuffer?
         var audioReaderEnded = false
         var lastAudioFormat: CMFormatDescription?
@@ -392,17 +392,24 @@ enum CaptionBurnExport {
                         throw reader.error ?? CaptionStreamIssue.cannotRead
                     }
                     pictureReaderEnded = true
-                    if cursor.acceptedCount + 1 == cursor.frameCount, !pictureReaderEndedWithRecovery {
-                        // The silent native preset can omit precisely the final
-                        // CFR tick (observed 149/150). Recover only that actual
-                        // frame from the ORIGINAL graph, never repeat a frame
-                        // or synthesize missing interior content.
-                        let tick = cursor.acceptedCount * CaptionBurnPlan.frameTicks
+                    if let tick = cursor.terminalRecoveryTick {
+                        // Build 198 yielded a valid 401/405 prefix; the
+                        // native intermediate can omit several terminal
+                        // ticks, not just 149/150. Recover only the bounded
+                        // suffix from the ORIGINAL graph. Every actualTime
+                        // still has to match the next exact tick and no
+                        // frame is ever repeated to invent missing content.
                         let time = CMTime(value: tick, timescale: Project.timescale)
-                        let generator = AVAssetImageGenerator(asset: input.composition)
-                        generator.videoComposition = input.visuals
-                        generator.requestedTimeToleranceBefore = .zero
-                        generator.requestedTimeToleranceAfter = .zero
+                        let generator: AVAssetImageGenerator
+                        if let existing = tailGenerator {
+                            generator = existing
+                        } else {
+                            generator = AVAssetImageGenerator(asset: input.composition)
+                            generator.videoComposition = input.visuals
+                            generator.requestedTimeToleranceBefore = .zero
+                            generator.requestedTimeToleranceAfter = .zero
+                            tailGenerator = generator
+                        }
                         let result = try await withTaskCancellationHandler(operation: {
                             try await generator.image(at: time)
                         }, onCancel: { generator.cancelAllCGImageGeneration() })
@@ -411,10 +418,9 @@ enum CaptionBurnExport {
                         guard result.actualTime.isNumeric, result.actualTime.epoch == 0,
                               check.acceptNative(value: result.actualTime.value, timescale: result.actualTime.timescale) == tick,
                               result.image.width == input.overlay.width, result.image.height == input.overlay.height else {
-                            throw CaptionStreamIssue.frameGrid("Exact final-frame recovery failed at \(tick)/600.")
+                            throw CaptionStreamIssue.frameGrid("Exact terminal recovery failed at \(tick)/600; actual \(result.actualTime.value)/\(result.actualTime.timescale).")
                         }
                         recoveredFinal = CIImage(cgImage: result.image)
-                        pictureReaderEndedWithRecovery = true
                     } else {
                         videoFinished = true
                         videoInput.markAsFinished()

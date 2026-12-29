@@ -671,3 +671,25 @@
 "Move later" = "Ниже в списке";
 "No effects selected. Add an effect, or Apply to clear this clip." = "Нет выбранных эффектов. Добавьте эффект или примените, чтобы очистить клип.";
 "Effects render from top to bottom. Each follows source time through cuts and speed changes. Apply to the selected clip, then play the actual preview." = "Эффекты рендерятся сверху вниз. Каждый следует времени исходника при нарезке и изменении скорости. Примените к выбранному клипу и запустите предпросмотр.";
+
+"Fast Markup output" = "Сохранение Fast Markup";
+"Edit the existing Photos photo" = "Изменять фото в медиатеке";
+"Off by default: Save creates a PNG copy. On: confirm a reversible edit of the same selected asset, only when Photos supports a verified full-resolution PNG with compatible capture metadata." = "По умолчанию сохраняется PNG-копия. При включении подтверждается обратимое изменение того же фото, только если поддерживается проверенный полноразмерный PNG с совместимыми метаданными.";
+"Edit selected photos in Photos?" = "Изменить выбранные фото в медиатеке?";
+"Edit in Photos" = "Изменить в медиатеке";
+"The same photo stays in your library. Photos retains the original for Revert. Unsupported formats or changed sources are refused, never converted to a new copy automatically." = "Фото останется в медиатеке. Оригинал сохранится для отмены изменений. Неподдерживаемые форматы и изменённые источники отклоняются без создания копии.";
+"Edit all marked photos" = "Изменить все отмеченные фото";
+"Auto crop" = "Автообрезка";
+"Crop all" = "Обрезать все";
+"Adjust crop frame" = "Настроить рамку";
+"Apply crop" = "Применить обрезку";
+"Rotate photo" = "Повернуть фото";
+"Apply snapped rotation" = "Применить выровненный поворот";
+"Reset photo view" = "Сбросить вид фото";
+"One finger draws. Two fingers move, zoom and rotate. Hold to straighten." = "Один палец рисует, два перемещают, масштабируют и поворачивают. Удерживайте для выравнивания.";
+"Drag to place a shape. Two fingers navigate." = "Перетащите для создания фигуры. Два пальца управляют видом.";
+"Editing in Photos requires explicit library access." = "Для изменения фото требуется доступ к медиатеке.";
+"The selected photo changed. No originals were edited; select it again." = "Выбранное фото изменилось. Оригиналы не затронуты; выберите его заново.";
+"This photo or Photos configuration does not support a verified lossless PNG edit. Save a separate copy explicitly if needed." = "Фото или настройки медиатеки не поддерживают проверенное редактирование PNG без потерь. При необходимости сохраните отдельную копию.";
+"Could not verify the full-resolution edited PNG. No originals were edited." = "Не удалось проверить полноразмерный PNG. Оригиналы не изменены.";
+"Compatible capture metadata could not be preserved. No originals were edited." = "Не удалось сохранить совместимые метаданные съёмки. Оригиналы не изменены.";

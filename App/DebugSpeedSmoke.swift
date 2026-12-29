@@ -170,6 +170,45 @@ enum DebugSpeedSmoke {
               try await exported.loadTracks(withMediaType: .audio).count == 1
         else { throw Failure(detail: "Retimed MP4 duration/audio wrong: \(decodedDuration)") }
 
+        // Independent decoded grid: Build 198 ended at 401/405. Inspect
+        // all 405 actual output samples and compare every final four tick
+        // image with the original composed preview, not a held final frame.
+        guard let track = try await exported.loadTracks(withMediaType: .video).first,
+              var grid = CaptionFrameSequence(durationTicks: 8100) else {
+            throw Failure(detail: "Missing retimed video track.")
+        }
+        let reader = try AVAssetReader(asset:exported)
+        let output = AVAssetReaderTrackOutput(track:track,outputSettings:[
+            kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA
+        ])
+        output.alwaysCopiesSampleData=false
+        guard reader.canAdd(output) else {throw Failure(detail:"Cannot decode retimed frame grid.")}
+        reader.add(output)
+        guard reader.startReading() else {throw reader.error ?? Failure(detail:"Retimed frame reader failed.")}
+        defer {if reader.status == .reading {reader.cancelReading()}}
+        while let sample=autoreleasepool(invoking:{output.copyNextSampleBuffer()}) {
+            try Task.checkCancellation()
+            let pts=CMSampleBufferGetOutputPresentationTimeStamp(sample)
+            guard pts.isNumeric,pts.epoch==0,CMSampleBufferGetImageBuffer(sample) != nil,
+                  grid.acceptNative(value:pts.value,timescale:pts.timescale) != nil else {
+                throw Failure(detail:"Retimed frame grid mismatch at \(grid.acceptedCount).")
+            }
+        }
+        guard reader.status == .completed,grid.isComplete,grid.acceptedCount==405 else {
+            throw Failure(detail:"Retimed decoded grid \(grid.acceptedCount)/405.")
+        }
+        for i in 401..<405 {
+            let time=Double(i)/30
+            let observed=try contrast(await frame(exported,at:time))
+            let expected=try contrast(await frame(prepared.composition,at:time,composition:prepared.visuals))
+            guard abs(expected-observed)<650 else {
+                throw Failure(detail:"Terminal frame \(i) mismatch: \(expected)/\(observed).")
+            }
+        }
+        let tailProof=fm.temporaryDirectory.appendingPathComponent("Angel-speed-tail.mp4")
+        if fm.fileExists(atPath:tailProof.path) {try fm.removeItem(at:tailProof)}
+        try fm.copyItem(at:movie,to:tailProof)
+
         let raw = AVURLAsset(url: vOriginal)
         let present = try contrast(await frame(raw, at: 0.5))
         let absent = try contrast(await frame(raw, at: 1.5))
@@ -267,7 +306,7 @@ enum DebugSpeedSmoke {
         let pitchProof = try await DebugPitchSmoke.run(video: captioned, audio: audio, root: root)
         let reverseProof = try await qualifyReverse(video: video,root:root)
         let curveProof = " | VELOCITY_V1: actual single-clip three-rate MP4 2.75s, source caption 1200→1650, preview/decoded visual step, gain and A/V source energy step, v8 roundtrip and unchanged original; RMS \(varQuiet)→\(varLoud), 50% gain/control ratios \(quietRatio), \(middleRatio), \(loudRatio); independent pre-encode PCM ratio \(preRatio); three exact separate native source/target mappings."
-        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No optical-flow guarantee." + curveProof + smoothProof + freezeProof + pitchProof + reverseProof
+        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No optical-flow guarantee. VIDEO_TERMINAL_GRID_V1: independently decoded 405 exact frames; four terminal preview/output samples agree." + curveProof + smoothProof + freezeProof + pitchProof + reverseProof
     }
 
     private static func qualifySmooth(video: MediaAsset, audio: MediaAsset, root: URL,

@@ -102,4 +102,16 @@ extension SmartCropTests {
             XCTAssertTrue(result.didCrop)
         }
     }
+    func testColoredMatteIsOptInAndConservative() {
+        let matte:Color=(59,80,120,255), middle:Color=(220,138,29,255)
+        let pixels=image(320,180){_,y in y>=167 ? matte:middle}
+        XCTAssertFalse(SmartCrop.detect(rgba:pixels,width:320,height:180).didCrop)
+        XCTAssertEqual(SmartCrop.detect(rgba:pixels,width:320,height:180,allowColoredBorders:true).rect,PixelRect(x:0,y:0,width:320,height:167))
+        let flat=image(100,80){_,_ in matte}
+        XCTAssertFalse(SmartCrop.detect(rgba:flat,width:100,height:80,allowColoredBorders:true).didCrop)
+        let edge=image(100,80){x,y in y>=67 && !(x==50 && y==78) ? matte:middle}
+        // A contrasting pixel within the proposed band must remain visible.
+        let cropped=SmartCrop.detect(rgba:edge,width:100,height:80,allowColoredBorders:true)
+        XCTAssertGreaterThanOrEqual(cropped.rect!.y+cropped.rect!.height,79)
+    }
 }
