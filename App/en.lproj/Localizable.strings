@@ -671,3 +671,5 @@
 "Move later" = "Move later";
 "No effects selected. Add an effect, or Apply to clear this clip." = "No effects selected. Add an effect, or Apply to clear this clip.";
 "Effects render from top to bottom. Each follows source time through cuts and speed changes. Apply to the selected clip, then play the actual preview." = "Effects render from top to bottom. Each follows source time through cuts and speed changes. Apply to the selected clip, then play the actual preview.";
+
+"The timeline selection changed. Select the clips again." = "The timeline selection changed. Select the clips again.";

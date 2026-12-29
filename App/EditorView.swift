@@ -83,7 +83,7 @@ private enum DeskError: LocalizedError {
     case invalidCaptionSource, staleCaptionReview, noCaptions, captionDestinationExists
     case noBurnCaptions, movieDestinationExists
     case invalidBeatSource, staleBeatGuide, noNearbyBeat, seekInProgress
-    case staleAudioMix, staleColorGrade
+    case staleAudioMix, staleColorGrade, staleTimelineBatch
     var errorDescription: String? {
         switch self {
         case .empty: return "Add a video, photo or audio file first."
@@ -105,6 +105,7 @@ private enum DeskError: LocalizedError {
         case .seekInProgress: return "Wait for the current timeline seek to finish before using a beat marker."
         case .staleAudioMix: return "The selected source clip changed. Open Audio mix again."
         case .staleColorGrade: return "The selected source clip changed. Open Color grade again."
+        case .staleTimelineBatch: return String(localized: "The timeline selection changed. Select the clips again.")
         }
     }
 }
@@ -243,7 +244,8 @@ private final class CutDesk: ObservableObject {
     private var seekToken = UUID()
     let player = AVPlayer()
     private var prepared: PreparedMedia?
-    private var history: ProjectHistory?
+    private var history: TimelineWorkspaceHistory?
+    @Published var timelineEditSession = TimelineEditSession()
     private var restored = false
 #if DEBUG
     private var demoAttempted = false
@@ -272,6 +274,7 @@ private final class CutDesk: ObservableObject {
         project = Project()
         selectedID = nil
         history = nil
+        timelineEditSession = TimelineEditSession()
         canUndo = false; canRedo = false
         highlightReview = nil; captionReview = nil
         pendingHighlights = nil; pendingCaptions = nil; pendingCrop = nil; scanNotice = nil; scanStatus = nil
@@ -320,7 +323,9 @@ private final class CutDesk: ObservableObject {
             try await replace(next, selecting: nil, persist: false)
             projectID = id
             rememberCurrentProject()
-            setHistory(try ProjectHistory(next, capacity: 30))
+            setHistory(try TimelineWorkspaceHistory(next, capacity: 30))
+            timelineEditSession = TimelineEditSession()
+            timelineEditSession.reconcile(with: next)
             workspaceEpoch = UUID()
             isProjectOpen = true
         }
@@ -345,7 +350,8 @@ private final class CutDesk: ObservableObject {
             try await replace(value, selecting: nil, persist: false)
             projectID = id
             if persistEmpty { rememberCurrentProject() }
-            setHistory(try ProjectHistory(value, capacity: 30))
+            setHistory(try TimelineWorkspaceHistory(value, capacity: 30))
+            timelineEditSession = TimelineEditSession()
             workspaceEpoch = UUID()
             isProjectOpen = true
         }
@@ -528,12 +534,28 @@ private final class CutDesk: ObservableObject {
     }
     private func commit(_ value: Project, selecting id: UUID?, preservingPlayhead: Int64? = nil) async throws {
         guard value != project else { return }
-        var next = try history ?? ProjectHistory(project, capacity: 30)
+        var next = try history ?? TimelineWorkspaceHistory(project, capacity: 30)
         try next.edit { $0 = value }
         try await replace(value, selecting: id, preservingPlayhead: preservingPlayhead)
         setHistory(next)
     }
-    private func setHistory(_ value: ProjectHistory) {
+    func applyTimelineBatch(_ plan: TimelineBatchEditPlan, epoch: UUID) async {
+        guard !seekPending, busy == nil, isProjectOpen else { return }
+        await run("Editing selected clips") { [self] in
+            guard workspaceEpoch == epoch, project == plan.projectBefore,
+                  timelineEditSession.selectedIDs == plan.before.ids else {
+                throw DeskError.staleTimelineBatch
+            }
+            var next = try history ?? TimelineWorkspaceHistory(project, capacity: 30)
+            let selection = try next.apply(plan)
+            try await replace(next.current, selecting: selection.primaryID,
+                              preservingPlayhead: selection.playheadTick)
+            setHistory(next)
+            timelineEditSession.restore(selection, in: project)
+        }
+    }
+
+    private func setHistory(_ value: TimelineWorkspaceHistory) {
         history = value
         canUndo = value.canUndo
         canRedo = value.canRedo
@@ -572,9 +594,11 @@ private final class CutDesk: ObservableObject {
     func undo(_ forwards: Bool) async {
         guard var next = history, forwards ? next.canRedo : next.canUndo else { return }
         await run(forwards ? "Redoing edit" : "Undoing edit") { [self] in
-            if forwards { next.redo() } else { next.undo() }
-            try await replace(next.current, selecting: selectedID)
+            let bookmark = forwards ? next.redo() : next.undo()
+            try await replace(next.current, selecting: bookmark?.primaryID ?? selectedID,
+                              preservingPlayhead: bookmark?.playheadTick)
             setHistory(next)
+            if let bookmark { timelineEditSession.restore(bookmark, in: project) }
         }
     }
     func choose(_ clip: Clip) {
@@ -1433,6 +1457,71 @@ private final class CutDesk: ObservableObject {
         return "Real local motion scan captured source A, selected B while active, decoded A and left the project unchanged; result stayed pending until explicit Review."
     }
 
+    /// Exercise the shipping host on a disposable draft, not the isolated
+    /// selection fixture. The same mutation path prepares the native player,
+    /// saves the editable document and updates one history edge.
+    func debugTimelineBatchHost() async throws -> String {
+        let test = CutDesk(recordsLastProject: false)
+        await test.newProject(persistEmpty: false)
+        guard test.isProjectOpen, test.projectID != WorkspaceProjects.legacyID else { throw DeskError.empty }
+        let id = test.projectID
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("angel-batch-" + UUID().uuidString + ".png")
+        defer {
+            let assets = test.project.assets
+            test.closeProject()
+            do {
+                try WorkspaceProjects.remove(id)
+                for asset in assets { try? MediaPipeline.discardUncommittedImport(asset) }
+            } catch { /* retain sources if the synthetic document remains */ }
+            try? FileManager.default.removeItem(at: fixture)
+        }
+        func waitForSeek() async throws {
+            for _ in 0..<100 {
+                if !test.seekPending { return }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            throw DeskError.seekInProgress
+        }
+        func require(_ condition: Bool, _ stage: String) throws {
+            if !condition { throw NSError(domain: "Angel.BatchHostSmoke", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: stage]) }
+        }
+        try DebugRenderSmoke.fixture(to: fixture)
+        await test.importFiles([fixture, fixture])
+        try await waitForSeek()
+        let before = test.project
+        guard before.clips.count == 2, let first = before.clips.first else { throw DeskError.empty }
+        let sourceURLs = try before.assets.map { try MediaPipeline.mediaURL(for: $0) }
+        let sourceBytes = try sourceURLs.map { try Data(contentsOf: $0) }
+        test.timelineEditSession.reconcile(with: before)
+        for clip in before.clips { test.timelineEditSession.toggle(clip.id) }
+        test.choose(first)
+        try await waitForSeek()
+        let bookmark = TimelineSelection(ids: test.timelineEditSession.selectedIDs, primaryID: first.id,
+                                         playheadTick: first.timelineStartTicks)
+        let plan = try TimelineBatchEditPlan(project: before, selection: bookmark, action: .duplicate)
+        let epoch = test.workspaceEpoch
+        // A different session must not admit the prepared edit.
+        await test.applyTimelineBatch(plan, epoch: UUID())
+        try require(test.project == before, "Stale workspace admitted a batch")
+        await test.applyTimelineBatch(plan, epoch: epoch)
+        try await waitForSeek()
+        try require(test.project == plan.projectAfter && test.timelineEditSession.selectedIDs == plan.after.ids &&
+                    test.selectedID == plan.after.primaryID && test.player.currentItem != nil,
+                    "Batch failed to commit the player, project and selection")
+        try require(try WorkspaceProjects.read(id) == plan.projectAfter, "Batch did not persist")
+        await test.undo(false)
+        try await waitForSeek()
+        try require(test.project == before && test.timelineEditSession.selectedIDs == bookmark.ids &&
+                    test.selectedID == bookmark.primaryID && test.canRedo, "Undo lost the original selection")
+        await test.undo(true)
+        try await waitForSeek()
+        try require(test.project == plan.projectAfter && test.timelineEditSession.selectedIDs == plan.after.ids &&
+                    test.selectedID == plan.after.primaryID && !test.canRedo, "Redo lost the copied selection")
+        try require(try sourceURLs.map { try Data(contentsOf: $0) } == sourceBytes, "Batch changed original bytes")
+        return "TIMELINE_BATCH_HOST_V1: separate local draft, two clips duplicated, native player rebuilt, stale workspace rejected, editable save and single undo/redo restore selections, original bytes identical."
+    }
+
     /// Separate synthetic-only document. Exercise the real read-only lane
     /// and approved commit without touching the displayed demo or its files.
     func debugBackgroundCrop() async throws -> String {
@@ -2259,7 +2348,8 @@ struct EditorView: View {
                     let crop = try await desk.debugBackgroundCrop()
                     let imported = try await desk.debugBackgroundImport()
                     let movie = try await desk.debugBackgroundMovieExport()
-                    receipt = .init(ok: true, observations: [motion, crop, imported, movie])
+                    let batch = try await desk.debugTimelineBatchHost()
+                    receipt = .init(ok: true, observations: [motion, crop, imported, movie, batch])
                 } catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
                 if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
             }
@@ -3640,7 +3730,12 @@ struct EditorView: View {
             if count > 0 {
                 TimelineWorkspace(project: desk.project, selectedID: desk.selectedID,
                                   player: desk.player, seekPending: desk.seekPending,
-                                  choose: { desk.choose($0) }, seek: { seekTimeline($0) }, compact: compact)
+                                  choose: { desk.choose($0) }, seek: { seekTimeline($0) }, compact: compact,
+                                  hostSession: $desk.timelineEditSession,
+                                  applyBatch: { plan in
+                                      let epoch = desk.workspaceEpoch
+                                      Task { await desk.applyTimelineBatch(plan, epoch: epoch) }
+                                  })
             } else {
                 Text("Clips will appear here with their exact timing.")
                     .font(.caption).foregroundStyle(.secondary)
