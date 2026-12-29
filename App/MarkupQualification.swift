@@ -114,7 +114,8 @@ enum MarkupQualification {
             let path=docs.appendingPathComponent(name)
             try? FileManager.default.removeItem(at:path);try FileManager.default.copyItem(at:src,to:path)
         }
-        return "MARKUP_PNG_V1: actual 240×120 source and PNG, line/arrow/rectangle/ellipse pixel witnesses, clear corner, empty shape center, original bytes intact. MARKUP_CROP_V2: exact 220×96 crop, 96×220 rotated PNG, source-space ink and original bytes retained. PIXELSNAP_NESTED_V2: actual 160×120 mixed-tone source, 140×102 output, source corner pixel and source bytes verified."
+        let quickPhoto=try await QuickPhotoQualification.qualify()
+        return "MARKUP_PNG_V1: actual 240×120 source and PNG, line/arrow/rectangle/ellipse pixel witnesses, clear corner, empty shape center, original bytes intact. MARKUP_CROP_V2: exact 220×96 crop, 96×220 rotated PNG, source-space ink and original bytes retained. PIXELSNAP_NESTED_V2: actual 160×120 mixed-tone source, 140×102 output, source corner pixel and source bytes verified." + " | " + quickPhoto
     }
 }
 #endif

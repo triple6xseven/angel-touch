@@ -693,3 +693,29 @@
 "This photo or Photos configuration does not support a verified lossless PNG edit. Save a separate copy explicitly if needed." = "This photo or Photos configuration does not support a verified lossless PNG edit. Save a separate copy explicitly if needed.";
 "Could not verify the full-resolution edited PNG. No originals were edited." = "Could not verify the full-resolution edited PNG. No originals were edited.";
 "Compatible capture metadata could not be preserved. No originals were edited." = "Compatible capture metadata could not be preserved. No originals were edited.";
+
+// Unified Fast Photo workspace
+"Fast Photo" = "Fast Photo";
+"Fast Photo output" = "Fast Photo output";
+"Crop borders, draw and make stickers • one photo selection" = "Crop borders, draw and make stickers • one photo selection";
+"Background crop · up to 50 photos" = "Background crop · up to 50 photos";
+"Opens the recoverable background crop queue." = "Opens the recoverable background crop queue.";
+"Close Fast Photo" = "Close Fast Photo";
+"Cutouts are saved as separate transparent PNGs." = "Cutouts are saved as separate transparent PNGs.";
+"Preparing cutout…" = "Preparing cutout…";
+"Markup" = "Markup";
+"Black, white, transparent and colored borders. Review the crop before saving." = "Black, white, transparent and colored borders. Review the crop before saving.";
+"Transparent" = "Transparent";
+"Thin" = "Thin";
+"Medium" = "Medium";
+"Bold outline" = "Bold outline";
+"Apply cutout" = "Apply cutout";
+"Cut out all" = "Cut out all";
+"Restore background" = "Restore background";
+"One local subject scan, reusable outline styles. Review every photo; transparent PNG copies keep originals." = "One local subject scan, reusable outline styles. Review every photo; transparent PNG copies keep originals.";
+"Cutout ready" = "Cutout ready";
+"Preparing…" = "Preparing…";
+"Cancelling…" = "Cancelling…";
+"Cutout summary" = "Cutout: %ld changed · %ld unchanged · %ld unavailable. Review before saving.";
+"Save cutouts as transparent PNG copies. No original was edited." = "Save cutouts as transparent PNG copies. No original was edited.";
+"Fit subject" = "Fit subject";

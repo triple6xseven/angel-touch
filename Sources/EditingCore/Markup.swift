@@ -91,25 +91,43 @@ public struct MarkupStroke: Equatable, Sendable {
     }
 }
 
+/// The matte is owned by the session's immutable source file, never by
+/// the edit history. A nil style restores the original; other styles share
+/// the same inferred foreground and preserve source-space crop and ink.
+public enum QuickPhotoCutout: String, CaseIterable, Sendable {
+    case transparent, stickerThin, stickerMedium, stickerStrong
+
+    public var outline: Double {
+        switch self {
+        case .transparent: 0
+        case .stickerThin: 0.30
+        case .stickerMedium: 0.65
+        case .stickerStrong: 1
+        }
+    }
+}
+
 public struct MarkupDocument: Equatable, Sendable {
     public static let maximumStrokes = 128
     private static let maximumHistory = 256
     public private(set) var strokes: [MarkupStroke] = []
     public private(set) var crop: UnitRegion?
     public private(set) var quarterTurns = 0
+    public private(set) var cutout: QuickPhotoCutout?
     private enum Change: Equatable, Sendable {
         case stroke(MarkupStroke)
         case crop(UnitRegion?, UnitRegion?)
         case rotation(Int, Int)
+        case cutout(QuickPhotoCutout?, QuickPhotoCutout?)
     }
     private var past: [Change] = []
     private var future: [Change] = []
     public init() {}
     public var canUndo: Bool { !past.isEmpty }
     public var canRedo: Bool { !future.isEmpty }
-    public var hasEdits: Bool { !strokes.isEmpty || crop != nil || quarterTurns != 0 }
+    public var hasEdits: Bool { !strokes.isEmpty || crop != nil || quarterTurns != 0 || cutout != nil }
     public func sameOutput(as other: Self) -> Bool {
-        strokes == other.strokes && crop == other.crop && quarterTurns == other.quarterTurns
+        strokes == other.strokes && crop == other.crop && quarterTurns == other.quarterTurns && cutout == other.cutout
     }
     private mutating func record(_ change: Change) {
         if past.count == Self.maximumHistory { past.removeFirst() }
@@ -124,6 +142,10 @@ public struct MarkupDocument: Equatable, Sendable {
         guard crop != next else { return }
         let before = crop; crop = next; record(.crop(before, next))
     }
+    public mutating func setCutout(_ value: QuickPhotoCutout?) {
+        guard cutout != value else { return }
+        let before = cutout; cutout = value; record(.cutout(before, value))
+    }
     public mutating func rotate(by turns: Int) {
         let next = (quarterTurns + turns % 4 + 4) % 4
         guard next != quarterTurns else { return }
@@ -135,6 +157,7 @@ public struct MarkupDocument: Equatable, Sendable {
         case .stroke: _ = strokes.popLast()
         case .crop(let before, _): crop = before
         case .rotation(let before, _): quarterTurns = before
+        case .cutout(let before, _): cutout = before
         }
         future.append(change)
     }
@@ -144,6 +167,7 @@ public struct MarkupDocument: Equatable, Sendable {
         case .stroke(let stroke): strokes.append(stroke)
         case .crop(_, let after): crop = after
         case .rotation(_, let after): quarterTurns = after
+        case .cutout(_, let after): cutout = after
         }
         past.append(change)
     }

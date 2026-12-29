@@ -68,10 +68,21 @@ struct StudioStart: View {
                        symbol: "video.fill", accent: palette.mint, perform: photos)
                 action("Photo studio", detail: "AI cutout, filters and transparent PNG",
                        symbol: "person.crop.rectangle.stack.fill", accent: palette.lavender, perform: studio)
-                action("Fast Crop Screenshot Borders", detail: "Automatically check up to 50 photos • originals stay intact",
-                       symbol: "crop", accent: palette.mint, perform: fastCrop)
-                action("Fast Markup", detail: "Annotate up to 10 photos • keep originals",
-                       symbol:"pencil.and.outline",accent:palette.lavender,perform:{choosingMarkup=true})
+                VStack(spacing:4) {
+                    action("Fast Photo", detail:"Crop borders, draw and make stickers • one photo selection",
+                           symbol:"wand.and.stars",accent:palette.lavender,perform:{choosingMarkup=true})
+                    Button(action:fastCrop) {
+                        HStack(spacing:8) {
+                            Image(systemName:"square.stack").font(.subheadline)
+                            Text("Background crop · up to 50 photos").font(.caption.weight(.semibold))
+                                .fixedSize(horizontal:false,vertical:true)
+                            Spacer(minLength:0)
+                            Image(systemName:"chevron.right").font(.caption)
+                        }.frame(minHeight:44).padding(.horizontal,14).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                      .foregroundStyle(palette.mint)
+                      .accessibilityHint("Opens the recoverable background crop queue.")
+                }
                 Button(action: files) {
                     Label("Import video, photo or audio from Files", systemImage: "folder")
                         .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 48)

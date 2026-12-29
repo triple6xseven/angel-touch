@@ -54,7 +54,10 @@ enum MarkupPainter {
 
     /// The original decoder is read-only and upright. Preserve alpha outside
     /// markup; cap dimensions through the existing ImageIO decoder.
-    static func render(_ image:CGImage,document:MarkupDocument,preserveColorSpace:Bool = false) throws -> CGImage {
+    static func render(_ image:CGImage,document:MarkupDocument,preserveColorSpace:Bool = false,
+                       cutoutPrepared:Bool = false) throws -> CGImage {
+        // A missing model result must not silently produce the original.
+        guard document.cutout == nil || cutoutPrepared else { throw QuickPhotoMatteLab.Issue.mask }
         guard image.width>0,image.height>0,max(image.width,image.height)<=4096,
               let space=preserveColorSpace ? image.colorSpace : CGColorSpace(name:CGColorSpace.sRGB),
               let ctx=CGContext(data:nil,width:image.width,height:image.height,bitsPerComponent:8,
@@ -99,6 +102,7 @@ enum MarkupIssue:LocalizedError, Equatable {
 /// Serial off-main decoder/encoder, no ten-image bitmap cache.
 actor MarkupLab {
     private let renderer=PhotoRenderer()
+    private let matteLab=QuickPhotoMatteLab()
     struct Preview: Sendable { let image: CGImage; let source: EditingSize }
     func preview(_ url:URL) throws -> Preview {
         let image=try renderer.load(url,maxPixelSize:1280)
@@ -118,13 +122,43 @@ actor MarkupLab {
             return MarkupCropGeometry(source:size,rect:rect)?.region
         }
     }
-    func export(_ url:URL,document:MarkupDocument) throws -> URL {
+    func prepareCutout(_ url:URL) async throws {
+        guard let size=renderer.uprightDimensions(url),max(size.width,size.height)<=4096 else {
+            throw QuickPhotoMatteLab.Issue.fullResolution
+        }
+        try await matteLab.prepare(url)
+    }
+    func subjectFrame(_ url:URL,size:EditingSize,style:QuickPhotoCutout) async throws -> UnitRegion {
+        try await matteLab.suggestedFrame(source:url,size:size,style:style)
+    }
+    func cutoutPreview(_ image:CGImage,url:URL,style:QuickPhotoCutout) async throws -> CGImage {
+        try await matteLab.render(image,source:url,style:style)
+    }
+#if DEBUG
+    func seedCutoutForQualification(_ matte:CIImage,url:URL) async throws {
+        try await matteLab.seedForQualification(matte,source:url)
+    }
+#endif
+    func export(_ url:URL,document:MarkupDocument) async throws -> URL {
         let full=try renderer.load(url,maxPixelSize:4096)
-        let edited=try MarkupPainter.render(full,document:document)
+        let prepared:CGImage
+        if let style=document.cutout {
+            guard let exact=renderer.uprightDimensions(url),exact.width==CGFloat(full.width),exact.height==CGFloat(full.height) else {
+                throw QuickPhotoMatteLab.Issue.fullResolution
+            }
+            prepared=try await matteLab.render(full,source:url,style:style)
+        } else { prepared=full }
+        let edited=try MarkupPainter.render(prepared,document:document,cutoutPrepared:document.cutout != nil)
         let fm=FileManager.default, folder=fm.temporaryDirectory.appendingPathComponent("Angel-Photo-"+UUID().uuidString,isDirectory:true)
         try fm.createDirectory(at:folder,withIntermediateDirectories:false)
         let target=folder.appendingPathComponent("Angel-Markup.png")
-        do {try renderer.writePNG(edited,to:target);return target}
-        catch {try? fm.removeItem(at:folder);throw error}
+        do {
+            try renderer.writePNG(edited,to:target)
+            guard let decoder=CGImageSourceCreateWithURL(target as CFURL,nil),
+                  let verified=CGImageSourceCreateImageAtIndex(decoder,0,[kCGImageSourceShouldCache:false] as CFDictionary),
+                  verified.width==edited.width,verified.height==edited.height else {throw MarkupIssue.render}
+            try Task.checkCancellation()
+            return target
+        } catch {try? fm.removeItem(at:folder);throw error}
     }
 }

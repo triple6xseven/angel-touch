@@ -693,3 +693,29 @@
 "This photo or Photos configuration does not support a verified lossless PNG edit. Save a separate copy explicitly if needed." = "Фото или настройки медиатеки не поддерживают проверенное редактирование PNG без потерь. При необходимости сохраните отдельную копию.";
 "Could not verify the full-resolution edited PNG. No originals were edited." = "Не удалось проверить полноразмерный PNG. Оригиналы не изменены.";
 "Compatible capture metadata could not be preserved. No originals were edited." = "Не удалось сохранить совместимые метаданные съёмки. Оригиналы не изменены.";
+
+// Unified Fast Photo workspace
+"Fast Photo" = "Быстрое фото";
+"Fast Photo output" = "Сохранение быстрых фото";
+"Crop borders, draw and make stickers • one photo selection" = "Обрезка, разметка и стикеры • один выбор фото";
+"Background crop · up to 50 photos" = "Фоновая обрезка · до 50 фото";
+"Opens the recoverable background crop queue." = "Открывает восстанавливаемую очередь обрезки.";
+"Close Fast Photo" = "Закрыть быстрое фото";
+"Cutouts are saved as separate transparent PNGs." = "Вырезанные объекты сохраняются отдельными прозрачными PNG.";
+"Preparing cutout…" = "Подготовка вырезанного объекта…";
+"Markup" = "Разметка";
+"Black, white, transparent and colored borders. Review the crop before saving." = "Чёрные, белые, прозрачные и цветные рамки. Проверьте обрезку перед сохранением.";
+"Transparent" = "Прозрачный";
+"Thin" = "Тонкий";
+"Medium" = "Средний";
+"Bold outline" = "Широкий контур";
+"Apply cutout" = "Применить вырезание";
+"Cut out all" = "Вырезать все";
+"Restore background" = "Вернуть фон";
+"One local subject scan, reusable outline styles. Review every photo; transparent PNG copies keep originals." = "Один локальный анализ объекта, разные контуры. Проверьте фото; прозрачные PNG сохраняются копиями.";
+"Cutout ready" = "Объект готов";
+"Preparing…" = "Подготовка…";
+"Cancelling…" = "Отмена…";
+"Cutout summary" = "Вырезание: %ld изменено · %ld без изменений · %ld недоступно. Проверьте перед сохранением.";
+"Save cutouts as transparent PNG copies. No original was edited." = "Сохраните вырезанные объекты как прозрачные PNG. Оригиналы не изменены.";
+"Fit subject" = "По контуру объекта";

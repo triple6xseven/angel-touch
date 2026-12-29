@@ -3,6 +3,8 @@ import SwiftUI
 import PhotosUI
 import Photos
 import UIKit
+import CoreTransferable
+import UniformTypeIdentifiers
 import EditingCore
 
 /// Home launches directly into an ordered system picker. An empty/cancelled
@@ -25,11 +27,60 @@ struct FastMarkupLauncher: ViewModifier {
     }
 }
 
+/// Check the provider file while its lease is valid, before making an
+/// app-owned copy. Reuse the existing copier and its cleanup semantics.
+private struct QuickPhotoPickedFile:Transferable {
+    let file:PickerOwnedFile
+    static var transferRepresentation:some TransferRepresentation {
+        FileRepresentation(importedContentType:.image) { received in
+            _ = try checkedSize(received.file)
+            let owned=try PickerOwnedFile.copy(received.file,image:true)
+            _ = try checkedSize(owned.url)
+            return Self(file:owned)
+        }
+    }
+    static func checkedSize(_ url:URL)throws->Int64 {
+        let v=try url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+        guard v.isRegularFile==true,v.isSymbolicLink != true,let bytes=v.fileSize,bytes>0,
+              Int64(bytes)<=FastCropBatch.maximumItemBytes else {throw Issue.limit}
+        return Int64(bytes)
+    }
+    enum Issue:LocalizedError {
+        case limit
+        var errorDescription:String? {"Quick Photo supports local sources up to 64 MiB each and 512 MiB per session."}
+    }
+}
+
+private enum QuickPhotoTool: String, CaseIterable {
+    case crop, markup, cutout
+    var icon: String {
+        switch self { case .crop: "crop"; case .markup: "pencil.tip"; case .cutout: "scissors" }
+    }
+}
+
 struct FastMarkup:View {
     @Environment(\.editorPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @State private var index=0
+    @State private var activeTool:QuickPhotoTool = .crop
+    @State private var selectedCutout:QuickPhotoCutout = .transparent
+    @State private var cutoutImage:CGImage?
+    @State private var cutoutKey:CutoutPreviewKey?
+    @State private var cutoutError:String?
+    @State private var cutoutRetry=0
+    private struct CutoutPreviewKey:Equatable {
+        let index:Int
+        let loadingToken:UUID
+        let style:QuickPhotoCutout?
+        let retry:Int
+    }
     @State private var owners:[Int:PickerOwnedFile]=[:]
+    @State private var sourceBytes:[Int:Int64]=[:]
+    @State private var pendingLoads:[Int:PendingSource]=[:]
+    private struct PendingSource {
+        let id:UUID
+        let task:Task<PickerOwnedFile,Error>
+    }
     @State private var documents:[Int:MarkupDocument]=[:]
     @State private var saved:[Int:MarkupDocument]=[:]
     @State private var preview:CGImage?
@@ -62,6 +113,7 @@ struct FastMarkup:View {
     init(items:[PhotosPickerItem]) { self.items=Array(items.prefix(10));initial=nil }
     init(source:PickerOwnedFile,seed:MarkupDocument?=nil) {
         items=[];initial=source
+        _activeTool=State(initialValue:.markup)
         if let seed {_documents=State(initialValue:[0:seed])}
     }
 
@@ -80,7 +132,15 @@ struct FastMarkup:View {
         let owner=index
         return Binding(get:{viewports[owner] ?? MarkupViewport()},set:{viewports[owner]=$0})
     }
-    private var editOriginals:Bool { initial == nil && MarkupOutputMode(rawValue:outputMode) == .editOriginal }
+    private var editOriginals:Bool {
+        initial == nil && doc.cutout == nil && MarkupOutputMode(rawValue:outputMode) == .editOriginal
+    }
+    private var requestedCutout:CutoutPreviewKey {
+        CutoutPreviewKey(index:index,loadingToken:loadingToken,style:doc.cutout,retry:cutoutRetry)
+    }
+    private var visiblePreview:CGImage? {
+        doc.cutout == nil ? preview : (cutoutKey == requestedCutout ? cutoutImage : nil)
+    }
 
     var body:some View {
         VStack(spacing:6) {
@@ -95,7 +155,13 @@ struct FastMarkup:View {
                 if area.size.width>area.size.height && area.size.width>=560 {
                     HStack(spacing:8) { picture; ScrollView { controls }.frame(width:min(250,area.size.width*0.36)) }
                 } else {
-                    VStack(spacing:8) { picture; controls }
+                    VStack(spacing:8) {
+                        picture.frame(maxHeight:.infinity)
+                        ViewThatFits(in:.vertical) {
+                            controls.fixedSize(horizontal:false,vertical:true)
+                            ScrollView { controls }.frame(maxHeight:max(112,area.size.height*0.52))
+                        }
+                    }
                 }
             }.padding(.horizontal,10)
             navigation
@@ -103,8 +169,10 @@ struct FastMarkup:View {
             .foregroundStyle(.white).background(palette.ground.ignoresSafeArea())
             .tint(palette.mint).preferredColorScheme(.dark)
             .task(id:"\(index):\(retry)") { await openCurrent() }
+            .task(id:requestedCutout) { await updateCutoutPreview() }
+            .onChange(of:loadedIndex) { _,_ in cutoutRetry += 1 }
             .interactiveDismissDisabled(!unsaved.isEmpty || saving || scanning || manualCrop != nil)
-            .onDisappear { cancelScan() }
+            .onDisappear { cancelScan();for load in pendingLoads.values {load.task.cancel()} }
             .confirmationDialog("Edit selected photos in Photos?",isPresented:$confirmOriginals,titleVisibility:.visible) {
                 Button("Edit in Photos") { let jobs=pendingOriginals; pendingOriginals=[]; Task { await saveOriginals(jobs) } }
                 Button("Cancel",role:.cancel) {pendingOriginals=[]}
@@ -119,21 +187,22 @@ struct FastMarkup:View {
         HStack(spacing:4) {
             Button {if scanning {cancelScan()}; if unsaved.isEmpty {dismiss()} else {confirmClose=true}} label: {
                 Image(systemName:"xmark").frame(width:44,height:44).contentShape(Rectangle())
-            }.accessibilityLabel("Close markup").disabled(saving)
+            }.accessibilityLabel("Close Fast Photo").disabled(saving)
             VStack(alignment:.leading,spacing:2) {
-                Text("Fast Markup").font(.headline)
+                Text("Fast Photo").font(.headline)
                 Text("\(index+1) / \(count) · \(unsaved.count) unsaved").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             Spacer(minLength:0)
             Button { let i=index; requestSave([i],originals:editOriginals) } label: {
                 Text(editOriginals ? "Edit in Photos" : "Save copy").font(.caption.weight(.bold)).padding(.horizontal,10)
                     .frame(minHeight:44).foregroundStyle(palette.ground).background(palette.mint,in:Capsule()).contentShape(Capsule())
-            }.disabled(loading || saving || scanning || manualCrop != nil || !unsaved.contains(index))
+            }.disabled(loading || saving || scanning || manualCrop != nil || visiblePreview == nil || !unsaved.contains(index))
             Menu {
                 Text("PNG copies, up to 4096 px. Originals unchanged.")
+                if doc.cutout != nil { Text("Cutouts are saved as separate transparent PNGs.") }
                 Button("Save copy",systemImage:"square.and.arrow.down") {requestSave([index],originals:false)}.disabled(!unsaved.contains(index))
-                Button(editOriginals ? "Edit all marked photos" : "Save all marked copies",systemImage:"square.and.arrow.down.on.square") {
-                    requestSave(unsaved,originals:editOriginals)
+                Button(editOriginals && !unsaved.contains(where:{documents[$0]?.cutout != nil}) ? "Edit all marked photos" : "Save all marked copies",systemImage:"square.and.arrow.down.on.square") {
+                    requestSave(unsaved,originals:editOriginals && !unsaved.contains(where:{documents[$0]?.cutout != nil}))
                 }.disabled(unsaved.isEmpty)
             } label: {Image(systemName:"ellipsis.circle").frame(width:44,height:44).contentShape(Rectangle())}
             .disabled(saving || scanning || loading || manualCrop != nil).accessibilityLabel("Markup output options")
@@ -146,10 +215,17 @@ struct FastMarkup:View {
                 PhotoCropFrameCanvas(edit:edit,original:preview,sourceSize:sourceSize) { value in
                     guard manualIndex==index else { return };manualCrop=value
                 }.id(index)
-            } else {
-                MarkupSurface(image:preview,source:sourceSize,document:documentBinding,viewport:viewportBinding,
-                              tool:tool,color:color,width:width)
+            } else if let image=visiblePreview {
+                MarkupSurface(image:image,source:sourceSize,document:documentBinding,viewport:viewportBinding,
+                              tool:tool,color:color,width:width,drawingEnabled:activeTool == .markup)
                     .id(index).disabled(saving || originalEdited.contains(index)).allowsHitTesting(!saving && !originalEdited.contains(index))
+            } else {
+                VStack(spacing:8) {
+                    if let cutoutError {
+                        Text(cutoutError).font(.caption).multilineTextAlignment(.center)
+                        Button("Retry") {cutoutRetry += 1}.frame(minHeight:44)
+                    } else { ProgressView();Text("Preparing cutout…").font(.caption) }
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
             }
         } else {
             VStack(spacing:8) {
@@ -169,7 +245,7 @@ struct FastMarkup:View {
         }
     }
     private var controls:some View {
-        VStack(spacing:7) {
+        VStack(spacing:6) {
             if manualCrop != nil {
                 HStack(spacing:6) {
                     Button("Cancel") {manualCrop=nil;manualIndex=nil}.frame(maxWidth:.infinity,minHeight:44)
@@ -177,16 +253,60 @@ struct FastMarkup:View {
                 }.buttonStyle(.plain).font(.caption.bold())
                 Button("Reset frame") {var edit=PhotoEdit();edit.setUprightFreeCrop(.full);manualCrop=edit}.frame(minHeight:44)
             } else {
-                HStack(spacing:6) {
-                    Button {beginScan([index])} label:{Label("Auto crop",systemImage:"crop").frame(maxWidth:.infinity,minHeight:44)}
-                    if count>1 { Button {beginScan(Array(0..<count))} label:{Label("Crop all",systemImage:"square.stack").frame(maxWidth:.infinity,minHeight:44)} }
-                    Button {beginManualCrop()} label:{Image(systemName:"slider.horizontal.3").frame(width:44,height:44)}.accessibilityLabel("Adjust crop frame")
-                }.font(.caption.bold()).buttonStyle(.plain).disabled(scanning || originalEdited.contains(index))
-                HStack(spacing:6) {
-                    Button {var d=doc;d.rotate(by:1);documents[index]=d;viewports[index]=MarkupViewport()} label:{Label("Rotate photo",systemImage:"rotate.right").frame(maxWidth:.infinity,minHeight:44)}
-                    Button {if let turns=(viewports[index] ?? MarkupViewport()).snappedQuarterTurns {var d=doc;d.rotate(by:turns);documents[index]=d;viewports[index]=MarkupViewport()}} label:{Image(systemName:"checkmark.rectangle").frame(width:44,height:44)}.accessibilityLabel("Apply snapped rotation").disabled((viewports[index] ?? MarkupViewport()).snappedQuarterTurns == nil)
-                    Button {viewports[index]=MarkupViewport()} label:{Image(systemName:"arrow.up.left.and.arrow.down.right").frame(width:44,height:44)}.accessibilityLabel("Reset photo view")
-                }.font(.caption).buttonStyle(.plain)
+                HStack(spacing:4) {
+                    ForEach(QuickPhotoTool.allCases,id:\.self) { mode in
+                        Button {
+                            activeTool=mode
+                        } label:{
+                            VStack(spacing:3) {
+                                Image(systemName:mode.icon).font(.system(size:16,weight:.semibold))
+                                Text(LocalizedStringKey(mode.rawValue.capitalized)).font(.caption.weight(.semibold))
+                            }.frame(maxWidth:.infinity,minHeight:46)
+                            .foregroundStyle(activeTool == mode ? palette.mint:.white)
+                            .background(activeTool == mode ? palette.mint.opacity(0.13):palette.raised,in:RoundedRectangle(cornerRadius:10))
+                            .contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityAddTraits(activeTool == mode ? .isSelected:[])
+                    }
+                }
+                switch activeTool {
+                case .crop: cropTools
+                case .markup: markupTools
+                case .cutout: cutoutTools
+                }
+                HStack {
+                    Button {var d=doc;d.undo();documents[index]=d} label: {
+                        Label("Undo",systemImage:"arrow.uturn.backward").frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+                    }.disabled(!doc.canUndo)
+                    Button {viewports[index]=MarkupViewport()} label:{
+                        Image(systemName:"arrow.up.left.and.arrow.down.right").frame(width:44,height:44)
+                    }.accessibilityLabel("Reset photo view")
+                    Button {var d=doc;d.redo();documents[index]=d} label: {
+                        Label("Redo",systemImage:"arrow.uturn.forward").frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+                    }.disabled(!doc.canRedo)
+                }.font(.caption.weight(.semibold)).buttonStyle(.plain)
+            }
+        }.padding(9).modifier(EditorGlass(radius:16)).disabled(saving || loading || preview==nil || originalEdited.contains(index))
+    }
+
+    private var cropTools:some View {
+        VStack(spacing:4) {
+            HStack(spacing:6) {
+                Button {beginScan([index])} label:{Label("Auto crop",systemImage:"crop").frame(maxWidth:.infinity,minHeight:44)}
+                if count>1 { Button {beginScan(Array(0..<count))} label:{Label("Crop all",systemImage:"square.stack").frame(maxWidth:.infinity,minHeight:44)} }
+                Button {beginManualCrop()} label:{Image(systemName:"slider.horizontal.3").frame(width:44,height:44)}.accessibilityLabel("Adjust crop frame")
+            }.font(.caption.bold()).buttonStyle(.plain).disabled(scanning || originalEdited.contains(index))
+            HStack(spacing:6) {
+                Button {var d=doc;d.rotate(by:1);documents[index]=d;viewports[index]=MarkupViewport()} label:{Label("Rotate photo",systemImage:"rotate.right").frame(maxWidth:.infinity,minHeight:44)}
+                Button {if let turns=(viewports[index] ?? MarkupViewport()).snappedQuarterTurns {var d=doc;d.rotate(by:turns);documents[index]=d;viewports[index]=MarkupViewport()}} label:{Image(systemName:"checkmark.rectangle").frame(width:44,height:44)}.accessibilityLabel("Apply snapped rotation").disabled((viewports[index] ?? MarkupViewport()).snappedQuarterTurns == nil)
+                Button {var d=doc;d.setCrop(nil);documents[index]=d;viewports[index]=MarkupViewport()} label:{Image(systemName:"crop.rotate").frame(width:44,height:44)}.accessibilityLabel("Reset frame").disabled(doc.crop == nil)
+            }.font(.caption).buttonStyle(.plain)
+            Text("Black, white, transparent and colored borders. Review the crop before saving.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }
+    }
+
+    private var markupTools:some View {
+        VStack(spacing:4) {
             ScrollView(.horizontal,showsIndicators:false) {
             HStack(spacing:3) {
                 ForEach(MarkupKind.allCases,id:\.self) { kind in
@@ -213,24 +333,68 @@ struct FastMarkup:View {
                 Text("\(width*100,specifier:"%.1f")%").font(.caption.monospacedDigit())
             }.frame(minHeight:44)
             Text(tool == .ink ? "One finger draws. Two fingers move, zoom and rotate. Hold to straighten." : "Drag to place a shape. Two fingers navigate.")
-                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            HStack {
-                Button {var d=doc;d.undo();documents[index]=d} label: {
-                    Label("Undo",systemImage:"arrow.uturn.backward").frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
-                }.disabled(!doc.canUndo)
-                Button {var d=doc;d.redo();documents[index]=d} label: {
-                    Label("Redo",systemImage:"arrow.uturn.forward").frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
-                }.disabled(!doc.canRedo)
-            }.font(.caption.weight(.semibold)).buttonStyle(.plain)
+                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
+        }
+    }
+
+    private func cutoutTitle(_ style:QuickPhotoCutout)->LocalizedStringKey {
+        switch style {
+        case .transparent: "Transparent"
+        case .stickerThin: "Thin"
+        case .stickerMedium: "Medium"
+        case .stickerStrong: "Bold outline"
+        }
+    }
+    private var cutoutTools:some View {
+        VStack(spacing:5) {
+            ScrollView(.horizontal,showsIndicators:false) {
+                HStack(spacing:5) {
+                    ForEach(QuickPhotoCutout.allCases,id:\.self) {style in
+                        Button {
+                            selectedCutout=style
+                            if doc.cutout != nil { var value=doc;value.setCutout(style);documents[index]=value }
+                        } label:{
+                            VStack(spacing:3) {
+                                Image(systemName:style == .transparent ? "checkerboard.rectangle":"person.crop.circle.badge.checkmark")
+                                Text(cutoutTitle(style)).font(.caption2.weight(.semibold))
+                            }.frame(minWidth:50,minHeight:44).padding(.horizontal,4)
+                            .foregroundStyle(selectedCutout == style ? palette.mint:.white)
+                            .background(selectedCutout == style ? palette.mint.opacity(0.15):palette.raised,in:RoundedRectangle(cornerRadius:10))
+                        }.buttonStyle(.plain).accessibilityAddTraits(selectedCutout == style ? .isSelected:[])
+                        .disabled(scanning)
+                    }
+                }
             }
-        }.padding(9).modifier(EditorGlass(radius:16)).disabled(saving || loading || preview==nil || originalEdited.contains(index))
+            HStack(spacing:6) {
+                Button {beginCutoutScan([index],style:selectedCutout)} label:{
+                    Label(doc.cutout == nil ? "Remove background":"Apply cutout",systemImage:"wand.and.stars")
+                        .frame(maxWidth:.infinity,minHeight:44)
+                }.buttonStyle(.borderedProminent).tint(palette.mint).disabled(scanning)
+                if count>1 {
+                    Button {beginCutoutScan(Array(0..<count),style:selectedCutout)} label:{
+                        Label("Cut out all",systemImage:"square.stack").frame(maxWidth:.infinity,minHeight:44)
+                    }.buttonStyle(.bordered).disabled(scanning)
+                }
+            }.font(.caption.bold())
+            if doc.cutout != nil {
+                HStack(spacing:4) {
+                    Button("Fit subject",systemImage:"viewfinder") {fitSubject()}
+                        .frame(maxWidth:.infinity,minHeight:44)
+                    Button("Restore background",systemImage:"arrow.uturn.backward") {
+                        var value=doc;value.setCutout(nil);documents[index]=value
+                    }.frame(maxWidth:.infinity,minHeight:44)
+                }.font(.caption.weight(.medium)).buttonStyle(.plain).disabled(scanning)
+            }
+            Text("One local subject scan, reusable outline styles. Review every photo; transparent PNG copies keep originals.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }
     }
 
     private var navigation:some View {
         HStack {
             Button {manualCrop=nil;manualIndex=nil;index-=1} label: {Label("Back",systemImage:"chevron.left").frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())}
                 .disabled(index==0 || saving)
-            Text((saved[index]?.sameOutput(as:doc) ?? false) && doc.hasEdits ? "Saved" : "\(doc.strokes.count) marks")
+            Text((saved[index]?.sameOutput(as:doc) ?? false) && doc.hasEdits ? "Saved" : (doc.cutout != nil ? (visiblePreview == nil ? "Preparing…" : "Cutout ready") : doc.crop != nil ? "Cropped" : "\(doc.strokes.count) marks"))
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             Button {manualCrop=nil;manualIndex=nil;index+=1} label: {Label("Next",systemImage:"chevron.right").labelStyle(.titleAndIcon)
                 .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())}.disabled(index+1>=count || saving)
@@ -239,6 +403,8 @@ struct FastMarkup:View {
 
     @MainActor private func openCurrent() async {
         let i=index,token=UUID();loadingToken=token;preview=nil;sourceSize=nil;loadedIndex=nil;loading=true;notice=nil
+        cutoutImage=nil;cutoutKey=nil;cutoutError=nil
+        if let style=documents[i]?.cutout { selectedCutout=style }
         defer {if loadingToken==token {loading=false}}
         guard (0..<count).contains(i) else {return}
         do {
@@ -265,11 +431,36 @@ struct FastMarkup:View {
 
     @MainActor private func ownedFile(_ i:Int) async throws -> PickerOwnedFile {
         if let file=owners[i] {return file}
-        if let initial {owners[i]=initial;return initial}
-        guard items.indices.contains(i),let result=try await items[i].loadTransferable(type:PickedPhoto.self) else {throw MarkupIssue.load}
+        if let initial {
+            try admit(initial,index:i)
+            return initial
+        }
+        guard items.indices.contains(i) else {throw MarkupIssue.load}
+        // Navigation and a batch may ask for the same selected source.
+        // One owner performs the provider transfer and records the result.
+        let pending:PendingSource
+        if let existing=pendingLoads[i] {pending=existing}
+        else {
+            let item=items[i],token=UUID()
+            let task=Task { @MainActor () throws -> PickerOwnedFile in
+                defer {if pendingLoads[i]?.id==token {pendingLoads.removeValue(forKey:i)}}
+                guard let result=try await item.loadTransferable(type:QuickPhotoPickedFile.self) else {throw MarkupIssue.load}
+                try Task.checkCancellation()
+                try admit(result.file,index:i)
+                return result.file
+            }
+            pending=PendingSource(id:token,task:task);pendingLoads[i]=pending
+        }
+        let file=try await pending.task.value
         try Task.checkCancellation()
-        if let existing=owners[i] {return existing}
-        owners[i]=result.file;return result.file
+        return file
+    }
+    private func admit(_ file:PickerOwnedFile,index:Int)throws {
+        if owners[index] != nil {return}
+        let size=try QuickPhotoPickedFile.checkedSize(file.url)
+        let used=sourceBytes.values.reduce(Int64(0),+)
+        guard size<=FastCropBatch.maximumSourceBytes-used else {throw QuickPhotoPickedFile.Issue.limit}
+        owners[index]=file;sourceBytes[index]=size
     }
     private func beginManualCrop() {
         guard !scanning,preview != nil else {return}
@@ -283,7 +474,7 @@ struct FastMarkup:View {
     }
     private func beginScan(_ indices:[Int]) {
         guard !scanning,!saving,!loading,manualCrop==nil else {return}
-        let token=UUID();scanToken=token;scanning=true;notice=nil
+        let token=UUID();scanToken=token;scanning=true;notice=nil;scanProgress=String(localized:"Preparing…")
         let before=Dictionary(uniqueKeysWithValues:indices.map{($0,documents[$0] ?? MarkupDocument())})
         scanTask=Task { @MainActor in
             var results:[Int:UnitRegion]=[:];var unavailable=0;var unchanged=0
@@ -310,13 +501,84 @@ struct FastMarkup:View {
             notice="Auto crop: \(applied) changed · \(unchanged) unchanged · \(unavailable) unavailable. Review before saving."
         }
     }
-    private func cancelScan() {scanToken=UUID();scanTask?.cancel();scanTask=nil;scanning=false}
+    private func beginCutoutScan(_ indices:[Int],style:QuickPhotoCutout) {
+        guard !scanning,!saving,!loading,manualCrop==nil else {return}
+        let token=UUID();scanToken=token;scanning=true;notice=nil;scanProgress=String(localized:"Preparing…")
+        let before=Dictionary(uniqueKeysWithValues:indices.map{($0,documents[$0] ?? MarkupDocument())})
+        scanTask=Task { @MainActor in
+            var applied=0,skipped=0,failed=0;var firstFailure:String?
+            defer {if scanToken==token {scanning=false;scanTask=nil}}
+            for (position,i) in indices.enumerated() {
+                guard !Task.isCancelled,scanToken==token else {return}
+                scanProgress=String(localized:"Cutout")+" \(position+1) / \(indices.count)"
+                if originalEdited.contains(i) {skipped+=1;continue}
+                do {
+                    let file=try await ownedFile(i)
+                    try await lab.prepareCutout(file.url)
+                    try Task.checkCancellation()
+                    guard scanToken==token,!originalEdited.contains(i) else {return}
+                    var value=documents[i] ?? MarkupDocument()
+                    // Do not overwrite another edit or an undo performed
+                    // while the read-only Vision task was in flight.
+                    guard value.cutout==before[i]?.cutout else {skipped+=1;continue}
+                    if value.cutout != style {value.setCutout(style);documents[i]=value;applied+=1}
+                    else {skipped+=1;if index==i {cutoutRetry+=1}}
+                } catch is CancellationError {return}
+                catch {failed+=1;if firstFailure == nil {firstFailure=error.localizedDescription}}
+            }
+            guard scanToken==token else {return}
+            notice=String(format:String(localized:"Cutout summary"), applied, skipped, failed)
+            if let firstFailure {notice=(notice ?? "")+" "+firstFailure}
+        }
+    }
+
+    private func fitSubject() {
+        guard !scanning,!saving,!loading,let style=doc.cutout,let size=sourceSize,let file=owners[index] else {return}
+        let i=index,previous=doc.crop,token=UUID()
+        scanToken=token;scanning=true;scanProgress=String(localized:"Preparing…")
+        scanTask=Task { @MainActor in
+            defer {if scanToken==token {scanning=false;scanTask=nil}}
+            do {
+                let frame=try await lab.subjectFrame(file.url,size:size,style:style)
+                try Task.checkCancellation()
+                guard scanToken==token,!originalEdited.contains(i) else {return}
+                var value=documents[i] ?? MarkupDocument()
+                guard value.cutout==style,value.crop==previous else {return}
+                value.setCrop(frame);documents[i]=value;viewports[i]=MarkupViewport()
+            } catch is CancellationError {} catch {notice=error.localizedDescription}
+        }
+    }
+
+    @MainActor private func updateCutoutPreview() async {
+        let key=requestedCutout
+        guard !Task.isCancelled else {return}
+        cutoutImage=nil;cutoutKey=nil;cutoutError=nil
+        guard let style=key.style,loadedIndex==key.index,let original=preview,let file=owners[key.index] else {return}
+        do {
+            let image=try await lab.cutoutPreview(original,url:file.url,style:style)
+            try Task.checkCancellation()
+            guard key==requestedCutout,loadedIndex==key.index else {return}
+            cutoutImage=image;cutoutKey=key
+        } catch is CancellationError {} catch {
+            if key==requestedCutout {cutoutError=error.localizedDescription}
+        }
+    }
+
+    private func cancelScan() {
+        guard scanning else {return}
+        // Keep the worker slot until cancellation drains through Vision.
+        // A second batch must not enter the native decoder concurrently.
+        scanProgress=String(localized:"Cancelling…");scanTask?.cancel()
+    }
 
     @MainActor private func requestSave(_ indices:[Int],originals:Bool) {
         guard !saving,!loading,!scanning,manualCrop==nil else {return}
         let valid=indices.filter {unsaved.contains($0)}
         guard !valid.isEmpty else {return}
         if originals {
+            guard !valid.contains(where:{documents[$0]?.cutout != nil}) else {
+                notice=String(localized:"Save cutouts as transparent PNG copies. No original was edited.");return
+            }
             guard initial==nil,valid.count<=6 else {notice="Edit in Photos supports up to six eligible photos. Save a copy explicitly for others.";return}
             var jobs:[MarkupOriginalJob]=[]
             for i in valid {
@@ -346,7 +608,7 @@ struct FastMarkup:View {
     }
     @MainActor private func saveOriginals(_ jobs:[MarkupOriginalJob]) async {
         guard !jobs.isEmpty,!saving,!loading,!scanning,jobs.allSatisfy({job in
-            items.indices.contains(job.index) && !originalEdited.contains(job.index) && items[job.index].itemIdentifier==job.assetID &&
+            job.document.cutout == nil && items.indices.contains(job.index) && !originalEdited.contains(job.index) && items[job.index].itemIdentifier==job.assetID &&
             owners[job.index] === job.file && (documents[job.index]?.sameOutput(as:job.document) ?? false)
         }) else {notice="Photo selection changed. Confirm again.";return}
         saving=true;notice=nil;defer {saving=false}
@@ -368,6 +630,7 @@ private struct MarkupSurface:View {
     let tool:MarkupKind
     let color:MarkupColor
     let width:Double
+    let drawingEnabled:Bool
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var points:[MarkupPoint]=[]
@@ -423,6 +686,7 @@ private struct MarkupSurface:View {
             .onChange(of:tool){_,_ in cancel()}
             .onChange(of:color){_,_ in cancel()}
             .onChange(of:width){_,_ in cancel()}
+            .onChange(of:drawingEnabled){_,_ in cancel()}
     }
 
     private var draft:MarkupStroke? {
@@ -447,7 +711,7 @@ private struct MarkupSurface:View {
                 withAnimation(reduceMotion ? nil:.easeOut(duration:0.18)) {viewport=next}
             }
         case .began(let p):
-            cancel();guard Date()>=snapUntil,document.strokes.count<MarkupDocument.maximumStrokes,
+            cancel();guard drawingEnabled,Date()>=snapUntil,document.strokes.count<MarkupDocument.maximumStrokes,
                            let q=point(p,area:area,size:size,geometry:geometry,turns:turns) else {return}
             points=[q];active=true;anchor=p
         case .moved(let p):
