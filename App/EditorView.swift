@@ -78,12 +78,20 @@ private struct SectionLine: View {
     }
 }
 
+private struct BackupCheckRequest: Identifiable {
+    let id = UUID()
+    let draftID: String
+    let project: Project
+    let title: String
+    let epoch: UUID
+}
+
 private enum DeskError: LocalizedError {
     case empty, cannotSplit, photosUnavailable, selectionChanged, invalidFraming, invalidHighlightSource, staleHighlights
     case invalidCaptionSource, staleCaptionReview, noCaptions, captionDestinationExists
     case noBurnCaptions, movieDestinationExists
     case invalidBeatSource, staleBeatGuide, noNearbyBeat, seekInProgress
-    case staleAudioMix, staleColorGrade
+    case staleAudioMix, staleColorGrade, staleBackupCheck
     var errorDescription: String? {
         switch self {
         case .empty: return "Add a video, photo or audio file first."
@@ -105,6 +113,7 @@ private enum DeskError: LocalizedError {
         case .seekInProgress: return "Wait for the current timeline seek to finish before using a beat marker."
         case .staleAudioMix: return "The selected source clip changed. Open Audio mix again."
         case .staleColorGrade: return "The selected source clip changed. Open Color grade again."
+        case .staleBackupCheck: return String(localized: "The draft or backup sizes changed. Check backup limits again.")
         }
     }
 }
@@ -186,6 +195,7 @@ private final class CutDesk: ObservableObject {
     @Published private(set) var workspaceEpoch = UUID()
     @Published private(set) var drafts: [WorkspaceDraft] = []
     @Published private(set) var backupReceipt: URL?
+    @Published var backupCheck: BackupCheckRequest?
     private var projectID = WorkspaceProjects.legacyID
     private let recordsLastProject: Bool
     init(recordsLastProject: Bool = true) { self.recordsLastProject = recordsLastProject }
@@ -295,11 +305,34 @@ private final class CutDesk: ObservableObject {
 
     func cancelOperation() { operation?.cancel() }
 
-    func createBackup(_ draft: WorkspaceDraft) async {
+    func requestBackupCheck(_ draft: WorkspaceDraft) async {
         guard !isProjectOpen else { return }
+        await run("Checking backup limits", allowClosed: true) { [self] in
+            let snapshot = try WorkspaceProjects.backupSnapshot(draft.id)
+            try Task.checkCancellation()
+            backupCheck = BackupCheckRequest(draftID: draft.id, project: snapshot.project,
+                                             title: snapshot.title, epoch: workspaceEpoch)
+        }
+    }
+
+    func createBackup(_ request: BackupCheckRequest, report: BackupPreflight) async {
+        guard !isProjectOpen, operation == nil, report.fitsFormat else { return }
         await run("Preparing project backup", allowClosed: true) { [self] in
-            let snapshot = try WorkspaceProjects.read(draft.id)
-            let url = try await PortableDraftArchive.create(project: snapshot, title: draft.title)
+            guard workspaceEpoch == request.epoch, !isProjectOpen else { throw DeskError.staleBackupCheck }
+            let snapshot = try WorkspaceProjects.backupSnapshot(request.draftID)
+            guard snapshot.project == request.project, snapshot.title == request.title else {
+                throw DeskError.staleBackupCheck
+            }
+            let checked = try await BackupPreflight.inspect(project: snapshot.project, title: snapshot.title)
+            try Task.checkCancellation()
+            let current = try WorkspaceProjects.backupSnapshot(request.draftID)
+            guard workspaceEpoch == request.epoch, !isProjectOpen, checked == report, checked.fitsFormat,
+                  current.project == request.project, current.title == request.title else {
+                throw DeskError.staleBackupCheck
+            }
+            // The archive writer still checks and hashes each actual original;
+            // the advisory preflight is not a permission to skip validation.
+            let url = try await PortableDraftArchive.create(project: current.project, title: current.title)
             backupReceipt = url
         }
     }
@@ -315,6 +348,7 @@ private final class CutDesk: ObservableObject {
 
     func openProject(_ id: String) async {
         guard !isProjectOpen, operation == nil else { return }
+        backupCheck = nil
         await run("Opening project", allowClosed: true) { [self] in
             let next = try WorkspaceProjects.read(id)
             try await replace(next, selecting: nil, persist: false)
@@ -337,6 +371,7 @@ private final class CutDesk: ObservableObject {
 
     func newProject(persistEmpty: Bool = true) async {
         guard !isProjectOpen, operation == nil else { return }
+        backupCheck = nil
         await run("Creating project", allowClosed: true) { [self] in
             let id = UUID().uuidString
             let value = Project()
@@ -1433,6 +1468,64 @@ private final class CutDesk: ObservableObject {
         return "Real local motion scan captured source A, selected B while active, decoded A and left the project unchanged; result stayed pending until explicit Review."
     }
 
+    /// Verify the actual Projects admission path on a disposable draft. A
+    /// prior preflight cannot authorize a renamed or changed draft.
+    func debugBackupCheckHost() async throws -> String {
+        let test = CutDesk(recordsLastProject: false)
+        await test.newProject(persistEmpty: false)
+        guard test.isProjectOpen, test.projectID != WorkspaceProjects.legacyID else { throw DeskError.empty }
+        let id = test.projectID
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("angel-backup-check-" + UUID().uuidString + ".png")
+        var assets: [MediaAsset] = []
+        defer {
+            test.closeProject()
+            do {
+                try WorkspaceProjects.remove(id)
+                for asset in assets { try? MediaPipeline.discardUncommittedImport(asset) }
+            } catch { /* retain sources if the synthetic document remains */ }
+            try? FileManager.default.removeItem(at: fixture)
+            if let archive = test.backupReceipt { try? FileManager.default.removeItem(at: archive.deletingLastPathComponent()) }
+        }
+        func require(_ condition: Bool, _ stage: String) throws {
+            if !condition { throw NSError(domain: "Angel.BackupCheckHostSmoke", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: stage]) }
+        }
+        try DebugRenderSmoke.fixture(to: fixture)
+        await test.importFiles([fixture])
+        let project = test.project
+        assets = project.assets
+        guard assets.count == 1, let original = assets.first else { throw DeskError.empty }
+        let source = try MediaPipeline.mediaURL(for: original)
+        let before = try Data(contentsOf: source)
+        test.closeProject()
+        guard let draft = test.drafts.first(where: { $0.id == id }) else { throw DeskError.empty }
+        await test.requestBackupCheck(draft)
+        guard let request = test.backupCheck else { throw DeskError.staleBackupCheck }
+        let report = try await BackupPreflight.inspect(project: request.project, title: request.title)
+        try require(report.fitsFormat && report.payloadBytes == UInt64(before.count), "Real original size was not measured")
+        try require(test.backupReceipt == nil, "Preflight created an archive before confirmation")
+        try WorkspaceProjects.rename(id, title: "Synthetic changed title")
+        test.backupCheck = nil
+        await test.createBackup(request, report: report)
+        try require(test.backupReceipt == nil, "Stale preflight wrote an archive")
+        test.refreshDrafts()
+        guard let changed = test.drafts.first(where: { $0.id == id }) else { throw DeskError.empty }
+        await test.requestBackupCheck(changed)
+        guard let fresh = test.backupCheck else { throw DeskError.staleBackupCheck }
+        let freshReport = try await BackupPreflight.inspect(project: fresh.project, title: fresh.title)
+        test.backupCheck = nil
+        try require(freshReport.fitsFormat && fresh.title == "Synthetic changed title", "Fresh preflight did not see rename")
+        await test.createBackup(fresh, report: freshReport)
+        guard let archive = test.backupReceipt,
+              let size = try archive.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
+            throw DeskError.staleBackupCheck
+        }
+        try require(UInt64(size) == freshReport.archiveBytes, "Actual archive length differs from preflight")
+        try require(try WorkspaceProjects.backupSnapshot(id).project == project, "Backup changed the project")
+        try require(try Data(contentsOf: source) == before, "Backup changed original bytes")
+        return "BACKUP_PREFLIGHT_HOST_V1: actual imported original, read-only preflight, renamed draft refused, fresh explicit confirmation wrote archive of measured length; project and original bytes unchanged."
+    }
+
     /// Separate synthetic-only document. Exercise the real read-only lane
     /// and approved commit without touching the displayed demo or its files.
     func debugBackgroundCrop() async throws -> String {
@@ -2259,7 +2352,8 @@ struct EditorView: View {
                     let crop = try await desk.debugBackgroundCrop()
                     let imported = try await desk.debugBackgroundImport()
                     let movie = try await desk.debugBackgroundMovieExport()
-                    receipt = .init(ok: true, observations: [motion, crop, imported, movie])
+                    let backup = try await desk.debugBackupCheckHost()
+                    receipt = .init(ok: true, observations: [motion, crop, imported, movie, backup])
                 } catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
                 if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
             }
@@ -2424,6 +2518,19 @@ struct EditorView: View {
         }
         .sheet(isPresented: $showSettings) {
             EditorSettings()
+        }
+        .sheet(item: $desk.backupCheck) { request in
+            NavigationStack {
+                BackupPreflightPanel(project: request.project, title: request.title) { report in
+                    desk.backupCheck = nil
+                    Task { await desk.createBackup(request, report: report) }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { desk.backupCheck = nil }
+                    }
+                }
+            }
         }
         .fullScreenCover(item: $studio) { request in
             PhotoStudio(request: request, addToTimeline: studioAppender)
@@ -3283,7 +3390,7 @@ struct EditorView: View {
                        open: { id in Task { await desk.openProject(id) } },
                        studio: { studio = StudioRequest() },
                        refresh: { desk.refreshDrafts() },
-                       backup: { draft in Task { await desk.createBackup(draft) } },
+                       backup: { draft in Task { await desk.requestBackupCheck(draft) } },
                        restoreBackup: { url in Task { await desk.restoreBackup(url) } },
                        backupReceipt: desk.backupReceipt,
                        cancelOperation: { desk.cancelOperation() },
