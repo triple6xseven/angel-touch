@@ -5,11 +5,36 @@ import UIKit
 import QuickLook
 import EditingCore
 
+private typealias StudioCopy = ExportStudioText
+
+/// Use the same controls and VoiceOver order at larger text sizes. In a
+/// compact editor, a vertical action group keeps translated buttons legible.
+private struct ExportAdaptiveRow<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var size
+    let spacing: CGFloat?
+    let content: Content
+
+    init(spacing: CGFloat? = nil, @ViewBuilder content: () -> Content) {
+        self.spacing = spacing
+        self.content = content()
+    }
+
+    var body: some View {
+        let layout = size >= .xxLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: spacing))
+        layout { content }
+            .fixedSize(horizontal: false, vertical: true)
+            .multilineTextAlignment(.leading)
+    }
+}
+
 struct ExportStudioView: View {
     @ObservedObject var queue: BackgroundMovieQueue
     let isCurrent: (BackgroundExportSnapshot) -> Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.editorPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
     private struct FormatRequest: Identifiable {
         let id = UUID()
         let source: ExportJob?
@@ -41,47 +66,47 @@ struct ExportStudioView: View {
                     } else if queue.needsRecovery {
                         recovery
                     } else if queue.loading || queue.running {
-                        HStack {
-                            ProgressView("Opening saved exports")
+                        ExportAdaptiveRow {
+                            ProgressView(StudioCopy.string("Opening saved exports"))
                             if queue.running {
-                                Button("Cancel") { queue.cancel() }.frame(minHeight: 44)
+                                Button(StudioCopy.string("Cancel")) { queue.cancel() }.frame(minHeight: 44)
                                     .accessibilityIdentifier("export.cancel")
                             }
                         }
                     } else if queue.issue != nil {
-                        Button("Try opening exports again") { Task { await queue.loadIfNeeded() } }
+                        Button(StudioCopy.string("Try opening exports again")) { Task { await queue.loadIfNeeded() } }
                             .frame(minHeight: 44)
                     }
                     if let issue = queue.issue {
-                        HStack {
-                            Text(issue).font(.footnote)
+                        ExportAdaptiveRow {
+                            Text(StudioCopy.string(issue)).font(.footnote)
                             Spacer()
                             if queue.ready {
-                                Button("Dismiss") { queue.dismissIssue() }.frame(minHeight: 44)
+                                Button(StudioCopy.string("Dismiss")) { queue.dismissIssue() }.frame(minHeight: 44)
                             }
                         }
                     }
                     if !waiting.isEmpty {
-                        Text("Queue · \(waiting.count)").font(.headline)
+                        Text(StudioCopy.format("Queue · %lld", Int64(waiting.count))).font(.headline)
                         if !queue.running {
-                            Text("Your next background MP4 starts these jobs first. A retry of that exact project version and format counts as the requested export.")
+                            Text(StudioCopy.string("Your next background MP4 starts these jobs first. A retry of that exact project version and format counts as the requested export."))
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                         ForEach(waiting) { job in row(job) }
                     }
                     if !history.isEmpty {
-                        Text("History").font(.headline)
+                        Text(StudioCopy.string("History")).font(.headline)
                         ForEach(history) { job in row(job) }
                     }
                     if queue.ready && !queue.running { ExportRecoveryList(queue: queue) }
-                    Text("Full timelines only. Up to 1080p, six pending jobs, twelve entries and 2 GiB of saved movies. Use regular Export for larger canvases. iOS may stop long exports in the background.")
+                    Text(StudioCopy.string("Full timelines only. Up to 1080p, six pending jobs, twelve entries and 2 GiB of saved movies. Use regular Export for larger canvases. iOS may stop long exports in the background."))
                         .font(.footnote).foregroundStyle(.secondary)
                 }.padding().frame(maxWidth: 620).frame(maxWidth: .infinity)
             }
             .background(palette.ground.ignoresSafeArea())
-            .navigationTitle("Export Studio")
+            .navigationTitle(StudioCopy.string("Export Studio"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(StudioCopy.string("Done")) { dismiss() } } }
             .task { if await queue.loadIfNeeded() { queue.refresh() } }
             .task(id: Recheck(ids: queue.jobs.map(\.id), waitingIDs: waiting.map(\.id), active: scene == .active)) {
                 currentSources = []
@@ -102,32 +127,32 @@ struct ExportStudioView: View {
             }
             .sheet(item: $sharing) { receipt in ExportShareSheet(url: receipt.url) }
             .quickLookPreview($previewURL)
-            .confirmationDialog("Delete this local MP4 and its history entry?", isPresented: Binding(
+            .confirmationDialog(StudioCopy.string("Delete this local MP4 and its history entry?"), isPresented: Binding(
                 get: { deleting != nil }, set: { if !$0 { deleting = nil } }
             ), presenting: deleting) { id in
-                Button("Delete local export", role: .destructive) { queue.removeReceipt(id) }
-                Button("Cancel", role: .cancel) {}
+                Button(StudioCopy.string("Delete local export"), role: .destructive) { queue.removeReceipt(id) }
+                Button(StudioCopy.string("Cancel"), role: .cancel) {}
             } message: { _ in
-                Text("Your project, original media and copies saved in Photos stay intact.")
+                Text(StudioCopy.string("Your project, original media and copies saved in Photos stay intact."))
             }
         }.preferredColorScheme(.dark)
     }
 
     private var recovery: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Saved queue unavailable", systemImage: "exclamationmark.triangle")
+            Label(StudioCopy.string("Saved queue unavailable"), systemImage: "exclamationmark.triangle")
                 .font(.headline)
-            Text("Keep the existing journal and movies, then start with an empty queue. Saved projects and originals stay unchanged.")
+            Text(StudioCopy.string("Keep the existing journal and movies, then start with an empty queue. Saved projects and originals stay unchanged."))
                 .font(.footnote).foregroundStyle(.secondary)
-            Button("Preserve and restart queue") { recover = true }
+            Button(StudioCopy.string("Preserve and restart queue")) { recover = true }
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("export.recover")
-                .confirmationDialog("Keep a backup and start a new export queue?", isPresented: $recover,
+                .confirmationDialog(StudioCopy.string("Keep a backup and start a new export queue?"), isPresented: $recover,
                                     titleVisibility: .visible) {
-                    Button("Preserve and restart") { queue.preserveAndRestart() }
-                    Button("Cancel", role: .cancel) {}
+                    Button(StudioCopy.string("Preserve and restart")) { queue.preserveAndRestart() }
+                    Button(StudioCopy.string("Cancel"), role: .cancel) {}
                 } message: {
-                    Text("The previous history and presets will not appear in the new queue. The original journal and movies stay on this device.")
+                    Text(StudioCopy.string("The previous history and presets will not appear in the new queue. The original journal and movies stay on this device."))
                 }
         }
         .padding().background(palette.panel, in: RoundedRectangle(cornerRadius: 16))
@@ -135,45 +160,51 @@ struct ExportStudioView: View {
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Label("Next background export", systemImage: "film.stack").font(.headline)
-            Text(queue.nextPresets.map(\.name).joined(separator: "  ·  "))
+            Label(StudioCopy.string("Next background export"), systemImage: "film.stack").font(.headline)
+            Text(queue.nextPresets.map(StudioCopy.preset).joined(separator: "  ·  "))
                 .font(.subheadline).foregroundStyle(palette.mint)
             Button {
                 request = FormatRequest(source: nil)
             } label: {
-                Label("Choose formats", systemImage: "rectangle.3.group")
+                Label(StudioCopy.string("Choose formats"), systemImage: "rectangle.3.group")
                     .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
             }.buttonStyle(.bordered).accessibilityIdentifier("export.formats")
-            Text("Choose formats here, then select Clean MP4 or Captioned MP4 in background from the editor’s Export menu. Formats reset to Original after each batch.")
+            Text(StudioCopy.string("Choose formats here, then select Clean MP4 or Captioned MP4 in background from the editor’s Export menu. Formats reset to Original after each batch."))
                 .font(.footnote).foregroundStyle(.secondary)
             if queue.state.freeSlots < queue.nextPresets.count && !queue.running {
-                Text("Choose fewer formats or remove an entry to make room for the next export.")
+                Text(StudioCopy.string("Choose fewer formats or remove an entry to make room for the next export."))
                     .font(.footnote).foregroundStyle(.orange)
             }
             if !queue.running && !waiting.isEmpty {
-                Text("Available staging slots · \(queue.availableStageSlots). The next export has reserved space in the queue.")
+                Text(StudioCopy.format("Available staging slots · %lld. The next export has reserved space in the queue.",
+                                       Int64(queue.availableStageSlots)))
                     .font(.footnote).foregroundStyle(.secondary)
             }
             if queue.stopping {
-                ProgressView("Stopping export")
+                ProgressView(StudioCopy.string("Stopping export"))
             } else if (queue.running && !waiting.isEmpty) || queue.state.paused {
                 Button { queue.pause(!queue.state.paused) } label: {
-                    Label(queue.state.paused ? (queue.running ? "Resume queue" : "Allow the next background export") : "Pause after current job",
-                          systemImage: queue.state.paused ? "play.fill" : "pause.fill")
+                    Label(StudioCopy.string(queue.state.paused
+                          ? (queue.running ? "Resume queue" : "Allow the next background export")
+                          : "Pause after current job"), systemImage: queue.state.paused ? "play.fill" : "pause.fill")
                         .frame(minHeight: 44)
                 }.accessibilityIdentifier("export.pause")
+                    .accessibilityHint(StudioCopy.string(queue.state.paused
+                        ? (queue.running ? "Continue with the waiting movies." : "Start the next MP4 from the editor’s Export menu.")
+                        : "The current movie will finish before the queue pauses."))
             }
             if queue.running, !queue.stopping, waiting.contains(where: { $0.status.queued }) {
-                Button("Stop batch", role: .destructive) { confirmStop = true }
+                Button(StudioCopy.string("Stop batch"), role: .destructive) { confirmStop = true }
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("export.stop.batch")
-                    .confirmationDialog("Stop this batch?", isPresented: $confirmStop, titleVisibility: .visible) {
-                        Button("Stop batch", role: .destructive) {
+                    .confirmationDialog(StudioCopy.string("Stop this batch?"), isPresented: $confirmStop, titleVisibility: .visible) {
+                        Button(StudioCopy.string("Stop batch"), role: .destructive) {
                             queue.cancel(reason: "Batch stopped. Queue a retry for the movies you still want.")
                         }
-                        Button("Keep batch", role: .cancel) {}
+                        Button(StudioCopy.string("Keep batch"), role: .cancel) {}
                     } message: {
-                        Text("The active export will be cancelled and waiting jobs will become interrupted. Completed movies and originals are safe.")
+                        Text(StudioCopy.string("The active export will be cancelled and waiting jobs will become interrupted. Completed movies and originals are safe."))
                     }
             }
         }.padding().background(palette.panel, in: RoundedRectangle(cornerRadius: 16))
@@ -181,44 +212,52 @@ struct ExportStudioView: View {
 
     private func row(_ job: ExportJob) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(job.title).font(.headline).lineLimit(2)
+            ExportAdaptiveRow {
+                Text(verbatim: job.title).font(.headline).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 Spacer(minLength: 4)
-                Text(job.status.rawValue.capitalized).font(.caption.bold())
+                Text(StudioCopy.status(job.status)).font(.caption.bold())
                     .foregroundStyle(job.status == .completed ? palette.mint : palette.lavender)
             }
             Text((job.completed ?? job.created).formatted(date: .abbreviated, time: .shortened))
                 .font(.caption).foregroundStyle(.secondary)
-            Text(job.preset.name + " · " + (job.snapshot.captionStyle == nil ? "Clean MP4" : "Captioned MP4"))
+            Text(StudioCopy.preset(job.preset) + " · " + StudioCopy.string(
+                job.snapshot.captionStyle == nil ? "Clean MP4" : "Captioned MP4"))
                 .font(.subheadline.weight(.medium))
-            Text(isCurrent(job.snapshot) && currentSources.contains(job.id) ? "Current source snapshot" : "Saved source snapshot")
+            Text(StudioCopy.string(isCurrent(job.snapshot) && currentSources.contains(job.id)
+                ? "Current source snapshot" : "Saved source snapshot"))
                 .font(.caption).foregroundStyle(.secondary)
-            if let message = job.message { Text(message).font(.footnote) }
+            if let message = job.message {
+                Text(StudioCopy.string(message)).font(.footnote)
+            } else if job.status.retryable {
+                Text(StudioCopy.string("A retry uses the saved edit. Later changes stay in your project."))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             if job.status.active {
-                HStack {
+                ExportAdaptiveRow {
                     ProgressView().controlSize(.small)
                     Text(stage(job.status)).font(.footnote)
                     Spacer()
-                    Button("Cancel") { queue.cancel() }.frame(minHeight: 44)
+                    Button(StudioCopy.string("Cancel")) { queue.cancel() }.frame(minHeight: 44)
                         .accessibilityIdentifier("export.cancel")
                 }
             } else if let file = job.result {
                 result(job, file)
             } else {
-                HStack {
+                ExportAdaptiveRow {
                     if job.status.retryable {
-                        Button("Queue retry") { _ = queue.retry(job.id) }
+                        Button(StudioCopy.string("Queue retry")) { _ = queue.retry(job.id) }
                             .frame(minHeight: 44).disabled(queue.stopping)
                             .accessibilityIdentifier("export.retry")
+                            .accessibilityHint(StudioCopy.string("Reuses the original files and the saved edit."))
                     }
                     Spacer()
-                    Button("Remove", role: .destructive) { queue.remove(job.id) }.frame(minHeight: 44)
+                    Button(StudioCopy.string("Remove"), role: .destructive) { queue.remove(job.id) }.frame(minHeight: 44)
                 }
             }
             Button {
                 request = FormatRequest(source: job)
             } label: {
-                Label("More formats from this snapshot", systemImage: "plus.square.on.square")
+                Label(StudioCopy.string("More formats from this snapshot"), systemImage: "plus.square.on.square")
                     .font(.subheadline).frame(minHeight: 44)
             }.disabled(queue.stopping).accessibilityIdentifier("export.variants")
         }.padding(14).background(palette.raised, in: RoundedRectangle(cornerRadius: 14))
@@ -226,9 +265,9 @@ struct ExportStudioView: View {
 
     private func stage(_ status: ExportJob.Status) -> String {
         switch status {
-        case .preparing: "1 of 3 · Preparing timeline"
-        case .rendering: "2 of 3 · Encoding MP4"
-        default: "3 of 3 · Checking file"
+        case .preparing: StudioCopy.string("1 of 3 · Preparing timeline")
+        case .rendering: StudioCopy.string("2 of 3 · Encoding MP4")
+        default: StudioCopy.string("3 of 3 · Checking file")
         }
     }
 
@@ -236,28 +275,31 @@ struct ExportStudioView: View {
         let bytes = ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file)
         let duration = file.seconds.formatted(.number.precision(.fractionLength(2)))
         return VStack(alignment: .leading, spacing: 6) {
-            Text("\(file.width)×\(file.height) · \(duration) s · \(bytes) · \(file.codec)")
+            Text(StudioCopy.format("%@ · %@ s · %@ · %@", "\(file.width)×\(file.height)", duration, bytes, file.codec))
                 .font(.footnote.monospacedDigit())
-            Text(file.hasAudio ? "Audio track present" : "No audio track")
+            Text(StudioCopy.string(file.hasAudio ? "Audio track present" : "No audio track"))
                 .font(.caption).foregroundStyle(.secondary)
             Button {
                 previewURL = queue.verifiedReceipt(job.id)?.url
             } label: {
-                Label("Play exported movie", systemImage: "play.rectangle")
+                Label(StudioCopy.string("Play exported movie"), systemImage: "play.rectangle")
                     .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
             }.buttonStyle(.bordered).accessibilityIdentifier("export.preview")
-            HStack(spacing: 12) {
+            ExportAdaptiveRow(spacing: 12) {
                 Button { sharing = queue.verifiedReceipt(job.id) } label: {
-                    Label("Share", systemImage: "square.and.arrow.up").frame(minHeight: 44)
+                    Label(StudioCopy.string("Share"), systemImage: "square.and.arrow.up").frame(minHeight: 44)
                 }
                 Button { Task { await queue.saveToPhotos(job.id) } } label: {
-                    if queue.saving == job.id { ProgressView() }
-                    else { Text(queue.saved == job.id ? "Saved to Photos" : "Save to Photos") }
-                }.frame(minHeight: 44).disabled(queue.saving != nil || queue.saved == job.id)
+                    Group {
+                        if queue.saving == job.id { ProgressView().accessibilityLabel(StudioCopy.string("Saving to Photos")) }
+                        else { Text(StudioCopy.string(queue.saved == job.id ? "Saved to Photos" : "Save to Photos")) }
+                    }.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }.disabled(queue.saving != nil || queue.saved == job.id)
                 Spacer(minLength: 0)
                 Button(role: .destructive) { deleting = job.id } label: {
                     Image(systemName: "trash").frame(width: 44, height: 44)
-                }.accessibilityLabel("Delete local export").disabled(queue.saving == job.id)
+                }.accessibilityLabel(StudioCopy.string("Delete local export")).disabled(queue.saving == job.id)
             }.font(.subheadline)
         }
     }
@@ -277,30 +319,30 @@ private struct ExportRecoveryList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if failed {
-                Text("Some preserved movies could not be checked. Try again after unlocking your device.")
+                Text(StudioCopy.string("Some preserved movies could not be checked. Try again after unlocking your device."))
                     .font(.footnote).foregroundStyle(.secondary)
-                Button("Check preserved movies again") { Task { await scan() } }.frame(minHeight: 44)
+                Button(StudioCopy.string("Check preserved movies again")) { Task { await scan() } }.frame(minHeight: 44)
             }
             if !films.isEmpty {
-                Text("Preserved movies").font(.headline)
-                Text("These verified files were saved outside the current history. You can play them, save a copy or free space.")
+                Text(StudioCopy.string("Preserved movies")).font(.headline)
+                Text(StudioCopy.string("These verified files were saved outside the current history. You can play them, save a copy or free space."))
                     .font(.footnote).foregroundStyle(.secondary)
                 ForEach(films) { movie in
                     VStack(alignment: .leading) {
                         Text(movie.completed.formatted(date: .abbreviated, time: .shortened))
                             .font(.subheadline.weight(.medium))
                         let size = ByteCountFormatter.string(fromByteCount: movie.result.bytes, countStyle: .file)
-                        Text("\(movie.result.width)×\(movie.result.height) · \(size) · \(movie.result.codec)")
+                        Text(verbatim: "\(movie.result.width)×\(movie.result.height) · \(size) · \(movie.result.codec)")
                             .font(.caption.monospacedDigit())
-                        HStack(spacing: 18) {
-                            Button("Play") { preview = queue.verifiedRecovery(movie) }.frame(minHeight: 44)
-                            Button("Share") {
+                        ExportAdaptiveRow(spacing: 18) {
+                            Button(StudioCopy.string("Play")) { preview = queue.verifiedRecovery(movie) }.frame(minHeight: 44)
+                            Button(StudioCopy.string("Share")) {
                                 if queue.verifiedRecovery(movie) != nil { sharing = movie }
                             }.frame(minHeight: 44)
                             Spacer()
                             Button(role: .destructive) { deleting = movie } label: {
                                 Image(systemName: "trash").frame(width: 44, height: 44)
-                            }.accessibilityLabel("Delete preserved movie")
+                            }.accessibilityLabel(StudioCopy.string("Delete preserved movie"))
                         }
                     }
                     Divider()
@@ -310,15 +352,15 @@ private struct ExportRecoveryList: View {
         .task(id: scene) { if scene == .active { await scan() } }
         .quickLookPreview($preview)
         .sheet(item: $sharing) { movie in ExportShareSheet(url: movie.url) }
-        .confirmationDialog("Delete this preserved MP4 from the device?", isPresented: Binding(
+        .confirmationDialog(StudioCopy.string("Delete this preserved MP4 from the device?"), isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }
         ), titleVisibility: .visible, presenting: deleting) { movie in
-            Button("Delete preserved movie", role: .destructive) {
+            Button(StudioCopy.string("Delete preserved movie"), role: .destructive) {
                 if queue.removeRecovery(movie) { films.removeAll { $0.id == movie.id } }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(StudioCopy.string("Cancel"), role: .cancel) {}
         } message: { _ in
-            Text("Save a copy first if you need it. This action cannot be undone.")
+            Text(StudioCopy.string("Save a copy first if you need it. This action cannot be undone."))
         }
     }
 
@@ -363,66 +405,68 @@ private struct ExportFormatsView: View {
             Form {
                 Section {
                     ForEach(all, id: \.self) { preset in
-                        HStack {
+                        ExportAdaptiveRow {
                             Button {
                                 if !selected.insert(preset).inserted { selected.remove(preset) }
                             } label: {
-                                Label(preset.name, systemImage: selected.contains(preset) ? "checkmark.circle.fill" : "circle")
+                                Label(StudioCopy.preset(preset), systemImage: selected.contains(preset) ? "checkmark.circle.fill" : "circle")
                                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                    .contentShape(Rectangle())
                             }
                             .accessibilityAddTraits(selected.contains(preset) ? .isSelected : [])
                             Text(size(preset)).font(.caption.monospacedDigit())
                             if source != nil && !queue.running {
                                 Button { preview = preset } label: {
                                     Image(systemName: "eye").frame(width: 44, height: 44)
-                                }.accessibilityLabel("Preview \(preset.name)")
+                                }.accessibilityLabel(StudioCopy.format("Preview %@", StudioCopy.preset(preset)))
                             }
                             if queue.state.presets.contains(preset) {
                                 Button(role: .destructive) {
                                     queue.forget(preset)
                                     selected.remove(preset)
                                 } label: { Image(systemName: "trash").frame(width: 44, height: 44) }
-                                    .accessibilityLabel("Remove preset \(preset.name)")
+                                    .accessibilityLabel(StudioCopy.format("Remove preset %@", StudioCopy.preset(preset)))
                             }
                         }.buttonStyle(.borderless)
                     }
                 } header: {
-                    Text(source.map { "Captured · " + $0.title } ?? "Next background MP4")
+                    Text(source.map { StudioCopy.format("Captured · %@", $0.title) }
+                         ?? StudioCopy.string("Next background MP4"))
                 } footer: {
-                    Text("Each output rebuilds the timeline at the selected size. Pictures and crops fit with borders. Webcam stacks fill each frame. Check framing in the editor before capture. The existing MP4 encoder controls quality.")
+                    Text(StudioCopy.string("Each output rebuilds the timeline at the selected size. Pictures and crops fit with borders. Webcam stacks fill each frame. Check framing in the editor before capture. The existing MP4 encoder controls quality."))
                 }
                 if let preview, let source, !queue.running {
-                    Section("First picture · without caption overlay") {
+                    Section(StudioCopy.string("First picture · without caption overlay")) {
                         ExportFirstFrame(job: source, preset: preview).id(preview)
                     }
                 }
-                Section("Save a size") {
-                    TextField("Preset name", text: $name)
-                    HStack {
-                        TextField("Width", text: $width).keyboardType(.numberPad).accessibilityLabel("Width in pixels")
-                        Text("×")
-                        TextField("Height", text: $height).keyboardType(.numberPad).accessibilityLabel("Height in pixels")
+                Section(StudioCopy.string("Save a size")) {
+                    TextField(StudioCopy.string("Preset name"), text: $name)
+                    ExportAdaptiveRow {
+                        TextField(StudioCopy.string("Width"), text: $width).keyboardType(.numberPad).accessibilityLabel(StudioCopy.string("Width in pixels"))
+                        Text(verbatim: "×").accessibilityHidden(true)
+                        TextField(StudioCopy.string("Height"), text: $height).keyboardType(.numberPad).accessibilityLabel(StudioCopy.string("Height in pixels"))
                     }
-                    Button("Save preset") {
+                    Button(StudioCopy.string("Save preset")) {
                         if queue.savePreset(name, width: Int(width) ?? 0, height: Int(height) ?? 0) { name = "" }
                     }.frame(minHeight: 44)
                 }
-                if let issue = queue.issue { Text(issue).font(.footnote) }
+                if let issue = queue.issue { Text(StudioCopy.string(issue)).font(.footnote) }
                 if batch.count > slots || slots == 0 {
-                    Text("Available slots · \(slots). Choose fewer formats or remove an entry first.")
+                    Text(StudioCopy.format("Available slots · %lld. Choose fewer formats or remove an entry first.", Int64(slots)))
                         .font(.footnote).foregroundStyle(.orange)
                 }
                 if source != nil && !queue.running {
-                    Text("Staged variants will run first when you start your next background MP4 from the editor.")
+                    Text(StudioCopy.string("Staged variants will run first when you start your next background MP4 from the editor."))
                         .font(.footnote)
                 }
             }
-            .navigationTitle("Export formats").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(StudioCopy.string("Export formats")).navigationBarTitleDisplayMode(.inline)
             .onAppear { selected = source == nil ? Set(queue.nextPresets) : [] }
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button(StudioCopy.string("Cancel")) { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(source == nil ? "Use \(batch.count)" : "Queue \(batch.count)") {
+                    Button(StudioCopy.format(source == nil ? "Use %lld" : "Queue %lld", Int64(batch.count))) {
                         if let source {
                             guard queue.enqueue(source.snapshot, presets: batch, expectedIdentity: source.sourceIdentity) else { return }
                         } else { queue.nextPresets = batch }
@@ -435,7 +479,7 @@ private struct ExportFormatsView: View {
 
     private func size(_ preset: ExportPreset) -> String {
         if let width = preset.width, let height = preset.height { return "\(width)×\(height)" }
-        return "Canvas"
+        return StudioCopy.string("Canvas")
     }
 }
 
@@ -449,8 +493,8 @@ private struct ExportFirstFrame: View {
         Group {
             if let image {
                 Image(decorative: image, scale: 1).resizable().scaledToFit().frame(maxHeight: 260)
-            } else if let errorText { Text(errorText) }
-            else { ProgressView() }
+            } else if let errorText { Text(StudioCopy.string(errorText)) }
+            else { ProgressView().accessibilityLabel(StudioCopy.string("Preparing preview")) }
         }.task {
             do {
                 try await ExportFileStamp.verifyOffMain(job)

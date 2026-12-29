@@ -4,6 +4,26 @@ import XCTest
 
 final class ExportInteractions: XCTestCase {
     @MainActor
+    func testRussianFormatPickerKeepsQueueIdentityAndCancelSelection() throws {
+        let run = ExportDriver(self, mode: "mounted", language: "ru", locale: "ru_RU")
+        try run.tap("fixture.open")
+        try run.expect(run.button("export.formats"), label: "Выбрать форматы")
+        try run.tap("export.formats")
+        try run.tap("Квадрат")
+        try run.expect(run.button("export.apply"), label: "Выбрать: 2")
+        try run.tap("Отмена")
+        try run.tap("Готово")
+        try run.expect(run.text("fixture.next"), label: "Original")
+
+        try run.tap("fixture.open")
+        try run.tap("export.formats")
+        try run.tap("Квадрат")
+        try run.tap("export.apply")
+        try run.tap("Готово")
+        try run.expect(run.text("fixture.next"), label: "Original + Square")
+    }
+
+    @MainActor
     func testNativeExportStudioSmoke() throws {
         let run = ExportDriver(self, mode: "smoke")
         try run.report("EXPORT_STUDIO_V1", timeout: 180)
@@ -85,12 +105,12 @@ private struct ExportDriver {
     let app: XCUIApplication
     let mode: String
 
-    init(_ test: XCTestCase, mode: String) {
+    init(_ test: XCTestCase, mode: String, language: String = "en", locale: String = "en_US") {
         self.test = test
         self.mode = mode
         app = XCUIApplication()
         test.continueAfterFailure = false
-        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchArguments += ["-AppleLanguages", "(\(language))", "-AppleLocale", locale]
         app.launchEnvironment["EXPORT_FIXTURE"] = mode
         app.launch()
     }
