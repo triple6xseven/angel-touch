@@ -145,6 +145,10 @@ enum CaptionBurnExport {
         var reader: AVAssetReader?
         var videoOutput: AVAssetReaderTrackOutput?
         var retainedPicture: AVURLAsset?
+        // Keep the original video-only graph for a narrowly bounded final
+        // frame recovery. Never substitute a held/duplicated encoded frame.
+        var recoveryComposition: AVMutableComposition?
+        var recoveryVisuals: AVMutableVideoComposition?
         var nominalFPS: Float = 30
         defer { cancellation.clear(); withExtendedLifetime(retainedPicture) {} }
         // A purely audio project has no picture sources. Its declared black
@@ -233,6 +237,8 @@ enum CaptionBurnExport {
             reader = actualReader
             videoOutput = actualOutput
             retainedPicture = pictureAsset
+            recoveryComposition = pictureComposition
+            recoveryVisuals = exportVisuals
         }
         let audioReader: AVAssetReader?
         if audioTracks.isEmpty { audioReader = nil } else {
@@ -343,6 +349,7 @@ enum CaptionBurnExport {
             throw CaptionStreamIssue.invalidTimeline
         }
         var pendingVideo: CMSampleBuffer?
+        var pendingRecoveredPicture: CGImage?
         var pendingAudio: CMSampleBuffer?
         var videoFinished = false
         var audioFinished = audioOutput == nil
@@ -368,15 +375,35 @@ enum CaptionBurnExport {
                 videoFinished = true
                 videoInput.markAsFinished()
             }
-            if pendingVideo == nil, !videoFinished, let videoOutput, let reader {
+            if pendingVideo == nil, pendingRecoveredPicture == nil, !videoFinished, let videoOutput, let reader {
                 pendingVideo = autoreleasepool { videoOutput.copyNextSampleBuffer() }
                 try Task.checkCancellation()
                 if pendingVideo == nil {
                     guard reader.status == .reading || reader.status == .completed else {
                         throw reader.error ?? CaptionStreamIssue.cannotRead
                     }
-                    videoFinished = true
-                    videoInput.markAsFinished()
+                    if cursor.isComplete {
+                        videoFinished = true
+                        videoInput.markAsFinished()
+                    } else if let tick = cursor.missingTerminalTick,
+                              let composition = recoveryComposition, let visuals = recoveryVisuals {
+                        // Build 160 reproduced 74 exact native frames of 75
+                        // on a retimed 2.5s composition. Recover ONLY its one
+                        // final missing frame via a fresh exact-time render of
+                        // the original graph. Interior gaps and multiple lost
+                        // frames are still failures, as is a nonexact render.
+                        let deadline = ProcessInfo.processInfo.systemUptime + 30
+                        while reader.status == .reading {
+                            try Task.checkCancellation()
+                            guard ProcessInfo.processInfo.systemUptime < deadline else { throw CaptionStreamIssue.stalled }
+                            try await Task.sleep(nanoseconds: 5_000_000)
+                        }
+                        guard reader.status == .completed else { throw reader.error ?? CaptionStreamIssue.cannotRead }
+                        pendingRecoveredPicture = try await exactTerminalPicture(composition: composition, visuals: visuals,
+                            tick: tick, width: w, height: h)
+                    } else {
+                        throw CaptionStreamIssue.frameGrid("Reader ended after \(cursor.acceptedCount) of \(cursor.frameCount) expected frames.")
+                    }
                 }
             }
             if pendingAudio == nil, !audioFinished, let audioOutput, let audioReader {
@@ -391,7 +418,7 @@ enum CaptionBurnExport {
                 }
             }
             if videoFinished && audioFinished { break }
-            let videoReady = !videoFinished && (input.blackOnly || pendingVideo != nil) && videoInput.isReadyForMoreMediaData
+            let videoReady = !videoFinished && (input.blackOnly || pendingVideo != nil || pendingRecoveredPicture != nil) && videoInput.isReadyForMoreMediaData
             let audioReady = pendingAudio != nil && audioInput?.isReadyForMoreMediaData == true
             let preferAudio: Bool
             if videoReady, audioReady, let a = pendingAudio {
@@ -407,6 +434,11 @@ enum CaptionBurnExport {
                 if input.blackOnly {
                     tick = cursor.acceptedCount * CaptionBurnPlan.frameTicks
                     guard next.accept(tick: tick) else { throw CaptionStreamIssue.invalidTimeline }
+                } else if pendingRecoveredPicture != nil {
+                    guard let terminal = cursor.missingTerminalTick, next.accept(tick: terminal) else {
+                        throw CaptionStreamIssue.invalidTimeline
+                    }
+                    tick = terminal
                 } else {
                     guard let video = pendingVideo else { throw CaptionStreamIssue.cannotRead }
                     let raw = CMSampleBufferGetPresentationTimeStamp(video)
@@ -424,7 +456,7 @@ enum CaptionBurnExport {
                 let appended: Bool
                 do {
                     appended = try autoreleasepool {
-                        try appendVideo(pendingVideo, blackOnly: input.blackOnly, time: time, tick: tick, overlay: input.overlay,
+                        try appendVideo(pendingVideo, recoveredPicture: pendingRecoveredPicture, blackOnly: input.blackOnly, time: time, tick: tick, overlay: input.overlay,
                                         adaptor: adaptor, pool: pool, poolLimit: poolLimit, context: ci, color: color,
                                         transfer: bufferTransfer)
                     }
@@ -434,6 +466,12 @@ enum CaptionBurnExport {
                 if appended {
                     cursor = next
                     pendingVideo = nil
+                    if pendingRecoveredPicture != nil {
+                        pendingRecoveredPicture = nil
+                        guard cursor.isComplete else { throw CaptionStreamIssue.invalidTimeline }
+                        videoFinished = true
+                        videoInput.markAsFinished()
+                    }
                     progress = true
                 }
             }
@@ -485,16 +523,47 @@ enum CaptionBurnExport {
         published = true
     }
 
+    /// Render the genuine final picture using the same immutable private
+    /// composition and video instructions that produced the intermediate.
+    /// Exact time and canvas are mandatory; not a nearest-frame fill.
+    private nonisolated static func exactTerminalPicture(composition: AVMutableComposition,
+        visuals: AVMutableVideoComposition, tick: Int64, width: Int, height: Int) async throws -> CGImage {
+        try Task.checkCancellation()
+        let requested = CMTime(value: tick, timescale: Project.timescale)
+        let generator = AVAssetImageGenerator(asset: composition)
+        generator.videoComposition = visuals
+        generator.appliesPreferredTrackTransform = false
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let result = try await withTaskCancellationHandler(operation: {
+            try await generator.image(at: requested)
+        }, onCancel: { generator.cancelAllCGImageGeneration() })
+        try Task.checkCancellation()
+        guard result.actualTime.isNumeric, result.actualTime.epoch == 0,
+              CMTimeCompare(result.actualTime, requested) == 0,
+              result.image.width == width, result.image.height == height,
+              result.image.colorSpace != nil else {
+            throw CaptionStreamIssue.frameGrid("Terminal source render did not return the exact \(tick)/600 picture and canvas.")
+        }
+        return result.image
+    }
+
     /// Returns false only for temporary pool backpressure. Do not advance the
     /// timestamp cursor or remove the pending sample until writer append succeeds.
-    private nonisolated static func appendVideo(_ sample: CMSampleBuffer?, blackOnly: Bool, time: CMTime, tick: Int64,
+    private nonisolated static func appendVideo(_ sample: CMSampleBuffer?, recoveredPicture: CGImage?, blackOnly: Bool, time: CMTime, tick: Int64,
                                                overlay: CaptionFrameOverlay, adaptor: AVAssetWriterInputPixelBufferAdaptor,
                                                pool: CVPixelBufferPool, poolLimit: CFDictionary,
                                                context: CIContext, color: CGColorSpace, transfer: CFString) throws -> Bool {
         try Task.checkCancellation()
         let bounds = CGRect(x: 0, y: 0, width: overlay.width, height: overlay.height)
         let frame: CIImage
-        if let sample {
+        if let recoveredPicture {
+            guard sample == nil, !blackOnly, recoveredPicture.width == overlay.width,
+                  recoveredPicture.height == overlay.height, recoveredPicture.colorSpace != nil else { throw CaptionStreamIssue.invalidBuffer }
+            // CGImage's native color space is retained for conversion by the
+            // same CI context into the same declared writer-owned color space.
+            frame = CIImage(cgImage: recoveredPicture)
+        } else if let sample {
             guard !blackOnly, CMSampleBufferDataIsReady(sample), CMSampleBufferGetNumSamples(sample) == 1,
                   let source = CMSampleBufferGetImageBuffer(sample),
                   CVPixelBufferGetPixelFormatType(source) == kCVPixelFormatType_32BGRA,

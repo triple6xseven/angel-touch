@@ -86,6 +86,22 @@ import EditingCore
                     try require(CGImageDestinationFinalize(writer),"decoded PNG write")
                 }
             }
+            // The first Build 160 native fixture exposed a completed silent
+            // intermediate with 74/75 exact frames. Check the actual final
+            // captioned frame against a separately requested exact picture
+            // from the original prepared graph, not the preceding MP4 frame.
+            let item = prepared.makePlayerItem()
+            let sourceGenerator = AVAssetImageGenerator(asset:item.asset)
+            sourceGenerator.videoComposition = item.videoComposition
+            sourceGenerator.requestedTimeToleranceBefore = .zero
+            sourceGenerator.requestedTimeToleranceAfter = .zero
+            let terminal = try await frame(sourceGenerator,tick:1480,width:width,height:height)
+            let decodedTerminal = try await frame(burnGenerator,tick:1480,width:width,height:height)
+            let terminalPixels = try pixels(terminal), finalPixels = try pixels(decodedTerminal)
+            try require(accent(finalPixels,width:width,height:height).count == 0,"terminal picture has unexpected caption")
+            try require(outsideDifference(terminalPixels,finalPixels,width:width,height:height,safe:.null) < 0.01,
+                        "terminal picture differs from exact original composition")
+            samplesChecked += 1
             guard let first=active[100],let second=active[220],let phrase=active[480] else { throw Failure(detail:"missing probes") }
             // Identically spelled groups must illuminate different glyph
             // runs. Both words in the final group have one true interval.
@@ -123,7 +139,7 @@ import EditingCore
             try require(try scene.overlay(atTick:100,reduceMotion:true) != nil,"preset \(preset.rawValue) reduced motion")
         }
         try require(try Data(contentsOf:originalURL)==original,"original media changed")
-        return "DYNAMIC_CAPTIONS_V2: native decoded 3 aspect-ratio MP4s, \(totalFrames) exact 30fps frames, \(samplesChecked) color/safe-area probes; repeated GO distinguished and NORTH STAR group active together after Velocity; 4 prepared presets, canceled export left no output, clean player intact, maximum retained texture bytes \(peakTextures); synthetic ASR times, not physical device/actual recognition."
+        return "DYNAMIC_CAPTIONS_V2: native decoded 3 aspect-ratio MP4s, \(totalFrames) exact 30fps frames, \(samplesChecked) color/safe-area and exact terminal picture probes; repeated GO distinguished and NORTH STAR group active together after Velocity; 4 prepared presets, canceled export left no output, clean player intact, maximum retained texture bytes \(peakTextures); synthetic ASR times, not physical device/actual recognition."
     }
 
     private static func writeGray(_ url: URL) async throws {
