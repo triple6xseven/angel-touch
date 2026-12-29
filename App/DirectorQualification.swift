@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #if DEBUG
 import Foundation
+@preconcurrency import AVFoundation
 import EditingCore
 
 /// The existing native smoke owns this synthetic local video/PCM fixture.
@@ -19,7 +20,47 @@ enum DirectorQualification {
         return Int((Double(c.seconds) * 1000 + Double(c.attoseconds) / 1e15).rounded())
     }
 
+    /// A real AVFoundation edit list: picture [0,2) and [4,6),
+    /// audio [0,8). The former total-duration + nonempty-track check
+    /// admitted all requested ranges inside eight seconds. No additional
+    /// image decode, export, Photos access or user media is needed here.
+    private static func qualifyPictureCoverage(_ url: URL) async throws {
+        let source = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        defer { withExtendedLifetime(source) {} }
+        guard let picture = try await source.loadTracks(withMediaType: .video).first,
+              let sound = try await source.loadTracks(withMediaType: .audio).first else {
+            throw Failure(detail: "picture coverage fixture tracks missing")
+        }
+        let pictureRange = try await picture.load(.timeRange)
+        let soundRange = try await sound.load(.timeRange)
+        let composition = AVMutableComposition()
+        guard let videoLane = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
+              let audioLane = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw Failure(detail: "picture coverage fixture lanes missing")
+        }
+        func tick(_ seconds: Int64) -> CMTime { CMTime(value: seconds * 600, timescale: 600) }
+        let two = tick(2), four = tick(4), eight = tick(8)
+        let picturePiece = CMTimeRange(start: pictureRange.start, duration: two)
+        try videoLane.insertTimeRange(picturePiece, of: picture, at: .zero)
+        videoLane.insertEmptyTimeRange(CMTimeRange(start: two, duration: two))
+        try videoLane.insertTimeRange(picturePiece, of: picture, at: four)
+        try audioLane.insertTimeRange(CMTimeRange(start: soundRange.start, duration: eight), of: sound, at: .zero)
+        let duration = try await composition.load(.duration)
+        let videoTracks = try await composition.loadTracks(withMediaType: .video)
+        try require(duration == eight && videoTracks.count == 1, "old admission would not accept the counterexample")
+        for (start, end) in [(0,2), (4,6), (1,2), (4,5)] as [(Int64,Int64)] {
+            try await DirectorEvidenceScan.validatePictureRange(in: composition, start: tick(start), end: tick(end))
+        }
+        for (start, end) in [(0,8), (1,5), (2,4), (6,8), (0,3)] as [(Int64,Int64)] {
+            do {
+                try await DirectorEvidenceScan.validatePictureRange(in: composition, start: tick(start), end: tick(end))
+                throw Failure(detail: "picture admission accepted missing range \(start)–\(end)s")
+            } catch DirectorScanIssue.incompleteVideo {}
+        }
+    }
+
     static func run(asset: MediaAsset, clip: Clip, originalURL: URL, originalBytes: Data) async throws -> String {
+        try await qualifyPictureCoverage(originalURL)
         let project = Project(assets: [asset], clips: [clip], canvasWidth: 320, canvasHeight: 180)
         let session = DirectorDraftSession()
         let clock = ContinuousClock()
@@ -130,7 +171,7 @@ enum DirectorQualification {
                     "pre-start cancellation published obsolete evidence")
         let rows = scan.evidence.tape.samples.count
         let serialized = try JSONEncoder().encode(scan.evidence.tape).count
-        return "DIRECTOR_V1: actual local video/PCM one visual + one audio pass, no OCR; \(rows) tape rows / \(serialized) encoded bytes; dual cue retained, no invented speech, three modes + pin + caption-only reprojection from one scan, changed trim invalidated, exact repeated plan/editable montage, original bytes unchanged, pre-start cancellation. source+first plan \(firstMS)ms; four replans \(replanMS)ms; not physical-device performance."
+        return "DIRECTOR_V1: actual local video/PCM one visual + one audio pass, no OCR; \(rows) tape rows / \(serialized) encoded bytes; dual cue retained, no invented speech, three modes + pin + caption-only reprojection from one scan, changed trim invalidated, actual AVFoundation picture coverage 4 admitted / 5 refused, exact repeated plan/editable montage, original bytes unchanged, pre-start cancellation. source+first plan \(firstMS)ms; four replans \(replanMS)ms; not physical-device performance."
     }
 }
 #endif

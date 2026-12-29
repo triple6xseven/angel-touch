@@ -23,12 +23,13 @@ struct DirectorScanSnapshot: Sendable {
 }
 
 enum DirectorScanIssue: LocalizedError {
-    case unsupported, changed, invalid
+    case unsupported, changed, invalid, incompleteVideo
     var errorDescription: String? {
         switch self {
         case .unsupported: return "Director needs a forward normal-speed video range of at most 15 minutes."
         case .changed: return "The selected source changed. Scan it again."
         case .invalid: return "The media evidence could not be validated."
+        case .incompleteVideo: return "The selected range includes time without a video track. Trim to a continuous picture range and try again."
         }
     }
 }
@@ -132,6 +133,51 @@ enum DirectorEvidenceScan {
                                  durationTicks: clip.sourceDurationTicks) == key
     }
 
+    /// Admission uses the same first video track as VideoEvidence and
+    /// MediaPipeline. Asset duration can instead be determined by a longer
+    /// audio track; merely intersecting the video track would let Director
+    /// propose or pin a source interval which exports without picture.
+    /// A reported edit-list gap also cannot be treated as playable picture.
+    nonisolated static func validatePictureRange(in source: AVAsset, start: CMTime, end: CMTime) async throws {
+        try await withTaskCancellationHandler(operation: {
+            try Task.checkCancellation()
+            let actualDuration = try await source.load(.duration)
+            guard start.isNumeric, end.isNumeric, start >= .zero, end > start,
+                  actualDuration.isNumeric, actualDuration > .zero, end <= actualDuration,
+                  let track = try await source.loadTracks(withMediaType: .video).first else {
+                throw DirectorScanIssue.unsupported
+            }
+            let available = try await track.load(.timeRange)
+            let availableEnd = CMTimeRangeGetEnd(available)
+            guard available.isValid, available.start.isNumeric, availableEnd.isNumeric,
+                  start >= available.start, end <= availableEnd else {
+                throw DirectorScanIssue.incompleteVideo
+            }
+            try Task.checkCancellation()
+            let segments = try await track.load(.segments)
+            guard segments.count <= 30_000 else { throw DirectorScanIssue.incompleteVideo }
+            if !segments.isEmpty {
+                let requested = CMTimeRange(start: start, end: end)
+                var intervals: [CMTimeRange] = []
+                for segment in segments {
+                    try Task.checkCancellation()
+                    let portion = CMTimeRangeGetIntersection(requested, otherRange: segment.timeMapping.target)
+                    guard portion.isValid, portion.start.isNumeric, portion.duration.isNumeric,
+                          portion.duration > .zero else { continue }
+                    guard !segment.isEmpty else { throw DirectorScanIssue.incompleteVideo }
+                    intervals.append(portion)
+                }
+                var cursor = start
+                for interval in intervals.sorted(by: { $0.start < $1.start }) {
+                    guard interval.start <= cursor else { throw DirectorScanIssue.incompleteVideo }
+                    cursor = max(cursor, CMTimeRangeGetEnd(interval))
+                }
+                guard cursor >= end else { throw DirectorScanIssue.incompleteVideo }
+            }
+            try Task.checkCancellation()
+        }, onCancel: { source.cancelLoading() })
+    }
+
     private nonisolated static func collect(asset: MediaAsset, clip: Clip, scope: DirectorScope,
                                             url: URL, key: EvidenceCache.Key, options: DirectorScanOptions,
                                             progress: MediaScanProgressSink?) async throws -> DirectorScanSnapshot {
@@ -148,17 +194,10 @@ enum DirectorEvidenceScan {
         guard CMTimeCompare(CMTime(seconds: offset, preferredTimescale: 600_000), start) == 0,
               CMTimeCompare(CMTime(seconds: offset+duration, preferredTimescale: 600_000), end) == 0
         else { throw DirectorScanIssue.unsupported }
-        // Validate the actual local asset just as HighlightScan does. A
-        // shortened/replaced source must not admit unplayable lead-out.
+        // Refuse missing picture before spending time on the audio/visual
+        // passes. Do not silently shorten the selected source or move it.
         let source = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        try await withTaskCancellationHandler(operation: {
-            try Task.checkCancellation()
-            let actualDuration = try await source.load(.duration)
-            guard actualDuration.isNumeric, actualDuration > .zero, end <= actualDuration,
-                  !(try await source.loadTracks(withMediaType: .video)).isEmpty else {
-                throw DirectorScanIssue.unsupported
-            }
-        }, onCancel: { source.cancelLoading() })
+        try await validatePictureRange(in: source, start: start, end: end)
         try verify()
         var notes: [String] = []
         var audio: [HighlightSample] = [], beatTicks: [Int64] = []
