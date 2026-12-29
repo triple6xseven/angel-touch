@@ -251,7 +251,7 @@ struct DynamicTranscriptPanel: View {
                     style.activeColor = .init(component(r),component(g),component(b))
                 }
             }),supportsOpacity:false).frame(minHeight:44)
-            Picker("Animation",selection:$style.animation) {
+            Picker("Animation",selection:Binding<DynamicCaptionAnimation>(get: { style.animation }, set: { style.animation = $0 })) {
                 ForEach(DynamicCaptionAnimation.allCases,id:\.self) { Text($0.rawValue.capitalized).tag($0) }
             }.frame(minHeight:44)
             Stepper("Size \(style.sizePercent)%",value:$style.sizePercent,in:70...150,step:5).frame(minHeight:44)
