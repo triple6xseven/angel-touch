@@ -418,7 +418,10 @@ public struct SmartReframePlan: Codable, Equatable, Sendable {
             guard let crop=item.crop else{return .needsReview}
             let z=Double(canvas.width)/(k*crop.width*Double(source.width))
             guard z.isFinite,z>=0.99,z<=2.5 else{return .needsReview}
-            let zoom=Int((z*100).rounded(.up))
+            // Round towards a wider window. Rounding up can remove a
+            // measured target that lies exactly on a feasible crop edge.
+            // The later actual-pose checks still refuse any exposed bars.
+            let zoom=max(100,Int((z*100).rounded(.down)))
             guard (100...250).contains(zoom) else{return .needsReview}
             let quant=Double(zoom)/100
             let x=Int((quant*(0.5-(crop.x+crop.width/2-base.x)/base.width)*1000).rounded())
