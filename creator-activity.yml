@@ -1,0 +1,43 @@
+name: ActivityFixture
+options:
+  bundleIdPrefix: io.github.triple6xseven.fixture
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  ZXCEditing:
+    path: .
+settings:
+  base:
+    GENERATE_INFOPLIST_FILE: YES
+    SWIFT_VERSION: "5.0"
+targets:
+  ActivityFixture:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes: [ZXCApp.swift, EditorView.swift]
+      - path: build/ActivityFixture/EditorView.swift
+      - path: CreatorFixtures/Activity/Host
+    dependencies:
+      - package: ZXCEditing
+        product: EditingCore
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+  ActivityInteractions:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [CreatorFixtures/Activity/Interactions]
+    dependencies:
+      - target: ActivityFixture
+schemes:
+  ActivityFixture:
+    build:
+      targets:
+        ActivityFixture: all
+    test:
+      targets: [ActivityInteractions]
