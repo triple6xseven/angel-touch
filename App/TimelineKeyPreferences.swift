@@ -50,6 +50,7 @@ extension TimelineCommand {
         case .help: proText("Commands and shortcuts")
         case .review: proText("Review timeline")
         case .extractAudio: proText("Extract original audio")
+        case .soundLibrary: proText("Sound library")
         }
     }
 
@@ -60,7 +61,7 @@ extension TimelineCommand {
         case .zoomOut, .zoomIn, .fit, .focusClip, .jog: .display
         case .markIn, .markOut, .markClip, .clearRange, .goIn, .goOut, .addMarker, .previousMarker, .nextMarker: .marks
         case .toggleSnap, .selectRange, .selectTrack, .toggleMulti, .finishSelecting: .selection
-        case .find, .timecode, .clipList, .help, .review, .extractAudio: .tools
+        case .find, .timecode, .clipList, .help, .review, .extractAudio, .soundLibrary: .tools
         }
     }
 

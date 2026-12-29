@@ -906,7 +906,7 @@ private struct TimelinePlayhead: View {
 
 private extension TimelineWorkspace {
     enum ToolSheet: String, Identifiable {
-        case commands, find, timecode, review, extractAudio
+        case commands, find, timecode, review, extractAudio, soundLibrary
         var id: String { rawValue }
     }
 
@@ -944,6 +944,7 @@ private extension TimelineWorkspace {
                 Button(proText("Go to timecode"), systemImage: "timer") { perform(.timecode) }
                 Button(proText("Find in timeline"), systemImage: "magnifyingglass") { perform(.find) }
                 Button(proText("Review timeline"), systemImage: "checklist") { perform(.review) }
+                Button(proText("Sound library"), systemImage: "music.note.list") { perform(.soundLibrary) }
                 Button(proText("Show or hide jog wheel"), systemImage: "dial.medium") { perform(.jog) }
             }
     }
@@ -955,6 +956,7 @@ private extension TimelineWorkspace {
             tool("checklist", "Review timeline", "review", disabled: seekPending) { perform(.review) }
             tool("timer", "Go to timecode", "timecode",
                  disabled: seekPending) { perform(.timecode) }
+            tool("music.note.list", "Sound library", "library", disabled: seekPending) { perform(.soundLibrary) }
             tool("dial.medium", "Show or hide jog wheel", "dial") { perform(.jog) }
                 .foregroundStyle(showJog ? palette.mint : Color.primary)
         }
@@ -1010,6 +1012,7 @@ private extension TimelineWorkspace {
             }
         case .timecode:
             TimelineTimecodeSheet(current: sheetTick, duration: duration, seek: jump)
+        case .soundLibrary: SoundShelfView()
         case .extractAudio:
             if let original = audioOriginal { AudioFileSheet(asset: original).id(original.id) }
         case .review:
@@ -1176,7 +1179,7 @@ private extension TimelineWorkspace {
             showList = true
         case .extractAudio:
             if let clip = selectedEntry?.clip { openAudioFile(for: clip) }
-        case .timecode, .find, .review, .help:
+        case .timecode, .find, .review, .soundLibrary, .help:
             keyboardSuspended = true
             if action != .help { player.pause() }
             sheetTick = tick
@@ -1184,6 +1187,7 @@ private extension TimelineWorkspace {
             case .timecode: sheet = .timecode
             case .find: sheet = .find
             case .review: sheet = .review
+            case .soundLibrary: sheet = .soundLibrary
             default: sheet = .commands
             }
         }

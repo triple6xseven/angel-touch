@@ -3,8 +3,8 @@ import SwiftUI
 import QuickLook
 import EditingCore
 
-/// This sheet is always scoped to one immutable imported video. The project
-/// mixer and the current clip's in/out points never enter this request.
+/// Keep source extraction and clip rendering distinct. Only a supplied mix
+/// includes timeline edits. Both modes use the same verified file actions.
 @MainActor
 struct AudioFileSheet: View {
     private struct Request {
@@ -14,6 +14,8 @@ struct AudioFileSheet: View {
     }
 
     let asset: MediaAsset
+    var mix: ClipMixFile? = nil
+    @State private var rendering: UUID?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.editorPalette) private var palette
     @Environment(\.locale) private var locale
@@ -34,12 +36,12 @@ struct AudioFileSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if let source {
-                        if let output {
-                            result(output)
-                        } else {
-                            controls(source)
-                        }
+                    if let output {
+                        result(output)
+                    } else if let mix {
+                        clipControls(mix)
+                    } else if let source {
+                        controls(source)
                     } else if issue == nil {
                         ProgressView(proText("Reading source tracks"))
                             .frame(maxWidth: .infinity, minHeight: 120)
@@ -49,7 +51,7 @@ struct AudioFileSheet: View {
                             .font(.subheadline).foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("audio.extract.issue")
-                        if source == nil {
+                        if source == nil && mix == nil {
                             Button(proText("Try again")) { self.issue = nil; retry = UUID() }
                                 .frame(minHeight: 44)
                         }
@@ -59,7 +61,7 @@ struct AudioFileSheet: View {
                 .frame(maxWidth: .infinity)
             }
             .background(palette.ground)
-            .navigationTitle(proText("Extract original audio"))
+            .navigationTitle(mix == nil ? proText("Extract original audio") : soundText("Export clip audio"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -69,6 +71,7 @@ struct AudioFileSheet: View {
             }
         }
         .task(id: retry) {
+            guard mix == nil else { return }
             do {
                 let info = try await AudioFileSource.read(asset)
                 guard !Task.isCancelled, let first = info.tracks.first else { return }
@@ -80,6 +83,9 @@ struct AudioFileSheet: View {
         }
         .task(id: request?.id) {
             if let request, let source { await extract(request, from: source) }
+        }
+        .task(id: rendering) {
+            if let mix, let stamp = rendering { await render(mix, stamp: stamp) }
         }
         .quickLookPreview($preview)
         .fileExporter(isPresented: $saving, item: output,
@@ -94,6 +100,52 @@ struct AudioFileSheet: View {
                 }
             }
         })
+    }
+
+    @ViewBuilder
+    private func clipControls(_ mix: ClipMixFile) -> some View {
+        Label(asset.filename, systemImage: "waveform").font(.headline).lineLimit(2).truncationMode(.middle)
+        Text(soundText("Only this clip’s first audio track, with its trim, speed, volume and fades. Other clips are excluded."))
+            .fixedSize(horizontal: false, vertical: true)
+        Text(soundText("Exports the current mix without applying changes to the project."))
+            .font(.subheadline).foregroundStyle(.secondary)
+        let seconds = Double(mix.clip.timelineDurationTicks) / Double(Project.timescale)
+        Text(soundFormat("WAV · 48 kHz · Stereo · %.2f s", seconds)).font(.headline.monospacedDigit())
+        if let meter {
+            if meter.fraction > 0 && meter.fraction < 1 { ProgressView(value: meter.fraction) }
+            else { ProgressView() }
+            Button(soundText("Cancel export")) { stop() }
+                .frame(minHeight: 44).accessibilityIdentifier("audio.clip.cancel")
+        } else {
+            Button {
+                issue = nil
+                let stamp = UUID()
+                meter = .init(id: stamp)
+                rendering = stamp
+            } label: {
+                Label(soundText("Create WAV"), systemImage: "waveform")
+                    .font(.headline).foregroundStyle(palette.ground)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .background(palette.mint, in: RoundedRectangle(cornerRadius: 15))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("audio.clip.start")
+        }
+    }
+
+    private func render(_ mix: ClipMixFile, stamp: UUID) async {
+        defer { if rendering == stamp { stop() } }
+        do {
+            let item = try await AudioFileService.shared.render(mix) { value in
+                Task { @MainActor in meter?.accept(value, for: stamp) }
+            }
+            guard !Task.isCancelled, rendering == stamp, self.mix?.id == mix.id else { return }
+            output = item
+        } catch {
+            if !Task.isCancelled, rendering == stamp {
+                issue = (error as? ClipAudioIssue)?.localizedDescription ?? message(error, default: .writeFailed)
+            }
+        }
     }
 
     @ViewBuilder
@@ -229,7 +281,7 @@ struct AudioFileSheet: View {
                     .accessibilityIdentifier("audio.extract.filename")
                 Spacer(minLength: 0)
             }
-            Text(bytes(item.bytes) + " · " + specs(item.plan, exported: item))
+            Text(bytes(item.bytes) + " · " + resultSpecs(item))
                 .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
             Text(proText("Drag this file to another app, or save a copy before closing."))
                 .font(.footnote).foregroundStyle(.secondary)
@@ -262,8 +314,10 @@ struct AudioFileSheet: View {
         }
         .buttonStyle(.bordered)
         .disabled(saving)
+        SaveSoundButton(item: item)
         if saved { Label(proText("Copy saved"), systemImage: "checkmark.circle").font(.subheadline) }
-        Button(proText("Extract another track or format")) {
+        Button(mix == nil ? proText("Extract another track or format") : soundText("Back to mix")) {
+            if mix != nil { dismiss(); return }
             saved = false
             output = nil
             issue = nil
@@ -293,6 +347,11 @@ struct AudioFileSheet: View {
         return title + " · " + name
     }
 
+    private func resultSpecs(_ item: SharedAudioFile) -> String {
+        if let plan = item.plan { return specs(plan, exported: item) }
+        return soundFormat("WAV · 48 kHz · Stereo · %.2f s", item.seconds)
+    }
+
     private func specs(_ plan: AudioFilePlan, exported: SharedAudioFile? = nil) -> String {
         let codec: String? = exported?.format == .wave ? "PCM" : plan.codec == .aac ? "AAC" : plan.codec == .alac ? "ALAC" : nil
         let details = proFormat("%lld Hz · %lld ch · %.2f s", Int64(plan.sampleRate), Int64(plan.channels), exported?.seconds ?? plan.seconds)
@@ -305,7 +364,7 @@ struct AudioFileSheet: View {
         issue = nil
     }
 
-    private func stop() { request = nil; meter = nil }
+    private func stop() { request = nil; rendering = nil; meter = nil }
 
     private func message(_ error: Error, default fallback: AudioFileIssue) -> String {
         ((error as? AudioFileIssue) ?? fallback).localizedDescription

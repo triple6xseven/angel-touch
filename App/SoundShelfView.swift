@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: MIT
+import SwiftUI
+import UniformTypeIdentifiers
+import EditingCore
+
+@MainActor
+struct SoundShelfView: View {
+    private typealias Item = SoundShelf.Item
+    private typealias Sort = SoundShelfSearch.Sort
+    private enum Work {
+        case refresh
+        case play(Item)
+        case add(URL)
+        case dropped(SoundShelfDrop)
+        case favorite(Item)
+        case remove(Item)
+        case insert(Item, SoundShelfInsertion)
+
+        var canCancel: Bool {
+            if case .refresh = self { return false }
+            return true
+        }
+    }
+    private enum Outcome: Sendable { case reload, added, played, inserted }
+    private struct Request {
+        let id = UUID()
+        let work: Work
+        init(_ work: Work) { self.work = work }
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.soundShelfStore) private var store
+    @Environment(\.soundShelfInsertion) private var insertion
+    @Environment(\.editorPalette) private var palette
+    @Environment(\.scenePhase) private var phase
+    @StateObject private var player = SoundShelfPlayer()
+    @State private var catalogue = SoundShelfSearch([])
+    @State private var loaded = false
+    @State private var query = ""
+    @State private var tag: String?
+    @State private var sort = Sort.recent
+    @State private var favorites = false
+    @State private var job: Request? = Request(.refresh)
+    @State private var activeWork: Task<Outcome, Error>?
+    @State private var failure: String?
+    @State private var deleting: Item?
+    @State private var editing: Item?
+    @State private var picker = false
+    @State private var choosingFile = false
+    @State private var highlighted = false
+    @State private var dropping = false
+    @State private var promise: Progress?
+    @State private var accepting: UUID?
+    @State private var paneWidth: CGFloat = 0
+
+    private var busy: Bool { job != nil || dropping }
+    private var narrowed: Bool { favorites || tag != nil || !query.isEmpty }
+
+    var body: some View {
+        let results = catalogue.results(query: query, favorites: favorites, tag: tag, sort: sort)
+        let request = job
+        NavigationStack {
+            List {
+                if loaded && catalogue.count > 0 {
+                    Section {
+                        filters
+                        if !catalogue.tags.isEmpty {
+                            ScrollView(.horizontal) {
+                                LazyHStack(spacing: 8) {
+                                    ForEach(catalogue.tags, id: \.self) { value in
+                                        Button { tag = tag == value ? nil : value } label: {
+                                            Text(verbatim: value).font(.footnote.weight(.medium))
+                                                .foregroundStyle(tag == value ? palette.ground : Color.primary)
+                                                .padding(.horizontal, 12).padding(.vertical, 7)
+                                                .background(tag == value ? palette.lavender : palette.raised, in: Capsule())
+                                                .frame(minHeight: 44).contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .accessibilityAddTraits(tag == value ? .isSelected : [])
+                                    }
+                                }
+                            }
+                        }
+                        if results.isEmpty {
+                            Button(soundText("Clear filters"), action: clearFilters)
+                                .frame(minHeight: 44).accessibilityIdentifier("sound.reset")
+                        } else {
+                            ForEach(results) { item in
+                                SoundShelfRow(item: item, store: store, isCurrent: player.id == item.id,
+                                              playing: player.id == item.id && player.isPlaying,
+                                              compact: paneWidth < 460, play: { play(item) },
+                                              favorite: { begin(.favorite(item)) },
+                                              edit: { editing = item }, remove: { deleting = item },
+                                              insert: insertAction(for: item))
+                                    .disabled(busy)
+                            }
+                        }
+                    } footer: {
+                        Text(summary(results.count)).monospacedDigit()
+                            .accessibilityIdentifier("sound.summary")
+                    }
+                    .listRowBackground(palette.panel)
+                } else if loaded {
+                    Section {
+                        ContentUnavailableView {
+                            Label(soundText("Keep sounds for other projects"), systemImage: "waveform")
+                        } description: {
+                            Text(soundText("Import audio from Files, drop one recording here, or save a copy from the clip mixer."))
+                        } actions: {
+                            Button(soundText("Import audio"), action: openPicker)
+                                .buttonStyle(.borderedProminent).tint(palette.mint)
+                                .foregroundStyle(palette.ground).frame(minHeight: 44)
+                                .disabled(busy)
+                        }
+                        .accessibilityIdentifier("sound.empty")
+                    }
+                    .listRowBackground(palette.panel)
+                }
+                if let failure {
+                    Section {
+                        Label(failure, systemImage: "exclamationmark.triangle")
+                            .font(.subheadline).foregroundStyle(.orange).accessibilityIdentifier("sound.error")
+                        Button(soundText("Refresh library")) { begin(.refresh) }.disabled(busy)
+                    }
+                    .listRowBackground(palette.panel)
+                }
+            }
+            .scrollContentBackground(.hidden).background(palette.ground)
+            .scrollDismissesKeyboard(.immediately)
+            .navigationTitle(soundText("Sound library"))
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: soundText("Name, tag or format"))
+            .toolbar { bar }
+            .safeAreaInset(edge: .bottom, spacing: 0) { transport(results) }
+            .overlay {
+                if highlighted {
+                    RoundedRectangle(cornerRadius: 22).strokeBorder(palette.mint, style: .init(lineWidth: 3, dash: [8, 6]))
+                        .background(palette.mint.opacity(0.10)).allowsHitTesting(false)
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
+            .onDrop(of: [.audio], isTargeted: $highlighted, perform: accept)
+        }
+        .fileImporter(isPresented: $picker, allowedContentTypes: [.audio], allowsMultipleSelection: false) { result in
+            choosingFile = false
+            switch result {
+            case .success(let urls):
+                if let url = urls.first { begin(.add(url)) }
+            case .failure(let error):
+                if (error as NSError).code != NSUserCancelledError { failure = soundIssue(error) }
+            }
+        } onCancellation: {
+            choosingFile = false
+        }
+        .sheet(item: $editing) { selected in
+            SoundShelfEditor(item: selected) { updated in
+                player.updateTitle(updated.title, id: updated.id)
+                begin(.refresh)
+            }
+        }
+        .alert(soundText("Remove library copy?"), isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { item in
+            Button(soundText("Remove copy"), role: .destructive) {
+                if player.id == item.id { player.stop() }
+                begin(.remove(item))
+            }
+            Button(soundText("Cancel"), role: .cancel) {}
+        } message: { item in
+            Text(item.title + "\n" + soundText("Your original file and copies already in projects will stay in place."))
+        }
+        .task(id: request?.id) { if let request { await execute(request) } }
+        .onChange(of: phase) { _, value in
+            if value != .active { player.pause() }
+            else if !busy && !choosingFile && editing == nil && deleting == nil { begin(.refresh) }
+        }
+        .onDisappear { stopDrop(); player.stop() }
+    }
+
+    @ToolbarContentBuilder private var bar: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button(soundText("Close")) { player.stop(); stopDrop(); dismiss() }
+                .accessibilityIdentifier("sound.close")
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Button(action: openPicker) { Image(systemName: "plus") }
+                .accessibilityLabel(soundText("Import audio")).accessibilityIdentifier("sound.import")
+                .help(soundText("Import audio")).disabled(busy)
+        }
+    }
+
+    private var filters: some View {
+        HStack(spacing: 8) {
+            Button {
+                favorites.toggle()
+            } label: {
+                Image(systemName: favorites ? "star.fill" : "star")
+                    .foregroundStyle(favorites ? palette.mint : Color.secondary)
+                    .frame(width: 46, height: 46).contentShape(Rectangle())
+            }
+            .accessibilityLabel(soundText("Favorites"))
+            .accessibilityAddTraits(favorites ? .isSelected : [])
+            .accessibilityIdentifier("sound.favorites")
+            .help(soundText("Favorites"))
+            Menu {
+                Picker(soundText("Sort"), selection: $sort) {
+                    ForEach(Sort.allCases, id: \.self) { value in Text(order(value)).tag(value) }
+                }
+                Divider()
+                Button(soundText("Refresh library"), systemImage: "arrow.clockwise") { begin(.refresh) }
+                    .disabled(busy)
+            } label: {
+                Label(order(sort), systemImage: "arrow.up.arrow.down").font(.subheadline)
+                    .frame(minWidth: 46, minHeight: 46).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("sound.sort")
+            Spacer(minLength: 0)
+            if narrowed {
+                Button(action: clearFilters) {
+                    Image(systemName: "xmark.circle.fill").frame(width: 46, height: 46)
+                }
+                .accessibilityLabel(soundText("Clear filters"))
+                .accessibilityIdentifier("sound.filters.clear")
+            }
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private func order(_ value: Sort) -> String {
+        switch value {
+        case .recent: soundText("Recent")
+        case .title: soundText("Name")
+        case .shortest: soundText("Shortest")
+        case .longest: soundText("Longest")
+        case .largest: soundText("Largest files")
+        }
+    }
+
+    private func summary(_ found: Int) -> String {
+        let bytes = ByteCountFormatter.string(fromByteCount: catalogue.bytes, countStyle: .file)
+        return soundFormat("%lld of %lld sounds", Int64(found), Int64(catalogue.count)) + " · " + bytes
+    }
+
+    @ViewBuilder private func transport(_ results: [Item]) -> some View {
+        VStack(spacing: 0) {
+            if busy {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(soundText("Checking local files")).font(.footnote.weight(.medium))
+                    Spacer(minLength: 0)
+                    if dropping || activeWork != nil {
+                        Button(soundText("Cancel")) {
+                            activeWork?.cancel()
+                            activeWork = nil
+                            stopDrop()
+                        }
+                        .frame(minHeight: 44).accessibilityIdentifier("sound.cancel")
+                    }
+                }
+                .padding(.horizontal, 14)
+                .background(palette.raised)
+            }
+            if player.id != nil {
+                SoundShelfPlayerView(player: player, previous: neighbor(-1, results), next: neighbor(1, results))
+            }
+        }
+    }
+
+    private func clearFilters() { tag = nil; favorites = false; query = "" }
+    private func openPicker() {
+        guard !busy, !choosingFile else { return }
+        player.pause()
+        // Files clears its presentation binding before the result arrives.
+        // Reserve this slot until completion, including across activation.
+        choosingFile = true
+        picker = true
+    }
+
+    private func insertAction(for item: Item) -> (() -> Void)? {
+        guard let captured = insertion else { return nil }
+        return { player.stop(); begin(.insert(item, captured)) }
+    }
+
+    private func neighbor(_ delta: Int, _ items: [Item]) -> (() -> Void)? {
+        guard !busy, let current = items.firstIndex(where: { $0.id == player.id }),
+              items.indices.contains(current + delta) else { return nil }
+        let item = items[current + delta]
+        return { play(item) }
+    }
+
+    private func play(_ item: Item) {
+        guard !busy else { return }
+        if player.id == item.id { player.togglePlayback() }
+        else { player.pause(); begin(.play(item)) }
+    }
+
+    private func begin(_ work: Work) {
+        guard !busy else { return }
+        failure = nil
+        job = Request(work)
+    }
+
+    private func stopDrop() {
+        accepting = nil
+        promise?.cancel()
+        promise = nil
+        dropping = false
+    }
+
+    private func accept(_ providers: [NSItemProvider]) -> Bool {
+        guard providers.count == 1, let provider = providers.first, !busy, !choosingFile,
+              provider.hasItemConformingToTypeIdentifier(UTType.audio.identifier) else { return false }
+        let key = UUID()
+        accepting = key
+        dropping = true
+        failure = nil
+        promise = provider.loadTransferable(type: SoundShelfDrop.self) { result in
+            Task { @MainActor in
+                guard accepting == key else { return }
+                dropping = false
+                promise = nil
+                accepting = nil
+                switch result {
+                case .success(let drop): begin(.dropped(drop))
+                case .failure(let error): failure = soundIssue(error)
+                }
+            }
+        }
+        return true
+    }
+
+    private func perform(_ step: Request) async throws -> Outcome {
+        try Task.checkCancellation()
+        switch step.work {
+        case .refresh:
+            return .reload
+        case .add(let url):
+            _ = try await store.add(url)
+            return .added
+        case .dropped(let drop):
+            _ = try await store.add(drop.url, title: drop.title)
+            withExtendedLifetime(drop) {}
+            return .added
+        case .favorite(let item):
+            _ = try await store.update(item, title: item.title, tags: item.tags, favorite: !item.favorite)
+            return .reload
+        case .remove(let item):
+            try await store.remove(item)
+            return .reload
+        case .play(let item):
+            let url = try await store.url(for: item)
+            guard !Task.isCancelled, job?.id == step.id, phase == .active else { throw CancellationError() }
+            try player.play(url, id: item.id, title: item.title)
+            return .played
+        case .insert(let item, let captured):
+            let url = try await store.url(for: item)
+            guard !Task.isCancelled, job?.id == step.id, phase == .active else { throw CancellationError() }
+            try await captured.insert(url)
+            return .inserted
+        }
+    }
+
+    private func execute(_ step: Request) async {
+        guard !Task.isCancelled, job?.id == step.id else { return }
+        defer {
+            if job?.id == step.id {
+                activeWork = nil
+                // Reopen with a fresh snapshot after a disappearing sheet.
+                // A cancelled request must never be replayed.
+                job = Task.isCancelled ? Request(.refresh) : nil
+            }
+        }
+        do {
+            // Cancel only the requested operation. Wait for its actual result
+            // before unlocking the UI. A completed atomic rename takes
+            // precedence over cancellation and still needs a fresh listing.
+            let task = Task { @MainActor in try await perform(step) }
+            if step.work.canCancel { activeWork = task }
+            let outcome = try await withTaskCancellationHandler(operation: {
+                try await task.value
+            }, onCancel: { task.cancel() })
+            guard !Task.isCancelled, job?.id == step.id else { return }
+            activeWork = nil
+            switch outcome {
+            case .reload: break
+            case .added: clearFilters()
+            case .played: return
+            case .inserted: dismiss(); return
+            }
+            let rows = try await store.list()
+            let index = await Task.detached(priority: .userInitiated) { SoundShelfSearch(rows) }.value
+            guard !Task.isCancelled, job?.id == step.id else { return }
+            if let id = player.id {
+                if let row = rows.first(where: { $0.id == id }) { player.updateTitle(row.title, id: id) }
+                else { player.stop() }
+            }
+            catalogue = index
+            if let tag { self.tag = index.displayTag(matching: tag) }
+            loaded = true
+        } catch is CancellationError {
+            return
+        } catch {
+            if !Task.isCancelled, job?.id == step.id { failure = soundIssue(error) }
+        }
+    }
+}

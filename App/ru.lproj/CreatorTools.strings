@@ -347,3 +347,7 @@
 "This audio file exceeds the 2 GiB limit." = "Аудиофайл превышает лимит 2 ГиБ.";
 "The local video is missing or has changed. Reopen the original." = "Локальное видео отсутствует или изменено. Откройте оригинал заново.";
 "Another audio file is being prepared. Try again when it finishes." = "Уже готовится другой аудиофайл. Попробуйте ещё раз после завершения.";
+"Sound library" = "Библиотека звуков";
+"This clip has no audio in the selected interval." = "В выделенном участке клипа нет звука.";
+"This clip or mix cannot be rendered as audio." = "Не удалось создать аудиофайл из этого клипа с текущими настройками.";
+"The rendered audio did not pass verification. No file was published." = "Экспортированный звук не прошёл проверку. Файл не сохранён.";

@@ -12,7 +12,25 @@ Choose a video in the timeline and press **Shift–E** with keyboard focus. You 
 - **32-bit float · WAV** writes the decoded mono or stereo samples at the source rate. The app verifies the RIFF header and the full PCM digest after reopening the file. The result can be much larger. It cannot restore information previously removed from a lossy source.
 - **Limits** include 64 audio tracks per video, native rates of 8–192 kHz, a 2 GiB output ceiling, one active extraction per process, and local staged videos. Unreadable files, absent audio, protection, ambiguous format changes, unsupported edits and incompatible codecs fail closed. No automatic re-encoding, downmix or upload. Availability can vary with the installed Apple frameworks.
 
-The result is a temporary file with a neutral name. Save a copy before closing. A 16-entry in-memory list permits repeat sharing of matching verified results while those temporary files survive. Original and result identities are checked at publication. The app checks the result again on transfer. Changing a source invalidates reuse. A failed operation cleans only its own unpublished output. Published files remain in the system temporary directory for active share providers.
+The result is a temporary file with a neutral name. Save a copy before closing. The in-memory cache retains at most 16 matching verified source copies with a combined size of at most 64 MiB. Rendered clips and larger files are never cached. Original and result identities are checked at publication. The app checks the result again on transfer. Changing a source invalidates reuse. A failed operation cleans only its own unpublished output. A sheet or transfer retains its result. Once the last owner releases it, a 60-second handoff grace period precedes cleanup of that one unchanged file. iOS controls temporary storage if the process exits first.
+
+## Export clip audio
+
+In **Audio mix**, choose **Export clip audio** to create a stereo 48 kHz float WAV of the selected clip. This uses the first audio track through the same composition and audio mix used by the editor. Trimming, forward speed and gain ramps apply. Other clips are excluded. The export can include an unapplied mixer draft. Closing it leaves that draft intact. **Apply** still controls the project edit. To preserve the source encoding instead, select the full original track using **Extract original audio**.
+
+The export checks the project's 600 Hz duration, audio coverage and every written PCM byte after reopening the file. A missing track, empty audio selection, unsupported reverse, ambiguous output timing or payload over the file limit blocks completion. Gaps are filled only where the composition actually has an empty interval. The verification applies to the rendered samples. Mixing and resampling can change the input samples.
+
+## Sound library
+
+Press **L** with timeline keyboard focus or open **Sound library** from the command list or the music note button. Older saved layouts keep all their existing keys. Assign this command by hand if it has no shortcut.
+
+- Tap **+** and choose a downloaded sound in Files, or drop one audio file from another app. A compatible source has one readable audio track and no video. Supported extensions include M4A, WAV, MP3, AAC, CAF, FLAC and AIFF, subject to complete decoding on this device. Choose the track in the video extractor first for a movie.
+- After either audio export, use **Add to sound library** to keep an independent copy. The library stores up to 2,048 sounds or 8 GiB total, with a 2 GiB individual limit. Matching content is detected even if renamed.
+- Tap a sound to listen. Seek, skip five seconds, switch sounds in the filtered list, or tap A and then B to loop at least 0.1 seconds for audition. Collapse the player while browsing. Closing the library, leaving the foreground, losing headphones and interruptions stop or pause audition. The A–B markers are temporary listening controls.
+- Use the ellipsis to rename a sound, add tags, mark it as a favorite, share a copy or remove it. Library labels remain separate from embedded file metadata. Share or drag transfers only the original audio file, which may contain personal metadata. Check the recipient and destination yourself.
+- Use **Share audio** and **Save to Files**, then import that copy into any project. Direct **Add to timeline** appears only with a configured editor host. The [insertion contract](SOUND_LIBRARY_HOST.md) is exercised by the isolated fixture. It uses the editor's ordinary import and one undoable history operation. The shared editor still needs its owner's connection. Deleting the library entry leaves existing project copies alone.
+
+See the [media roadmap](ROADMAP_MEDIA.md) for conversion, quality controls, metadata editing, EQ and lock-screen playback.
 
 ### Other transfers
 

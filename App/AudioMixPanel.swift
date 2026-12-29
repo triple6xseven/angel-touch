@@ -22,6 +22,7 @@ struct AudioMixPanel: View {
     @State private var fineStep = false
     @State private var applied = false
     @State private var extracting = false
+    @State private var mixFile: ClipMixFile?
     @State private var numeric: WaveformMixNumberSheet.Target?
 
     init(request: AudioMixRequest, apply: @escaping (Int, Int64, Int64) -> Void) {
@@ -83,6 +84,17 @@ struct AudioMixPanel: View {
                         .accessibilityIdentifier("audio.mix.extract")
                     }
                     if let plan {
+                        Button {
+                            let draft = plan.draft
+                            mixFile = ClipMixFile(asset: request.asset, clip: request.clip, gainPercent: draft.gainPercent,
+                                                  fadeIn: draft.fadeInTicks, fadeOut: draft.fadeOutTicks, changed: canApply)
+                        } label: {
+                            Label(soundText("Export clip audio"), systemImage: "waveform.and.arrow.up")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("audio.mix.export")
                         WaveformFadeEditor(asset: request.asset, clip: request.clip, plan: plan,
                                            onDrag: { side, position in edit { $0.drag(side, to: position) } },
                                            onStep: { side, delta in edit { $0.adjust(side, by: delta) } })
@@ -121,6 +133,7 @@ struct AudioMixPanel: View {
             }
         }
         .presentationDetents([.large])
+        .sheet(item: $mixFile) { clip in AudioFileSheet(asset: clip.asset, mix: clip).id(clip.id) }
         .sheet(isPresented: $extracting) { AudioFileSheet(asset: request.asset).id(request.asset.id) }
         .sheet(item: $numeric) { target in
             if let plan {

@@ -347,3 +347,7 @@
 "This audio file exceeds the 2 GiB limit." = "This audio file exceeds the 2 GiB limit.";
 "The local video is missing or has changed. Reopen the original." = "The local video is missing or has changed. Reopen the original.";
 "Another audio file is being prepared. Try again when it finishes." = "Another audio file is being prepared. Try again when it finishes.";
+"Sound library" = "Sound library";
+"This clip has no audio in the selected interval." = "This clip has no audio in the selected interval.";
+"This clip or mix cannot be rendered as audio." = "This clip or mix cannot be rendered as audio.";
+"The rendered audio did not pass verification. No file was published." = "The rendered audio did not pass verification. No file was published.";
