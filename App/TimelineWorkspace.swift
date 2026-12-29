@@ -24,37 +24,24 @@ struct TimelineWorkspace: View {
     @State private var visible = TimelineVisibleWindow(start: 0, width: 0)
     @State private var measuredWidth: Double = 0
 
-    private let maximumZoom = 64.0
+    @State private var showList = false
+    @State private var showGaps = false
+    @State private var pinchOrigin: (Double, (Int64, Double))?
+    @GestureState private var pinching = false
+    @StateObject private var cache = TimelineIndexCache()
+
+    private var index: TimelinePresentationIndex { cache.value(for: project) }
+    private var duration: Int64 { index.duration }
+    private let maximumZoom = TimelineNavigationPlan.maximumZoom
     private let rulerHeight: CGFloat = 44
     private let rowSpacing: CGFloat = 4
     private var laneHeight: CGFloat { compact ? 44 : min(118, max(58, scaledLaneHeight)) }
     private var labelWidth: CGFloat { compact ? 44 : (typeSize.isAccessibilitySize ? 74 : 62) }
-    private var ordered: [Clip] {
-        project.clips.sorted {
-            if $0.track != $1.track { return $0.track < $1.track }
-            if $0.timelineStartTicks != $1.timelineStartTicks { return $0.timelineStartTicks < $1.timelineStartTicks }
-            return $0.id.uuidString < $1.id.uuidString
-        }
-    }
-    private var duration: Int64 { project.clips.compactMap(timelineEnd).max() ?? 0 }
-    private var assets: [UUID: MediaAsset] {
-        Dictionary(project.assets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    }
-    private var lanes: [TimelineLane] {
-        let groups = Dictionary(grouping: ordered, by: \.track)
-        return groups.keys.sorted().map { TimelineLane(track: $0, clips: groups[$0] ?? []) }
-    }
-
     var body: some View {
-        let tracks = lanes
-        VStack(alignment: .leading, spacing: 9) {
+        let tracks = index.lanes
+        VStack(alignment: .leading, spacing: compact ? 3 : 9) {
             if duration > 0, !tracks.isEmpty {
-                if !compact {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { zoomControls; Spacer(minLength: 4); selectionMenu(tracks) }
-                        VStack(alignment: .leading, spacing: 6) { zoomControls; selectionMenu(tracks) }
-                    }
-                }
+                controls
                 GeometryReader { proxy in
                     let width = max(1, Double(proxy.size.width - labelWidth))
                     if let viewport = TimelineViewport(durationTicks: duration, viewportWidth: width, zoom: zoom) {
@@ -63,7 +50,11 @@ struct TimelineWorkspace: View {
                                 .frame(width: labelWidth)
                             strip(viewport, tracks: tracks)
                                 .onAppear { measuredWidth = width }
-                                .onChange(of: width) { _, value in measuredWidth = value }
+                                .onChange(of: width) { _, value in
+                                    let prior = anchor(width: measuredWidth)
+                                    measuredWidth = value
+                                    setZoom(zoom, pin: prior, animated: false)
+                                }
                         }
                     } else {
                         Text("Timeline cannot fit this viewport.").font(.caption).foregroundStyle(.secondary)
@@ -74,7 +65,7 @@ struct TimelineWorkspace: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(palette.hairline) }
                 if !compact {
-                    Text("Tap the ruler to seek. Select clip includes narrow segments.")
+                    Text("Pinch to zoom. Tap the ruler to seek or choose a clip or gap from the list.")
                         .font(.caption2).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -85,95 +76,254 @@ struct TimelineWorkspace: View {
             }
         }
         .onChange(of: selectedID) { _, id in
-            if let id, let clip = project.clips.first(where: { $0.id == id }) { reveal(clip) }
+            if let id, let entry = index[id] { reveal(entry) }
         }
         .onChange(of: duration) { _, newLength in
             if newLength <= 0 { setZoom(1) }
         }
+        .onChange(of: pinching) { _, active in if !active { pinchOrigin = nil } }
     }
 
-    private var zoomControls: some View {
-        HStack(spacing: 4) {
-            Button { setZoom(max(1, zoom / 2)) } label: {
-                Image(systemName: "minus.magnifyingglass").frame(width: 44, height: 44).contentShape(Rectangle())
-            }
-            .disabled(zoom <= 1).accessibilityLabel("Zoom out")
-            Button { setZoom(1) } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.left.and.right")
-                    Text("Fit").font(.caption.weight(.medium))
-                    Text(zoom == 1 ? "1×" : "\(Int(zoom))×")
-                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                }.padding(.horizontal, 7).frame(minHeight: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel("Fit timeline").accessibilityValue("\(Int(zoom)) times zoom")
-            Button { setZoom(min(maximumZoom, zoom * 2)) } label: {
-                Image(systemName: "plus.magnifyingglass").frame(width: 44, height: 44).contentShape(Rectangle())
-            }
-            .disabled(zoom >= maximumZoom).accessibilityLabel("Zoom in")
-        }
-        .buttonStyle(.plain)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 8))
-        .fixedSize(horizontal: true, vertical: false)
+    private var selectedEntry: TimelinePresentationIndex.Entry? {
+        selectedID.flatMap { index[$0] }
     }
 
-    private func selectionMenu(_ tracks: [TimelineLane]) -> some View {
-        let byID = assets
-        return Menu {
-            ForEach(tracks) { lane in
-                Section("Track \(lane.track)") {
-                    ForEach(lane.clips) { clip in
-                        Button {
-                            choose(clip)
-                            reveal(clip)
-                        } label: {
-                            Label("\(byID[clip.assetID]?.filename ?? "Clip") · \(workspaceTime(clip.timelineStartTicks)) · \(workspaceTime(clip.timelineDurationTicks, details: true))",
-                                  systemImage: clip.id == selectedID ? "checkmark.circle.fill" : mediaSymbol(byID[clip.assetID]))
+    private var playhead: Int64 { workspaceTick(player.currentTime(), duration: duration) }
+
+    private var controls: some View {
+        HStack(spacing: 2) {
+            ScrollView(.horizontal) {
+                HStack(spacing: 2) {
+                    tool("list.bullet.rectangle", "Clips and gaps", "list", disabled: seekPending) {
+                        showGaps = false
+                        showList = true
+                    }
+                    tool("minus.magnifyingglass", "Zoom out", "zoomOut", disabled: zoom <= 1) {
+                        setZoom(zoom / 2)
+                    }
+                    Button { setZoom(1) } label: {
+                        HStack(spacing: 4) {
+                            Text("Fit").font(.caption.weight(.semibold))
+                            Text(scaleLabel).font(.caption2.monospacedDigit()).foregroundStyle(palette.mint)
+                        }.padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Fit timeline").accessibilityValue(Text(scaleLabel))
+                    .accessibilityIdentifier("timeline.fit")
+                    tool("plus.magnifyingglass", "Zoom in", "zoomIn", disabled: zoom >= maximumZoom) {
+                        setZoom(zoom * 2)
+                    }
+                    tool("scope", "Fit selected clip", "focus", disabled: selectedEntry == nil) {
+                        if let range = selectedEntry?.range {
+                            setZoom(TimelineNavigationPlan.focus(range, duration: duration),
+                                    pin: (range.lowerBound, 0))
                         }
+                    }
+                    Divider().frame(height: 22)
+                    Group {
+                        tool("backward.end.fill", "Previous cut", "previous") { moveCut(false) }
+                        tool("arrow.left.to.line", "Start of selected clip", "start", disabled: selectedEntry == nil) {
+                            if let entry = selectedEntry { jump(entry.range.lowerBound) }
+                        }
+                        tool("arrow.right.to.line", "End of selected clip", "end", disabled: selectedEntry == nil) {
+                            if let entry = selectedEntry { jump(entry.range.upperBound) }
+                        }
+                        tool("forward.end.fill", "Next cut", "next") { moveCut(true) }
+                        Divider().frame(height: 22)
+                        tool("chevron.left", "Previous composition step, 1/30 second", "back") { step(false) }
+                        Text("1/30 s").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        tool("chevron.right", "Next composition step, 1/30 second", "forward") { step(true) }
+                    }.disabled(seekPending)
+                }
+                .buttonStyle(.plain)
+            }
+            .scrollIndicators(.hidden)
+            if measuredWidth >= 325 {
+                overview.frame(width: min(164, max(80, measuredWidth * 0.18)))
+            }
+        }
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
+        .sheet(isPresented: $showList) { browser }
+    }
+
+    private var scaleLabel: String {
+        zoom.formatted(.number.precision(.fractionLength(0...2))) + "×"
+    }
+
+    private func tool(_ symbol: String, _ label: LocalizedStringKey, _ key: String, disabled: Bool = false,
+                      action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.callout.weight(.medium))
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .disabled(disabled)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("timeline." + key)
+    }
+
+    private var browser: some View {
+        NavigationStack {
+            List {
+                Picker("Navigate", selection: $showGaps) {
+                    Text("Clips").tag(false)
+                    Text("Gaps").tag(true)
+                }.pickerStyle(.segmented)
+                if showGaps && index.lanes.allSatisfy({ $0.gaps.isEmpty }) {
+                    Text("No empty intervals on these tracks.")
+                }
+                ForEach(index.lanes) { lane in
+                    if !showGaps || !lane.gaps.isEmpty {
+                        Section("Track \(lane.track)") {
+                            if showGaps {
+                                ForEach(lane.gaps) { gap in
+                                    Button {
+                                        showList = false
+                                        jump(gap.range.lowerBound)
+                                    } label: {
+                                        Label(intervalLabel(gap.range), systemImage: "rectangle.dashed")
+                                            .frame(minHeight: 44)
+                                    }
+                                    .accessibilityIdentifier("timeline.gap.\(lane.track).\(gap.id)")
+                                }
+                            } else {
+                                ForEach(lane.entries) { entry in
+                                    pickButton(entry)
+                                }
+                            }
+                        }
+                        .disabled(seekPending)
                     }
                 }
             }
+            .navigationTitle("Clips and gaps")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { showList = false } }
+        }
+        .presentationDetents([.large])
+    }
+
+    private func pickButton(_ entry: TimelinePresentationIndex.Entry) -> some View {
+        let asset = index.assets[entry.clip.assetID]
+        return Button {
+            showList = false
+            select(entry.clip)
+            reveal(entry)
         } label: {
-            if compact {
-                Image(systemName: "list.bullet.rectangle")
-                    .font(.caption.weight(.semibold)).frame(width: 44, height: 44)
-                    .accessibilityLabel("Select clip")
-            } else {
-                Label("Select clip", systemImage: "list.bullet.rectangle")
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 10).frame(minHeight: 44)
-                    .background(palette.raised, in: RoundedRectangle(cornerRadius: 8))
+            HStack {
+                Image(systemName: entry.id == selectedID ? "checkmark.circle.fill" : mediaSymbol(asset))
+                VStack(alignment: .leading) {
+                    Text(asset?.filename ?? "Clip").lineLimit(2)
+                    Text(intervalLabel(entry.range)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }.frame(minHeight: 44)
+        }
+        .accessibilityIdentifier("timeline.pick.\(entry.range.lowerBound)")
+    }
+
+    private func intervalLabel(_ range: Range<Int64>) -> String {
+        workspaceTime(range.lowerBound, details: true) + " – " + workspaceTime(range.upperBound, details: true)
+    }
+
+    private func select(_ clip: Clip) {
+        guard !seekPending else { return }
+        choose(clip)
+    }
+
+    private var overview: some View {
+        GeometryReader { area in
+            let width = area.size.width
+            let fraction = 1 / zoom
+            let start = min(1 - fraction, visible.start / max(1, measuredWidth * zoom))
+            ZStack(alignment: .leading) {
+                MiniTracks(index: index, revision: cache.revision, tint: palette.mint, secondary: palette.lavender)
+                    .equatable()
+                    .padding(.vertical, 8)
+                Rectangle().fill(palette.mint.opacity(0.15))
+                    .overlay { Rectangle().strokeBorder(palette.mint, lineWidth: 1) }
+                    .frame(width: max(1, width * fraction), height: 34)
+                    .offset(x: width * start)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(coordinateSpace: .local) { point in
+                guard let fit = TimelineViewport(durationTicks: duration, viewportWidth: width, zoom: 1) else { return }
+                jump(fit.tick(atX: point.x))
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Timeline overview")
+            .accessibilityValue(overviewInterval(start, fraction))
+            .accessibilityAdjustableAction { direction in moveCut(direction == .increment) }
+        }
+        .padding(.horizontal, 4)
+        .frame(height: 44)
+        .disabled(seekPending)
+    }
+
+    private func overviewInterval(_ start: Double, _ fraction: Double) -> String {
+        guard let fit = TimelineViewport(durationTicks: duration, viewportWidth: 1, zoom: 1) else { return "" }
+        return intervalLabel(fit.tick(atX: start)..<fit.tick(atX: start + fraction))
+    }
+
+    private func moveCut(_ forward: Bool) {
+        jump(index.adjacent(to: playhead, forward: forward) ?? (forward ? duration : 0))
+    }
+
+    private func step(_ forward: Bool) {
+        jump(TimelineNavigationPlan.step(from: playhead, forward: forward, duration: duration))
+    }
+
+    private func jump(_ tick: Int64) {
+        guard !seekPending else { return }
+        seek(tick)
+        if let viewport = TimelineViewport(durationTicks: duration, viewportWidth: measuredWidth, zoom: zoom) {
+            let x = viewport.x(forTick: tick)
+            if x < cache.offset + 10 || x > cache.offset + measuredWidth - 10 {
+                let target = TimelineNavigationPlan.offset(viewport: viewport, tick: tick)
+                motion { scrollPosition.scrollTo(x: target) }
             }
         }
-        .disabled(seekPending)
-        .accessibilityHint("Includes every clip, even those too narrow to tap in the timeline")
     }
 
-    private func setZoom(_ value: Double) {
+    private func anchor(width: Double) -> (Int64, Double) {
+        guard let old = TimelineViewport(durationTicks: duration, viewportWidth: width, zoom: zoom) else { return (0, 0) }
+        let tick = playhead
+        let ratio = (old.x(forTick: tick) - cache.offset) / width
+        if ratio > 0.05 && ratio < 0.95 { return (tick, ratio) }
+        return (old.tick(atX: cache.offset + width * 0.5), 0.5)
+    }
+
+    private func setZoom(_ value: Double, pin: (Int64, Double)? = nil, animated: Bool = true) {
+        guard value.isFinite else { return }
         let next = min(maximumZoom, max(1, value))
-        guard next != zoom || next == 1 else { return }
-        let oldViewport = TimelineViewport(durationTicks: duration, viewportWidth: measuredWidth, zoom: zoom)
-        let newViewport = TimelineViewport(durationTicks: duration, viewportWidth: measuredWidth, zoom: next)
-        let tick = oldViewport?.tick(atX: visible.start + measuredWidth * 0.5) ?? 0
-        let target = next == 1 ? 0 : max(0, min((newViewport?.contentWidth ?? 0) - measuredWidth,
-                                                     (newViewport?.x(forTick: tick) ?? 0) - measuredWidth * 0.5))
-        motion {
+        let fixed = pin ?? anchor(width: measuredWidth)
+        guard let viewport = TimelineViewport(durationTicks: duration, viewportWidth: measuredWidth, zoom: next) else {
             zoom = next
-            scrollPosition.scrollTo(x: CGFloat(target))
+            return
         }
+        let target = TimelineNavigationPlan.offset(viewport: viewport, tick: fixed.0, anchor: fixed.1)
+        let apply = {
+            zoom = next
+            scrollPosition.scrollTo(x: target)
+        }
+        if animated { motion(apply) } else { apply() }
     }
 
-    private func reveal(_ clip: Clip) {
-        guard let viewport = TimelineViewport(durationTicks: duration, viewportWidth: measuredWidth, zoom: zoom),
-              let end = timelineEnd(clip) else { return }
-        let start = viewport.x(forTick: clip.timelineStartTicks)
-        let right = viewport.x(forTick: end)
-        // If a wide clip is already partly visible, let the user keep their
-        // scroll position. Offscreen selections (including menu picks) reveal
-        // the actual clip start, not a fake min-width tile.
-        guard right <= visible.start || start >= visible.start + measuredWidth else { return }
+    private var pinch: some Gesture {
+        MagnifyGesture()
+            .updating($pinching) { _, state, _ in state = true }
+            .onChanged { value in
+                if pinchOrigin == nil { pinchOrigin = (zoom, anchor(width: measuredWidth)) }
+                guard let origin = pinchOrigin else { return }
+                setZoom(origin.0 * value.magnification, pin: origin.1, animated: false)
+            }
+            .onEnded { _ in pinchOrigin = nil }
+    }
+
+    private func reveal(_ entry: TimelinePresentationIndex.Entry) {
+        guard let viewport = TimelineViewport(durationTicks: duration, viewportWidth: measuredWidth, zoom: zoom) else { return }
+        let start = viewport.x(forTick: entry.range.lowerBound)
+        let right = viewport.x(forTick: entry.range.upperBound)
+        guard right <= cache.offset || start >= cache.offset + measuredWidth else { return }
         let target = max(0, min(viewport.contentWidth - measuredWidth, start - 12))
-        motion { scrollPosition.scrollTo(x: CGFloat(target)) }
+        motion { scrollPosition.scrollTo(x: target) }
     }
 
     private func motion(_ changes: () -> Void) {
@@ -181,20 +331,13 @@ struct TimelineWorkspace: View {
     }
 
     private func trackLabels(_ tracks: [TimelineLane]) -> some View {
-        let byID = assets
-        return VStack(spacing: rowSpacing) {
-            if compact {
-                selectionMenu(tracks).frame(height: rulerHeight)
-            } else {
-                HStack(spacing: 3) {
-                    Image(systemName: "clock")
-                    Text("Time").lineLimit(1).minimumScaleFactor(0.65)
-                }
-                .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+        VStack(spacing: rowSpacing) {
+            Image(systemName: "clock")
+                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 .frame(height: rulerHeight)
-            }
+                .accessibilityHidden(true)
             ForEach(tracks) { lane in
-                let kinds = Set(lane.clips.compactMap { byID[$0.assetID]?.kind.rawValue })
+                let kinds = lane.kinds
                 VStack(spacing: 4) {
                     Image(systemName: kinds == ["audio"] ? "waveform" : kinds == ["image"] ? "photo" : "rectangle.stack")
                         .foregroundStyle(kinds == ["audio"] ? palette.lavender : palette.mint)
@@ -227,36 +370,16 @@ struct TimelineWorkspace: View {
                                            width: viewport.viewportWidth + 24)
         let lower = max(0, min(viewport.contentWidth, window.start - 32))
         let upper = max(lower, min(viewport.contentWidth, window.start + window.width + 32))
-        let byID = assets
-        let visibleClips = tracks.flatMap(\.clips).filter { clip in
-            guard let end = timelineEnd(clip) else { return false }
-            return viewport.x(forTick: end) > lower && viewport.x(forTick: clip.timelineStartTicks) < upper
-        }
-        // At most four visible visual clip starts may request a thumbnail,
-        // including the selected clip preferentially. Exclude tiles whose
-        // image slot is offscreen, even when the long clip itself is visible.
-        // The quantized scroll offset may lag by up to 24pt, so use a conservative
-        // intersection instead of consuming decode budget on overscanned tiles.
-        let thumbnailLeft = window.start + (visible.width > 0 ? 24 : 0)
-        let thumbnailRight = min(viewport.contentWidth, window.start + viewport.viewportWidth)
-        let thumbnailIDs = Set((compact ? [Clip]() : visibleClips).filter { clip in
-            guard let asset = byID[clip.assetID], asset.kind != .audio, let end = timelineEnd(clip) else { return false }
-            let start = viewport.x(forTick: clip.timelineStartTicks)
-            return viewport.x(forTick: end) - start >= 132 && start + 56 > thumbnailLeft && start < thumbnailRight
-        }.sorted { a, b in
-            let aSelected = a.id == selectedID, bSelected = b.id == selectedID
-            if aSelected != bSelected { return aSelected }
-            if a.track != b.track { return a.track < b.track }
-            return a.timelineStartTicks < b.timelineStartTicks
-        }.prefix(4).map(\.id))
-        let visibleIDs = Set(visibleClips.map(\.id))
+        let byID = index.assets
+        let range = TimelineNavigationPlan.covering(viewport, left: lower, right: upper)
+        let thumbnailIDs = visibleThumbnails(viewport, range: range, window: window)
         let height = rulerHeight + CGFloat(tracks.count) * (laneHeight + rowSpacing)
 
         return ScrollView(.horizontal) {
             VStack(alignment: .leading, spacing: rowSpacing) {
                 ruler(viewport, lower: lower, upper: upper)
                 ForEach(tracks) { lane in
-                    laneRow(lane, viewport: viewport, lower: lower, upper: upper, visibleIDs: visibleIDs,
+                    laneRow(lane, viewport: viewport, lower: lower, upper: upper, range: range,
                             thumbnailIDs: thumbnailIDs, byID: byID)
                 }
             }
@@ -267,13 +390,16 @@ struct TimelineWorkspace: View {
             }
         }
         .scrollPosition($scrollPosition)
+        .simultaneousGesture(pinch)
         .scrollIndicators(.visible)
         .onScrollGeometryChange(for: TimelineVisibleWindow.self) { geometry in
             let start = max(0, Double(geometry.visibleRect.minX))
-            let snapped = (start / 24).rounded(.down) * 24
-            return TimelineVisibleWindow(start: snapped, width: max(0, Double(geometry.containerSize.width)) + 24)
+            return TimelineVisibleWindow(start: start, width: max(0, Double(geometry.containerSize.width)) + 24)
         } action: { _, value in
-            visible = value
+            cache.offset = value.start
+            let start = (value.start / 24).rounded(.down) * 24
+            let next = TimelineVisibleWindow(start: start, width: value.width)
+            if visible != next { visible = next }
         }
     }
 
@@ -291,34 +417,48 @@ struct TimelineWorkspace: View {
         // parent vertical scrolling intact. Callback owns actual AVPlayer seek.
         .onTapGesture(count: 1, coordinateSpace: .local) { point in
             guard !seekPending else { return }
-            seek(viewport.tick(atX: Double(point.x)))
+            jump(viewport.tick(atX: Double(point.x)))
         }
         .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("timeline.ruler")
         .accessibilityLabel("Timeline ruler")
-        .accessibilityHint("Swipe up or down to move the playhead by one second")
-        .accessibilityAdjustableAction { direction in
-            guard !seekPending else { return }
-            let tick = workspaceTick(player.currentTime(), duration: viewport.durationTicks)
-            let step = Int64(Project.timescale)
-            switch direction {
-            case .increment:
-                let (next, overflow) = tick.addingReportingOverflow(step)
-                seek(overflow ? viewport.durationTicks : min(viewport.durationTicks, next))
-            case .decrement:
-                seek(max(0, tick - step))
-            @unknown default: break
+        .accessibilityHint("Swipe up or down by one composition step, 1/30 second")
+        .accessibilityAdjustableAction { direction in step(direction == .increment) }
+    }
+
+    private func visibleThumbnails(_ viewport: TimelineViewport, range: Range<Int64>,
+                                   window: TimelineVisibleWindow) -> Set<UUID> {
+        guard !compact else { return [] }
+        let left = window.start + (visible.width > 0 ? 24 : 0)
+        let right = min(viewport.contentWidth, window.start + viewport.viewportWidth)
+        let snapshot = index
+        func eligible(_ entry: TimelinePresentationIndex.Entry) -> Bool {
+            let start = viewport.x(forTick: entry.range.lowerBound)
+            guard start + 56 > left, start < right,
+                  viewport.x(forTick: entry.range.upperBound) - start >= 132,
+                  let asset = snapshot.assets[entry.clip.assetID] else { return false }
+            return asset.kind != .audio
+        }
+        // Keep the existing four-thumbnail budget, selected first. No sort when panning.
+        var ids = Set<UUID>()
+        if let selectedEntry, eligible(selectedEntry) { ids.insert(selectedEntry.id) }
+        for lane in snapshot.lanes {
+            for entry in lane.entries(in: range) where eligible(entry) {
+                ids.insert(entry.id)
+                if ids.count == 4 { return ids }
             }
         }
+        return ids
     }
 
     private func laneRow(_ lane: TimelineLane, viewport: TimelineViewport, lower: Double, upper: Double,
-                         visibleIDs: Set<UUID>, thumbnailIDs: Set<UUID>, byID: [UUID: MediaAsset]) -> some View {
-        let gaps = laneGaps(lane, duration: viewport.durationTicks)
+                         range: Range<Int64>, thumbnailIDs: Set<UUID>, byID: [UUID: MediaAsset]) -> some View {
+        let gaps = lane.gaps(in: range)
         return ZStack(alignment: .topLeading) {
             palette.ground.opacity(0.94)
             ForEach(gaps) { gap in
-                let left = max(lower, viewport.x(forTick: gap.start))
-                let right = min(upper, viewport.x(forTick: gap.end))
+                let left = max(lower, viewport.x(forTick: gap.range.lowerBound))
+                let right = min(upper, viewport.x(forTick: gap.range.upperBound))
                 if right > left {
                     ZStack {
                         RoundedRectangle(cornerRadius: 5)
@@ -333,15 +473,14 @@ struct TimelineWorkspace: View {
                     .accessibilityHidden(true)
                 }
             }
-            ForEach(lane.clips.filter { visibleIDs.contains($0.id) }) { clip in
-                if let end = timelineEnd(clip) {
-                    let x = viewport.x(forTick: clip.timelineStartTicks)
-                    let width = max(0, viewport.x(forTick: end) - x)
-                    if width > 0 {
-                        clipBlock(clip, asset: byID[clip.assetID], width: CGFloat(width), thumbnail: thumbnailIDs.contains(clip.id))
-                            .frame(width: CGFloat(width), height: laneHeight)
-                            .offset(x: CGFloat(x))
-                    }
+            ForEach(lane.entries(in: range)) { entry in
+                let clip = entry.clip
+                let x = viewport.x(forTick: entry.range.lowerBound)
+                let end = viewport.x(forTick: entry.range.upperBound)
+                if end > lower && x < upper && end > x {
+                    clipBlock(clip, asset: byID[clip.assetID], width: CGFloat(end - x), thumbnail: thumbnailIDs.contains(clip.id))
+                        .frame(width: CGFloat(end - x), height: laneHeight)
+                        .offset(x: CGFloat(x))
                 }
             }
         }
@@ -355,7 +494,7 @@ struct TimelineWorkspace: View {
         let block = TimelineClipBlock(clip: clip, asset: asset, selected: selected, accent: accent,
                                       width: width, height: laneHeight, thumbnail: thumbnail)
         if width >= 44 {
-            Button { choose(clip) } label: { block }
+            Button { select(clip) } label: { block }
                 .buttonStyle(.plain)
                 .disabled(seekPending)
                 .accessibilityLabel("\(asset?.filename ?? "Clip"), track \(clip.track), start \(workspaceTime(clip.timelineStartTicks)), duration \(workspaceTime(clip.timelineDurationTicks, details: true))")
@@ -367,7 +506,7 @@ struct TimelineWorkspace: View {
             // Exact narrow interval is also tappable. Do not inflate into
             // neighboring clips; the list remains a 44pt accessibility fallback.
             block.contentShape(Rectangle()).onTapGesture {
-                if !seekPending { choose(clip) }
+                if !seekPending { select(clip) }
             }.accessibilityHidden(true)
         }
     }
@@ -378,32 +517,53 @@ private struct TimelineVisibleWindow: Equatable {
     let width: Double
 }
 
-private struct TimelineLane: Identifiable {
-    let track: Int
-    let clips: [Clip]
-    var id: Int { track }
-}
+private typealias TimelineLane = TimelinePresentationIndex.Lane
 
-private struct TimelineGap: Identifiable {
-    let start: Int64
-    let end: Int64
-    var id: Int64 { start }
-}
+/// Swift arrays share storage for unchanged project snapshots. Nothing is
+/// published during a view update and a different project cannot reuse old hits.
+@MainActor
+private final class TimelineIndexCache: ObservableObject {
+    var offset = 0.0
+    private var snapshot: Project?
+    private var cached = TimelinePresentationIndex(Project())
+    private(set) var revision: UInt64 = 0
 
-private func timelineEnd(_ clip: Clip) -> Int64? {
-    return clip.timeMap?.timelineEnd
-}
-
-private func laneGaps(_ lane: TimelineLane, duration: Int64) -> [TimelineGap] {
-    var cursor: Int64 = 0
-    var gaps: [TimelineGap] = []
-    for clip in lane.clips {
-        guard let end = timelineEnd(clip) else { continue }
-        if clip.timelineStartTicks > cursor { gaps.append(.init(start: cursor, end: clip.timelineStartTicks)) }
-        cursor = max(cursor, end)
+    func value(for project: Project) -> TimelinePresentationIndex {
+        if snapshot != project {
+            cached = TimelinePresentationIndex(project)
+            snapshot = project
+            revision &+= 1
+        }
+        return cached
     }
-    if cursor < duration { gaps.append(.init(start: cursor, end: duration)) }
-    return gaps
+}
+
+private struct MiniTracks: View, Equatable {
+    let index: TimelinePresentationIndex
+    let revision: UInt64
+    let tint: Color
+    let secondary: Color
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.revision == rhs.revision && lhs.tint == rhs.tint && lhs.secondary == rhs.secondary
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            guard let fit = TimelineViewport(durationTicks: index.duration, viewportWidth: size.width, zoom: 1) else { return }
+            let height = size.height / CGFloat(max(1, index.lanes.count))
+            for (row, lane) in index.lanes.enumerated() {
+                let colour = lane.kinds == ["audio"] ? secondary : tint
+                var path = Path()
+                for entry in lane.entries {
+                    let x = fit.x(forTick: entry.range.lowerBound)
+                    let w = fit.x(forTick: entry.range.upperBound) - x
+                    path.addRect(CGRect(x: x, y: CGFloat(row) * height, width: w, height: height * 0.8))
+                }
+                context.fill(path, with: .color(colour.opacity(0.52)))
+            }
+        }
+    }
 }
 
 private func mediaSymbol(_ asset: MediaAsset?) -> String {
