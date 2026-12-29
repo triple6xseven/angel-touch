@@ -27,7 +27,7 @@ struct TimelineWorkspace: View {
     @State private var sheet: ToolSheet?
     @State private var sheetTick: Int64 = 0
     @State private var queuedCommand: TimelineCommand?
-    @State private var audioOriginal: MediaAsset?
+    @State private var sheetOriginal: MediaAsset?
     @State private var pendingHit: (id: UUID, tick: Int64)?
     @State private var showJog = false
     @State private var showWaveforms = true
@@ -169,7 +169,7 @@ struct TimelineWorkspace: View {
             keySteps.reset()
             pendingHit = nil
             queuedCommand = nil
-            audioOriginal = nil
+            sheetOriginal = nil
             sheet = nil
             snapMessage = nil
         }
@@ -1084,7 +1084,7 @@ private struct TimelinePlayhead: View {
 
 private extension TimelineWorkspace {
     enum ToolSheet: String, Identifiable {
-        case commands, find, timecode, review, extractAudio, soundLibrary, layout
+        case commands, find, timecode, review, extractAudio, soundLibrary, mediaDetails, layout
         var id: String { rawValue }
     }
 
@@ -1133,10 +1133,14 @@ private extension TimelineWorkspace {
         if let item = index[clip.id] {
             if index.assets[clip.assetID]?.kind == .video {
                 Button(proText("Extract original audio"), systemImage: "waveform.badge.plus") {
-                    openAudioFile(for: clip)
+                    openOriginal(for: clip, page: .extractAudio)
                 }
                 .disabled(seekPending)
             }
+            Button(tagText("Media details and tags"), systemImage: "info.circle") {
+                openOriginal(for: clip, page: .mediaDetails)
+            }
+            .disabled(seekPending || index.assets[clip.assetID] == nil)
             Button(proText("Fit selected clip"), systemImage: "scope") { fitClip(item) }
             Button(proText("Start of selection"), systemImage: "arrow.left.to.line") { jump(item.range.lowerBound) }
             Button(proText("End of selection"), systemImage: "arrow.right.to.line") { jump(item.range.upperBound) }
@@ -1153,15 +1157,15 @@ private extension TimelineWorkspace {
         }
     }
 
-    func openAudioFile(for clip: Clip) {
+    func openOriginal(for clip: Clip, page: ToolSheet) {
         guard isEnabled, scene == .active, !seekPending, sheet == nil,
               index[clip.id]?.clip == clip, let original = index.assets[clip.assetID],
-              original.kind == .video else { return }
+              page == .mediaDetails || (page == .extractAudio && original.kind == .video) else { return }
         player.pause()
         keySteps.reset()
         keyboardSuspended = true
-        audioOriginal = original
-        sheet = .extractAudio
+        sheetOriginal = original
+        sheet = page
     }
 
     func fitClip(_ entry: TimelinePresentationIndex.Entry) {
@@ -1187,8 +1191,10 @@ private extension TimelineWorkspace {
         case .timecode:
             TimelineTimecodeSheet(current: sheetTick, duration: duration, seek: jump)
         case .soundLibrary: SoundShelfView()
+        case .mediaDetails:
+            if let original = sheetOriginal { MediaDetailsSheet(asset: original).id(original.id) }
         case .extractAudio:
-            if let original = audioOriginal { AudioFileSheet(asset: original).id(original.id) }
+            if let original = sheetOriginal { AudioFileSheet(asset: original).id(original.id) }
         case .review:
             let captured = index
             let revision = cache.revision
@@ -1263,7 +1269,7 @@ private extension TimelineWorkspace {
 
     func runAfterDismissal() {
         keyboardSuspended = false
-        audioOriginal = nil
+        sheetOriginal = nil
         guard let action = queuedCommand else { return }
         queuedCommand = nil
         if isEnabled && scene == .active { perform(action) }
@@ -1272,6 +1278,9 @@ private extension TimelineWorkspace {
     func canPerform(_ action: TimelineCommand) -> Bool {
         guard !seekPending || [.help, .layout, .cycleTools, .focusWorkspace, .zoomOut, .zoomIn, .fit, .focusClip, .pause, .jog].contains(action) else { return false }
         switch action {
+        case .mediaDetails:
+            guard let clip = selectedEntry?.clip else { return false }
+            return index.assets[clip.assetID] != nil
         case .extractAudio:
             guard let clip = selectedEntry?.clip else { return false }
             return index.assets[clip.assetID]?.kind == .video
@@ -1376,8 +1385,10 @@ private extension TimelineWorkspace {
                 showGaps = false
                 showList = true
             }
+        case .mediaDetails:
+            if let clip = selectedEntry?.clip { openOriginal(for: clip, page: .mediaDetails) }
         case .extractAudio:
-            if let clip = selectedEntry?.clip { openAudioFile(for: clip) }
+            if let clip = selectedEntry?.clip { openOriginal(for: clip, page: .extractAudio) }
         case .timecode, .find, .review, .soundLibrary, .help:
             keyboardSuspended = true
             if action != .help { player.pause() }
