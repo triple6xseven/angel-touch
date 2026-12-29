@@ -188,7 +188,42 @@ public struct SmartReframePlan: Codable, Equatable, Sendable {
         let reaction=try c.decodeIfPresent(ReactionSuggestion.self,forKey:.reaction)
         let dismissed=try c.decode(Bool.self,forKey:.dismissedReaction)
         self.init(source:source,revision:revision,observations:observations,keys:keys,reaction:reaction,dismissedReaction:dismissed)
-        guard isValid else{throw DecodingError.dataCorruptedError(forKey:.keys,in:c,debugDescription:"Invalid reframe plan")}
+        guard isValid,matchesRetainedEvidence() else {
+            throw DecodingError.dataCorruptedError(forKey:.keys,in:c,debugDescription:"Invalid or inconsistent reframe evidence")
+        }
+    }
+
+    /// Compare restored automatic claims to the planner's deterministic
+    /// reconstruction of the retained source evidence. Manual choices may
+    /// replace an automatic tick or add a new tick but never erase its source
+    /// observation. This is separate from isValid: make uses only that
+    /// structural validator, so reconstruction cannot recurse into decoding.
+    private func matchesRetainedEvidence()->Bool {
+        guard let canonical=Self.make(source:source,observations:observations,epoch:revision),
+              reaction==(dismissedReaction ? nil:canonical.reaction) else{return false}
+        let automatic=Dictionary(uniqueKeysWithValues:canonical.keys.map{($0.tick,$0)})
+        let restored=Dictionary(uniqueKeysWithValues:keys.map{($0.tick,$0)})
+        guard canonical.keys.allSatisfy({restored[$0.tick] != nil}) else{return false}
+        func equivalent(_ a:UnitRegion?,_ b:UnitRegion?)->Bool {
+            switch (a,b) {
+            case (nil,nil):return true
+            case let (a?,b?):
+                // Permit only negligible cross-device floating roundoff,
+                // never a materially moved viewport or removed protection.
+                return abs(a.x-b.x)<=1e-10 && abs(a.y-b.y)<=1e-10 &&
+                    abs(a.width-b.width)<=1e-10 && abs(a.height-b.height)<=1e-10
+            default:return false
+            }
+        }
+        for key in keys {
+            if key.reason == .manual {
+                guard key.breakBefore,key.protectedRegion==nil else{return false}
+            } else {
+                guard let expected=automatic[key.tick],key.reason==expected.reason,key.breakBefore==expected.breakBefore,
+                      equivalent(key.crop,expected.crop),equivalent(key.protectedRegion,expected.protectedRegion) else{return false}
+            }
+        }
+        return true
     }
 
     /// Review-store entry point: bound input bytes before decoding any JSON.
@@ -200,7 +235,7 @@ public struct SmartReframePlan: Codable, Equatable, Sendable {
     }
     public func encodeBounded()throws->Data {
         let data=try JSONEncoder().encode(self)
-        guard isValid,data.count<=Self.maximumEncodedBytes else {
+        guard isValid,matchesRetainedEvidence(),data.count<=Self.maximumEncodedBytes else {
             throw EncodingError.invalidValue(self,.init(codingPath:[],debugDescription:"Invalid or oversized Smart Reframe review"))
         }
         return data

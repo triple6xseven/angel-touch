@@ -37,6 +37,10 @@ crop is never inferred from audio activity or gaming text.
   second velocity clock. Freeze has a different asset; no source plan attaches
   to it. Manual full-frame edits and explicit reaction dismissal are protected
   by expected revision; replacement refuses to overwrite authored choices.
+  On review-file reopen, automatic keys and the non-dismissed reaction
+  suggestion must match a reconstruction from the retained evidence. Explicit
+  manual key replacements/insertions are retained; missing automatic keys or
+  protection cannot silently turn a changed JSON file into measured evidence.
 - Possible reaction inset: sustained measured rectangle and face inside it,
   three distinct samples across at least one source second, stable rectangle,
   differential local change and observed outside activity. A static HUD,
