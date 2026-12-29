@@ -251,7 +251,7 @@ struct TimelineWorkspace: View {
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.callout.weight(.medium))
-                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                .frame(minWidth: 46, minHeight: 44).contentShape(Rectangle())
         }
         .disabled(disabled)
         .hoverEffect(.highlight)
