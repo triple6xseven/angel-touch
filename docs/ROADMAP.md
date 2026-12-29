@@ -703,3 +703,19 @@ test. Back up important drafts before applying newer effects.
   Format v11 rejects unsupported old readers; black-only edits retain old
   encodings. Native 4-second decoded output and independent PCM required.
   These are stylized cuts, not an overlapping crossfade.
+
+### Inspection viewport / compact project navigation
+
+- User-feedback candidate: render the existing AVPlayer with AVPlayerLayer
+  instead of the duplicate AVKit controller. Restore Workspace, mute preview
+  and exact transport occupy separate accessible controls outside the frame.
+- Display-only two-finger pinch and pan, 1–6×, normalized picture center
+  retained through rotation, divider resizing and focus changes. Captions
+  move with the preview, Fit resets, no project/history/export changes.
+- MP4 size explicitly refers to the project output dimensions; regular export
+  checks encoded dimensions and background export remains limited to 1080p.
+- Projects header removes oversized glass panel; individual Home/Settings
+  controls remain accessible, version and build retained beside updates.
+- Native fixture checks actual control bounds and same-process rotation,
+  image/clock/mute invariance and scripted restoration. Real touch on-device
+  remains a separate validation.

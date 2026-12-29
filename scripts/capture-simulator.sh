@@ -43,6 +43,9 @@ cleanup() {
   # Preserve bounded, synthetic-only failure evidence before deleting the VM.
   # Never turn an absent/failed receipt into a passing job.
   if [[ "$status" -ne 0 && -n "${DATA:-}" ]]; then
+    if [[ -s "$DATA/tmp/Angel-preview-inspection.json" ]]; then
+      cp "$DATA/tmp/Angel-preview-inspection.json" "$OUT/Angel-preview-inspection.json" || true
+    fi
     if [[ -s "$DATA/tmp/zxc-smoke-stage" ]]; then
       cp "$DATA/tmp/zxc-smoke-stage" "$OUT/ZXC-smoke-stage.txt" || true
     fi
@@ -514,6 +517,29 @@ for path in sys.argv[1:]:
     hashes.append(hashlib.sha256(data).digest())
 assert hashes[0] != hashes[1], "Timeline and tools captures are identical"
 PYLAND
+
+# Same process: inspection zoom survives actual scene rotation, and the
+# restore control has a disjoint 44pt rectangle outside the player.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-preview-"*-ready "$DATA/tmp/angel-preview-"*-request "$DATA/tmp/Angel-preview-inspection.json"
+launch --angel-preview-inspection-demo
+capture_landscape "$DATA/tmp/angel-preview-focus-ready" "$OUT/26-inspection-focus.png"
+touch "$DATA/tmp/angel-preview-portrait-request"
+wait_file "$DATA/tmp/angel-preview-portrait-ready" 60
+screenshot "$OUT/27-inspection-portrait.png"
+touch "$DATA/tmp/angel-preview-landscape-request"
+capture_landscape "$DATA/tmp/angel-preview-return-ready" "$OUT/28-inspection-return.png"
+touch "$DATA/tmp/angel-preview-restore-request"
+capture_landscape "$DATA/tmp/angel-preview-workspace-ready" "$OUT/29-inspection-workspace.png"
+cp "$DATA/tmp/Angel-preview-inspection.json" "$OUT/Angel-preview-inspection.json"
+python3 - "$OUT/Angel-preview-inspection.json" <<'PYINSPECTION'
+import json,sys
+with open(sys.argv[1]) as file:
+    receipt=json.load(file)
+assert receipt.get("ok") is True
+assert any("PREVIEW_INSPECTION_V1" in line for line in receipt.get("observations",[]))
+PYINSPECTION
+assert_alive
 
 # Floating tools use the actual editor and one shared AVPlayer. Relaunch the
 # app with no new placement values to prove preferences survive the process.

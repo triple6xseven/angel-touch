@@ -96,11 +96,20 @@ struct ProjectLibrary: View {
                         ForEach(visible) { draft in row(draft) }
                     }
                     if let releases = URL(string: "https://github.com/triple6xseven/angel-touch/releases/latest") {
-                        Link(destination: releases) {
-                            Label("Check updates", systemImage: "arrow.down.app")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(minHeight: 44)
-                        }.accessibilityHint("Open verified release downloads. Installation requires your Apple signature.")
+                        HStack(spacing:8) {
+                            Link(destination: releases) {
+                                Label("Check updates", systemImage: "arrow.down.app")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(minHeight: 44)
+                            }.accessibilityHint("Open verified release downloads. Installation requires your Apple signature.")
+                            Spacer(minLength:0)
+                            if let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String,
+                               let build=Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String {
+                                Text("v"+version+" · "+build).font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityLabel("Version "+version+", build "+build)
+                            }
+                        }
                     }
                 }
                 .padding(16).frame(maxWidth: 700).frame(maxWidth: .infinity)
@@ -147,46 +156,57 @@ struct ProjectLibrary: View {
     }
 
     private var navigationHeader: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Button(action: home) {
-                    if typeSize.isAccessibilitySize {
-                        Label("Home", systemImage: "chevron.left").labelStyle(.iconOnly)
-                            .frame(width: 44, height: 44)
-                    } else {
-                        Label("Home", systemImage: "chevron.left")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(minHeight: 44)
+        HStack(alignment:.center,spacing:12) {
+            Button(action:home) {
+                Image(systemName:"chevron.left")
+                    .font(.system(size:17,weight:.semibold))
+                    .foregroundStyle(palette.mint)
+                    .frame(width:44,height:44)
+                    .modifier(EditorGlass(radius:15))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Home")
+            .accessibilityIdentifier("projects.home")
+            VStack(alignment:.leading,spacing:4) {
+                Text("Projects")
+                    .font(.title2.weight(.bold))
+                    .accessibilityAddTraits(.isHeader)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil:1)
+                ViewThatFits(in:.horizontal) {
+                    HStack(spacing:5) {
+                        draftCount
+                        Text("·").accessibilityHidden(true)
+                        Text("Autosaved")
                     }
-                }.buttonStyle(.plain)
-                Spacer(minLength: 4)
-                if !typeSize.isAccessibilitySize {
-                    Text("Projects").font(.title2.weight(.bold)).accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 4)
-                    Text("\(drafts.count)").font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel("Saved projects: \(drafts.count)")
+                    draftCount
                 }
-                Button(action: settings) {
-                    Image(systemName: "gearshape").frame(width: 44, height: 44)
-                }.buttonStyle(.plain).accessibilityLabel("Settings")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .accessibilityElement(children:.combine)
             }
-            if typeSize.isAccessibilitySize {
-                Text("Projects").font(.title2.weight(.bold)).accessibilityAddTraits(.isHeader)
-                Text("Saved projects: \(drafts.count)").font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+            Spacer(minLength:0)
+            Button(action:settings) {
+                Image(systemName:"gearshape")
+                    .font(.system(size:19,weight:.medium))
+                    .frame(width:44,height:44)
+                    .modifier(EditorGlass(radius:15))
+                    .contentShape(Rectangle())
             }
-            let details = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 5))
-            details {
-                Text("Local drafts · Automatically saved")
-                if !typeSize.isAccessibilitySize { Spacer(minLength: 3) }
-                let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
-                Text("v" + version).monospacedDigit().foregroundStyle(palette.mint)
-            }.font(.caption).foregroundStyle(.secondary)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Settings")
+            .accessibilityIdentifier("projects.settings")
         }
-        .padding(.horizontal, 16).padding(.bottom, 8)
-        .modifier(EditorGlass(radius: 14))
-        .padding(.horizontal, 12).padding(.top, 4)
+        .padding(.horizontal,16).padding(.vertical,8)
+        .frame(maxWidth:700).frame(maxWidth:.infinity)
+    }
+
+    private var draftCount: some View {
+        HStack(spacing:5) {
+            Circle().fill(palette.mint).frame(width:6,height:6).accessibilityHidden(true)
+            Text("Local drafts: \(drafts.count)").monospacedDigit()
+                .accessibilityLabel("Saved projects: \(drafts.count), automatically saved")
+        }
     }
 
     private var header: some View {

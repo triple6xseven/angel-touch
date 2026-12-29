@@ -79,8 +79,8 @@ struct CaptionOverlay: View {
                     }
                 }
             }
-            // Native AVPlayer controls remain interactive, including when a
-            // subtitle appears exactly where the scrubber or play button lives.
+            // Captions are display-only. The enclosing inspection view handles
+            // gestures, and transport lives outside the picture.
             .allowsHitTesting(false)
         }
     }
