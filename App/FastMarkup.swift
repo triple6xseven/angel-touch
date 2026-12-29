@@ -171,6 +171,9 @@ struct FastMarkup:View {
             .task(id:"\(index):\(retry)") { await openCurrent() }
             .task(id:requestedCutout) { await updateCutoutPreview() }
             .onChange(of:loadedIndex) { _,_ in cutoutRetry += 1 }
+            .onChange(of:doc.cutout) { _,style in
+                if let style { selectedCutout=style }
+            }
             .interactiveDismissDisabled(!unsaved.isEmpty || saving || scanning || manualCrop != nil)
             .onDisappear { cancelScan();for load in pendingLoads.values {load.task.cancel()} }
             .confirmationDialog("Edit selected photos in Photos?",isPresented:$confirmOriginals,titleVisibility:.visible) {
@@ -475,36 +478,41 @@ struct FastMarkup:View {
     private func beginScan(_ indices:[Int]) {
         guard !scanning,!saving,!loading,manualCrop==nil else {return}
         let token=UUID();scanToken=token;scanning=true;notice=nil;scanProgress=String(localized:"Preparing…")
-        let before=Dictionary(uniqueKeysWithValues:indices.map{($0,documents[$0] ?? MarkupDocument())})
+        let before=Dictionary(uniqueKeysWithValues:indices.map { i in
+            let value=documents[i] ?? MarkupDocument()
+            return (i,(stamp:value.scanStamp,hasCrop:value.crop != nil))
+        })
         scanTask=Task { @MainActor in
-            var results:[Int:UnitRegion]=[:];var unavailable=0;var unchanged=0
+            var applied=0,unavailable=0,unchanged=0
             defer {if scanToken==token {scanning=false;scanTask=nil}}
             for (position,i) in indices.enumerated() {
                 guard !Task.isCancelled,scanToken==token else {return}
                 scanProgress="\(position+1) / \(indices.count)"
-                if originalEdited.contains(i) || (indices.count>1 && before[i]?.crop != nil) {unchanged+=1;continue}
+                guard let snapshot=before[i],!originalEdited.contains(i),
+                      !(indices.count>1 && snapshot.hasCrop) else {unchanged+=1;continue}
                 do {
                     let file=try await ownedFile(i)
-                    if let region=try await lab.border(file.url) {results[i]=region} else {unchanged+=1}
+                    let region=try await lab.border(file.url)
+                    try Task.checkCancellation()
+                    guard scanToken==token,!originalEdited.contains(i) else {return}
+                    var value=documents[i] ?? MarkupDocument()
+                    // Commit each completed photo independently. A later
+                    // cancellation must not roll back already reviewed work.
+                    // Undo/redo in the crop domain invalidates even ABA values.
+                    guard let region,value.scanStamp.permitsCrop(from:snapshot.stamp),
+                          value.crop != region else {unchanged+=1;continue}
+                    value.setCrop(region);documents[i]=value;viewports[i]=MarkupViewport();applied+=1
                 } catch is CancellationError {return}
                 catch {unavailable+=1}
             }
             guard !Task.isCancelled,scanToken==token else {return}
-            var applied=0
-            for i in indices {
-                guard let region=results[i],!originalEdited.contains(i) else {continue}
-                var d=documents[i] ?? MarkupDocument()
-                guard d.crop==before[i]?.crop else {unchanged+=1;continue}
-                if d.crop != region {d.setCrop(region);documents[i]=d;viewports[i]=MarkupViewport();applied+=1}
-                else {unchanged+=1}
-            }
             notice="Auto crop: \(applied) changed · \(unchanged) unchanged · \(unavailable) unavailable. Review before saving."
         }
     }
     private func beginCutoutScan(_ indices:[Int],style:QuickPhotoCutout) {
         guard !scanning,!saving,!loading,manualCrop==nil else {return}
         let token=UUID();scanToken=token;scanning=true;notice=nil;scanProgress=String(localized:"Preparing…")
-        let before=Dictionary(uniqueKeysWithValues:indices.map{($0,documents[$0] ?? MarkupDocument())})
+        let before=Dictionary(uniqueKeysWithValues:indices.map{($0,(documents[$0] ?? MarkupDocument()).scanStamp)})
         scanTask=Task { @MainActor in
             var applied=0,skipped=0,failed=0;var firstFailure:String?
             defer {if scanToken==token {scanning=false;scanTask=nil}}
@@ -520,7 +528,7 @@ struct FastMarkup:View {
                     var value=documents[i] ?? MarkupDocument()
                     // Do not overwrite another edit or an undo performed
                     // while the read-only Vision task was in flight.
-                    guard value.cutout==before[i]?.cutout else {skipped+=1;continue}
+                    guard let snapshot=before[i],value.scanStamp.permitsCutout(from:snapshot) else {skipped+=1;continue}
                     if value.cutout != style {value.setCutout(style);documents[i]=value;applied+=1}
                     else {skipped+=1;if index==i {cutoutRetry+=1}}
                 } catch is CancellationError {return}
@@ -534,7 +542,7 @@ struct FastMarkup:View {
 
     private func fitSubject() {
         guard !scanning,!saving,!loading,let style=doc.cutout,let size=sourceSize,let file=owners[index] else {return}
-        let i=index,previous=doc.crop,token=UUID()
+        let i=index,previous=doc.scanStamp,token=UUID()
         scanToken=token;scanning=true;scanProgress=String(localized:"Preparing…")
         scanTask=Task { @MainActor in
             defer {if scanToken==token {scanning=false;scanTask=nil}}
@@ -543,7 +551,7 @@ struct FastMarkup:View {
                 try Task.checkCancellation()
                 guard scanToken==token,!originalEdited.contains(i) else {return}
                 var value=documents[i] ?? MarkupDocument()
-                guard value.cutout==style,value.crop==previous else {return}
+                guard value.cutout==style,value.scanStamp.permitsSubjectFit(from:previous) else {return}
                 value.setCrop(frame);documents[i]=value;viewports[i]=MarkupViewport()
             } catch is CancellationError {} catch {notice=error.localizedDescription}
         }

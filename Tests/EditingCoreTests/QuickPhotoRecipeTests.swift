@@ -64,3 +64,47 @@ extension QuickPhotoRecipeTests {
         XCTAssertEqual(full,PixelRect(x:0,y:0,width:401,height:301))
     }
 }
+
+
+extension QuickPhotoRecipeTests {
+    func testScanTicketRejectsCropEditUndoAndRedoABA() throws {
+        var document = MarkupDocument()
+        let crop = try XCTUnwrap(UnitRegion(x: 0.1, y: 0.1, width: 0.8, height: 0.8))
+        let ticket = document.scanStamp
+        document.setCrop(crop)
+        document.undo()
+        XCTAssertNil(document.crop) // value-only comparison accepts this stale result
+        XCTAssertFalse(document.scanStamp.permitsCrop(from: ticket))
+        XCTAssertFalse(document.scanStamp.permitsSubjectFit(from: ticket))
+        XCTAssertTrue(document.scanStamp.permitsCutout(from: ticket))
+        let undone = document.scanStamp
+        document.redo()
+        XCTAssertFalse(document.scanStamp.permitsCrop(from: undone))
+        let cropped = document.scanStamp
+        document.setCrop(crop)
+        XCTAssertEqual(document.scanStamp, cropped) // no-op does not invalidate
+    }
+
+    func testScanTicketRejectsCutoutEditUndoButAllowsIndependentInk() throws {
+        var document = MarkupDocument()
+        let ticket = document.scanStamp
+        document.setCutout(.stickerMedium)
+        document.undo()
+        XCTAssertNil(document.cutout)
+        XCTAssertFalse(document.scanStamp.permitsCutout(from: ticket))
+        XCTAssertFalse(document.scanStamp.permitsSubjectFit(from: ticket))
+        XCTAssertTrue(document.scanStamp.permitsCrop(from: ticket))
+        let undone = document.scanStamp
+        document.redo()
+        XCTAssertFalse(document.scanStamp.permitsCutout(from: undone))
+        let stable = document.scanStamp
+        let a = try XCTUnwrap(MarkupPoint(x: 0.3, y: 0.4))
+        let b = try XCTUnwrap(MarkupPoint(x: 0.6, y: 0.7))
+        let line = try XCTUnwrap(MarkupStroke(kind: .line, points: [a,b], color: .white, width: 0.02))
+        XCTAssertTrue(document.add(line))
+        document.rotate(by: 1)
+        document.undo()
+        XCTAssertEqual(document.scanStamp, stable)
+        XCTAssertTrue(document.scanStamp.permitsSubjectFit(from: stable))
+    }
+}

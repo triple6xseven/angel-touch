@@ -17,8 +17,12 @@ and PhotoRenderer, rather than a second segmentation engine. Only one owned
 proxy); whole-image decoder surfaces and Vision observations are not retained
 for every item. The mask and outline are rendered in upright source space,
 then markup, crop and quarter-turns use the single existing raster path.
-No result is applied if the scan is cancelled before that item's commit or
-the cutout state changed during the scan. A missing, empty or all-opaque
+Both crop and cutout commit each finished item independently. No result is
+applied if cancelled before that item's commit or the relevant recipe was
+edited during the scan. Separate crop and cutout revision stamps reject
+edit/Undo/Redo races even when visible values return to their starting
+state; ink and cardinal rotation do not invalidate source-space analysis.
+The captured stamp is two counters rather than a copy of the undo history. A missing, empty or all-opaque
 matte is an error; never render the original while claiming to have cut it
 out. Unsupported >4096-pixel sources are refused for Quick Cutout rather than
 silently reducing their dimensions.
@@ -40,7 +44,9 @@ manual crop and Undo remain available; review the suggestion before saving.
 
 Qualification:
 - portable tests verify one undo/redo stream and output identity across
-  crop, ink, transparent cutout, outline and rotation;
+  crop, ink, transparent cutout, outline and rotation; independent scan
+  versions reject stale crop, cutout and fit results after Undo/Redo, while
+  unrelated ink/color and orientation changes remain compatible;
 - native QUICK_PHOTO_V1 fixture requires actual PNG dimensions 360×260
   and 260×360; an asymmetric synthetic matte verifies orientation, clear
   background, white outline, retained ink and foreground, and unchanged
