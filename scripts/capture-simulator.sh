@@ -149,9 +149,8 @@ fi
 # Keep screenshots even if native render tests are unsupported or fail. The
 # simulator job is still red unless an independently produced receipt says ok.
 receipt="$DATA/Documents/ZXC-smoke-receipt.json"
-# Existing render smoke plus the measured ~154s 50-image Batch Cutout fixture.
-# Keep every receipt gate; the combined bounded window includes both workloads.
-wait_file "$receipt" 420
+# Combined render smoke includes Camera Path and measured 154s Batch Cutout.
+wait_file "$receipt" 480
 cp "$receipt" "$OUT/ZXC-smoke-receipt.json"
 python3 - "$OUT/ZXC-smoke-receipt.json" <<'PY'
 import json, sys
@@ -161,11 +160,18 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native render smoke test did not pass; see ZXC-smoke-receipt.json")
 if not any("FAST_CROP_BATCH_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Fast crop real pixel/journal fixture missing")
-for marker in ("BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1", "BATCH_CUTOUT_RENDER_V1:", "BATCH_CUTOUT_CONTROLLER_V1:"):
+for marker in ("CAMERA_PATH_V1", "BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1", "BATCH_CUTOUT_RENDER_V1:", "BATCH_CUTOUT_CONTROLLER_V1:"):
     if not any(marker in observation for observation in receipt.get("observations", [])):
         sys.exit("Missing required photo integration proof: " + marker)
 print("Native render, retouch, background blur, Photo Studio crop and fast crop batch smoke receipts passed")
 PY
+for name in ZXC-camera-path-red.png ZXC-camera-path-green.png; do
+  actual="$DATA/Documents/$name"
+  wait_file "$actual" 30
+  file -b "$actual" | grep -q '^PNG image data,'
+  [[ "$(stat -f '%z' "$actual")" -le 4000000 ]] || exit 1
+  cp "$actual" "$OUT/$name"
+done
 highlight="$DATA/Documents/ZXC-highlight-receipt.json"
 # On the standard Intel runner the 112 native OCR samples can each take
 # several seconds. The former 420s budget expired while Vision was still
@@ -407,9 +413,9 @@ assert_alive
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 launch --angel-speed-smoke
 speed="$DATA/tmp/angel-speed-receipt.json"
-wait_file "$speed" 180
+wait_file "$speed" 240
 cp "$speed" "$OUT/Angel-speed-receipt.json"
-for fixture in Angel-velocity-half.mp4 Angel-velocity-unity.mp4; do
+for fixture in Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4; do
   if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
 done
 python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
@@ -420,6 +426,8 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native speed smoke did not pass; see Angel-speed-receipt.json")
 if not any("VELOCITY_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Variable-rate native smoke marker missing")
+if not any("VELOCITY_SMOOTH_JOIN_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Smooth join native smoke marker missing")
 print("Native playback speed and velocity smoke receipt passed")
 PYSPEED
 assert_alive

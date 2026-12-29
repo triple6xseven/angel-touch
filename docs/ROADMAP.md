@@ -86,7 +86,10 @@ his iPhone XS Max; simulator evidence is not a physical-device benchmark.
   duration and one Apply/Undo. Caption, beat and motion projections share
   the same clock. Native preview and MP4 checks are mandatory; continuous
   speed curves, pitch preservation, optical flow and reverse/hold combinations
-  remain separate qualification work.
+  remain separate qualification work. Smooth Join candidate: local 4–8-step
+  monotonic acceleration transition across two editable sections, exact original
+  source extent and output duration, rejects overshoot/invalid grids. Actual
+  native video/audio qualification is required; not continuous motion interpolation.
 - Native **Beat Sync**: snap transitions/cuts/velocity keyframes to verified
   beat markers, selectable bar density and confidence; original audio and
   timeline untouched until a reviewed proposal is applied.
@@ -100,7 +103,10 @@ his iPhone XS Max; simulator evidence is not a physical-device benchmark.
   animation), export burn-in and SRT separately. Existing cue-level captions
   are the fallback when exact word timing is unavailable.
 - **3D Zoom / Parallax**: start with real camera moves (already in #21);
-  optional depth estimation and foreground segmentation with Core ML for
+  editable 2–16 source-anchored camera keys with 100–250% zoom, bounded pan,
+  interpolated translation and one Apply/Undo. Preview/export reuse native motion
+  ramps; actual retimed video fixture required. This is 2D framing, not depth.
+  Optional depth estimation and foreground segmentation with Core ML for
   actual layered parallax. No required model for ordinary editing.
 
 ### 2. Media Intelligence Engine

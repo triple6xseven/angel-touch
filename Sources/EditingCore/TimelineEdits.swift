@@ -77,7 +77,7 @@ public extension Project {
         if let motion = clip.motion,
            sourceStartTicks < motion.sourceStartTicks || sourceEnd > motion.sourceEndTicks {
             candidate.clips[index].motion = ClipMotion(preset: motion.preset,
-                sourceStartTicks: sourceStartTicks, sourceEndTicks: sourceEnd)
+                sourceStartTicks: sourceStartTicks, sourceEndTicks: sourceEnd, curve: motion.curve)
         }
         candidate.pruneTransitions()
         try candidate.validate()

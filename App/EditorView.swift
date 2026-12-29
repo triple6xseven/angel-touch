@@ -1047,6 +1047,16 @@ private final class CutDesk: ObservableObject {
         }
     }
 
+    func applyCameraCurve(_ clip: Clip, curve: CameraCurve) async {
+        await run("Applying camera path") { [self] in
+            guard selection == clip else { throw DeskError.selectionChanged }
+            var value = project
+            try value.setCameraCurve(clipID: clip.id, curve: curve)
+            try await commit(value, selecting: clip.id)
+            seek(to: clip.timelineStartTicks)
+        }
+    }
+
     func studioRequest(for clip: Clip) -> StudioRequest? {
         guard let medium = asset(clip), selection == clip, medium.kind != .audio, !clip.reversed else { return nil }
         player.pause()
@@ -4319,6 +4329,7 @@ struct EditorView: View {
                 }.disabled(!photo && desk.seekPending)
                 MotionMenu(clip: clip, photoCount: desk.project.unanimatedPhotoCount(on: clip.track),
                            apply: { preset in Task { await desk.applyMotion(clip, preset: preset) } },
+                           applyCurve: { curve in Task { await desk.applyCameraCurve(clip, curve: curve) } },
                            animate: { pattern in Task { await desk.animatePhotos(clip, pattern: pattern) } })
                     .frame(minWidth: typeSize.isAccessibilitySize ? nil : 100)
             }
