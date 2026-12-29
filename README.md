@@ -2,15 +2,15 @@
 
 A native iPhone and iPad editor for local videos, photos and audio. Bring media into a project, keep the originals and choose which edits to apply. Editing works offline once your files are on the device. An iCloud or Files provider may need to download an original first.
 
-**Owner-tested (qualitative) · 29 December 2026.** The owner used the editor on a real iPhone and described it as smooth, responsive and polished, with no noticeable lag. The 28 December feedback singled out the resizable landscape workspace, compact preview and transport controls. The owner did not identify an exact build. This feedback covers the version they used. It supplies no measurements of FPS, memory or thermals.
+[Download build 161](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-161) · [Release verification](https://github.com/triple6xseven/angel-touch/actions/runs/52448673142) · [Roadmap](docs/ROADMAP.md)
 
-**Shipped on main / released.** [Angel Touch 0.3.29, build 161](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-161) corresponds to [`a930818efceb05c9ef553dba789a27a51f7bbfa3`](https://github.com/triple6xseven/angel-touch/commit/a930818efceb05c9ef553dba789a27a51f7bbfa3). Both [CI jobs](https://github.com/triple6xseven/angel-touch/commit/a930818efceb05c9ef553dba789a27a51f7bbfa3/checks) passed. The baseline regression run passed 324 Swift and 5 Python tests.
+**In the editor.** Trim and retime clips, mask part of the picture, then export an MP4. For a still, select a subject, brush the edges and save a transparent PNG. The project keeps the originals. The landscape workspace has resizable panels, a compact preview and quick tools.
 
-| Status at this checkpoint | Scope |
-| --- | --- |
-| Simulator-qualified | Synthetic media checks cover examples of playback, rendered pixels and audio, speed changes, freeze frames, effects, captions and project recovery. Real-world media and device performance vary. |
-| In review / next | [#54](https://github.com/triple6xseven/angel-touch/pull/54), [#56](https://github.com/triple6xseven/angel-touch/pull/56) and [#57](https://github.com/triple6xseven/angel-touch/pull/57) are separate proposals. The [roadmap](docs/ROADMAP.md) tracks Creator Tools, including timeline navigation and an export queue. |
-| Unsupported in build 161 | General reverse rendering, multiple queued background exports, guaranteed completion after iOS suspension and universal device or language coverage. |
+**Verified release.** Angel Touch 0.3.29 (build 161) at [`a930818`](https://github.com/triple6xseven/angel-touch/commit/a930818efceb05c9ef553dba789a27a51f7bbfa3) passed [324 Swift tests](https://github.com/triple6xseven/angel-touch/actions/runs/52448673142/job/162249105131), five Python tests and [native Simulator checks](https://github.com/triple6xseven/angel-touch/actions/runs/52448673142/job/162249104821). The [privacy test](https://github.com/triple6xseven/angel-touch/blob/a930818efceb05c9ef553dba789a27a51f7bbfa3/App/DebugPrivacySmoke.swift) checks decoded MP4 pixels in a selected region and tracks a moving test target. [Caption verification](https://github.com/triple6xseven/angel-touch/blob/a930818efceb05c9ef553dba789a27a51f7bbfa3/App/DebugCaptionBurnSmoke.swift) checks rendered frames and timing.
+
+**On an iPhone.** The maintainer reports that Angel Touch feels smooth and responsive during regular use, particularly the resizable landscape workspace. This is hands-on feedback, not a frame-rate benchmark or validation of every media format.
+
+**Since build 161.** [Timeline navigation](https://github.com/triple6xseven/angel-touch/pull/58) and [IPA package verification](https://github.com/triple6xseven/angel-touch/pull/60) have merged to main. They are not in the build 161 download. The [roadmap](docs/ROADMAP.md) distinguishes released features, changes in review and remaining work. See [Export and backup limits](#export-and-backup-limits) for supported outputs.
 
 ## Get the build
 
@@ -53,7 +53,7 @@ Export PNG to keep transparency. You can also create a JPEG copy or add a copy t
 
 | Route | What to expect in build 161 |
 | --- | --- |
-| Regular movie | 30 fps. A clean export can request up to UHD 8K with compatible media and an available encoder. A larger canvas cannot add missing source detail. Hardware support for 8K on the XS Max remains unverified. |
+| Regular movie | 30 fps. A clean export can request up to UHD 8K with compatible media and an available encoder. A larger canvas cannot add missing source detail. Encoder availability depends on the device and source; choosing 8K is not a compatibility guarantee. |
 | Captions and custom picture effects | Supported routes are bounded to UHD 4K. Color effects use an SDR workflow. |
 | Background movie | One immutable snapshot, up to 1920 pixels per side and 1920 × 1080 pixels total. Later edits stay separate. iOS can end the available background time. |
 | Editable backup | Up to 512 originals, 4 GiB total original bytes and an 8 MiB manifest. A valid project with 513 assets exceeds the archive limit even if its clips are short. |

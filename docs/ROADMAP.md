@@ -2,9 +2,9 @@
 
 ## Current state · 29 December 2026
 
-**Owner-tested (qualitative).** The owner reports successful use on a real iPhone. The version they tried felt polished and responsive, with smooth interaction and no noticeable lag. Feedback on 28 December highlighted the resizable landscape workspace, compact preview and transport controls. The exact build was unspecified. Device measurements and testing of open pull requests remain separate work.
+[Release and device-use evidence](../README.md) distinguishes maintainer experience on an iPhone from Simulator qualification and future measurements.
 
-**Shipped on main / released.** [0.3.29 · build 161](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-161) maps to [`a930818efceb05c9ef553dba789a27a51f7bbfa3`](https://github.com/triple6xseven/angel-touch/commit/a930818efceb05c9ef553dba789a27a51f7bbfa3). Both CI jobs passed. The baseline regression run passed 324 Swift and 5 Python tests. The [build record](../README.md#get-the-build) includes the unsigned IPA digest.
+**Released baseline.** [0.3.29 · build 161](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-161) maps to [`a930818efceb05c9ef553dba789a27a51f7bbfa3`](https://github.com/triple6xseven/angel-touch/commit/a930818efceb05c9ef553dba789a27a51f7bbfa3). Both CI jobs passed. The baseline regression run passed 324 Swift and 5 Python tests. The [build record](../README.md#get-the-build) includes the unsigned IPA digest.
 
 - **Editing.** Local draft library, portable editable backups, ordered import, multi-lane timeline, ripple operations, one playback clock, clip mix and fade through black. Constant rates, editable velocity sections, Smooth Join, freeze frames, camera paths, effect keyframes and ordered picture effects are part of the baseline.
 - **Photo and picture.** Vision cutout and brush correction, Retouch, Fast Crop, Fast Markup, source framing, masks and static-camera background repair. The landscape workspace includes adjustable panels, compact controls and Quick Pocket.
@@ -26,7 +26,7 @@ These proposals are outside build 161. Check the linked reviews and exact main c
 
 ### Creator Tools priorities
 
-1. **[Timeline navigation in #58](https://github.com/triple6xseven/angel-touch/pull/58).** Offer Fit, step zoom, pinch, zoom to clip and adjacent-cut jumps in compact and regular layouts. Keep real gaps and sorted lanes in a derived index. Compare visible ranges against a full scan, including exact boundaries and 8,192 clips. Exercise controls at 44 pt or larger with VoiceOver and Dynamic Type.
+1. **Timeline navigation (merged after build 161).** [#58](https://github.com/triple6xseven/angel-touch/pull/58) adds Fit, 1×–64× zoom, frame stepping and cut jumps. The [release-mode fixture](https://github.com/triple6xseven/angel-touch/actions/runs/52461693112/job/162291884242) compared the index with a full scan for 240 queries on 8,192 clips. These are query checks, not iPhone frame-rate measurements. Follow-up device usability checks include accessibility and Dynamic Type.
 2. **Markers and range.** Start with session-only notes, color, IN/OUT and snap to nearby cuts, playhead and markers. Provide exact manual steps. Select whole clips by range or track. Before enabling batch edits, verify one undoable transaction, selection and playhead restoration, collision rejection, retained source curves and transitions. Keep persistence and track mix controls behind a coordinated project and render change.
 3. **Export Studio.** Queue immutable snapshots for the existing 1080p route, validate options before work and make cancellation, failure, retry and interrupted state explicit. Require a decoded file and audio check before expanding the encoder or resolution matrix. A range selector alone cannot authorize a partial export.
 4. **Audio timeline.** Derive a bounded waveform from measured local PCM. Preserve unknown spans, invalidate on source replacement and map retimed clips through `ClipTimeMap`. Check scrolling, cancellation and memory use with large inputs.
@@ -36,7 +36,7 @@ These proposals are outside build 161. Check the linked reviews and exact main c
 - Preserve the native iOS 18+ application, bundle ID `io.github.triple6xseven.zxctouch` and editable projects. Accept compatible older documents and reject unsupported formats. Resolve concurrent schema changes before assigning versions.
 - Keep provider imports, original files and project references safe. Test the backup boundary with 512 and 513 assets, 4 GiB payloads and 8 MiB manifests. Plan an early size check and recovery after interrupted operations without automatically discarding media.
 - Require green `editing-core` and `ios-native` for the exact revision. Inspect the final unsigned package, executable, identifier, minimum OS, assets and checksum. Keep previously published releases immutable.
-- On a physical iPhone XS Max, repeat portrait and landscape editing, rotate during resizing, test the narrow layout and confirm the preview stays usable. Measure before and after with the same clips. Record seek latency, dropped frames, peak memory, battery and thermal state separately from user impressions.
+- On a physical iPhone, repeat portrait and landscape editing, rotate during resizing, test the narrow layout and confirm the preview stays usable. Measure before and after with the same clips. Record seek latency, dropped frames, peak memory, battery and thermal state separately from user impressions.
 - Verify local and provider-backed media, interruptions, offline recognition, original bytes and decoded output. Keep personal recordings and credentials out of public fixtures.
 
 ## Technology decisions
@@ -283,7 +283,7 @@ distribution terms and iOS suitability. Do not copy restricted components.
 | [Sprocket](https://github.com/SprocketVideo/Sprocket), [architecture](https://github.com/SprocketVideo/Sprocket/blob/main/ARCHITECTURE.md), [plan](https://github.com/SprocketVideo/Sprocket/blob/main/PLAN.md) | Pure timeline model, native decode/GPU composition, shared preview/export, render cache, proxy policy, time maps, undoable commands and MCP as consumer of command interface. | [MIT root](https://github.com/SprocketVideo/Sprocket/blob/main/LICENSE); desktop C#/.NET/FFmpeg/Skia alpha. Study first; port only useful concepts or individually verified permissive material, no C# desktop runtime in iOS. |
 | [Kadro](https://github.com/kadro-studio/kadro) | CapCut-like dynamics and beat-synced montage, templates, local AI workflow, proxy UX. | [MIT + Commons Clause](https://github.com/kadro-studio/kadro/blob/main/LICENSE) restricts selling software whose value substantially derives from it. **Design inspiration only; do not copy code into commercial Angel Touch without separate permission.** Electron/WebGL2 stack not used. |
 | [Auto-Editor](https://github.com/WyattBlue/auto-editor) | Conservative automatic pacing, silence/motion segmentation and interoperable timeline ideas. | Declares Unlicense; inspect component terms if reuse. Reimplement native, no Python runtime. |
-| [Cutlass](https://github.com/1mrnewton/cutlass) | Agent uses same edit tools as human, command registry/MCP, native mobile constraints, effects and exports. | Root MIT/Apache-2.0 dual license; review individual dependencies. Native iOS/Android capability differs from desktop; no assumption that full desktop engine works on XS Max. |
+| [Cutlass](https://github.com/1mrnewton/cutlass) | Agent uses same edit tools as human, command registry/MCP, native mobile constraints, effects and exports. | Root MIT/Apache-2.0 dual license; review individual dependencies. Native iOS/Android capability differs from desktop; no assumption that full desktop engine works on a memory-constrained iPhone. |
 | [MLT Framework](https://github.com/mltframework/mlt) | Mature non-linear scheduling, producers/consumers, effect graph. | LGPL-2.1 root with optional GPL components. Architecture only for now; no engine replacement. |
 | [Shotcut](https://github.com/mltframework/shotcut) | Proven NLE UX, filters, timeline/codec workflows and QA. | GPLv3; reference only, no code copied to MIT app. |
 | [Faster Whisper](https://github.com/SYSTRAN/faster-whisper) | CTranslate2 ASR evaluation and timestamp methodology. | Root MIT; Python wrapper is a reference baseline only. |
@@ -302,7 +302,7 @@ repeatable verified quality and a smooth manual alternative to AI.
 - Use synthetic CI media + owner-supplied real test clips (games, portrait,
   car plates, faces, music supplied/authorized by owner) without uploading
   originals, secrets or private recordings to the public repository.
-- Test XS Max portrait/landscape, 1080p 30/60, long clips, several layers,
+- Test iPhone portrait/landscape, 1080p 30/60, long clips, several layers,
   pinch/drag/trim responsiveness, memory peak and thermal throttling,
   model-load/unload, cancellation, foreground/background resume, file-provider
   import, signing/update and backup recovery. 4K capability and heavier
@@ -394,7 +394,7 @@ execution after iOS suspends the app.
 - Prioritize compact phone layouts and landscape, intentional full-preview
   expansion, responsive navigation and accessibility at large text sizes.
   Add native UI geometry/touch, long-session memory and task-cancellation
-  checks on real XS Max; simulator screenshots alone are not touch proof.
+  checks on a physical iPhone; simulator screenshots alone are not touch proof.
 - Compare the daily workflow with
   [YouTube Create's current App Store listing](https://apps.apple.com/us/app/youtube-create-video-editor/id6476327393)
   and [official audio/beat guide](https://support.google.com/youtube/answer/13521394?co=GENIE.Platform%3DiOS):
@@ -437,7 +437,7 @@ execution after iOS suspends the app.
   optical tint, directional sheen, asymmetric rim and a small depth shadow.
   Same code path on iOS 18 and later, opaque accessibility fallback, no
   render-loop shader or content resampling. Does not claim physically
-  accurate refraction; physical XS Max frame timing remains to be measured.
+  accurate refraction; physical iPhone frame timing remains to be measured.
 
 - Replace the blocking Editor Notice alert with a compact nonmodal workspace
   banner: animated arrival, accessible full details, intentional dismissal and
@@ -469,7 +469,7 @@ native iPhone application, with the speed and comfort of direct touch.
    Continue editing while read-only work runs; measure memory/CPU/latency
    and handle app suspension explicitly. Keep exclusive native render lock
    where concurrent decoder pressure would corrupt or exhaust the device.
-4. Acceptance: iPhone XS Max 896×414 logical landscape with safe area, 414×896
+4. Acceptance: 896×414 pt iPhone logical landscape with safe area, 414×896
    portrait, 320×568 narrow, simulator and actual owner touch testing;
    no hidden controls, overlapping windows or inaccessible 44pt drag targets;
    repeated resize/dock/restore, rotation during drag, app relaunch persistence,
@@ -493,7 +493,7 @@ native iPhone application, with the speed and comfort of direct touch.
 
 #### First docked layout increment (owner screenshot feedback)
 
-Physical XS Max screenshots showed the same vertical scroll moving both the
+The owner's iPhone screenshots showed the same vertical scroll moving both the
 landscape video and its transport while clipping the tool shelf; the tall
 brand/export header also occupied scarce vertical space. The candidate
 introduces a compact 44pt command bar (minimal Angel wordmark, Add, canvas,
