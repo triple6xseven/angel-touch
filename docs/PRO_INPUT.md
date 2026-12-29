@@ -20,6 +20,7 @@ Connect a keyboard, mouse or trackpad through the operating system. There is no 
 | Snap, select range, select track | S, R, T |
 | Multiple selection, finish selecting | V, D |
 | Find in timeline, enter timecode, browse clips and gaps | ⌘F, G, B |
+| [Review timeline](TIMELINE_REVIEW.md), compare two uses, inspect gaps | ⇧R |
 | Commands and shortcuts | ⇧/ |
 
 ## Profiles and recovery

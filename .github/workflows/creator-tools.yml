@@ -5,6 +5,7 @@ on:
       - 'codex/angel-creator-tools-timeline-*'
       - 'codex/angel-creator-tools-selection-*'
       - 'codex/angel-creator-tools-pro-*'
+      - 'codex/angel-creator-tools-review-*'
       - 'codex/angel-creator-tools-audio-*'
       - 'codex/angel-creator-tools-export-*'
     paths:
@@ -46,6 +47,9 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-pro-* ]]; then
             export MODEL=iPad
             tests=(-only-testing:CreatorInteractions/ProInteractions)
+          elif [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-review-* ]]; then
+            export MODEL=iPad
+            tests=(-only-testing:CreatorInteractions/ReviewInteractions -only-testing:CreatorInteractions/ReviewPlaybackInteractions)
           elif [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-audio-* ]]; then
             tests=(-only-testing:CreatorInteractions/AudioInteractions)
           fi

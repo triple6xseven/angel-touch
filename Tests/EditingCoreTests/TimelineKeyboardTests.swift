@@ -14,6 +14,7 @@ final class TimelineKeyboardTests: XCTestCase {
         XCTAssertEqual(map.command(for: try TimelineShortcut("m", [.shift])), .nextMarker)
         XCTAssertEqual(map.command(for: try TimelineShortcut("left")), .stepBack)
         XCTAssertEqual(map.command(for: try TimelineShortcut("f", [.command])), .find)
+        XCTAssertEqual(map.command(for: try TimelineShortcut("r", [.shift])), .review)
         XCTAssertEqual(try TimelineKeyboard(saved: map.encoded()), map)
     }
 
@@ -37,6 +38,15 @@ final class TimelineKeyboardTests: XCTestCase {
         XCTAssertEqual(reloaded.command(for: custom), .stepForward)
         XCTAssertEqual(reloaded, map)
         XCTAssertEqual(TimelineKeyboard(), original)
+    }
+
+    func testNewCommandDoesNotTakeAnExistingCustomShortcut() throws {
+        var old = TimelineKeyboard()
+        try old.set(nil, for: .review)
+        try old.set(TimelineShortcut("r", .shift), for: .find)
+        let saved = try TimelineKeyboard(saved: old.encoded())
+        XCTAssertNil(saved[.review])
+        XCTAssertEqual(saved.command(for: try TimelineShortcut("r", .shift)), .find)
     }
 
     func testRejectsSystemKeysAndInvalidStorage() throws {

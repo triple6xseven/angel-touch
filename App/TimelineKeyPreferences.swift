@@ -48,6 +48,7 @@ extension TimelineCommand {
         case .timecode: proText("Go to timecode")
         case .clipList: proText("Clips and gaps")
         case .help: proText("Commands and shortcuts")
+        case .review: proText("Review timeline")
         }
     }
 
@@ -58,7 +59,7 @@ extension TimelineCommand {
         case .zoomOut, .zoomIn, .fit, .focusClip, .jog: .display
         case .markIn, .markOut, .markClip, .clearRange, .goIn, .goOut, .addMarker, .previousMarker, .nextMarker: .marks
         case .toggleSnap, .selectRange, .selectTrack, .toggleMulti, .finishSelecting: .selection
-        case .find, .timecode, .clipList, .help: .tools
+        case .find, .timecode, .clipList, .help, .review: .tools
         }
     }
 
