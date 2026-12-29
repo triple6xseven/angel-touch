@@ -167,6 +167,29 @@ final class SmartReframePlanTests:XCTestCase {
         XCTAssertNil(possible.confirmedReaction(primary:.full,secondary:region,protectedPrimary:primary,protectedSecondary:subject,canvas:portrait,cameraFraction:0.3,expectedRevision:possible.revision,clip:authored,currentSource:s))
     }
 
+    func testNativeGoldMotionIsRepresentableAndUndoIsAtomic()throws {
+        let s=source(640,360,duration:1200)
+        let rows=(0..<4).map{i->SmartReframeObservation in
+            let x=0.35+0.12*Double(i*15)/59
+            return row(Int64(i*300),[face(x-0.065,0.36,0.13,0.28)])
+        }
+        let plan=try XCTUnwrap(SmartReframePlan.make(source:s,observations:rows))
+        var clip=Clip(assetID:s.assetID,sourceDurationTicks:1200)
+        clip.velocityPlan=try XCTUnwrap(VelocityPlan(pieces:[try XCTUnwrap(VelocityPiece(sourceTicks:600,timelineTicks:300)),
+            try XCTUnwrap(VelocityPiece(sourceTicks:600,timelineTicks:1200))]))
+        guard case .editable(let layout,let motion)=plan.graphProposal(clip:clip,canvas:portrait,currentSource:s,expectedRevision:plan.revision),
+              let motion else{return XCTFail("native gold fixture must have a representable moving path")}
+        let original=Project(assets:[.init(id:s.assetID,filename:"gold.mp4",kind:.video,durationTicks:1200)],clips:[clip],canvasWidth:1080,canvasHeight:1920)
+        var history=try ProjectHistory(original)
+        try history.edit { $0.clips[0].visualLayout=layout;$0.clips[0].motion=motion }
+        let edited=history.current
+        XCTAssertNotNil(MotionPath(clip:edited.clips[0]));XCTAssertNil(layout.webcam)
+        history.undo();XCTAssertEqual(history.current,original)
+        history.redo();XCTAssertEqual(history.current,edited)
+        let reopened=try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(edited))
+        XCTAssertEqual(reopened,edited)
+    }
+
     func testInvalidEvidenceAndBoundedWorkload()throws {
         let s=source(duration:72000)
         XCTAssertNil(SmartReframePlan.make(source:s,observations:[row(0,[]),row(0,[])]))
