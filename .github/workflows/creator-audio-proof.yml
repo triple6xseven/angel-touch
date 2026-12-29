@@ -1,0 +1,22 @@
+name: Audio editor signal processing
+on:
+  push:
+    branches:
+      - 'codex/angel-creator-tools-equalizer-*'
+    paths:
+      - 'Sources/EditingCore/Sound*.swift'
+      - 'Tests/EditingCoreTests/Sound*.swift'
+      - 'CreatorFixtures/SoundDSP/**'
+      - '.github/workflows/creator-audio-proof.yml'
+permissions:
+  contents: read
+jobs:
+  signal:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: swift test -c release --filter Sound
