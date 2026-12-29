@@ -121,7 +121,8 @@ public struct SmartReframeObservation: Codable, Equatable, Sendable {
 }
 
 /// A bounded native seek schedule. The first seek anchors the selected
-/// source boundary; later seeks use each bin midpoint. Requested ticks are
+/// source boundary; the last of multiple bins anchors the exclusive end
+/// minus one tick. Interior seeks use bin midpoints. Requested ticks are
 /// never observations and must be checked against the actual decoded PTS.
 public enum SmartReframeSampling {
     public struct Window: Equatable,Sendable {
@@ -137,7 +138,7 @@ public enum SmartReframeSampling {
         return (0..<count).map{i in
             let lo=startTick+durationTicks*Int64(i)/Int64(count)
             let hi=startTick+durationTicks*Int64(i+1)/Int64(count)
-            return Window(startTick:lo,endTick:hi,requestedTick:i==0 ? lo:lo+(hi-lo)/2)
+            return Window(startTick:lo,endTick:hi,requestedTick:i==0 ? lo:i==count-1 ? hi-1:lo+(hi-lo)/2)
         }
     }
 }

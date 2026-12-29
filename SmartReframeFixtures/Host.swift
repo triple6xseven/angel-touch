@@ -202,12 +202,16 @@ private struct ReframeFixtureView:View {
                 receipt["first_actual_pts"]=["value":first.pts.value,"timescale":Int64(first.pts.timescale)]
             }
             try check(scan.plan.observations.first?.pts.value==0,"authored zero-PTS frame was not sampled")
+            if let last=scan.plan.observations.last {
+                receipt["last_actual_pts"]=["value":last.pts.value,"timescale":Int64(last.pts.timescale)]
+            }
+            try check(scan.plan.observations.last?.pts.tick==1180,"authored terminal frame was not sampled")
             try check(scan.plan.reaction==nil,"colored markers alone do not prove a reaction inset")
             try check(try SmartReframeScan.sourceIsCurrent(scan,asset:asset,requestEpoch:epoch),"source identity changed")
             // Independent gold truth from the authored moving target, not a
             // claim that Vision recognized this synthetic rectangle.
-            let rows=(0..<4).map{i->SmartReframeObservation in
-                let t=i*300,frame=i*15,x=center(frame)
+            let rows=[0,15,30,45,59].map{frame->SmartReframeObservation in
+                let t=frame*20,x=center(frame)
                 let region=UnitRegion(x:x-0.065,y:0.36,width:0.13,height:0.28)!
                 return .init(pts:.init(value:Int64(t),timescale:600),candidates:[.init(region:region,kind:.saliency,confidence:1)])
             }

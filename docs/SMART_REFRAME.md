@@ -19,9 +19,12 @@ crop is never inferred from audio activity or gaming text.
   lower-left boxes to source-normalized top-left. Reject repeat/out-of-bin PTS;
   store actual rational PTS and projected 600Hz tick, not request timestamps.
   The first bounded seek targets the selected source start, reducing the
-  artificial uncovered prefix from midpoint-only sampling. Later bins seek
-  their midpoints. If the first actual picture is later, the prefix remains
-  unavailable; the plan never paints back to the requested time.
+  artificial uncovered prefix from midpoint-only sampling. The last of
+  multiple bins seeks the inclusive final source tick with a bounded backward
+  tolerance, while interior bins seek their midpoints. The actual result may
+  precede the terminal request; it is not invented. If the first actual
+  picture is later, the prefix remains unavailable; the plan never paints
+  back to the requested time. A short single-bin scan has only a start seek.
   Faces, human rectangles and attention saliency fallback are separate observed
   types. Confidence is Vision's value, not a probability that a shot is good.
   A candidate must pass the same 0.60 eligibility threshold in both detector
@@ -101,7 +104,8 @@ native-analysis timing.
 actual shared native preview/export and generates its own silent synthetic 640×360
 MP4 with four independently authored moving color markers. The fixture invokes
 real Vision scan on a staged original (records actual observed/unavailable
-counts, elapsed time, thumbnail estimate and process lifetime high-water). It
+counts, elapsed time, thumbnail estimate and process lifetime high-water).
+Requires actual native first and last PTS for the authored 60-frame source. It
 separately injects the known synthetic target as a graph oracle, rather than
 claiming a colored target is a real face detection. Tests exact 9:16 output and
 actual source-sampled marker locations in preview/export at multiple PTS through

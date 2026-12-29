@@ -26,6 +26,10 @@ final class SmartReframePlanTests:XCTestCase {
             XCTAssertEqual(windows.first?.requestedTick,start)
             XCTAssertEqual(windows.first?.toleranceBefore,0)
             XCTAssertEqual(windows.last?.endTick,start+duration)
+            if windows.count>1 {
+                XCTAssertEqual(windows.last?.requestedTick,start+duration-1)
+                XCTAssertEqual(windows.last?.toleranceAfter,0)
+            }
             XCTAssertLessThanOrEqual(windows.count,240)
             for w in windows {
                 XCTAssertTrue((w.startTick..<w.endTick).contains(w.requestedTick))
@@ -270,7 +274,18 @@ final class SmartReframePlanTests:XCTestCase {
             let x=0.35+0.12*Double(i*15)/59
             return row(Int64(i*300),[face(x-0.065,0.36,0.13,0.28)])
         }
-        let plan=try XCTUnwrap(SmartReframePlan.make(source:s,observations:rows))
+        let old=try XCTUnwrap(SmartReframePlan.make(source:s,observations:rows))
+        let held=try XCTUnwrap(old.decision(atSourceTick:1180))
+        XCTAssertEqual(held.reason,.held)
+        let oldViewport=try XCTUnwrap(held.crop)
+        // The last real source picture is frame 59, not frame 45.
+        // Old evidence deliberately stops early; its held crop cannot
+        // certify the moving target on the unobserved terminal interval.
+        let finalMarker=box(0.47+0.045-8.0/640,0.6-8.0/360,16.0/640,16.0/360)
+        XCTAssertFalse(SmartReframePlan.contains(oldViewport,finalMarker))
+        let terminal=row(1180,[face(0.47-0.065,0.36,0.13,0.28)])
+        let plan=try XCTUnwrap(SmartReframePlan.make(source:s,observations:rows+[terminal]))
+        XCTAssertNotNil(plan.decision(atSourceTick:1180)?.protectedRegion)
         var clip=Clip(assetID:s.assetID,sourceDurationTicks:1200)
         clip.velocityPlan=try XCTUnwrap(VelocityPlan(pieces:[try XCTUnwrap(VelocityPiece(sourceTicks:600,timelineTicks:300)),
             try XCTUnwrap(VelocityPiece(sourceTicks:600,timelineTicks:1200))]))
@@ -289,7 +304,7 @@ final class SmartReframePlanTests:XCTestCase {
         _=try split.split(clipID:clip.id,atTimelineTick:300)
         // The authored 60-frame motion fixture has 75 output frames after
         // 2x / 0.5x velocity. Check all actual graph poses, including the
-        // held final observation interval, rather than only control knots.
+        // actual terminal source observation, rather than only control knots.
         var checked=0
         for tick in stride(from:Int64(0),to:1500,by:20) {
             let frameClip=try XCTUnwrap(split.clips.first{c in
