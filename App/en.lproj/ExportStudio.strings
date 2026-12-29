@@ -4,6 +4,9 @@
 "Try opening exports again" = "Try opening exports again";
 "Dismiss" = "Dismiss";
 "Queue · %lld" = "Queue · %lld";
+"Waiting %lld of %lld" = "Waiting %lld of %lld";
+"Move %@ up in the queue" = "Move %@ up in the queue";
+"Move %@ down in the queue" = "Move %@ down in the queue";
 "Your next background MP4 starts these jobs first. A retry of that exact project version and format counts as the requested export." = "Your next background MP4 starts these jobs first. A retry of that exact project version and format counts as the requested export.";
 "History" = "History";
 "Full timelines only. Up to 1080p, six pending jobs, twelve entries and 2 GiB of saved movies. Use regular Export for larger canvases. iOS may stop long exports in the background." = "Full timelines only. Up to 1080p, six pending jobs, twelve entries and 2 GiB of saved movies. Use regular Export for larger canvases. iOS may stop long exports in the background.";

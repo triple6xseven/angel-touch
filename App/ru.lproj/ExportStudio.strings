@@ -4,6 +4,9 @@
 "Try opening exports again" = "Попробовать открыть ещё раз";
 "Dismiss" = "Скрыть";
 "Queue · %lld" = "В очереди: %lld";
+"Waiting %lld of %lld" = "В очереди %lld из %lld";
+"Move %@ up in the queue" = "Переместить «%@» выше в очереди";
+"Move %@ down in the queue" = "Переместить «%@» ниже в очереди";
 "Your next background MP4 starts these jobs first. A retry of that exact project version and format counts as the requested export." = "При следующем фоновом экспорте сначала обработаются эти задания. Повторный экспорт той же версии проекта в том же формате не создаёт лишнюю копию.";
 "History" = "История";
 "Full timelines only. Up to 1080p, six pending jobs, twelve entries and 2 GiB of saved movies. Use regular Export for larger canvases. iOS may stop long exports in the background." = "Экспортируется вся шкала времени. Лимиты: до 1080p, 6 заданий в очереди, 12 записей и 2 ГиБ готовых видео. Для большего разрешения используйте обычный экспорт. В фоне iOS может прервать долгий экспорт.";

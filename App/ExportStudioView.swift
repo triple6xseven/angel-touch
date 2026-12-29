@@ -29,6 +29,38 @@ private struct ExportAdaptiveRow<Content: View>: View {
     }
 }
 
+/// A label belongs to one verification pass. The original can change without
+/// changing a job ID, and the same open sheet can observe a different edit.
+struct ExportSourceCheck: Equatable {
+    let active: Bool
+    private let revision: UUID
+    private let candidates: Set<UUID>
+    private let waiting: Set<UUID>
+
+    @MainActor
+    init(queue: BackgroundMovieQueue, active: Bool, isCurrent: (BackgroundExportSnapshot) -> Bool) {
+        self.active = active && queue.ready
+        revision = queue.sourceRevision
+        candidates = Set(queue.jobs.filter { isCurrent($0.snapshot) }.map(\.id))
+        waiting = Set(queue.jobs.filter { $0.status.active || $0.status.queued }.map(\.id))
+    }
+
+    @MainActor
+    func verifiedIDs(queue: BackgroundMovieQueue, isCurrent: (BackgroundExportSnapshot) -> Bool) async -> Set<UUID> {
+        guard active else { return [] }
+        var matches = Set<UUID>()
+        for job in queue.jobs where candidates.contains(job.id) {
+            guard !Task.isCancelled, revision == queue.sourceRevision else { return [] }
+            // This passive check must not trigger another pass on failure.
+            do { try await ExportFileStamp.verifyOffMain(job) }
+            catch { continue }
+            matches.insert(job.id)
+        }
+        guard !Task.isCancelled, self == Self(queue: queue, active: active, isCurrent: isCurrent) else { return [] }
+        return matches
+    }
+}
+
 struct ExportStudioView: View {
     @ObservedObject var queue: BackgroundMovieQueue
     let isCurrent: (BackgroundExportSnapshot) -> Bool
@@ -45,19 +77,15 @@ struct ExportStudioView: View {
     @State private var previewURL: URL?
     @State private var confirmStop = false
     @State private var recover = false
-    @State private var currentSources: Set<UUID> = []
+    @State private var checkedSources: (request: ExportSourceCheck, ids: Set<UUID>)?
     @Environment(\.scenePhase) private var scene
-
-    private struct Recheck: Equatable {
-        let ids: [UUID]
-        let waitingIDs: [UUID]
-        let active: Bool
-    }
 
     private var waiting: [ExportJob] { queue.jobs.filter { $0.status.active || $0.status.queued } }
     private var history: [ExportJob] { queue.jobs.filter { !$0.status.active && !$0.status.queued }.reversed() }
 
     var body: some View {
+        let check = ExportSourceCheck(queue: queue, active: scene == .active, isCurrent: isCurrent)
+        let currentSources: Set<UUID> = checkedSources?.request == check ? (checkedSources?.ids ?? []) : []
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
@@ -68,8 +96,8 @@ struct ExportStudioView: View {
                     } else if queue.loading || queue.running {
                         ExportAdaptiveRow {
                             ProgressView(StudioCopy.string("Opening saved exports"))
-                            if queue.running {
-                                Button(StudioCopy.string("Cancel")) { queue.cancel() }.frame(minHeight: 44)
+                            if queue.running, let id = queue.attempt {
+                                Button(StudioCopy.string("Cancel")) { queue.cancel(attempt: id) }.frame(minHeight: 44)
                                     .accessibilityIdentifier("export.cancel")
                             }
                         }
@@ -92,11 +120,11 @@ struct ExportStudioView: View {
                             Text(StudioCopy.string("Your next background MP4 starts these jobs first. A retry of that exact project version and format counts as the requested export."))
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
-                        ForEach(waiting) { job in row(job) }
+                        ForEach(waiting) { job in row(job, current: currentSources.contains(job.id)) }
                     }
                     if !history.isEmpty {
                         Text(StudioCopy.string("History")).font(.headline)
-                        ForEach(history) { job in row(job) }
+                        ForEach(history) { job in row(job, current: currentSources.contains(job.id)) }
                     }
                     if queue.ready && !queue.running { ExportRecoveryList(queue: queue) }
                     Text(StudioCopy.string("Full timelines only. Up to 1080p, six pending jobs, twelve entries and 2 GiB of saved movies. Use regular Export for larger canvases. iOS may stop long exports in the background."))
@@ -108,19 +136,12 @@ struct ExportStudioView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(StudioCopy.string("Done")) { dismiss() } } }
             .task { if await queue.loadIfNeeded() { queue.refresh() } }
-            .task(id: Recheck(ids: queue.jobs.map(\.id), waitingIDs: waiting.map(\.id), active: scene == .active)) {
-                currentSources = []
-                guard scene == .active, queue.ready else { return }
+            .task(id: check) {
+                checkedSources = nil
+                guard check.active else { return }
                 queue.refresh()
-                var matches = Set<UUID>()
-                for job in queue.jobs where isCurrent(job.snapshot) {
-                    if Task.isCancelled { return }
-                    do {
-                        try await ExportFileStamp.verifyOffMain(job)
-                        if !Task.isCancelled { matches.insert(job.id) }
-                    } catch { continue }
-                }
-                if !Task.isCancelled { currentSources = matches }
+                let matches = await check.verifiedIDs(queue: queue, isCurrent: isCurrent)
+                if !Task.isCancelled { checkedSources = (check, matches) }
             }
             .sheet(item: $request) { choice in
                 ExportFormatsView(queue: queue, source: choice.source)
@@ -210,7 +231,7 @@ struct ExportStudioView: View {
         }.padding().background(palette.panel, in: RoundedRectangle(cornerRadius: 16))
     }
 
-    private func row(_ job: ExportJob) -> some View {
+    private func row(_ job: ExportJob, current: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ExportAdaptiveRow {
                 Text(verbatim: job.title).font(.headline).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
@@ -223,8 +244,7 @@ struct ExportStudioView: View {
             Text(StudioCopy.preset(job.preset) + " · " + StudioCopy.string(
                 job.snapshot.captionStyle == nil ? "Clean MP4" : "Captioned MP4"))
                 .font(.subheadline.weight(.medium))
-            Text(StudioCopy.string(isCurrent(job.snapshot) && currentSources.contains(job.id)
-                ? "Current source snapshot" : "Saved source snapshot"))
+            Text(StudioCopy.string(current ? "Current source snapshot" : "Saved source snapshot"))
                 .font(.caption).foregroundStyle(.secondary)
             if let message = job.message {
                 Text(StudioCopy.string(message)).font(.footnote)
@@ -237,12 +257,13 @@ struct ExportStudioView: View {
                     ProgressView().controlSize(.small)
                     Text(stage(job.status)).font(.footnote)
                     Spacer()
-                    Button(StudioCopy.string("Cancel")) { queue.cancel() }.frame(minHeight: 44)
+                    Button(StudioCopy.string("Cancel")) { queue.cancel(attempt: job.id) }.frame(minHeight: 44)
                         .accessibilityIdentifier("export.cancel")
                 }
             } else if let file = job.result {
                 result(job, file)
             } else {
+                if job.status.queued { reorder(job) }
                 ExportAdaptiveRow {
                     if job.status.retryable {
                         Button(StudioCopy.string("Queue retry")) { _ = queue.retry(job.id) }
@@ -261,6 +282,43 @@ struct ExportStudioView: View {
                     .font(.subheadline).frame(minHeight: 44)
             }.disabled(queue.stopping).accessibilityIdentifier("export.variants")
         }.padding(14).background(palette.raised, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    @ViewBuilder
+    private func reorder(_ job: ExportJob) -> some View {
+        let pending = queue.jobs.filter { $0.status.queued }
+        if pending.count > 1, let index = pending.firstIndex(where: { $0.id == job.id }) {
+            // Capture the rendered pair here. Looking up neighbours inside the
+            // button action would let a late tap target a different movie.
+            let previous = index > 0 ? pending[index - 1].id : nil
+            let next = index + 1 < pending.count ? pending[index + 1].id : nil
+            let position = StudioCopy.format("Waiting %lld of %lld", Int64(index + 1), Int64(pending.count))
+            let preset = StudioCopy.preset(job.preset)
+            HStack(spacing: 8) {
+                Text(position).font(.footnote.monospacedDigit())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button {
+                    if let previous { queue.swapWaiting(earlier: previous, later: job.id) }
+                } label: {
+                    Image(systemName: "arrow.up").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .disabled(previous == nil || queue.stopping)
+                .accessibilityLabel(StudioCopy.format("Move %@ up in the queue", preset))
+                .accessibilityValue(Text(verbatim: "\(job.title) · \(position)"))
+                .accessibilityIdentifier("export.move.up.\(index + 1)")
+                Button {
+                    if let next { queue.swapWaiting(earlier: job.id, later: next) }
+                } label: {
+                    Image(systemName: "arrow.down").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .disabled(next == nil || queue.stopping)
+                .accessibilityLabel(StudioCopy.format("Move %@ down in the queue", preset))
+                .accessibilityValue(Text(verbatim: "\(job.title) · \(position)"))
+                .accessibilityIdentifier("export.move.down.\(index + 1)")
+            }
+        }
     }
 
     private func stage(_ status: ExportJob.Status) -> String {
@@ -437,7 +495,7 @@ private struct ExportFormatsView: View {
                 }
                 if let preview, let source, !queue.running {
                     Section(StudioCopy.string("First picture · without caption overlay")) {
-                        ExportFirstFrame(job: source, preset: preview).id(preview)
+                        ExportFirstFrame(queue: queue, job: source, preset: preview).id(preview)
                     }
                 }
                 Section(StudioCopy.string("Save a size")) {
@@ -484,6 +542,7 @@ private struct ExportFormatsView: View {
 }
 
 private struct ExportFirstFrame: View {
+    let queue: BackgroundMovieQueue
     let job: ExportJob
     let preset: ExportPreset
     @State private var image: CGImage?
@@ -497,7 +556,7 @@ private struct ExportFirstFrame: View {
             else { ProgressView().accessibilityLabel(StudioCopy.string("Preparing preview")) }
         }.task {
             do {
-                try await ExportFileStamp.verifyOffMain(job)
+                try await queue.verifySourceForUse(job)
                 let project = try preset.applying(to: job.snapshot)
                 let pictures = Set(project.assets.filter { $0.kind != .audio }.map(\.id))
                 guard let first = project.clips.filter({ pictures.contains($0.assetID) })
@@ -517,7 +576,7 @@ private struct ExportFirstFrame: View {
                 let frame = try await withTaskCancellationHandler(operation: {
                     try await generator.image(at: point)
                 }, onCancel: { generator.cancelAllCGImageGeneration() })
-                try await ExportFileStamp.verifyOffMain(job)
+                try await queue.verifySourceForUse(job)
                 try Task.checkCancellation()
                 image = frame.image
             } catch { if !Task.isCancelled { errorText = error.localizedDescription } }

@@ -85,6 +85,35 @@ final class ExportInteractions: XCTestCase {
     }
 
     @MainActor
+    func testReorderPausedRetryAndVariant() throws {
+        let run = ExportDriver(self, mode: "order")
+        try run.tap("fixture.open")
+        try run.expect(run.button("export.pause"), label: "Allow the next background export")
+        let down = run.button("export.move.down.1")
+        try run.reveal(down, "First waiting job", scroll: .up)
+        try run.expect(down, label: "Move Square down in the queue")
+        let top = run.button("export.move.up.1")
+        guard top.exists, !top.isEnabled, down.isEnabled else { throw run.problem("Wrong first-row controls") }
+        try run.tap("export.move.down.1")
+        try run.expect(down, label: "Move Original down in the queue")
+
+        let up = run.button("export.move.up.2")
+        try run.reveal(up, "Last waiting job", scroll: .up)
+        try run.expect(up, label: "Move Square up in the queue")
+        let bottom = run.button("export.move.down.2")
+        guard bottom.exists, !bottom.isEnabled, up.isEnabled else { throw run.problem("Wrong last-row controls") }
+        try run.tap("export.move.up.2")
+        try run.expect(up, label: "Move Original up in the queue")
+        try run.tap("export.move.up.2", scroll: .up)
+        try run.expect(up, label: "Move Square up in the queue")
+        run.capture("Paused retry moved after the variant")
+        try run.tap("Done")
+        try run.expect(run.text("fixture.status"), label: "waiting,retrying | held=false running=false paused=true released=0")
+        try run.tap("fixture.verify")
+        try run.report("EXPORT_STUDIO_ORDER_V1")
+    }
+
+    @MainActor
     func testMountedJournalRecovery() throws {
         let run = ExportDriver(self, mode: "recovery")
         try run.tap("fixture.open")

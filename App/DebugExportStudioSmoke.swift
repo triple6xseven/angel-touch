@@ -35,8 +35,13 @@ enum DebugExportStudioSmoke {
         guard queue.start(source, onFinished: { finished += 1 }) else { throw ExportIssue.state }
         queue.pause(true)
         await queue.waitForCurrent()
-        guard finished == 0, queue.jobs.map(\.status) == [.completed, .waiting] else { throw ExportIssue.state }
+        guard finished == 0, queue.jobs.map(\.status) == [.completed, .waiting],
+              let previous = queue.jobs.first, let next = queue.jobs.last else { throw ExportIssue.state }
         queue.pause(false)
+        // The second task has the lane but cannot run before this actor yields.
+        // Replay the first row's delayed tap at that exact boundary.
+        guard queue.attempt == next.id, next.id != previous.id else { throw ExportIssue.state }
+        queue.cancel(attempt: previous.id)
         await queue.waitForCurrent()
         guard finished == 1, queue.issue == nil, !queue.running, queue.receipts.count == 2,
               Set(queue.receipts.map(\.url)).count == 2 else { throw ExportIssue.state }
@@ -56,10 +61,13 @@ enum DebugExportStudioSmoke {
             let later = try await DebugAudioMixSmoke.rms(receipt.url, start: 1.25)
             guard early > 0.01, later > early * 2 else { throw ExportIssue.result }
         }
-        guard queue.start(source) else { throw ExportIssue.state }
-        queue.cancel()
+        guard queue.start(source), let active = queue.jobs.last, active.id == queue.attempt else {
+            throw ExportIssue.state
+        }
+        queue.cancel(attempt: active.id)
         await queue.waitForCurrent()
-        guard let cancelled = queue.jobs.last, cancelled.status == .cancelled, queue.receipts.count == 2,
+        guard let cancelled = queue.jobs.last, cancelled.id == active.id,
+              cancelled.status == .cancelled, queue.receipts.count == 2,
               queue.retry(cancelled.id) else { throw ExportIssue.state }
         try queue.debugReopen()
         guard queue.jobs.last?.status == .interrupted, queue.receipts.count == 2,
@@ -76,7 +84,7 @@ enum DebugExportStudioSmoke {
         guard try originals.map({ SHA256.hash(data: try Data(contentsOf: $0)) }) == before else {
             throw ExportIssue.source
         }
-        return "EXPORT_STUDIO_V1 verified serial 320×180 and 320×320 MP4s, fit borders, decoded colors, timed captions and PCM, original SHA-256, pause, cancel, expiry, interrupted retry, competing editor, swapped file and recovered movie."
+        return "EXPORT_STUDIO_V1 verified serial 320×180 and 320×320 MP4s, fit borders, decoded colors, timed captions and PCM, original SHA-256, paused reorder, failed write, targeted cancel, stale tap, source labels, expiry, interrupted retry, competing editor, swapped file and recovered movie."
     }
 
     /// Keep a same-size replacement distinct from a verified receipt.
@@ -172,7 +180,7 @@ enum DebugExportStudioSmoke {
     private static func checkPausedFailure(_ snapshot: BackgroundExportSnapshot, root: URL) async throws {
         let directory = root.appendingPathComponent("paused-failure")
         let queue = BackgroundMovieQueue(directory: directory)
-        queue.nextPresets = [.original, .square]
+        queue.nextPresets = [.original, .square, .shorts]
         var releases = 0
         guard queue.start(snapshot, onFinished: { releases += 1 }) else { throw ExportIssue.state }
         queue.pause(true)
@@ -183,10 +191,26 @@ enum DebugExportStudioSmoke {
         let competing = BackgroundMovieQueue(directory: directory)
         guard !competing.ready, !competing.needsRecovery, competing.issue != nil else { throw ExportIssue.state }
         let journal = directory.appendingPathComponent("queue-v1.json")
+        let before = queue.jobs
+        guard before.map(\.status) == [.completed, .waiting, .waiting],
+              queue.swapWaiting(earlier: before[1].id, later: before[2].id),
+              queue.jobs == [before[0], before[2], before[1]],
+              queue.state.paused, queue.running, releases == 0 else { throw ExportIssue.state }
+        let reordered = queue.jobs
+        let saved = try Data(contentsOf: journal)
+        let restored = try ExportQueueStore.restore(saved) { $0 == before[0] }
+        guard restored.jobs.map(\.id) == reordered.map(\.id), restored.paused,
+              !queue.swapWaiting(earlier: before[1].id, later: before[2].id),
+              queue.jobs == reordered, try Data(contentsOf: journal) == saved else { throw ExportIssue.state }
+        queue.dismissIssue()
         let manager = FileManager.default
         let parked = directory.appendingPathComponent("previous.json")
         try manager.moveItem(at: journal, to: parked)
         try manager.createDirectory(at: journal, withIntermediateDirectories: false)
+        guard !queue.swapWaiting(earlier: reordered[1].id, later: reordered[2].id),
+              queue.issue != nil, queue.jobs == reordered, queue.state.paused,
+              queue.running, releases == 0, try Data(contentsOf: parked) == saved else { throw ExportIssue.state }
+        queue.dismissIssue()
         queue.pause(false)
         guard queue.running, queue.state.paused, queue.issue != nil else { throw ExportIssue.state }
         queue.cancel(reason: "Explicit stop")
@@ -278,6 +302,12 @@ enum DebugExportStudioSmoke {
         try queue.debugReopen()
         let restored = queue
         guard let job = restored.jobs.first, job.status == .interrupted else { throw ExportIssue.state }
+        let current: (BackgroundExportSnapshot) -> Bool = { $0 == snapshot }
+        let initial = ExportSourceCheck(queue: restored, active: true, isCurrent: current)
+        let labels = await initial.verifiedIDs(queue: restored, isCurrent: current)
+        let differentProject = ExportSourceCheck(queue: restored, active: true, isCurrent: { _ in false })
+        let stale = await initial.verifiedIDs(queue: restored, isCurrent: { _ in false })
+        guard labels == [job.id], initial != differentProject, stale.isEmpty else { throw ExportIssue.source }
         let proxy = pictureURL.deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("still.mov")
         let copy = try Data(contentsOf: proxy)
@@ -293,8 +323,17 @@ enum DebugExportStudioSmoke {
         await running.waitForCurrent()
         guard replaced, running.jobs.first?.status == .failed, running.receipts.isEmpty,
               running.issue == ExportIssue.source.localizedDescription, !running.running,
-              !restored.retry(job.id),
-              !restored.enqueue(snapshot, presets: [.square], expectedIdentity: job.sourceIdentity),
+              !restored.retry(job.id) else { throw ExportIssue.source }
+        // Failed actions preserve all IDs and statuses. The mounted sheet must
+        // still discard its previous "Current" labels and recheck the inputs.
+        let afterRetry = ExportSourceCheck(queue: restored, active: true, isCurrent: current)
+        let rechecked = await afterRetry.verifiedIDs(queue: restored, isCurrent: current)
+        guard initial != afterRetry, rechecked.isEmpty,
+              !restored.enqueue(snapshot, presets: [.square], expectedIdentity: job.sourceIdentity) else {
+            throw ExportIssue.source
+        }
+        let afterVariant = ExportSourceCheck(queue: restored, active: true, isCurrent: current)
+        guard afterVariant != afterRetry,
               restored.jobs == [job], restored.receipts.isEmpty else { throw ExportIssue.source }
     }
 

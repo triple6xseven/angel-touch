@@ -31,6 +31,68 @@ final class ExportQueueStoreTests: XCTestCase {
         XCTAssertEqual(second.snapshot.project.canvasWidth, 320)
     }
 
+    func testPausedMoveKeepsTheReceiptAndWorkerInPlaceAndClaimsTheRetryNext() throws {
+        var queue = try batch()
+        let finished = try XCTUnwrap(queue.beginNext())
+        try queue.advance(finished.id, to: .rendering)
+        try queue.advance(finished.id, to: .checking)
+        let file = ExportFileInfo(bytes: 1200, seconds: 1, width: 1080, height: 1920,
+                                  codec: "avc1", hasAudio: false, identity: movieID)
+        try queue.complete(finished.id, file: file)
+        let cancelled = try XCTUnwrap(queue.beginNext())
+        try queue.stop(cancelled.id, cancelled: true, reason: nil)
+        try queue.enqueue(snapshot(), title: "Next", sourceIdentity: sourceID,
+                          presets: [.youtube, .square], availableBytes: .max)
+        let active = try XCTUnwrap(queue.beginNext())
+        try queue.advance(active.id, to: .rendering)
+        try queue.retry(cancelled.id, availableBytes: .max)
+        queue.paused = true
+        let before = queue.jobs
+        let slots = queue.freeSlots
+        XCTAssertEqual(before.map(\.status), [.completed, .rendering, .waiting, .retrying])
+        try queue.swapWaiting(earlier: before[2].id, later: before[3].id)
+        XCTAssertEqual(queue.jobs, [before[0], before[1], before[3], before[2]])
+        XCTAssertEqual(queue.freeSlots, slots)
+        XCTAssertTrue(queue.paused)
+        let reopened = try ExportQueueStore.restore(queue.archive()) { $0.id == finished.id }
+        XCTAssertEqual(reopened.jobs.map(\.id), queue.jobs.map(\.id))
+        XCTAssertEqual(reopened.jobs.map(\.status), [.completed, .interrupted, .interrupted, .interrupted])
+        XCTAssertEqual(reopened.jobs.first?.result, file)
+        XCTAssertTrue(reopened.paused)
+
+        try queue.stop(active.id, cancelled: true, reason: nil)
+        XCTAssertNil(queue.beginNext())
+        queue.paused = false
+        XCTAssertEqual(queue.beginNext()?.id, before[3].id)
+    }
+
+    func testWaitingMoveRequiresTheSameAdjacentPairInTheDisplayedOrder() throws {
+        var queue = try batch()
+        try queue.enqueue(snapshot(), title: "Third", sourceIdentity: sourceID,
+                          presets: [.square], availableBytes: .max)
+        let initial = queue.jobs
+        let a = initial[0].id, b = initial[1].id, c = initial[2].id
+        for pair in [(a, a), (a, c), (c, b), (a, UUID()), (UUID(), b)] {
+            XCTAssertThrowsError(try queue.swapWaiting(earlier: pair.0, later: pair.1))
+            XCTAssertEqual(queue.jobs, initial)
+        }
+        try queue.swapWaiting(earlier: a, later: b)
+        XCTAssertThrowsError(try queue.swapWaiting(earlier: a, later: b))
+        XCTAssertEqual(queue.jobs, [initial[1], initial[0], initial[2]])
+        XCTAssertEqual(queue.beginNext()?.id, b)
+        let claimed = queue.jobs
+        XCTAssertThrowsError(try queue.swapWaiting(earlier: b, later: a))
+        XCTAssertEqual(queue.jobs, claimed)
+        try queue.swapWaiting(earlier: a, later: c)
+        XCTAssertEqual(queue.jobs, [claimed[0], claimed[2], claimed[1]])
+        try queue.remove(c)
+        let removed = queue.jobs
+        XCTAssertThrowsError(try queue.swapWaiting(earlier: c, later: a))
+        try queue.stop(b, cancelled: false, reason: "Synthetic failure")
+        XCTAssertThrowsError(try queue.swapWaiting(earlier: b, later: a))
+        XCTAssertEqual(queue.jobs.map(\.id), removed.map(\.id))
+    }
+
     func testPauseSerialClaimCancelAndRetryPreserveIdentity() throws {
         var queue = try batch()
         let first = queue.jobs[0], second = queue.jobs[1]

@@ -46,7 +46,8 @@ private struct ExportHarnessRoot: View {
             do {
                 switch mode {
                 case "smoke": finish(.success(try await DebugExportStudioSmoke.run()))
-                case "mounted", "recovery": session = try await SyntheticExportSession.make(recovery: mode == "recovery")
+                case "mounted", "recovery", "order":
+                    session = try await SyntheticExportSession.make(recovery: mode == "recovery", order: mode == "order")
                 default: throw FixtureIssue("Unknown fixture mode \(mode)")
                 }
             } catch { finish(.failure(error)) }
@@ -76,9 +77,10 @@ private struct SyntheticExportSession {
     let queue: BackgroundMovieQueue
     let source: BackgroundExportSnapshot?
     let originalHash: SHA256.Digest?
+    let staged: [ExportJob]
     private static let sentinel = Data("deliberately invalid fixture journal".utf8)
 
-    static func make(recovery: Bool) async throws -> Self {
+    static func make(recovery: Bool, order: Bool) async throws -> Self {
         let manager = FileManager.default
         let folder = manager.temporaryDirectory.appendingPathComponent("ExportHarness-\(UUID())", isDirectory: true)
         try manager.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -87,7 +89,7 @@ private struct SyntheticExportSession {
             try sentinel.write(to: folder.appendingPathComponent("unrelated.mp4"))
             let queue = BackgroundMovieQueue(directory: folder)
             guard queue.needsRecovery else { throw FixtureIssue("Malformed journal unexpectedly opened") }
-            return Self(root: folder, queue: queue, source: nil, originalHash: nil)
+            return Self(root: folder, queue: queue, source: nil, originalHash: nil, staged: [])
         }
         let png = folder.appendingPathComponent("Studio.png")
         try DebugRenderSmoke.fixture(to: png)
@@ -97,8 +99,30 @@ private struct SyntheticExportSession {
         let snapshot = try BackgroundExportSnapshot(projectKey: UUID().uuidString, project: project)
         let queue = BackgroundMovieQueue(directory: folder)
         guard queue.ready else { throw FixtureIssue(queue.issue ?? "Cannot open the fixture queue") }
+        if order {
+            // A real interrupted attempt and a new variant, with no MP4 render.
+            guard queue.enqueue(snapshot, presets: [.square]) else { throw ExportIssue.state }
+            try queue.debugReopen()
+            guard let stopped = queue.jobs.first, stopped.status == .interrupted, queue.retry(stopped.id),
+                  queue.enqueue(snapshot, presets: [.original]) else { throw ExportIssue.state }
+            queue.pause(true)
+            guard queue.state.paused, queue.jobs.map(\.status) == [.retrying, .waiting] else {
+                throw FixtureIssue(queue.issue ?? "Cannot stage the paused order fixture")
+            }
+        }
         return Self(root: folder, queue: queue, source: snapshot,
-                    originalHash: SHA256.hash(data: try Data(contentsOf: png)))
+                    originalHash: SHA256.hash(data: try Data(contentsOf: png)), staged: queue.jobs)
+    }
+
+    func verifyOrder(releases: Int) throws -> String {
+        let saved = try queue.debugStorage().restore()
+        guard staged.count == 2, queue.jobs == Array(staged.reversed()),
+              queue.state.paused, !queue.running, releases == 0, queue.receipts.isEmpty,
+              saved.jobs.map(\.id) == queue.jobs.map(\.id), saved.paused,
+              saved.jobs.map(\.status) == [.interrupted, .interrupted] else {
+            throw FixtureIssue("Waiting order or paused state did not survive the journal round trip")
+        }
+        return "EXPORT_STUDIO_ORDER_V1 preserved the paused retry and variant IDs in the requested order"
     }
 
     func verifyRecovery() throws -> String {
@@ -231,6 +255,7 @@ private struct MountedExportHost: View {
         do {
             let proof: String
             if fixture.source == nil { proof = try fixture.verifyRecovery() }
+            else if !fixture.staged.isEmpty { proof = try fixture.verifyOrder(releases: released) }
             else { proof = try fixture.verifyMovies(releases: released) }
             try fixture.cleanUp()
             finish(.success(proof))

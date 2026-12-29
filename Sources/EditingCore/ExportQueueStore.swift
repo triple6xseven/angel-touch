@@ -90,6 +90,15 @@ public struct ExportQueueStore: Sendable {
         guard required <= min(availableBytes, Self.outputLimit - retained) else { throw ExportIssue.capacity }
     }
 
+    /// The caller supplies both neighbours in their displayed order. A late
+    /// action cannot reverse a previous move or affect a newly claimed job.
+    public mutating func swapWaiting(earlier: UUID, later: UUID) throws {
+        guard let first = jobs.firstIndex(where: { $0.id == earlier && $0.status.queued }),
+              let second = jobs.indices.dropFirst(first + 1).first(where: { jobs[$0].status.queued }),
+              jobs[second].id == later else { throw ExportIssue.state }
+        jobs.swapAt(first, second)
+    }
+
     public mutating func beginNext() -> ExportJob? {
         guard !paused, !jobs.contains(where: { $0.status.active }),
               let i = jobs.firstIndex(where: { $0.status.queued }) else { return nil }

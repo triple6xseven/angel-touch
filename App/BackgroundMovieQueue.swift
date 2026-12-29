@@ -22,6 +22,8 @@ final class BackgroundMovieQueue: ObservableObject {
     @Published private(set) var state = ExportQueueStore()
     @Published private(set) var loading = false
     @Published private(set) var needsRecovery = false
+    @Published private(set) var attempt: UUID?
+    @Published private(set) var sourceRevision = UUID()
     @Published var nextPresets: [ExportPreset] = [.original]
 
     var jobs: [ExportJob] { state.jobs }
@@ -45,7 +47,6 @@ final class BackgroundMovieQueue: ObservableObject {
     private var onDrained: (() -> Void)?
     private var background: UIBackgroundTaskIdentifier = .invalid
     private var cancellationReason: String?
-    private var attempt: UUID?
 
 #if DEBUG
     private var usesDefaultDirectory = false
@@ -150,10 +151,13 @@ final class BackgroundMovieQueue: ObservableObject {
         }
         issue = nil
         let identity: Data
-        do { identity = try ExportFileStamp.capture(snapshot) }
+        do { identity = try captureSource(snapshot) }
         catch { issue = error.localizedDescription; return false }
         let requested = nextPresets
         if files == nil {
+            // Opening the journal is a separate cancellable operation. Its
+            // button must not outlive the transition to the first render.
+            attempt = UUID()
             running = true
             cancellationReason = nil
             onDrained = onFinished
@@ -161,6 +165,7 @@ final class BackgroundMovieQueue: ObservableObject {
             active = snapshot
             operation = Task { [self] in
                 let loaded = await loadIfNeeded()
+                attempt = nil
                 active = nil
                 phase = nil
                 operation = nil
@@ -220,6 +225,27 @@ final class BackgroundMovieQueue: ObservableObject {
         return "Untitled project"
     }
 
+    /// A rejected retry or variant leaves the job list unchanged. Invalidate
+    /// any labels computed before the failure even if the sheet stays open.
+    private func captureSource(_ snapshot: BackgroundExportSnapshot, expected: Data? = nil) throws -> Data {
+        do {
+            let identity = try ExportFileStamp.capture(snapshot)
+            if let expected, identity != expected { throw ExportIssue.source }
+            return identity
+        } catch {
+            if !(error is CancellationError) { sourceRevision = UUID() }
+            throw error
+        }
+    }
+
+    func verifySourceForUse(_ job: ExportJob) async throws {
+        do { try await ExportFileStamp.verifyOffMain(job) }
+        catch {
+            if !(error is CancellationError) { sourceRevision = UUID() }
+            throw error
+        }
+    }
+
     @discardableResult
     func enqueue(_ snapshot: BackgroundExportSnapshot, presets: [ExportPreset],
                  expectedIdentity: Data? = nil) -> Bool {
@@ -228,10 +254,7 @@ final class BackgroundMovieQueue: ObservableObject {
         let name = earlier?.title ?? title(snapshot)
         let reserve = running ? 0 : nextPresets.count
         let accepted = change { candidate, files in
-            let identity = try ExportFileStamp.capture(snapshot)
-            if let expected = expectedIdentity ?? earlier?.sourceIdentity, expected != identity {
-                throw ExportIssue.source
-            }
+            let identity = try captureSource(snapshot, expected: expectedIdentity ?? earlier?.sourceIdentity)
             try candidate.enqueue(snapshot, title: name, sourceIdentity: identity, presets: presets,
                                   availableBytes: files.availableBytes(), reservingSlots: reserve)
         }
@@ -245,11 +268,19 @@ final class BackgroundMovieQueue: ObservableObject {
         let reserve = running ? 0 : nextPresets.count
         let accepted = change { candidate, files in
             guard let job = candidate.jobs.first(where: { $0.id == id }) else { throw ExportIssue.state }
-            try ExportFileStamp.verify(job)
+            _ = try captureSource(job.snapshot, expected: job.sourceIdentity)
             try candidate.retry(id, availableBytes: files.availableBytes(), reservingSlots: reserve)
         }
         if accepted { schedule() }
         return accepted
+    }
+
+    @discardableResult
+    func swapWaiting(earlier: UUID, later: UUID) -> Bool {
+        guard !stopping else { return false }
+        return change { candidate, _ in
+            try candidate.swapWaiting(earlier: earlier, later: later)
+        }
     }
 
     func pause(_ value: Bool) {
@@ -257,6 +288,14 @@ final class BackgroundMovieQueue: ObservableObject {
         if change({ candidate, _ in candidate.paused = value }) { schedule() }
     }
 
+    /// SwiftUI can deliver a row action after the worker advances. A button
+    /// for the previous job must never cancel another member of the batch.
+    func cancel(attempt id: UUID) {
+        guard attempt == id, !stopping else { return }
+        cancel()
+    }
+
+    /// Unscoped cancellation belongs to the host and explicit batch stops.
     func cancel(reason: String? = nil) {
         guard running else { return }
         operation?.cancel()
@@ -440,7 +479,7 @@ final class BackgroundMovieQueue: ObservableObject {
             if let debugSnapshot { await debugSnapshot(job.snapshot) }
 #endif
             try Task.checkCancellation()
-            try await ExportFileStamp.verifyOffMain(job)
+            try await verifySourceForUse(job)
             try Task.checkCancellation()
             try state.checkCapacity(files.availableBytes())
             let project = try job.renderProject()
@@ -465,7 +504,7 @@ final class BackgroundMovieQueue: ObservableObject {
 #if DEBUG
             try debugBeforePublication?()
 #endif
-            try ExportFileStamp.verify(job)
+            _ = try captureSource(job.snapshot, expected: job.sourceIdentity)
             try Task.checkCancellation()
             guard attempt == job.id else { throw CancellationError() }
             var candidate = state
