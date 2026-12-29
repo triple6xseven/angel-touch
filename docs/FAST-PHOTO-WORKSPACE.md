@@ -8,7 +8,11 @@ per session. A user can remove reliable
 black, white, transparent or colored margins (current/all), adjust crop handles,
 draw or select shapes, rotate the view or output, remove the background
 (current/all), and switch between transparent and white sticker-outline
-variants without re-importing the photo. The large recoverable Fast Crop
+variants without re-importing the photo. A compact, scrollable numbered photo rail supports direct jumps, previous/next,
+and untouched/unsaved/saved accessibility states without loading thumbnails.
+The same rail provides a batch save control, with its label and copy policy
+derived from the unsaved recipes instead of the currently displayed photo.
+The large recoverable Fast Crop
 queue (up to 50) remains accessible from the same Home card.
 
 A session-owned serial Vision worker uses the existing MagneticCutout adapter
@@ -26,6 +30,10 @@ The captured stamp is two counters rather than a copy of the undo history. A mis
 matte is an error; never render the original while claiming to have cut it
 out. Unsupported >4096-pixel sources are refused for Quick Cutout rather than
 silently reducing their dimensions.
+
+The quick matte keeps all foreground instances returned by Vision; selecting
+a specific object remains a Photo Studio operation. Transparent PNG export
+does not imply that re-importing the still into a video preserves alpha.
 
 The interactive batch stays usable during an in-app scan; it does not claim
 durable execution after closing the workspace, iOS suspension or process
@@ -47,6 +55,9 @@ Qualification:
   crop, ink, transparent cutout, outline and rotation; independent scan
   versions reject stale crop, cutout and fit results after Undo/Redo, while
   unrelated ink/color and orientation changes remain compatible;
+- native seeded 25-fast-markup screenshot requires the mounted four-item
+  pending/untouched/saved review rail and the explicit batch-copy action. The states are fixture states, not
+  evidence that physical Photos saving or touches were exercised;
 - native QUICK_PHOTO_V1 fixture requires actual PNG dimensions 360×260
   and 260×360; an asymmetric synthetic matte verifies orientation, clear
   background, white outline, retained ink and foreground, and unchanged

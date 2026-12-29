@@ -11,7 +11,7 @@ struct StudioStart: View {
     let fastCrop: () -> Void
     @State private var choosingMarkup=false
 #if DEBUG
-    @State private var debugMarkup:PickerOwnedFile?
+    @State private var debugMarkup:[PickerOwnedFile]=[]
     @State private var debugMarkupOpen=false
 #endif
 
@@ -95,11 +95,13 @@ struct StudioStart: View {
         }.modifier(FastMarkupLauncher(choosing:$choosingMarkup))
 #if DEBUG
             .onAppear {
-                if ProcessInfo.processInfo.arguments.contains("--angel-markup-demo"),debugMarkup==nil,
-                   let source=try? MarkupQualification.source() {debugMarkup=source;debugMarkupOpen=true}
+                if ProcessInfo.processInfo.arguments.contains("--angel-markup-demo"),debugMarkup.isEmpty,
+                   let sources=try? (0..<4).map({ _ in try MarkupQualification.source() }) {
+                    debugMarkup=sources;debugMarkupOpen=true
+                }
             }
             .fullScreenCover(isPresented:$debugMarkupOpen) {
-                if let debugMarkup {FastMarkup(source:debugMarkup,seed:MarkupQualification.document())}
+                if debugMarkup.count==4 {FastMarkup(qualificationSources:debugMarkup,seed:MarkupQualification.document())}
             }
 #endif
     }

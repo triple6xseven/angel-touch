@@ -719,3 +719,12 @@
 "Cutout summary" = "Cutout: %ld changed · %ld unchanged · %ld unavailable. Review before saving.";
 "Save cutouts as transparent PNG copies. No original was edited." = "Save cutouts as transparent PNG copies. No original was edited.";
 "Fit subject" = "Fit subject";
+
+"No edits" = "No edits";
+"Unsaved edits" = "Unsaved edits";
+"Saved" = "Saved";
+"Photo number %lld" = "Photo number %lld";
+"Edit all" = "Edit all";
+"Save all" = "Save all";
+"Save all marked copies" = "Save all marked copies";
+"Save copy" = "Save copy";

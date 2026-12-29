@@ -108,3 +108,36 @@ extension QuickPhotoRecipeTests {
         XCTAssertTrue(document.scanStamp.permitsSubjectFit(from: stable))
     }
 }
+
+
+extension QuickPhotoRecipeTests {
+    func testReviewRailUsesRenderedRecipeNotUndoHistory() throws {
+        var document = MarkupDocument()
+        let crop = try XCTUnwrap(UnitRegion(x: 0.1, y: 0.1, width: 0.8, height: 0.8))
+        XCTAssertEqual(QuickPhotoReviewStatus.read(document: document, saved: nil, editedOriginal: false), .untouched)
+        document.setCrop(crop)
+        XCTAssertEqual(QuickPhotoReviewStatus.read(document: document, saved: nil, editedOriginal: false), .pending)
+        let saved = document
+        document.setCutout(.stickerThin)
+        XCTAssertEqual(QuickPhotoReviewStatus.read(document: document, saved: saved, editedOriginal: false), .pending)
+        document.undo()
+        XCTAssertNotEqual(document.scanStamp, saved.scanStamp)
+        XCTAssertEqual(QuickPhotoReviewStatus.read(document: document, saved: saved, editedOriginal: false), .saved)
+        document.undo()
+        XCTAssertEqual(QuickPhotoReviewStatus.read(document: document, saved: saved, editedOriginal: false), .untouched)
+        XCTAssertEqual(QuickPhotoReviewStatus.read(document: document, saved: saved, editedOriginal: true), .saved)
+    }
+
+    func testBatchOutputDerivesFromOnlyPendingRecipes() throws {
+        var crop = MarkupDocument()
+        crop.setCrop(try XCTUnwrap(UnitRegion(x: 0.1, y: 0.1, width: 0.8, height: 0.8)))
+        var cutout = MarkupDocument()
+        cutout.setCutout(.transparent)
+        XCTAssertEqual(MarkupOutputMode.batch(for:.editOriginal,allowsOriginals:true,documents:[crop]),.editOriginal)
+        XCTAssertEqual(MarkupOutputMode.batch(for:.editOriginal,allowsOriginals:true,documents:[crop,cutout]),.copies)
+        XCTAssertEqual(MarkupOutputMode.batch(for:.editOriginal,allowsOriginals:true,documents:[cutout,crop]),.copies)
+        XCTAssertEqual(MarkupOutputMode.batch(for:.copies,allowsOriginals:true,documents:[crop]),.copies)
+        XCTAssertEqual(MarkupOutputMode.batch(for:.editOriginal,allowsOriginals:false,documents:[crop]),.copies)
+        XCTAssertEqual(MarkupOutputMode.batch(for:.editOriginal,allowsOriginals:true,documents:[]),.copies)
+    }
+}

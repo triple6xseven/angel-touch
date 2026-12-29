@@ -107,22 +107,34 @@ struct FastMarkup:View {
     @State private var color=MarkupColor.pink
     @State private var width=0.012
     private let items:[PhotosPickerItem]
-    private let initial:PickerOwnedFile?
+    private let localSources:[PickerOwnedFile]
     @State private var lab=MarkupLab()
 
-    init(items:[PhotosPickerItem]) { self.items=Array(items.prefix(10));initial=nil }
+    init(items:[PhotosPickerItem]) { self.items=Array(items.prefix(10));localSources=[] }
     init(source:PickerOwnedFile,seed:MarkupDocument?=nil) {
-        items=[];initial=source
+        items=[];localSources=[source]
         _activeTool=State(initialValue:.markup)
         if let seed {_documents=State(initialValue:[0:seed])}
     }
 
-    private var count:Int {initial == nil ? items.count : 1}
+#if DEBUG
+    init(qualificationSources:[PickerOwnedFile],seed:MarkupDocument) {
+        items=[];localSources=qualificationSources
+        _activeTool=State(initialValue:.markup)
+        _documents=State(initialValue:[0:seed,2:seed,3:seed])
+        _saved=State(initialValue:[2:seed])
+    }
+#endif
+    private var count:Int {localSources.isEmpty ? items.count : localSources.count}
     private var doc:MarkupDocument {documents[index] ?? MarkupDocument()}
-    private var unsaved:[Int] {documents.keys.sorted().filter { i in
-        let value=documents[i] ?? MarkupDocument()
-        return value.hasEdits && !originalEdited.contains(i) && !(saved[i]?.sameOutput(as:value) ?? false)
-    }}
+    private func reviewStatus(_ i:Int)->QuickPhotoReviewStatus {
+        .read(document:documents[i] ?? MarkupDocument(),saved:saved[i],editedOriginal:originalEdited.contains(i))
+    }
+    private var unsaved:[Int] {documents.keys.sorted().filter {reviewStatus($0) == .pending}}
+    private var batchOutput:MarkupOutputMode {
+        .batch(for:MarkupOutputMode.read(outputMode),allowsOriginals:localSources.isEmpty,
+               documents:unsaved.compactMap{documents[$0]})
+    }
     private var documentBinding:Binding<MarkupDocument> {
         let owner=index
         return Binding(get:{documents[owner] ?? MarkupDocument()},set:{documents[owner]=$0})
@@ -133,7 +145,7 @@ struct FastMarkup:View {
         return Binding(get:{viewports[owner] ?? MarkupViewport()},set:{viewports[owner]=$0})
     }
     private var editOriginals:Bool {
-        initial == nil && doc.cutout == nil && MarkupOutputMode(rawValue:outputMode) == .editOriginal
+        localSources.isEmpty && doc.cutout == nil && MarkupOutputMode(rawValue:outputMode) == .editOriginal
     }
     private var requestedCutout:CutoutPreviewKey {
         CutoutPreviewKey(index:index,loadingToken:loadingToken,style:doc.cutout,retry:cutoutRetry)
@@ -204,8 +216,8 @@ struct FastMarkup:View {
                 Text("PNG copies, up to 4096 px. Originals unchanged.")
                 if doc.cutout != nil { Text("Cutouts are saved as separate transparent PNGs.") }
                 Button("Save copy",systemImage:"square.and.arrow.down") {requestSave([index],originals:false)}.disabled(!unsaved.contains(index))
-                Button(editOriginals && !unsaved.contains(where:{documents[$0]?.cutout != nil}) ? "Edit all marked photos" : "Save all marked copies",systemImage:"square.and.arrow.down.on.square") {
-                    requestSave(unsaved,originals:editOriginals && !unsaved.contains(where:{documents[$0]?.cutout != nil}))
+                Button(batchOutput == .editOriginal ? "Edit all marked photos" : "Save all marked copies",systemImage:"square.and.arrow.down.on.square") {
+                    requestSave(unsaved,originals:batchOutput == .editOriginal)
                 }.disabled(unsaved.isEmpty)
             } label: {Image(systemName:"ellipsis.circle").frame(width:44,height:44).contentShape(Rectangle())}
             .disabled(saving || scanning || loading || manualCrop != nil).accessibilityLabel("Markup output options")
@@ -393,15 +405,72 @@ struct FastMarkup:View {
         }
     }
 
-    private var navigation:some View {
-        HStack {
-            Button {manualCrop=nil;manualIndex=nil;index-=1} label: {Label("Back",systemImage:"chevron.left").frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())}
-                .disabled(index==0 || saving)
-            Text((saved[index]?.sameOutput(as:doc) ?? false) && doc.hasEdits ? "Saved" : (doc.cutout != nil ? (visiblePreview == nil ? "Preparing…" : "Cutout ready") : doc.crop != nil ? "Cropped" : "\(doc.strokes.count) marks"))
-                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            Button {manualCrop=nil;manualIndex=nil;index+=1} label: {Label("Next",systemImage:"chevron.right").labelStyle(.titleAndIcon)
-                .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())}.disabled(index+1>=count || saving)
-        }.buttonStyle(.plain).padding(.horizontal,12)
+    private func jump(to i:Int) {
+        guard i>=0,i<count,i != index,!saving,manualCrop==nil else {return}
+        index=i
+    }
+    private func statusLabel(_ i:Int)->LocalizedStringKey {
+        switch reviewStatus(i) {
+        case .untouched: "No edits"
+        case .pending: "Unsaved edits"
+        case .saved: "Saved"
+        }
+    }
+    private func reviewChip(_ i:Int)->some View {
+        let status=reviewStatus(i)
+        let selected=i == index
+        return Button { jump(to:i) } label:{
+            VStack(spacing:3) {
+                Text("\(i+1)").font(.caption.monospacedDigit().weight(.semibold))
+                Image(systemName:status == .saved ? "checkmark.circle.fill" : status == .pending ? "circle.fill" : "circle")
+                    .font(.system(size:8,weight:.semibold))
+                    .foregroundStyle(status == .saved ? palette.mint : status == .pending ? Color.orange : Color.secondary)
+            }.frame(width:44,height:44)
+                .foregroundStyle(selected ? palette.mint : .white)
+                .background(selected ? palette.mint.opacity(0.13) : palette.raised,in:RoundedRectangle(cornerRadius:10))
+                .overlay {RoundedRectangle(cornerRadius:10).strokeBorder(selected ? palette.mint : .clear,lineWidth:1)}
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+        .accessibilityLabel(Text("Photo number \(i+1)"))
+        .accessibilityValue(Text(statusLabel(i)))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .disabled(saving || manualCrop != nil)
+    }
+    @ViewBuilder private var navigation:some View {
+        if count>1 {
+            HStack(spacing:4) {
+                Button {jump(to:index-1)} label:{
+                    Image(systemName:"chevron.left").frame(width:44,height:44).contentShape(Rectangle())
+                }.disabled(index==0 || saving || manualCrop != nil).accessibilityLabel("Back")
+                ScrollViewReader { reader in
+                    ScrollView(.horizontal,showsIndicators:false) {
+                        HStack(spacing:4) {
+                            ForEach(0..<count,id:\.self) { i in reviewChip(i).id(i) }
+                        }
+                    }.frame(height:44)
+                    .onChange(of:index,initial:true) { _,i in
+                        reader.scrollTo(i,anchor:.center)
+                    }
+                }
+                Button {jump(to:index+1)} label:{
+                    Image(systemName:"chevron.right").frame(width:44,height:44).contentShape(Rectangle())
+                }.disabled(index+1>=count || saving || manualCrop != nil).accessibilityLabel("Next")
+                if unsaved.count>1 {
+                    Button {requestSave(unsaved,originals:batchOutput == .editOriginal)} label:{
+                        VStack(spacing:3) {
+                            Image(systemName:"square.and.arrow.down.on.square").font(.system(size:16,weight:.semibold))
+                            Text(LocalizedStringKey(batchOutput == .editOriginal ? "Edit all" : "Save all")).font(.caption2.weight(.semibold))
+                        }.frame(minWidth:52,minHeight:44).padding(.horizontal,3)
+                            .foregroundStyle(palette.mint)
+                            .background(palette.mint.opacity(0.12),in:RoundedRectangle(cornerRadius:10))
+                            .contentShape(Rectangle())
+                    }.disabled(saving || scanning || loading || manualCrop != nil)
+                    .accessibilityLabel(Text(LocalizedStringKey(batchOutput == .editOriginal ? "Edit all marked photos" : "Save all marked copies")))
+                }
+            }.buttonStyle(.plain).padding(.horizontal,8)
+        } else {
+            Text(statusLabel(index)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(minHeight:32)
+        }
     }
 
     @MainActor private func openCurrent() async {
@@ -424,7 +493,10 @@ struct FastMarkup:View {
                 loading=false
                 try await Task.sleep(for:.milliseconds(350))
                 try Task.checkCancellation()
-                guard loadingToken==token,index==i,loadedIndex==i,preview != nil else {return}
+                guard loadingToken==token,index==i,loadedIndex==i,preview != nil,
+                      count==4,reviewStatus(0) == .pending,reviewStatus(1) == .untouched,
+                      reviewStatus(2) == .saved,reviewStatus(3) == .pending,unsaved == [0,3],
+                      batchOutput == .copies else {return}
                 let marker=FileManager.default.temporaryDirectory.appendingPathComponent("angel-markup-ready")
                 try Data("ready".utf8).write(to:marker,options:.atomic)
             }
@@ -434,9 +506,10 @@ struct FastMarkup:View {
 
     @MainActor private func ownedFile(_ i:Int) async throws -> PickerOwnedFile {
         if let file=owners[i] {return file}
-        if let initial {
-            try admit(initial,index:i)
-            return initial
+        if localSources.indices.contains(i) {
+            let file=localSources[i]
+            try admit(file,index:i)
+            return file
         }
         guard items.indices.contains(i) else {throw MarkupIssue.load}
         // Navigation and a batch may ask for the same selected source.
@@ -587,7 +660,7 @@ struct FastMarkup:View {
             guard !valid.contains(where:{documents[$0]?.cutout != nil}) else {
                 notice=String(localized:"Save cutouts as transparent PNG copies. No original was edited.");return
             }
-            guard initial==nil,valid.count<=6 else {notice="Edit in Photos supports up to six eligible photos. Save a copy explicitly for others.";return}
+            guard localSources.isEmpty,valid.count<=6 else {notice="Edit in Photos supports up to six eligible photos. Save a copy explicitly for others.";return}
             var jobs:[MarkupOriginalJob]=[]
             for i in valid {
                 guard let identifier=items[i].itemIdentifier,let file=owners[i],let document=documents[i] else {

@@ -719,3 +719,12 @@
 "Cutout summary" = "Вырезание: %ld изменено · %ld без изменений · %ld недоступно. Проверьте перед сохранением.";
 "Save cutouts as transparent PNG copies. No original was edited." = "Сохраните вырезанные объекты как прозрачные PNG. Оригиналы не изменены.";
 "Fit subject" = "По контуру объекта";
+
+"No edits" = "Без правок";
+"Unsaved edits" = "Не сохранено";
+"Saved" = "Сохранено";
+"Photo number %lld" = "Фото № %lld";
+"Edit all" = "Изменить все";
+"Save all" = "Сохранить все";
+"Save all marked copies" = "Сохранить все копии";
+"Save copy" = "Сохранить копию";
