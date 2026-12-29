@@ -11,12 +11,14 @@ public struct CaptionCue: Identifiable, Codable, Equatable, Sendable {
     public var startTicks: Int64
     public var durationTicks: Int64
     public var text: String
+    public var dynamic: DynamicCaptionPayload?
 
-    public init(id: UUID = UUID(), startTicks: Int64, durationTicks: Int64, text: String) {
+    public init(id: UUID = UUID(), startTicks: Int64, durationTicks: Int64, text: String, dynamic: DynamicCaptionPayload? = nil) {
         self.id = id
         self.startTicks = startTicks
         self.durationTicks = durationTicks
         self.text = text
+        self.dynamic = dynamic
     }
 
     func checkedEndTicks() throws -> Int64 {
@@ -32,6 +34,7 @@ public struct CaptionCue: Identifiable, Codable, Equatable, Sendable {
                          seen: inout Set<UUID>) throws {
         guard cues.count <= maximumCountPerAsset else { throw TimelineError.captionLimitExceeded }
         var previousEnd = start
+        var groupCount = 0, groupTextBytes = 0
         for cue in cues {
             guard cue.text.utf8.count <= maximumTextUTF8Bytes,
                   !cue.text.utf8.contains(0),
@@ -40,6 +43,17 @@ public struct CaptionCue: Identifiable, Codable, Equatable, Sendable {
             let cueEnd = try cue.checkedEndTicks()
             guard cue.startTicks >= start, cueEnd <= end else { throw TimelineError.captionOutsideRange }
             guard cue.startTicks >= previousEnd else { throw TimelineError.unsortedOrOverlappingCaptions }
+            if let dynamic = cue.dynamic {
+                guard dynamic.isValid(in: cue.startTicks..<cueEnd), dynamic.matchesFallback(cue.text) else {
+                    throw TimelineError.invalidCaptionText
+                }
+                groupCount += dynamic.groups.count
+                groupTextBytes += dynamic.displayText.utf8.count
+                guard groupCount <= DynamicCaptionPayload.maximumGroupsPerAsset,
+                      groupTextBytes <= DynamicCaptionPayload.maximumGroupTextBytesPerAsset else {
+                    throw TimelineError.captionLimitExceeded
+                }
+            }
             guard seen.insert(cue.id).inserted else { throw TimelineError.duplicateCaptionID }
             previousEnd = cueEnd
         }

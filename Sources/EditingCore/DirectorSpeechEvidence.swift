@@ -23,6 +23,10 @@ public struct DirectorSpeechSegment: Equatable, Sendable {
     public let text: String
     public let recognitionConfidence: Double?
     public let truncatedAtCaptureEnd: Bool
+    /// Original recognizer report, relative to the admitted capture. The
+    /// source range above is the outward-rounded, capture-clipped interval.
+    public let reportedTimestampSeconds: Double
+    public let reportedDurationSeconds: Double
 }
 
 /// Ephemeral evidence of final recognition segments, not a persisted caption
@@ -78,7 +82,8 @@ public struct DirectorSpeechEvidence: Equatable, Sendable {
             totalBytes += count
             rows.append((index, .init(range: range, text: text,
                 recognitionConfidence: sample.recognitionConfidence,
-                truncatedAtCaptureEnd: hi > capture.duration)))
+                truncatedAtCaptureEnd: hi > capture.duration,
+                reportedTimestampSeconds: sample.timestamp, reportedDurationSeconds: sample.duration)))
         }
         // Preserve the supplied text and order at equal starts, without
         // synthesizing missing intervals or moving reported segment times.

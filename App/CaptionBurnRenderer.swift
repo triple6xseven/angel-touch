@@ -35,11 +35,13 @@ struct CaptionFrameOverlay: @unchecked Sendable {
     let durationTicks: Int64
     fileprivate let intervals: [Interval]
     fileprivate let textures: [CIImage]
+    fileprivate let dynamicScene: DynamicCaptionScene?
 
     /// The frame clock is in absolute project ticks, including leading and
     /// interior picture gaps. The interval boundaries are half-open.
     func hasCaption(atTick tick: Int64) -> Bool {
-        activeInterval(atTick: tick) != nil
+        if let dynamicScene { return !dynamicScene.plan.frameState(atProjectTick: tick).isEmpty }
+        return activeInterval(atTick: tick) != nil
     }
 
     /// The input is already the native video-composed frame. The only image
@@ -50,6 +52,10 @@ struct CaptionFrameOverlay: @unchecked Sendable {
         let canvas = CGRect(x: 0, y: 0, width: width, height: height)
         guard source.extent == canvas else { throw CaptionFrameIssue.canvasMismatch }
         guard tick >= 0, tick < durationTicks else { throw CaptionFrameIssue.invalidTick }
+        if let dynamicScene {
+            guard let overlay = try dynamicScene.overlay(atTick: tick) else { return source }
+            return overlay.composited(over: source).cropped(to: canvas)
+        }
         guard let interval = activeInterval(atTick: tick) else { return source }
         guard textures.indices.contains(interval.textureIndex) else { throw CaptionFrameIssue.invalidTexture }
         return textures[interval.textureIndex].composited(over: source).cropped(to: canvas)
@@ -134,6 +140,18 @@ enum CaptionBurnRenderer {
     private static let maximumCaptionBytes = 48 * 1024 * 1024
     private static let maximumEstimatedBytes = 192 * 1024 * 1024
 
+    /// New host entry point: dynamic preparation is deliberately drained on
+    /// a single cancellable worker, leaving the editor actor responsive.
+    /// Existing legacy export behavior remains unchanged.
+    static func prepareAsync(_ plan: CaptionBurnPlan, renderSize: CGSize, frameDuration: CMTime) async throws -> CaptionFrameOverlay {
+        guard let dynamic = plan.dynamic else { return try prepare(plan,renderSize:renderSize,frameDuration:frameDuration) }
+        guard frameDuration.isNumeric, CMTimeCompare(frameDuration,CMTime(value:CaptionBurnPlan.frameTicks,timescale:Project.timescale)) == 0,
+              let width = Int(exactly: Double(renderSize.width)), let height = Int(exactly: Double(renderSize.height)),
+              dynamic.durationTicks == plan.durationTicks, plan.durationTicks <= CaptionBurnPlan.maximumDurationTicks else { throw Issue.invalidPlan }
+        let scene = try await DynamicCaptionScene.prepareAsync(plan:dynamic,width:width,height:height)
+        return CaptionFrameOverlay(width:width,height:height,durationTicks:plan.durationTicks,intervals:[],textures:[],dynamicScene:scene)
+    }
+
     static func prepare(_ plan: CaptionBurnPlan, renderSize: CGSize,
                         frameDuration: CMTime) throws -> CaptionFrameOverlay {
         try Task.checkCancellation()
@@ -147,6 +165,11 @@ enum CaptionBurnRenderer {
               !plan.intervals.isEmpty, plan.intervals.count <= CaptionBurnPlan.maximumIntervals
         else { throw Issue.invalidPlan }
 
+        if let dynamic = plan.dynamic {
+            let scene = try DynamicCaptionScene.prepare(plan: dynamic, width: width, height: height)
+            return CaptionFrameOverlay(width: width, height: height, durationTicks: plan.durationTicks,
+                                       intervals: [], textures: [], dynamicScene: scene)
+        }
         var orderedTexts: [String] = []
         var seenTexts = Set<String>()
         var previousEnd: Int64 = 0
@@ -229,7 +252,7 @@ enum CaptionBurnRenderer {
         }
         return CaptionFrameOverlay(width: width, height: height,
                                    durationTicks: plan.durationTicks,
-                                   intervals: intervals, textures: textures)
+                                   intervals: intervals, textures: textures, dynamicScene: nil)
     }
 
     /// Build a bounded Core Text frame and prove it includes the complete

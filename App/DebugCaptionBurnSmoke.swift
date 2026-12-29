@@ -255,8 +255,9 @@ enum DebugCaptionBurnSmoke {
         }
         DebugHighlightSmoke.stage("caption burn: verified decoded PNG artifact")
         try saveDecodedPNG(verifiedOverlap, temporaryDirectory: root, destination: artifactURL)
+        let dynamicReceipt = try await DynamicCaptionQualification.run()
         return String(format: "Native caption MP4: 5.6s moving 640×360 with diagnostic audio and %d independently decoded exact-frame timestamps. 4 exact trimmed/overlap/duplicate intervals; decoded OCR verifies 7 on/off probes (%@). Upper unchanged within codec tolerance, moving gaps preserved, same PreparedMedia clean before/after, originals byte-identical. Actual verified overlap frame saved as ZXC-captioned-frame.png. Burn export %.3f ms. Synthetic labels only; no Speech recognition/device performance claim.",
-                      decodedFrameCount, observations.joined(separator: "; "), exportMS)
+                      decodedFrameCount, observations.joined(separator: "; "), exportMS) + " | " + dynamicReceipt
     }
 
     /// The streaming writer must not omit, duplicate, or shift encoded

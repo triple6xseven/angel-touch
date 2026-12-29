@@ -99,10 +99,16 @@ struct CaptionReview: View {
             guard ids.insert(cue.id).inserted, textIssue(draft.text) == nil,
                   timingIssue(cue) == nil, let until = end(of: cue),
                   priorEnd.map({ cue.startTicks >= $0 }) ?? true else { return nil }
-            // Recreate with the same stable identity and exact source interval;
-            // only the reviewed text changes. Adjacent cues are legal.
-            result.append(CaptionCue(id: cue.id, startTicks: cue.startTicks,
-                                     durationTicks: cue.durationTicks, text: cleanText(draft.text)))
+            // The legacy proofreading sheet must not erase dynamic groups
+            // or guess new timing from a changed flattened sentence. Dynamic
+            // corrections use the separately revisioned transcript editor.
+            if cue.dynamic != nil {
+                guard draft.text == cue.text else { return nil }
+                result.append(cue)
+            } else {
+                result.append(CaptionCue(id: cue.id, startTicks: cue.startTicks,
+                                         durationTicks: cue.durationTicks, text: cleanText(draft.text)))
+            }
             priorEnd = until
         }
         return result
@@ -127,7 +133,9 @@ struct CaptionReview: View {
     private func clipRange(_ cue: CaptionCue) -> String? {
         guard let range = selectedRange, let until = end(of: cue),
               cue.startTicks >= range.start, until <= range.end else { return nil }
-        return timestamp(cue.startTicks - range.start) + " – " + timestamp(until - range.start)
+        guard let map = request.original.timeMap,
+              let timeline = map.timelineRange(forSourceRange: cue.startTicks..<until) else { return nil }
+        return timestamp(timeline.lowerBound - map.timelineStart) + " – " + timestamp(timeline.upperBound - map.timelineStart)
     }
 
     private var localeName: String {
@@ -239,7 +247,12 @@ struct CaptionReview: View {
                 }.buttonStyle(.plain).foregroundStyle(.red)
                     .accessibilityLabel("Remove caption at " + timestamp(value.cue.startTicks))
             }
+            if value.cue.dynamic != nil {
+                Text("Use Dynamic Captions to edit timed groups without losing their timing.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             TextEditor(text: draft.text)
+                .disabled(value.cue.dynamic != nil)
                 .font(.body)
                 .scrollContentBackground(.hidden)
                 .padding(5)

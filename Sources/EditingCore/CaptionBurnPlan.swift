@@ -48,6 +48,7 @@ public struct CaptionBurnPlan: Equatable, Sendable {
     public let intervals: [CaptionBurnInterval]
     public let durationTicks: Int64
     public let style: CaptionBurnStyle
+    public let dynamic: DynamicCaptionTimeline?
 
     /// A frame at tick f displays the combined text active at f in the
     /// canonical timeline. Ceiling both shared boundaries is exactly the
@@ -61,7 +62,11 @@ public struct CaptionBurnPlan: Equatable, Sendable {
         } catch CaptionTimelineError.tooManyCaptions {
             throw CaptionBurnPlanError.complexityLimit
         }
-        guard !projected.isEmpty else { return nil }
+        let hasDynamic = project.hasProjectedDynamicCaptions
+        guard !projected.isEmpty else {
+            if hasDynamic { throw CaptionBurnPlanError.unrepresentableInterval }
+            return nil
+        }
         guard let resolution = CanvasResolution(width: project.canvasWidth, height: project.canvasHeight),
               !resolution.exceedsUHD else { throw CaptionBurnPlanError.canvasLimit }
 
@@ -101,7 +106,19 @@ public struct CaptionBurnPlan: Equatable, Sendable {
         // Every combined caption either has its own output interval or the
         // function has thrown. Nil remains reserved for no projected captions.
         guard !intervals.isEmpty else { throw CaptionBurnPlanError.invalidRange }
-        return CaptionBurnPlan(intervals: intervals, durationTicks: duration, style: style)
+        let dynamic: DynamicCaptionTimeline?
+        if hasDynamic {
+            let prepared = try DynamicCaptionTimeline.prepare(project: project, legacyStyle: style)
+            guard prepared.durationTicks == duration, !prepared.pages.isEmpty else { throw CaptionBurnPlanError.invalidRange }
+            // Every group must actually reach the native 30fps output clock.
+            // The transcript retains the exact unsampled interval for a
+            // manual adjustment; do not extend it to fabricate an accent.
+            guard prepared.collapsedGroups.isEmpty, prepared.unsampledGroups.isEmpty else {
+                throw CaptionBurnPlanError.unrepresentableInterval
+            }
+            dynamic = prepared
+        } else { dynamic = nil }
+        return CaptionBurnPlan(intervals: intervals, durationTicks: duration, style: style, dynamic: dynamic)
     }
 
     private static func nextFrameTick(atOrAfter tick: Int64) throws -> Int64 {
