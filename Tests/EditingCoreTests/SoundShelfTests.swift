@@ -47,6 +47,17 @@ final class SoundShelfTests: XCTestCase {
         XCTAssertEqual(try SoundShelf.title("🔊 👨‍👩‍👧‍👦"), "🔊 👨‍👩‍👧‍👦")
     }
 
+    func testTrimmingCannotHideBoundaryControlsInNamesOrTags() throws {
+        for hidden in ["\u{200B}", "\u{FEFF}", "\u{202D}", "\u{061C}", "\u{2069}"] {
+            for name in [hidden + "fade", "fade" + hidden, " \t" + hidden + "fade\n", "a" + hidden + "b"] {
+                rejects(.invalidTitle, try SoundShelf.title(name))
+                rejects(.invalidTags, try SoundShelf.tags([name]))
+            }
+        }
+        XCTAssertEqual(try SoundShelf.tags(["  Voice\n", "\tFX  "]), ["Voice", "FX"])
+        XCTAssertEqual(try SoundShelf.title(" 🎧 👨‍👧‍👦 "), "🎧 👨‍👧‍👦")
+    }
+
     func testTagsAreNormalizedAndDeduplicatedWithoutChangingOrder() throws {
         XCTAssertEqual(try SoundShelf.tags(["  SYNTH", "Бас", "synth", "бас", "Café", "Cafe\u{301}"]),
                        ["SYNTH", "Бас", "Café"])

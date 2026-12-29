@@ -167,14 +167,18 @@ public struct SoundShelf: Sendable {
 
     private static func clean(_ raw: String, maximum: Int, bytes: Int) -> String? {
         guard raw.utf8.count <= bytes * 2 else { return nil }
-        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
-        guard !value.isEmpty, value.utf8.count <= bytes, value.count <= maximum else { return nil }
-        var printable = false
-        for scalar in value.unicodeScalars {
+        // Foundation's whitespace set can consume a boundary U+200B. Reject
+        // invisible directional controls before trimming on every platform.
+        for scalar in raw.unicodeScalars {
             switch scalar.value {
             case 0x061C, 0x200B, 0x200E...0x200F, 0x202A...0x202E, 0x2066...0x2069, 0xFEFF: return nil
             default: break
             }
+        }
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        guard !value.isEmpty, value.utf8.count <= bytes, value.count <= maximum else { return nil }
+        var printable = false
+        for scalar in value.unicodeScalars {
             switch scalar.properties.generalCategory {
             case .control, .lineSeparator, .paragraphSeparator: return nil
             case .format, .nonspacingMark, .spaceSeparator: break
