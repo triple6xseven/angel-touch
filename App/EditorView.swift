@@ -2133,7 +2133,11 @@ struct EditorView: View {
         availableGroups.contains(toolGroup) ? toolGroup : .edit
     }
 
-    var body: some View {
+    var body: some View { reviewSheets }
+
+    // Separate opaque View boundaries keep the native SwiftUI constraint solver
+    // from type-checking the entire workspace, startup and all sheets at once.
+    private var workspaceSurface: some View {
         GeometryReader { proxy in
             let wide = proxy.size.width >= 700 && !typeSize.isAccessibilitySize
             let phoneLandscape = proxy.size.width >= 560 && proxy.size.width > proxy.size.height &&
@@ -2251,7 +2255,217 @@ struct EditorView: View {
         .overlay {
             if let busy = desk.busy, desk.isProjectOpen { busyOverlay(busy) }
         }
-        .task {
+    }
+
+    private var workspaceLifecycle: some View {
+        workspaceSurface
+        .task { await setupWorkspace() }
+        .onDisappear { desk.player.pause(); closeDirector() }
+        .onChange(of: desk.workspaceEpoch) { _, _ in closeDirector(invalidate: true) }
+        .onChange(of: director.revision) { _, _ in stopDirectorPreview() }
+        .onChange(of: director.rhythmReview?.revision) { _, _ in stopDirectorPreview() }
+        .onChange(of: desk.project) { _, _ in stopDirectorPreview() }
+        .onChange(of: director.isBusy) { _, busy in if !busy { resumeDeferredMedia() } }
+        .onChange(of: desk.hasMediaWork) { _, busy in if !busy { resumeDeferredMedia() } }
+        .onChange(of: services.batch?.isBusy) { _, busy in if busy == false { resumeDeferredMedia(retryBatch: false) } }
+        .onChange(of: fastCrop.isBusy) { _, busy in if !busy { resumeDeferredMedia() } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                desk.refreshBeatGuide(); desk.refreshMovieReceipts()
+                backgroundMovie.refresh()
+                if !backgroundMovie.running { fastCrop.resumeIfForeground() }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            if backgroundMovie.running {
+                backgroundMovie.cancel(reason:"Background export stopped to protect available memory. Use regular Export to retry.")
+            }
+        }
+        .onChange(of: desk.isProjectOpen) { _, open in
+            if !open {
+                closeDirector(invalidate: true)
+                pickingFiles = false; pickingPhotos = false; pickerEpoch = nil
+                photosItems = []; trimming = nil; durationPhoto = nil; inlineDurationPhoto = nil; inlineAudioMix = nil; inlineVelocity = nil; sheetVelocity = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; timedEffectRequest = nil; greenScreenRequest = nil; privacyMaskRequest = nil; cleanPlateRequest = nil
+                highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel(); cropTask?.cancel()
+            }
+        }
+        .onChange(of: desk.selectedID) { _, _ in
+            closeDirector(invalidate: true)
+            if inlineDurationPhoto?.id != desk.selectedID { inlineDurationPhoto = nil }
+            if inlineAudioMix?.id != desk.selectedID { inlineAudioMix = nil }
+            if inlineVelocity?.id != desk.selectedID { inlineVelocity = nil }
+            if sheetVelocity?.id != desk.selectedID { sheetVelocity = nil }
+            if !availableGroups.contains(toolGroup) { toolGroup = .edit }
+        }
+        .onChange(of: desk.selection) { _, current in
+            if let current, let asset = desk.asset(current), DirectorScope(asset: asset, clip: current) != nil {
+                if directorOpen { director.reconcileSource(asset: asset, clip: current) }
+            } else { closeDirector(invalidate: true) }
+            if let clip = inlineDurationPhoto, clip != current { inlineDurationPhoto = nil }
+            if let request = inlineAudioMix, request.clip != current { inlineAudioMix = nil }
+            if let clip = inlineVelocity, clip != current { inlineVelocity = nil }
+            if let clip = sheetVelocity, clip != current { sheetVelocity = nil }
+        }
+    }
+
+    private var workspaceImporters: some View {
+        workspaceLifecycle
+        .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.movie, .audio, .image],
+                      allowsMultipleSelection: true, onCompletion: handleFileImport)
+        .photosPicker(isPresented: $pickingPhotos, selection: $photosItems, maxSelectionCount: 12,
+                      selectionBehavior: .ordered, matching: .any(of: [.images, .videos]),
+                      preferredItemEncoding: .current)
+        .onChange(of: photosItems) { _, items in
+            guard !items.isEmpty else { return }
+            photosItems = []
+            guard let epoch = pickerEpoch, desk.workspaceEpoch == epoch, desk.isProjectOpen else { return }
+            pickerEpoch = nil
+            Task {
+                guard desk.workspaceEpoch == epoch else { return }
+                await desk.preparePhotos(items)
+            }
+        }
+    }
+
+    @MainActor private func handleFileImport(_ result: Result<[URL], Error>) {
+        guard let epoch = pickerEpoch, desk.workspaceEpoch == epoch, desk.isProjectOpen else { return }
+        pickerEpoch = nil
+        switch result {
+        case .success(let urls):
+            Task<Void, Never> { @MainActor in
+                guard desk.workspaceEpoch == epoch else { return }
+                await desk.prepareFiles(urls)
+            }
+        case .failure(let error):
+            let e = error as NSError
+            if !(e.domain == NSCocoaErrorDomain && e.code == NSUserCancelledError) { desk.note = error.localizedDescription }
+        }
+    }
+
+    private var editingSheets: some View {
+        workspaceImporters
+        .sheet(isPresented: $showSettings) {
+            EditorSettings()
+        }
+        .fullScreenCover(item: $studio, onDismiss: {
+            services.studioDismissed = true; services.finishStudioIfReady(); resumeDeferredMedia()
+        }) { request in
+            PhotoStudio(request: request, addToTimeline: studioAppender, onWorkDrained: {
+                services.studioDrained = true; services.finishStudioIfReady(); resumeDeferredMedia()
+            })
+        }
+        .sheet(item: $trimming) { clip in
+            let epoch = desk.workspaceEpoch
+            TrimPanel(clip: clip, assetDuration: desk.asset(clip)?.durationTicks ?? clip.sourceStartTicks + clip.sourceDurationTicks) { start, end, ripple in
+                Task {
+                    guard desk.workspaceEpoch == epoch else { return }
+                    await desk.trim(clip, start: start, end: end, ripple: ripple)
+                }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(item: $durationPhoto) { clip in
+            let epoch = desk.workspaceEpoch
+            PhotoDurationPanel(clip: clip) { duration in
+                Task {
+                    guard desk.workspaceEpoch == epoch else { return }
+                    await desk.photoDuration(clip, duration: duration)
+                }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(item: $framing) { request in
+            RegionEditor(clip: request.clip, asset: request.asset,
+                         initialLayout: request.cropReview?.layout) { layout in
+                Task {
+                    if let review = request.cropReview { await desk.applyReviewedCrop(review, layout: layout) }
+                    else { await desk.applyFraming(request.clip, layout: layout) }
+                }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showBackgroundMovies) {
+            BackgroundMoviePanel(queue:backgroundMovie,isCurrent:{ desk.matchesBackgroundMovie($0) })
+                .presentationDetents([.medium,.large])
+        }
+        .sheet(isPresented: $showFastCrop, onDismiss: {
+            if let url=fastCropEditSource {
+                fastCropEditSource=nil
+                openStudio(StudioRequest(assetURL:url))
+            }
+        }) {
+            FastCropPanel(queue: fastCrop, allowsNewWork: !backgroundMovie.running && !director.isBusy && services.batch?.isBusy != true, editSource: { url in
+                fastCropEditSource=url
+                showFastCrop=false
+            }).presentationDetents([.medium,.large])
+        }
+        .sheet(item: $sheetVelocity) { clip in
+            let epoch = desk.workspaceEpoch
+            if let plan = velocityPlan(for: clip) {
+                ScrollView {
+                    VelocityEditorPanel(plan: plan, cancel: { sheetVelocity = nil }, apply: { value in
+                        sheetVelocity = nil
+                        Task {
+                            guard desk.workspaceEpoch == epoch else { return }
+                            await desk.applyVelocity(clip, plan: value)
+                        }
+                    }).padding(12)
+                }.presentationDetents([.medium, .large]).preferredColorScheme(.dark)
+            }
+        }
+    }
+
+    private var reviewSheets: some View {
+        editingSheets
+        .sheet(item: $audioMixRequest) { request in
+            AudioMixPanel(request: request) { gain, fadeIn, fadeOut in
+                Task { await desk.applyAudioMix(request, gainPercent: gain,
+                                                fadeInTicks: fadeIn, fadeOutTicks: fadeOut) }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(item: $greenScreenRequest) { request in
+            GreenScreenPanel(request: request) { settings in
+                Task { await desk.applyGreenScreen(request, settings: settings) }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(item: $privacyMaskRequest) { request in
+            PrivacyMaskPanel(request: request) { mask in
+                Task { await desk.applyPrivacyMask(request, mask: mask) }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(item: $cleanPlateRequest) { request in
+            CleanPlatePanel(request: request) { plate in
+                Task { await desk.applyCleanPlate(request, plate: plate) }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(item: $colorGradeRequest) { request in
+            ColorGradePanel(request: request) { grade in
+                Task { await desk.applyColorGrade(request, grade: grade) }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(item: $timedEffectRequest) { request in
+            TimedPicturePanel(request: request) { effects in
+                Task { await desk.applyPictureEffects(request, effects: effects) }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(item: $desk.highlightReview) { request in
+            let epoch = desk.workspaceEpoch
+            HighlightReview(request: request) { updated, ids in
+                Task {
+                    guard desk.workspaceEpoch == epoch else { return }
+                    await desk.appendHighlights(updated, ids: ids)
+                }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(item: $desk.captionReview) { request in
+            let epoch = desk.workspaceEpoch
+            CaptionReview(request: request) { cues in
+                Task {
+                    guard desk.workspaceEpoch == epoch else { return }
+                    await desk.applyCaptions(request, cues: cues)
+                }
+            }.preferredColorScheme(.dark)
+        }
+    }
+
+    @MainActor private func setupWorkspace() async {
 #if DEBUG
             let startupTest = ProcessInfo.processInfo.arguments
             if startupTest.contains("--angel-startup-private") {
@@ -2543,195 +2757,6 @@ struct EditorView: View {
             }
 #endif
             services.batch?.restore()
-        }
-        .onDisappear { desk.player.pause(); closeDirector() }
-        .onChange(of: desk.workspaceEpoch) { _, _ in closeDirector(invalidate: true) }
-        .onChange(of: director.revision) { _, _ in stopDirectorPreview() }
-        .onChange(of: director.rhythmReview?.revision) { _, _ in stopDirectorPreview() }
-        .onChange(of: desk.project) { _, _ in stopDirectorPreview() }
-        .onChange(of: director.isBusy) { _, busy in if !busy { resumeDeferredMedia() } }
-        .onChange(of: desk.hasMediaWork) { _, busy in if !busy { resumeDeferredMedia() } }
-        .onChange(of: services.batch?.isBusy) { _, busy in if busy == false { resumeDeferredMedia(retryBatch: false) } }
-        .onChange(of: fastCrop.isBusy) { _, busy in if !busy { resumeDeferredMedia() } }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                desk.refreshBeatGuide(); desk.refreshMovieReceipts()
-                backgroundMovie.refresh()
-                if !backgroundMovie.running { fastCrop.resumeIfForeground() }
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)) { _ in
-            if backgroundMovie.running {
-                backgroundMovie.cancel(reason:"Background export stopped to protect available memory. Use regular Export to retry.")
-            }
-        }
-        .onChange(of: desk.isProjectOpen) { _, open in
-            if !open {
-                closeDirector(invalidate: true)
-                pickingFiles = false; pickingPhotos = false; pickerEpoch = nil
-                photosItems = []; trimming = nil; durationPhoto = nil; inlineDurationPhoto = nil; inlineAudioMix = nil; inlineVelocity = nil; sheetVelocity = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; timedEffectRequest = nil; greenScreenRequest = nil; privacyMaskRequest = nil; cleanPlateRequest = nil
-                highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel(); cropTask?.cancel()
-            }
-        }
-        .onChange(of: desk.selectedID) { _, _ in
-            closeDirector(invalidate: true)
-            if inlineDurationPhoto?.id != desk.selectedID { inlineDurationPhoto = nil }
-            if inlineAudioMix?.id != desk.selectedID { inlineAudioMix = nil }
-            if inlineVelocity?.id != desk.selectedID { inlineVelocity = nil }
-            if sheetVelocity?.id != desk.selectedID { sheetVelocity = nil }
-            if !availableGroups.contains(toolGroup) { toolGroup = .edit }
-        }
-        .onChange(of: desk.selection) { _, current in
-            if let current, let asset = desk.asset(current), DirectorScope(asset: asset, clip: current) != nil {
-                if directorOpen { director.reconcileSource(asset: asset, clip: current) }
-            } else { closeDirector(invalidate: true) }
-            if let clip = inlineDurationPhoto, clip != current { inlineDurationPhoto = nil }
-            if let request = inlineAudioMix, request.clip != current { inlineAudioMix = nil }
-            if let clip = inlineVelocity, clip != current { inlineVelocity = nil }
-            if let clip = sheetVelocity, clip != current { sheetVelocity = nil }
-        }
-        .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.movie, .audio, .image], allowsMultipleSelection: true) { result in
-            guard let epoch = pickerEpoch, desk.workspaceEpoch == epoch, desk.isProjectOpen else { return }
-            pickerEpoch = nil
-            switch result {
-            case .success(let urls): Task {
-                guard desk.workspaceEpoch == epoch else { return }
-                await desk.prepareFiles(urls)
-            }
-            case .failure(let error):
-                let e = error as NSError
-                if !(e.domain == NSCocoaErrorDomain && e.code == NSUserCancelledError) { desk.note = error.localizedDescription }
-            }
-        }
-        .photosPicker(isPresented: $pickingPhotos, selection: $photosItems, maxSelectionCount: 12,
-                      selectionBehavior: .ordered, matching: .any(of: [.images, .videos]),
-                      preferredItemEncoding: .current)
-        .onChange(of: photosItems) { _, items in
-            guard !items.isEmpty else { return }
-            photosItems = []
-            guard let epoch = pickerEpoch, desk.workspaceEpoch == epoch, desk.isProjectOpen else { return }
-            pickerEpoch = nil
-            Task {
-                guard desk.workspaceEpoch == epoch else { return }
-                await desk.preparePhotos(items)
-            }
-        }
-        .sheet(isPresented: $showSettings) {
-            EditorSettings()
-        }
-        .fullScreenCover(item: $studio, onDismiss: {
-            services.studioDismissed = true; services.finishStudioIfReady(); resumeDeferredMedia()
-        }) { request in
-            PhotoStudio(request: request, addToTimeline: studioAppender, onWorkDrained: {
-                services.studioDrained = true; services.finishStudioIfReady(); resumeDeferredMedia()
-            })
-        }
-        .sheet(item: $trimming) { clip in
-            let epoch = desk.workspaceEpoch
-            TrimPanel(clip: clip, assetDuration: desk.asset(clip)?.durationTicks ?? clip.sourceStartTicks + clip.sourceDurationTicks) { start, end, ripple in
-                Task {
-                    guard desk.workspaceEpoch == epoch else { return }
-                    await desk.trim(clip, start: start, end: end, ripple: ripple)
-                }
-            }.preferredColorScheme(.dark)
-        }
-        .sheet(item: $durationPhoto) { clip in
-            let epoch = desk.workspaceEpoch
-            PhotoDurationPanel(clip: clip) { duration in
-                Task {
-                    guard desk.workspaceEpoch == epoch else { return }
-                    await desk.photoDuration(clip, duration: duration)
-                }
-            }.preferredColorScheme(.dark)
-        }
-        .sheet(item: $framing) { request in
-            RegionEditor(clip: request.clip, asset: request.asset,
-                         initialLayout: request.cropReview?.layout) { layout in
-                Task {
-                    if let review = request.cropReview { await desk.applyReviewedCrop(review, layout: layout) }
-                    else { await desk.applyFraming(request.clip, layout: layout) }
-                }
-            }.preferredColorScheme(.dark)
-        }
-        .sheet(isPresented: $showBackgroundMovies) {
-            BackgroundMoviePanel(queue:backgroundMovie,isCurrent:{ desk.matchesBackgroundMovie($0) })
-                .presentationDetents([.medium,.large])
-        }
-        .sheet(isPresented: $showFastCrop, onDismiss: {
-            if let url=fastCropEditSource {
-                fastCropEditSource=nil
-                openStudio(StudioRequest(assetURL:url))
-            }
-        }) {
-            FastCropPanel(queue: fastCrop, allowsNewWork: !backgroundMovie.running && !director.isBusy && services.batch?.isBusy != true, editSource: { url in
-                fastCropEditSource=url
-                showFastCrop=false
-            }).presentationDetents([.medium,.large])
-        }
-        .sheet(item: $sheetVelocity) { clip in
-            let epoch = desk.workspaceEpoch
-            if let plan = velocityPlan(for: clip) {
-                ScrollView {
-                    VelocityEditorPanel(plan: plan, cancel: { sheetVelocity = nil }, apply: { value in
-                        sheetVelocity = nil
-                        Task {
-                            guard desk.workspaceEpoch == epoch else { return }
-                            await desk.applyVelocity(clip, plan: value)
-                        }
-                    }).padding(12)
-                }.presentationDetents([.medium, .large]).preferredColorScheme(.dark)
-            }
-        }
-        .sheet(item: $audioMixRequest) { request in
-            AudioMixPanel(request: request) { gain, fadeIn, fadeOut in
-                Task { await desk.applyAudioMix(request, gainPercent: gain,
-                                                fadeInTicks: fadeIn, fadeOutTicks: fadeOut) }
-            }.preferredColorScheme(.dark)
-        }
-        .sheet(item: $greenScreenRequest) { request in
-            GreenScreenPanel(request: request) { settings in
-                Task { await desk.applyGreenScreen(request, settings: settings) }
-            }.preferredColorScheme(.dark)
-        }
-        .sheet(item: $privacyMaskRequest) { request in
-            PrivacyMaskPanel(request: request) { mask in
-                Task { await desk.applyPrivacyMask(request, mask: mask) }
-            }.preferredColorScheme(.dark)
-        }
-        .sheet(item: $cleanPlateRequest) { request in
-            CleanPlatePanel(request: request) { plate in
-                Task { await desk.applyCleanPlate(request, plate: plate) }
-            }.preferredColorScheme(.dark)
-        }
-        .sheet(item: $colorGradeRequest) { request in
-            ColorGradePanel(request: request) { grade in
-                Task { await desk.applyColorGrade(request, grade: grade) }
-            }.preferredColorScheme(.dark)
-        }
-        .sheet(item: $timedEffectRequest) { request in
-            TimedPicturePanel(request: request) { effects in
-                Task { await desk.applyPictureEffects(request, effects: effects) }
-            }.preferredColorScheme(.dark)
-        }
-        .sheet(item: $desk.highlightReview) { request in
-            let epoch = desk.workspaceEpoch
-            HighlightReview(request: request) { updated, ids in
-                Task {
-                    guard desk.workspaceEpoch == epoch else { return }
-                    await desk.appendHighlights(updated, ids: ids)
-                }
-            }.preferredColorScheme(.dark)
-        }
-        .sheet(item: $desk.captionReview) { request in
-            let epoch = desk.workspaceEpoch
-            CaptionReview(request: request) { cues in
-                Task {
-                    guard desk.workspaceEpoch == epoch else { return }
-                    await desk.applyCaptions(request, cues: cues)
-                }
-            }.preferredColorScheme(.dark)
-        }
-
     }
 
     private func resumeDeferredMedia(retryBatch: Bool = true) {
