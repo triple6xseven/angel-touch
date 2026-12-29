@@ -173,6 +173,54 @@ actor EvidenceCache {
         }
     }
 
+    struct StorageUsage: Sendable {
+        let diskBytes: Int64
+        let canClear: Bool
+    }
+
+    /// The OS can purge the index or a write may fail while decoded evidence
+    /// stays in memory. Zero bytes on disk does not mean there is nothing to clear.
+    func storageUsage() throws -> StorageUsage {
+        let index = try Self.checkedIndex()
+        return StorageUsage(diskBytes: Int64(index?.1.st_size ?? 0),
+                            canClear: index != nil || !entries.isEmpty)
+    }
+
+    func clear() throws {
+        entries.removeAll()
+        opened = true
+        guard let (file, _) = try Self.checkedIndex() else { return }
+        // Only remove this cache's single file; never recursively remove a
+        // directory or call removeItem on a project or source asset.
+        try file.withUnsafeFileSystemRepresentation { path in
+            guard let path else { throw CocoaError(.fileWriteInvalidFileName) }
+            if Darwin.unlink(path) != 0 && errno != ENOENT {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+        }
+    }
+
+    /// Distinguish an absent index (an empty cache) from inability to inspect it.
+    private nonisolated static func checkedIndex() throws -> (URL, stat)? {
+        func checkedStat(_ url: URL) throws -> stat? {
+            try url.withUnsafeFileSystemRepresentation { path in
+                guard let path else { throw CocoaError(.fileReadInvalidFileName) }
+                var info = stat()
+                if Darwin.lstat(path, &info) == 0 { return info }
+                let code = errno
+                if code == ENOENT { return nil }
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+            }
+        }
+        guard let directory = directoryURL() else { throw CocoaError(.fileReadUnknown) }
+        guard let parent = try checkedStat(directory) else { return nil }
+        guard fileType(parent) == mode_t(S_IFDIR) else { throw CocoaError(.fileReadNoPermission) }
+        let url = directory.appendingPathComponent("index.plist", isDirectory: false)
+        guard let info = try checkedStat(url) else { return nil }
+        guard isPrivateRegularFile(info) else { throw CocoaError(.fileReadNoPermission) }
+        return (url, info)
+    }
+
     private nonisolated static func valid(_ entry: Entry) -> Bool {
         guard entry.key.valid else { return false }
         // EvidenceTape's initializer/decoder already validates every scalar,
@@ -228,11 +276,15 @@ actor EvidenceCache {
         return nil
     }
 
+    private nonisolated static func directoryURL() -> URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .standardizedFileURL.resolvingSymlinksInPath()
+            .appendingPathComponent("ZXC-EvidenceCache-v1", isDirectory: true)
+    }
+
     private nonisolated static func indexURL(create: Bool) -> URL? {
         let fm = FileManager.default
-        guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
-        let directory = caches.standardizedFileURL.resolvingSymlinksInPath()
-            .appendingPathComponent("ZXC-EvidenceCache-v1", isDirectory: true)
+        guard let directory = directoryURL() else { return nil }
         if let info = statItem(directory) {
             guard fileType(info) == mode_t(S_IFDIR) else { return nil }
         } else {
