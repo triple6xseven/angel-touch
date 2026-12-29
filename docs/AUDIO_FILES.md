@@ -48,6 +48,22 @@ The bars show byte sizes. The difference is storage saved or added. The signal r
 
 Share, save to Files, drag the generated copy or add it as a new sound. The app never replaces a source to achieve a smaller library. The shared copy retains a temporary lease. **Try another setting** closes the current comparison and returns to the choices. Cancellation does not publish a result to the user. Original media, project edits and active shortcut settings stay intact.
 
+### Edit a library sound
+
+Select **Edit audio and EQ** in the sound’s menu. This working copy lives outside the project. Open it from the library after saving an exported clip or extracted track, or import your own audio. Range handles act on the original PCM sample clock. Drag either edge, enter seconds or sample frames, nudge by one sample frame or play the original and choose **Use A–B**. Zoom up to 64×. The waveform shows 4,096 or fewer absolute peak bins across the whole file. It cannot show detail within one bin. For exact boundaries use the numeric controls.
+
+**Keep** exports only the selection. **Cut out** removes it and joins the neighbours directly, which may click. **Silence** zeros both channels throughout the selection without shortening the file. The end point is exclusive. Short edits can use fades down to a single sample. Fades apply to the two outer edges after the edit. The sheet keeps up to 40 undo steps (⌘Z and ⇧⌘Z). Closing discards the session.
+
+**Gain and EQ** has 80, 250, 1,000, 3,000 and 10,000 Hz controls when supported by the native sample rate. Each offers ±12 dB. The [peaking filters](https://www.w3.org/TR/audio-eq-cookbook/) use Q = 1. Gain is 0–300% digital amplitude, with 100% as the initial setting. Changing gain or EQ enables a stereo-linked sample peak limiter at −1 dBFS with 5 ms lookahead and an 80 ms release time constant. Pure trims keep the original levels unless the limiter is requested. The display reports sample peaks and RMS. It does not measure true peak, perceived loudness or device output. A 300% signal is three times the amplitude before limiting. The app leaves system volume and headphone protection alone.
+
+**Output** renders a separate Float32 WAV with the original rate and channel count, up to 2 GiB. It verifies all sample bytes after an independent decode. Switch A/B to compare original and copy at corresponding source positions. Switching pauses playback. You choose when to play. Save to Files or the library, drag or share. To compress the finished edit, save it in the library and choose **Convert or compress** on that copy. The shelf stores whole files and does not transfer project automation or source tags into new WAVs.
+
+The Release Swift tests exercise impulse response, channel linking, over-range inputs, time parsing and boundary edits. The iPad test app checks ten generated native edits with planar readback, file preservation and actual UI actions. Device latency, energy use and Bluetooth output require physical tests.
+
+A temporary result is marked as saved only after Files or the sound library confirms that exact copy. Closing an unsaved render asks for confirmation. Cancelling leaves the waveform, edits and WAV available. A share destination may already have copied a file, but the app cannot verify what the recipient kept. **Continue editing** returns to the settings for another render.
+
+Dragging vertically over the waveform scrolls the page. A horizontal drag moves the closest boundary. Each completed change to the selection has one Undo step. The library checks an exported file's identity before copying, after staging and just before publication. A replacement cancels the add even when its byte count matches.
+
 ### Other transfers
 
 In **Projects**, use the existing backup action for an editable project and **Share project backup** when the archive is ready. This includes original media. It can expose untrimmed material and is unencrypted. Use a rendered movie for a viewing copy. Review reports and keyboard profiles also have explicit export controls.

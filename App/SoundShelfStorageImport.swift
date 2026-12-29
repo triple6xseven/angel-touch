@@ -129,6 +129,12 @@ extension SoundShelfStorage {
                         }
                         if !more { break }
                     }
+                    // EOF may arrive before the reader posts completion.
+                    for _ in 0..<200 {
+                        if reader.status != .reading { break }
+                        try await Task.sleep(nanoseconds: 5_000_000)
+                    }
+                    try Task.checkCancellation()
                     guard frames > 0, reader.status == .completed else { throw Issue.unsupported }
                 }, onCancel: {
                     if reader.status == .reading { reader.cancelReading() }

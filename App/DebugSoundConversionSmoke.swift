@@ -33,7 +33,7 @@ enum DebugSoundConversionSmoke {
         }
     }
 
-    private struct Probe {
+    struct Probe {
         let rate: Int
         let channels: Int
         let floating: Bool
@@ -101,6 +101,7 @@ enum DebugSoundConversionSmoke {
         defer { try? fm.removeItem(at: scratch) }
         let store = SoundShelfStore(root: scratch.appendingPathComponent("Library", isDirectory: true))
         var wave = 0, aac = 0, alac = 0
+        var encoderReports = [String]()
         var bytes: Int64 = 0
         var step = "setup"
         do {
@@ -125,6 +126,7 @@ enum DebugSoundConversionSmoke {
                     throw Failure("Plan \(plan.sampleRate) Hz, \(plan.channels) ch, \(plan.frames) frames, " +
                                   "\(plan.duration) s, \(plan.sourceBytes) bytes, \(plan.formats).")
                 }
+                let aacBefore = aac, alacBefore = alac
                 for format in plan.formats {
                     try Task.checkCancellation()
                     let owner = try AudioShareDirectory()
@@ -158,6 +160,12 @@ enum DebugSoundConversionSmoke {
                     else { alac += 1 }
                     bytes += result.bytes
                 }
+                // The device may not expose every codec at both rates.
+                // Count only profiles independently decoded and checked.
+                for (name, count) in [("AAC", aac - aacBefore), ("ALAC", alac - alacBefore)] {
+                    let result = count > 0 ? "\(count) verified" : "unavailable, not tested"
+                    encoderReports.append("\(probe.rate) Hz \(name) \(result)")
+                }
                 step = "\(probe.name) negative controls"
                 try await negativeControls(item, source: source)
                 guard try await store.url(for: item) == source, try hash(source) == digest, try hash(original) == digest
@@ -165,7 +173,8 @@ enum DebugSoundConversionSmoke {
             }
             try Task.checkCancellation()
             return "Conversion verified · WAV \(wave) · AAC \(aac) · ALAC \(alac) · \(bytes) bytes · " +
-                "48 kHz stereo · 44.1 kHz mono · pulse timing and RMS · SHA-256 unchanged · cancellation and refusals"
+                "48 kHz stereo · 44.1 kHz mono · pulse timing and RMS · SHA-256 unchanged · cancellation and refusals · " +
+                encoderReports.joined(separator: " · ")
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -259,6 +268,12 @@ enum DebugSoundConversionSmoke {
             guard status == noErr else { throw Failure("PCM copy status \(status).") }
             pcm.append(contentsOf: chunk)
         }
+        // EOF can arrive a little before the reader publishes its final state.
+        for _ in 0..<200 {
+            if reader.status != .reading { break }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        try Task.checkCancellation()
         let frames = pcm.count / probe.channels
         guard reader.status == .completed, abs(frames - probe.rate) <= tolerance,
               frames == Int((seconds * Double(probe.rate)).rounded()) else {

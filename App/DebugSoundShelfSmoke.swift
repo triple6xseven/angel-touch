@@ -31,6 +31,8 @@ enum DebugSoundShelfSmoke {
         var step = "pre-cancelled import"
         do {
             try await cancellation(store, source: source)
+            step = "same-size output replacement"
+            try await guardedCopies(store, bytes: bytes)
             step = "staging the generated WAV"
             let first = try await store.add(source, title: "  Удар 🎙️  ")
             let file = try await store.url(for: first)
@@ -76,7 +78,7 @@ enum DebugSoundShelfSmoke {
                   try await SoundShelfStore(root: root).list().isEmpty
             else { throw Failure("A selected original was changed, or a test item survived removal.") }
             try Task.checkCancellation()
-            return "Shelf verified · \(bytes.count) WAV bytes · restart · duplicate · stale edit and removal · links · corruption · cancellation · independent project copy"
+            return "Shelf verified · \(bytes.count) WAV bytes · 3 stale copies blocked · restart · duplicate · stale edit and removal · links · corruption · cancellation · independent project copy"
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -93,6 +95,56 @@ enum DebugSoundShelfSmoke {
             return
         }
         throw Failure("Unexpected success for \(name).")
+    }
+
+    /// A valid WAV with identical bytes can replace the temporary result
+    /// after the button was shown. Test admission, staged read and final move.
+    private final class Swap: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        private let checkpoint: Int
+        private let file: SharedAudioFile
+        private let data: Data
+
+        init(_ file: SharedAudioFile, data: Data, checkpoint: Int) {
+            self.file = file
+            self.data = data
+            self.checkpoint = checkpoint
+        }
+
+        func check() -> Bool {
+            lock.withLock {
+                count += 1
+                if count == checkpoint {
+                    do { try data.write(to: file.url, options: .atomic) }
+                    catch { return false }
+                }
+                return file.isCurrent
+            }
+        }
+    }
+
+    private static func guardedCopies(_ store: SoundShelfStore, bytes: Data) async throws {
+        let size = Int64(bytes.count)
+        let plan = try SoundConversionPlan(sampleRate: 16_000, channels: 1, frames: 96_000,
+                                           sourceBytes: size, supported: [.wav16])
+        let result = try plan.output(format: .wav16, sampleRate: 16_000, channels: 1,
+                                     frames: 96_000, bytes: size)
+        for checkpoint in 1...3 {
+            let folder = try AudioShareDirectory()
+            let url = folder.url.appendingPathComponent("Synthetic.wav")
+            defer { folder.discardUnpublished(url) }
+            try bytes.write(to: url, options: .withoutOverwriting)
+            let file = try SharedAudioFile.converted(result, url: url, owner: folder)
+            guard file.isCurrent else { throw Failure("Newly staged sound was unavailable.") }
+            let swap = Swap(file, data: bytes, checkpoint: checkpoint)
+            try await reject(.unavailable, "temporary WAV replacement \(checkpoint)") {
+                _ = try await store.add(url, title: "Copy", validating: { swap.check() })
+            }
+            guard !file.isCurrent, try Data(contentsOf: url) == bytes, try await store.list().isEmpty else {
+                throw Failure("Temporary WAV replacement \(checkpoint) changed the library or its source.")
+            }
+        }
     }
 
     private static func cancellation(_ store: SoundShelfStore, source: URL) async throws {

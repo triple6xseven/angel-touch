@@ -79,6 +79,7 @@ final class SoundShelfInteractions: XCTestCase {
         let summary = app.staticTexts["fixture.shelf.checked"].label
         print("[Sound library] \(summary)")
         XCTAssertTrue(summary.hasPrefix("Shelf verified"))
+        XCTAssertTrue(summary.contains("3 stale copies blocked"))
         XCTAssertTrue(summary.contains("independent project copy"))
     }
 

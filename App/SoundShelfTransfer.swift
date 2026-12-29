@@ -120,6 +120,7 @@ final class SoundShelfDrop: Transferable, @unchecked Sendable {
 struct SaveSoundButton: View {
     let item: SharedAudioFile
     var proposedName: String? = nil
+    var onSaved: () -> Void = {}
     @Environment(\.soundShelfStore) private var store
     @State private var adding = false
     @State private var naming = false
@@ -165,7 +166,8 @@ struct SaveSoundButton: View {
             defer { adding = false }
             do {
                 guard item.isCurrent else { throw SoundShelf.Issue.unavailable }
-                saved = try await store.add(item.url, title: name)
+                saved = try await store.add(item.url, title: name, validating: { [item] in item.isCurrent })
+                onSaved()
             } catch {
                 if !Task.isCancelled { failure = soundIssue(error) }
             }

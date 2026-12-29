@@ -64,7 +64,7 @@ private extension SoundConversionPlan.Format {
     }
 }
 
-private func conversionMessage(_ error: Error) -> String {
+func conversionMessage(_ error: Error) -> String {
     if error is SoundShelf.Issue { return soundIssue(error) }
     switch error as? SoundConversionPlan.Issue {
     case .invalidSource: return convertText("This sound changed. Close this window and open the current copy.")

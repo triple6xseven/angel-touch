@@ -161,7 +161,7 @@ struct SharedAudioFile: Transferable, Sendable {
     fileprivate struct Stamp: Equatable, Sendable {
         let device: Int32
         let inode: UInt64
-        let size, seconds, nanos: Int64
+        let size, seconds, nanos, changedSeconds, changedNanos: Int64
         init?(_ url: URL) {
             var info = stat()
             guard url.isFileURL, url.resolvingSymlinksInPath().path == url.path,
@@ -172,6 +172,8 @@ struct SharedAudioFile: Transferable, Sendable {
             size = info.st_size
             seconds = Int64(info.st_mtimespec.tv_sec)
             nanos = Int64(info.st_mtimespec.tv_nsec)
+            changedSeconds = Int64(info.st_ctimespec.tv_sec)
+            changedNanos = Int64(info.st_ctimespec.tv_nsec)
         }
     }
 }
