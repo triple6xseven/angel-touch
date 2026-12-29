@@ -31,6 +31,59 @@ final class WaveformEnvelopeTests: XCTestCase {
         XCTAssertEqual(result.levels[2]?.peak, 1)
     }
 
+    func testFractionalSampleTrimsExcludePaddedPeaksAndPreserveBothEnds() throws {
+        // At 16 kHz, ticks 143 and 181 lie 1/3 and 2/3 of the way
+        // through a frame. Rounding the reader range inward can lose more
+        // than half a frame at both ends. Include only timestamps inside
+        // the actual trim, even if an adjacent sample has maximum energy.
+        let tile = try XCTUnwrap(WaveformEnvelope.Tile(source: 143..<181, binTicks: 1))
+        XCTAssertEqual(tile.readRange, 142..<182)
+        for rate in [16_000, 22_050, 32_000, 44_100, 48_000] {
+            let from = (Int(tile.readRange.lowerBound) * rate + 599) / 600
+            let to = Int(tile.readRange.upperBound) * rate / 600
+            let first = (143 * rate + 599) / 600
+            let past = (181 * rate + 599) / 600
+            var samples = [Int16](repeating: .min, count: to - from)
+            for i in first..<past { samples[i - from] = 0 }
+            samples[first - from] = 8_192
+            samples[past - from - 1] = -16_384
+            var builder = WaveformEnvelope.Accumulator(tile: tile)
+            let hz = Double(rate)
+            let start = Double(from) / hz - 143.0 / 600
+            let end = Double(to) / hz - 143.0 / 600
+            try samples.withUnsafeBufferPointer {
+                try builder.append($0, channels: 1, sampleRate: hz, first: start, output: start..<end)
+            }
+            let result = builder.finish()
+            XCTAssertEqual(result.levels.count, 38)
+            XCTAssertEqual(result.levels[0]?.peak, 0.25, "First at \(rate) Hz")
+            XCTAssertEqual(result.levels[37]?.peak, 0.5, "Last at \(rate) Hz")
+            XCTAssertTrue(result.levels[1..<37].allSatisfy { $0?.peak == 0 }, "Middle at \(rate) Hz")
+        }
+        let maxTick = Int64.max
+        let first = try XCTUnwrap(WaveformEnvelope.Tile(source: 0..<1, binTicks: 1))
+        let last = try XCTUnwrap(WaveformEnvelope.Tile(source: (maxTick - 1)..<maxTick, binTicks: 1))
+        XCTAssertEqual(first.readRange, 0..<2)
+        XCTAssertEqual(last.readRange, (maxTick - 2)..<maxTick)
+    }
+
+    func testMissingSampleInsideFractionalBinIsStillUnknown() throws {
+        let tile = try XCTUnwrap(WaveformEnvelope.Tile(source: 0..<3, binTicks: 1))
+        var builder = WaveformEnvelope.Accumulator(tile: tile)
+        let rate = 44_100.0
+        try [Int16](repeating: 0, count: 100).withUnsafeBufferPointer {
+            try builder.append($0, channels: 1, sampleRate: rate, first: 0, output: 0..<1)
+        }
+        // Frame 100 is absent, though all decoded samples are digital silence.
+        try [Int16](repeating: 0, count: 120).withUnsafeBufferPointer {
+            try builder.append($0, channels: 1, sampleRate: rate, first: 101 / rate, output: 0..<1)
+        }
+        let levels = builder.finish().levels
+        XCTAssertEqual(levels[0]?.peak, 0)
+        XCTAssertNil(levels[1])
+        XCTAssertEqual(levels[2]?.peak, 0)
+    }
+
     func testTimeGapsOverlapAndMissingMappingAreUnknown() throws {
         var builder = try builder()
         try [Int16](repeating: 0, count: 10).withUnsafeBufferPointer { pcm in
@@ -115,8 +168,7 @@ final class WaveformEnvelopeTests: XCTestCase {
         let map = try XCTUnwrap(ClipTimeMap(sourceStart: 0, sourceDuration: hour,
                                            timelineStart: 0, timelineDuration: hour))
         let tiles = WaveformEnvelope.tiles(map: map, visible: 0..<hour, width: 320)
-        XCTAssertLessThanOrEqual(tiles.reduce(Int64.zero) { $0 + $1.source.upperBound - $1.source.lowerBound },
-                                 90 * Int64(Project.timescale))
+        XCTAssertLessThanOrEqual(tiles.reduce(0) { $0 + $1.readRange.count }, 90 * Int(Project.timescale))
         XCTAssertEqual(tiles.first?.source.lowerBound, 0)
         XCTAssertEqual(tiles.last?.source.upperBound, hour)
         XCTAssertGreaterThan(tiles.count, 2)
@@ -140,9 +192,54 @@ final class WaveformEnvelopeTests: XCTestCase {
         XCTAssertEqual(tiles.first?.source.lowerBound, actual.lowerBound)
         XCTAssertEqual(tiles.last?.source.upperBound, actual.upperBound)
         XCTAssertEqual(tiles, WaveformEnvelope.tiles(map: map, visible: viewport, width: 2_000))
-        XCTAssertLessThanOrEqual(tiles.reduce(0) { $0 + $1.source.count }, 90 * Int(Project.timescale))
+        XCTAssertLessThanOrEqual(tiles.reduce(0) { $0 + $1.readRange.count }, 90 * Int(Project.timescale))
         XCTAssertTrue(tiles.allSatisfy { $0.source.lowerBound >= actual.lowerBound &&
             $0.source.upperBound <= actual.upperBound && map.timelineRange(forSourceRange: $0.source) != nil })
+    }
+
+    func testReadBudgetIncludesContextAtThresholdAndHugeOrigins() throws {
+        for length: Int64 in [53_980, 54_000, 54_001, 2_160_000, 8_640_000] {
+            for origin: Int64 in [0, 1, 17_999, Int64.max - length] {
+                let map = try XCTUnwrap(ClipTimeMap(sourceStart: origin, sourceDuration: length,
+                                                    timelineStart: 0, timelineDuration: length))
+                for width in [44.0, 320, 384, 1_024, 8_192] {
+                    let tiles = WaveformEnvelope.tiles(map: map, visible: 0..<length, width: width)
+                    XCTAssertFalse(tiles.isEmpty)
+                    XCTAssertLessThanOrEqual(tiles.count, WaveformEnvelope.maximumTiles)
+                    XCTAssertLessThanOrEqual(tiles.reduce(0) { $0 + $1.readRange.count }, 54_000)
+                    XCTAssertEqual(tiles.first?.source.lowerBound, origin)
+                    XCTAssertEqual(tiles.last?.source.upperBound, origin + length)
+                    for (left, right) in zip(tiles, tiles.dropFirst()) {
+                        XCTAssertLessThanOrEqual(left.source.upperBound, right.source.lowerBound)
+                    }
+                    if length == 54_000, width >= 320 {
+                        // Do not discard half the budget when the first or
+                        // last underlying grid cell has only one source tick.
+                        XCTAssertGreaterThan(tiles.reduce(0) { $0 + $1.source.count }, 53_900)
+                    }
+                }
+            }
+        }
+    }
+
+    func testSparseOverviewPreservesNarrowEdgeAttacksAtNonIntegralSpeed() throws {
+        // At 3.5x the viewport can begin less than a project tick before a
+        // grid boundary. An isolated one-tick probe could project to nil.
+        let map = try XCTUnwrap(ClipTimeMap(sourceStart: 1, sourceDuration: 2_520_000,
+                                            timelineStart: 0, timelineDuration: 720_000))
+        let visible: Range<Int64> = 25_714..<514_286
+        let actual = try XCTUnwrap(map.sourceRange(forTimelineRange: visible))
+        for width in [8.0, 384] {
+            let tiles = WaveformEnvelope.tiles(map: map, visible: visible, width: width)
+            let first = try XCTUnwrap(tiles.first)
+            let last = try XCTUnwrap(tiles.last)
+            XCTAssertEqual(first.source.lowerBound, actual.lowerBound)
+            XCTAssertEqual(last.source.upperBound, actual.upperBound)
+            XCTAssertGreaterThan(first.source.count, 1_000)
+            XCTAssertGreaterThan(last.source.count, 1_000)
+            XCTAssertTrue(tiles.allSatisfy { map.timelineRange(forSourceRange: $0.source) != nil })
+            XCTAssertLessThanOrEqual(tiles.reduce(0) { $0 + $1.readRange.count }, 54_000)
+        }
     }
 
     func testFastTrimNearTileBoundaryCannotDropFirstAudibleBin() throws {

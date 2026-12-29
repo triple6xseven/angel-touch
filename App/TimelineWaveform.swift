@@ -117,35 +117,33 @@ struct TimelineWaveform: View {
         }
         displayed = result
         guard !result.noAudio else { return }
-        for tile in request.tiles where !result.tiles.contains(where: { $0.tile == tile }) {
-            var retryDelay: UInt64 = 80_000_000
-            // Do not permanently skip a visible tile just because two other
-            // clips were decoding for a few seconds. One cancellable sleep per
-            // strip; the cache still owns at most two workers, with no queue.
-            while true {
+        var pending = request.tiles.filter { tile in !result.tiles.contains { $0.tile == tile } }
+        if pending.count > 2 {
+            // Show both ends before filling the interior of a long overview.
+            let last = pending.removeLast()
+            pending.insert(last, at: 1)
+        }
+        for tile in pending {
+            guard !Task.isCancelled else { return }
+            let outcome = await cache.load(source: source, tile: tile)
+            guard !Task.isCancelled else { return }
+            switch outcome {
+            case .measured(let envelope, _):
+                result.tiles.append(envelope)
+                displayed = result
+            case .noAudio:
+                result.noAudio = true
+                displayed = result
+                return
+            case .unavailable:
+                // A failed region stays dotted. Keep measuring later
+                // regions only while the original still matches.
+                let current = await cache.source(for: asset)
                 guard !Task.isCancelled else { return }
-                let outcome = await cache.load(source: source, tile: tile)
-                guard !Task.isCancelled else { return }
-                switch outcome {
-                case .measured(let envelope, _):
-                    result.tiles.append(envelope)
-                    displayed = result
-                case .noAudio:
-                    result.noAudio = true
-                    displayed = result
+                guard current == source else {
+                    displayed = nil
                     return
-                case .unavailable:
-                    // The file may have been replaced while decoding. Never
-                    // keep a partial waveform from a now-stale source.
-                    if await cache.source(for: asset) != source, !Task.isCancelled { displayed = nil }
-                    return
-                case .busy:
-                    do { try await Task.sleep(nanoseconds: retryDelay) }
-                    catch { return }
-                    retryDelay = min(retryDelay * 2, 1_000_000_000)
-                    continue
                 }
-                break
             }
         }
     }

@@ -29,7 +29,16 @@ actor AudioWaveformCache {
 
     enum Result: Sendable {
         case measured(WaveformEnvelope, cacheHit: Bool)
-        case noAudio, unavailable, busy
+        case noAudio, unavailable
+    }
+
+    /// Decoder attachments describe the source buffer itself. A clip's
+    /// separate retiming is applied later by ClipTimeMap. A non-unit or
+    /// reversed buffer cannot be indexed using the native PCM rate.
+    static func hasNativeTiming(speed: CFTypeRef?, reverse: CFTypeRef?) -> Bool {
+        if let speed, (speed as? NSNumber)?.doubleValue != 1 { return false }
+        if let reverse, (reverse as? NSNumber)?.boolValue != false { return false }
+        return true
     }
 
     private struct Entry {
@@ -43,7 +52,7 @@ actor AudioWaveformCache {
 
     func source(for asset: MediaAsset) async -> Source? {
         guard !Task.isCancelled, asset.durationTicks > 0, asset.kind != .image,
-              let url = try? await MediaPipeline.mediaURL(for: asset),
+              let url = try? await MediaPipeline.mediaURL(for: asset), !Task.isCancelled,
               let identity = EvidenceCache.key(for: url, assetID: asset.id, startTicks: 0, durationTicks: 1),
               let values = try? url.resourceValues(forKeys: [.isUbiquitousItemKey]),
               values.isUbiquitousItem != true else { return nil }
@@ -61,8 +70,24 @@ actor AudioWaveformCache {
     }
     #endif
 
+    /// A busy decoder is not a permanent gap. Only the requesting view
+    /// waits, with bounded backoff and automatic cancellation on scroll.
+    /// No pending work or additional readers are retained by the cache.
     func load(source: Source, tile: WaveformEnvelope.Tile) async -> Result {
-        guard !Task.isCancelled, tile.source.upperBound <= source.duration else { return .unavailable }
+        guard tile.source.upperBound <= source.duration else { return .unavailable }
+        var delay: UInt64 = 80_000_000
+        while !Task.isCancelled {
+            if let result = await attempt(source: source, tile: tile) {
+                return Task.isCancelled ? .unavailable : result
+            }
+            do { try await Task.sleep(nanoseconds: delay) } catch { break }
+            delay = min(1_000_000_000, delay * 2)
+        }
+        return .unavailable
+    }
+
+    /// nil means either a duplicate is in flight or both slots are busy.
+    private func attempt(source: Source, tile: WaveformEnvelope.Tile) async -> Result? {
         let key = Key(identity: source.identity, tile: tile)
         let position = entries.firstIndex { entry in
             if entry.key == key { return true }
@@ -71,7 +96,7 @@ actor AudioWaveformCache {
             return false
         }
         // Avoid repeated filesystem checks while both workers are busy.
-        guard position != nil || (active.count < 2 && !active.contains(key)) else { return .busy }
+        guard position != nil || (active.count < 2 && !active.contains(key)) else { return nil }
         guard source.isCurrent() else { return .unavailable }
         if let position {
             let hit = entries.remove(at: position)
@@ -81,8 +106,9 @@ actor AudioWaveformCache {
             }
             return hit.result
         }
-        // No unbounded decoder queue. A visible task can briefly retry.
-        guard active.count < 2, active.insert(key).inserted else { return .busy }
+        // No suspension between admission and acquiring a slot. Keep it
+        // through cancellation until the native worker has actually exited.
+        active.insert(key)
         defer { active.remove(key) }
         let worker = Task.detached(priority: .utility) {
             try await WaveformReader.decode(source.url, tile: tile)
@@ -161,7 +187,15 @@ private enum WaveformReader {
             output.alwaysCopiesSampleData = false
             guard reader.canAdd(output) else { throw Failure.cannotDecode }
             reader.add(output)
-            reader.timeRange = selected
+            // Keep the reporting window exactly half-open. Decode context
+            // outside it only to protect fractional sample boundaries.
+            let context = CMTimeRange(
+                start: CMTime(value: tile.readRange.lowerBound, timescale: Project.timescale),
+                end: CMTime(value: tile.readRange.upperBound, timescale: Project.timescale))
+            let read = CMTimeRangeGetIntersection(context, otherRange: trackRange)
+            guard read.isValid, read.start.isNumeric, read.duration.isNumeric,
+                  read.duration > .zero else { throw Failure.invalid }
+            reader.timeRange = read
             return try await withTaskCancellationHandler(operation: {
                 try Task.checkCancellation()
                 guard reader.startReading() else { throw Failure.cannotDecode }
@@ -198,7 +232,11 @@ private enum WaveformReader {
             throw Failure.invalid
         }
         let channels = Int(pcm.mChannelsPerFrame)
-        guard pcm.mFormatID == kAudioFormatLinearPCM, (1...8).contains(channels),
+        guard AudioWaveformCache.hasNativeTiming(
+                speed: CMGetAttachment(sample, key: kCMSampleBufferAttachmentKey_SpeedMultiplier, attachmentModeOut: nil),
+                reverse: CMGetAttachment(sample, key: kCMSampleBufferAttachmentKey_Reverse, attachmentModeOut: nil)
+              ),
+              pcm.mFormatID == kAudioFormatLinearPCM, (1...8).contains(channels),
               frames > 0, frames <= 4_194_304 / channels,
               (600...384_000).contains(pcm.mSampleRate),
               pcm.mBitsPerChannel == 16, pcm.mBytesPerFrame == UInt32(channels * 2),
@@ -216,8 +254,12 @@ private enum WaveformReader {
               last.presentationTimeStamp.isNumeric,
               abs((last.presentationTimeStamp - pts).seconds * pcm.mSampleRate - Double(frames - 1)) <= 0.5
         else { throw Failure.invalid }
-        let lower = max(window.lowerBound, (start - origin).seconds)
-        let upper = min(window.upperBound, (start + duration - origin).seconds)
+        let first = (pts - origin).seconds
+        let outputStart = (start - origin).seconds
+        let outputEnd = (start + duration - origin).seconds
+        guard first.isFinite, outputStart.isFinite, outputEnd.isFinite else { throw Failure.invalid }
+        let lower = max(window.lowerBound, outputStart)
+        let upper = min(window.upperBound, outputEnd)
         guard lower < upper else { return }
         try sample.withAudioBufferList(blockBufferMemoryAllocator: nil,
                                        flags: .audioBufferListAssure16ByteAlignment) { list, _ in
@@ -227,7 +269,7 @@ private enum WaveformReader {
             let values = UnsafeBufferPointer(start: data.assumingMemoryBound(to: Int16.self),
                                              count: frames * channels)
             try bins.append(values, channels: channels, sampleRate: pcm.mSampleRate,
-                            first: (pts - origin).seconds, output: lower..<upper)
+                            first: first, output: lower..<upper)
         }
     }
 }

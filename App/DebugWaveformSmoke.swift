@@ -14,6 +14,13 @@ enum DebugWaveformSmoke {
     }
 
     static func run() async throws -> String {
+        guard AudioWaveformCache.hasNativeTiming(speed: nil, reverse: nil),
+              AudioWaveformCache.hasNativeTiming(speed: NSNumber(value: 1), reverse: NSNumber(value: false)),
+              !AudioWaveformCache.hasNativeTiming(speed: NSNumber(value: 2), reverse: nil),
+              !AudioWaveformCache.hasNativeTiming(speed: NSNumber(value: Double.nan), reverse: nil),
+              !AudioWaveformCache.hasNativeTiming(speed: nil, reverse: NSNumber(value: true))
+        else { throw Failure(detail: "Incorrect native PCM timing policy.") }
+
         let fm = FileManager.default
         let url = try DemoFixture.makeAudio()
         defer { DemoFixture.discardAudio(at: url) }
@@ -42,6 +49,39 @@ enum DebugWaveformSmoke {
               case .unavailable = await cache.load(source: source, tile: invalid),
               try Data(contentsOf: staged) == bytes
         else { throw Failure(detail: "Source trim, exclusive endpoint or original bytes mismatch.") }
+
+        // The pulse starts at tick 144 and ends just before tick 180.
+        // At 16 kHz, ticks 143 and 181 are between frames. Race three
+        // trims and one duplicate against the two-slot decoder limit.
+        guard let a = WaveformEnvelope.Tile(source: 143..<181, binTicks: 1),
+              let b = WaveformEnvelope.Tile(source: 443..<481, binTicks: 1),
+              let c = WaveformEnvelope.Tile(source: 743..<781, binTicks: 1)
+        else { throw Failure(detail: "Cannot create fractional sample trims.") }
+        async let first = cache.load(source: source, tile: a)
+        async let repeatRead = cache.load(source: source, tile: a)
+        async let middle = cache.load(source: source, tile: b)
+        async let last = cache.load(source: source, tile: c)
+        let reads = await (first, repeatRead, middle, last)
+        guard case .measured(let head, let hit) = reads.0,
+              case .measured(let duplicate, let duplicateHit) = reads.1,
+              case .measured(let mid, _) = reads.2,
+              case .measured(let tail, _) = reads.3,
+              head == duplicate, hit != duplicateHit else {
+            throw Failure(detail: "Concurrent or repeated decoder request dropped a waveform.")
+        }
+        for sampled in [head, mid, tail] {
+            guard sampled.levels.count == 38, sampled.levels[0]?.peak == 0,
+                  sampled.levels[37]?.peak == 0,
+                  sampled.levels[1..<37].allSatisfy({ ($0?.peak ?? 0) > 0.75 }) else {
+                throw Failure(detail: "Fractional sample trim lost a bin or leaked an adjacent peak.")
+            }
+        }
+        var invalidName = audio
+        invalidName.filename = "../" + audio.filename
+        guard await cache.source(for: invalidName) == nil,
+              try Data(contentsOf: staged) == bytes else {
+            throw Failure(detail: "Invalid source path was accepted or the staged original changed.")
+        }
 
         let cancelled = Task {
             withUnsafeCurrentTask { $0?.cancel() }
@@ -76,7 +116,8 @@ enum DebugWaveformSmoke {
         else { throw Failure(detail: "Cannot write diagnostic movie.") }
         try await session.export(to: movie, as: .mov)
         let delayed = try await MediaPipeline.importFile(movie)
-        defer { try? MediaPipeline.discardUncommittedImport(delayed) }
+        var removedDelayed = false
+        defer { if !removedDelayed { try? MediaPipeline.discardUncommittedImport(delayed) } }
         guard delayed.kind == .video, let input = await cache.source(for: delayed),
               let tile = WaveformEnvelope.Tile(source: 0..<600, binTicks: 15),
               case .measured(let measured, false) = await cache.load(source: input, tile: tile),
@@ -86,7 +127,9 @@ enum DebugWaveformSmoke {
 
         // Invalidate only the generated copy. A stale hit must now fail.
         try MediaPipeline.discardUncommittedImport(delayed)
-        guard case .unavailable = await cache.load(source: input, tile: tile) else {
+        removedDelayed = true
+        guard case .unavailable = await cache.load(source: input, tile: tile),
+              await cache.source(for: delayed) == nil else {
             throw Failure(detail: "Removed original still produced cached waveform data.")
         }
         return "Waveform: 240 PCM bins, pulse and silence, trim, delayed video, cancellation and cache verified."

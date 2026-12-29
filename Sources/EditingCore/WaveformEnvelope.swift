@@ -23,6 +23,15 @@ public struct WaveformEnvelope: Equatable, Sendable {
             self.count = Int((length - 1) / binTicks) + 1
         }
 
+        /// A 600 Hz boundary can fall between PCM frames. Read one tick
+        /// of context on each side so inward frame rounding cannot create
+        /// a gap at the cut. Only source itself may contribute measurements.
+        public var readRange: Range<Int64> {
+            let start = max(0, source.lowerBound - 1)
+            let end = source.upperBound == .max ? Int64.max : source.upperBound + 1
+            return start..<end
+        }
+
         public func sourceRange(at index: Int) -> Range<Int64>? {
             guard (0..<count).contains(index) else { return nil }
             let start = source.lowerBound + Int64(index) * binTicks
@@ -33,8 +42,8 @@ public struct WaveformEnvelope: Equatable, Sendable {
     public let tile: Tile
     public let levels: [Level?]
     public static let maximumTiles = 32
-    // Across one visible request, never read more than 90 seconds of source PCM.
-    // This bounds input duration, not device latency or a file's seek overhead.
+    // At most 90 seconds of requested reader windows per visible strip,
+    // including boundary context. Native codec pre-roll and seek cost vary.
     public static let maximumOverviewTicks = Int64(Project.timescale) * 90
 
     /// Quantize on a source grid so small pans share cached samples. Clip
@@ -72,25 +81,34 @@ public struct WaveformEnvelope: Equatable, Sendable {
             let stop = base + min(span, map.sourceEnd - base)
             return Tile(source: max(map.sourceStart, base)..<stop, binTicks: step)
         }
-        let total = selected.reduce(Int64.zero) { $0 + ($1.source.upperBound - $1.source.lowerBound) }
-        guard total > maximumOverviewTicks else { return selected }
+        let total = selected.reduce(0) { $0 + $1.readRange.count }
+        guard total > Int(maximumOverviewTicks) || count < last - first + 1 else { return selected }
 
-        // Sparse overview: one measured probe in each selected source tile.
-        // Anchor the outside probes at the visible edges; center the others.
-        // Preserve the full interval (and cache key) at normal zoom levels.
-        let allowance = maximumOverviewTicks / Int64(selected.count)
+        // Budget decoder context for each probe, even at clip boundaries.
+        // Keep the outside windows pinned to the visible edges. A narrow
+        // sliver at the edge of a grid cell may collapse to zero timeline
+        // ticks at 4x, so let its probe cross that grid line. Clamp each
+        // interior probe around its stable grid center, reserving room for
+        // every later probe and never re-measuring a neighbouring interval.
+        guard !selected.isEmpty else { return [] }
+        let n = Int64(selected.count)
+        let allowance = maximumOverviewTicks / n - 2
+        let probe = min(span, allowance, (upper - lower) / n)
+        var previousEnd = lower
         return selected.enumerated().compactMap { index, tile in
-            let a = max(lower, tile.source.lowerBound), b = min(upper, tile.source.upperBound)
-            guard a < b else { return nil }
-            let step = min(tile.binTicks, allowance)
-            let width = min(b - a, (allowance / step) * step)
-            let offset = index == 0 ? 0 : (index == selected.count - 1 ? b - a - width : (b - a - width) / 2)
-            let start = a + offset
-            return Tile(source: start..<(start + width), binTicks: step)
+            let latest = upper - (n - Int64(index)) * probe
+            let length = tile.source.upperBound - tile.source.lowerBound
+            let center = tile.source.lowerBound + (length - probe) / 2
+            let position: Int64
+            if index == 0 { position = lower }
+            else if index == selected.count - 1 { position = latest }
+            else { position = max(previousEnd, min(center, latest)) }
+            previousEnd = position + probe
+            return Tile(source: position..<previousEnd, binTicks: min(tile.binTicks, probe))
         }
     }
 
-    /// Streaming, interleaved signed 16-bit PCM. All seconds are relative to
+    /// Streaming, interleaved signed 16-bit little-endian PCM. Times are relative to
     /// the tile's source start. No sample storage survives append().
     public struct Accumulator {
         private struct Bin {
@@ -131,6 +149,7 @@ public struct WaveformEnvelope: Equatable, Sendable {
 
         public mutating func append(_ pcm: UnsafeBufferPointer<Int16>, channels: Int, sampleRate: Double,
                                     first: Double, output: Range<Double>) throws {
+            try Task.checkCancellation()
             guard (1...8).contains(channels), sampleRate.isFinite, (600...384_000).contains(sampleRate),
                   first.isFinite, output.lowerBound.isFinite, output.upperBound.isFinite,
                   pcm.count <= 4_194_304, pcm.count > 0, pcm.count.isMultiple(of: channels),
@@ -157,7 +176,7 @@ public struct WaveformEnvelope: Equatable, Sendable {
                 var squares = bins[index].squares
                 for offset in a..<b {
                     if offset.isMultiple(of: 16_384) { try Task.checkCancellation() }
-                    let magnitude = abs(Int(pcm[offset]))
+                    let magnitude = abs(Int(Int16(littleEndian: pcm[offset])))
                     peak = max(peak, magnitude)
                     squares += Double(magnitude * magnitude)
                 }
