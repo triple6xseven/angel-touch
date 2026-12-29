@@ -1,0 +1,30 @@
+name: Media tag byte and decoder checks
+on:
+  push:
+    branches:
+      - 'codex/angel-creator-tools-metadata-*'
+    paths:
+      - 'Sources/EditingCore/*Tag*.swift'
+      - 'Tests/EditingCoreTests/*Tag*.swift'
+      - 'CreatorFixtures/Tags/**'
+      - '.github/workflows/creator-tag-proof.yml'
+permissions:
+  contents: read
+jobs:
+  media-tags:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: swift test --filter Tag
+      - name: Compare original and edited streams with independent readers
+        run: |
+          set -eu
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg python3-pil
+          build=$(swift build --show-bin-path)
+          swiftc -I "$build/Modules" CreatorFixtures/Tags/main.swift "$build"/EditingCore.build/*.swift.o -o "$RUNNER_TEMP/TagCopy"
+          python3 CreatorFixtures/Tags/prove.py "$RUNNER_TEMP/TagCopy"
