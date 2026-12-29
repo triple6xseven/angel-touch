@@ -26,17 +26,18 @@ public struct SmartCropResult: Equatable, Sendable {
 }
 
 public enum SmartCrop {
-    private enum Tone: Equatable, Sendable { case black, white, clear }
+    private enum Tone: Equatable, Sendable { case black, white, clear, color(UInt8, UInt8, UInt8) }
     private struct Band: Sendable {
         let depth: Int
         let strength: Double
         static let none = Band(depth: 0, strength: 0)
     }
 
-    /// Detects contiguous near-black, near-white or transparent straight borders only.
+    /// Detects near-black, near-white or transparent straight borders. Optional
+    /// uniform colored mattes require stronger contrast and explicit review.
     /// Input must already be in display orientation and RGBA byte order. Padding is ignored.
     /// Intended for snap-to-edge suggestions; the caller must keep the original asset.
-    public static func detect(rgba: [UInt8], width: Int, height: Int, bytesPerRow: Int? = nil) -> SmartCropResult {
+    public static func detect(rgba: [UInt8], width: Int, height: Int, bytesPerRow: Int? = nil, allowColoredBorders: Bool = false) -> SmartCropResult {
         guard width > 0, height > 0, width <= Int.max / 4 else {
             return invalid(width, height)
         }
@@ -60,7 +61,7 @@ public enum SmartCrop {
             let r = rgba[i], g = rgba[i + 1], b = rgba[i + 2]
             if max(r, max(g,b)) <= 10 { return .black }
             if min(r, min(g,b)) >= 245 { return .white }
-            return nil
+            return allowColoredBorders ? .color(r,g,b) : nil
         }
 
         // 0 = credible border, 1 = slight compression deviation, 2 = not safe to discard.
@@ -73,6 +74,10 @@ public enum SmartCrop {
                 let r = rgba[i], g = rgba[i + 1], b = rgba[i + 2]
                 let distance = tone == .black ? max(r, max(g,b)) : 255 - min(r, min(g,b))
                 return distance <= 10 ? 0 : (distance <= 24 ? 1 : 2)
+            case let .color(r, g, b):
+                guard alpha >= 250 else { return 2 }
+                let distance = max(abs(Int(rgba[i])-Int(r)), max(abs(Int(rgba[i+1])-Int(g)), abs(Int(rgba[i+2])-Int(b))))
+                return distance <= 8 ? 0 : (distance <= 18 ? 1 : 2)
             }
         }
 
@@ -82,6 +87,9 @@ public enum SmartCrop {
             if alpha <= 12 { return true }
             guard alpha >= 128 else { return false }
             let r = rgba[i], g = rgba[i + 1], b = rgba[i + 2]
+            if case let .color(red, green, blue) = tone {
+                return max(abs(Int(r)-Int(red)), max(abs(Int(g)-Int(green)), abs(Int(b)-Int(blue)))) >= 54
+            }
             return tone == .black ? max(r, max(g,b)) >= 54 : min(r, min(g,b)) <= 201
         }
 
@@ -114,7 +122,9 @@ public enum SmartCrop {
             for pos in 0..<span where strongChange(offset(depth, pos), from: tone) { changed += 1 }
             let strength = Double(changed) / Double(span)
             // A slow fade or one bright HUD pixel isn't a hard matte/content boundary.
-            guard strength >= 0.30 else { return .none }
+            let required: Double
+            if case .color = tone { required = 0.75 } else { required = 0.30 }
+            guard strength >= required else { return .none }
             return Band(depth: depth, strength: strength)
         }
 

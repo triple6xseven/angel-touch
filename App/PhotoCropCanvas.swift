@@ -7,6 +7,20 @@ import EditingCore
 struct PhotoCropCanvas: View {
     @ObservedObject var session: StudioSession
     let original: CGImage
+    var body: some View {
+        PhotoCropFrameCanvas(edit: session.edit, original: original) { value in
+            session.change { $0.edit = value }
+        }
+    }
+}
+
+/// Shared free-crop surface. The caller owns the editable document and can
+/// stage corrections without committing a Photo Studio effect history.
+struct PhotoCropFrameCanvas: View {
+    let edit: PhotoEdit
+    let original: CGImage
+    var sourceSize: EditingSize? = nil
+    let onCommit: (PhotoEdit) -> Void
     @State private var draft: PhotoEdit?
     @State private var base: PhotoEdit?
     @State private var handle: PhotoEdit.CropHandle?
@@ -17,9 +31,9 @@ struct PhotoCropCanvas: View {
 
     var body: some View {
         GeometryReader { proxy in
-            viewport(edit: draft ?? session.edit, available: proxy.size)
+            viewport(edit: draft ?? edit, available: proxy.size)
         }
-        .onChange(of: session.edit) { _, value in
+        .onChange(of: edit) { _, value in
             if let base, value != base { draft = nil; self.base = nil; handle = nil; invalidatedDrag = true }
         }
     }
@@ -34,7 +48,7 @@ struct PhotoCropCanvas: View {
         let frame = CGRect(x: (available.width - size.width) / 2,
                            y: (available.height - size.height) / 2,
                            width: size.width, height: size.height)
-        if let region = edit.cropRegion(width: original.width, height: original.height) {
+        if let region = edit.cropRegion(width: sourceSize?.width ?? original.width, height: sourceSize?.height ?? original.height) {
             let box = CGRect(x: frame.minX + CGFloat(region.x) * size.width,
                              y: frame.minY + CGFloat(region.y) * size.height,
                              width: CGFloat(region.width) * size.width,
@@ -82,7 +96,7 @@ struct PhotoCropCanvas: View {
     private func updateDrag(_ value: DragGesture.Value, size: CGSize, box: CGRect) {
         guard !invalidatedDrag else { return }
         if base == nil {
-            base = session.edit
+            base = edit
             dragSize = size
             handle = hit(value.startLocation, box: box)
         }
@@ -94,14 +108,14 @@ struct PhotoCropCanvas: View {
         guard var edit = base, let handle else { return }
         let dx = Double(value.translation.width / dragSize.width)
         let dy = Double(value.translation.height / dragSize.height)
-        edit.adjustCrop(handle, dx: dx, dy: dy, width: original.width, height: original.height)
+        edit.adjustCrop(handle, dx: dx, dy: dy, width: sourceSize?.width ?? original.width, height: sourceSize?.height ?? original.height)
         draft = edit
     }
 
     private func finishDrag() {
         defer { draft = nil; base = nil; handle = nil; dragSize = nil; invalidatedDrag = false }
-        guard let base, let draft, session.edit == base else { return }
-        session.change { $0.edit = draft }
+        guard let base, let draft, edit == base else { return }
+        onCommit(draft)
     }
 
     private struct Nudge {
@@ -188,7 +202,9 @@ struct PhotoCropCanvas: View {
     }
 
     private func nudge(_ handle: PhotoEdit.CropHandle, _ x: Double, _ y: Double) {
-        session.change { $0.edit.adjustCrop(handle, dx: x, dy: y, width: original.width, height: original.height) }
+        var next = edit
+        next.adjustCrop(handle, dx: x, dy: y, width: sourceSize?.width ?? original.width, height: sourceSize?.height ?? original.height)
+        onCommit(next)
     }
 
     private func location(_ handle: PhotoEdit.CropHandle, box: CGRect) -> CGPoint {

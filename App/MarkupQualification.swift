@@ -50,26 +50,44 @@ enum MarkupQualification {
               let image=CGImageSourceCreateImageAtIndex(source,0,nil),image.width==240,image.height==120 else {
             throw Failure(errorDescription:"Markup PNG dimensions changed.")
         }
-        func pixel(_ x:Int,_ y:Int)throws->[Int] {
+        func pixel(_ x:Int,_ y:Int,in image:CGImage)throws->[Int] {
             guard let p=image.cropping(to:CGRect(x:x,y:y,width:1,height:1)),
                   let ctx=CGContext(data:nil,width:1,height:1,bitsPerComponent:8,bytesPerRow:4,
                     space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGBitmapInfo.byteOrder32Big.rawValue|CGImageAlphaInfo.premultipliedLast.rawValue),
                   let data=ctx.data?.assumingMemoryBound(to:UInt8.self) else {throw Failure(errorDescription:"Markup pixel failed.")}
             ctx.draw(p,in:CGRect(x:0,y:0,width:1,height:1));return withExtendedLifetime(ctx){[Int(data[0]),Int(data[1]),Int(data[2]),Int(data[3])]}
         }
-        let line=try pixel(65,30),arrow=try pixel(180,30),rectangle=try pixel(29,78),ellipse=try pixel(174,60)
-        let middle=try pixel(174,78),corner=try pixel(2,2)
+        let line=try pixel(65,30,in:image),arrow=try pixel(180,30,in:image),rectangle=try pixel(29,78,in:image),ellipse=try pixel(174,60,in:image)
+        let middle=try pixel(174,78,in:image),corner=try pixel(2,2,in:image)
         guard line[0]>180,line[2]>100,arrow[1]>180,arrow[0]<130,
               rectangle[0]>180,rectangle[1]<100,ellipse[0]>180,ellipse[1]>160,
               middle[0]<95,corner[3]==0,try Data(contentsOf:input.url)==before else {
             throw Failure(errorDescription:"Markup pixels incorrect: line \(line), arrow \(arrow), rect \(rectangle), ellipse \(ellipse), center \(middle), alpha \(corner).")
         }
+        guard let region=try await lab.border(input.url) else {throw Failure(errorDescription:"Fixture border not detected.")}
+        var cropped=document;cropped.setCrop(region)
+        guard let rect=cropped.cropRect(width:240,height:120),rect.x==10,rect.y==12,rect.width==220,rect.height==96 else {
+            throw Failure(errorDescription:"Fixture crop was not exact.")
+        }
+        let cropOutput=try await lab.export(input.url,document:cropped)
+        defer {try? FileManager.default.removeItem(at:cropOutput.deletingLastPathComponent())}
+        guard let cropReader=CGImageSourceCreateWithURL(cropOutput as CFURL,nil),
+              let cropImage=CGImageSourceCreateImageAtIndex(cropReader,0,nil),cropImage.width==220,cropImage.height==96,
+              try pixel(55,18,in:cropImage)==line else {throw Failure(errorDescription:"Cropped PNG lost source-space ink.")}
+        cropped.rotate(by:1)
+        let rotatedOutput=try await lab.export(input.url,document:cropped)
+        defer {try? FileManager.default.removeItem(at:rotatedOutput.deletingLastPathComponent())}
+        guard let rotatedReader=CGImageSourceCreateWithURL(rotatedOutput as CFURL,nil),
+              let rotatedImage=CGImageSourceCreateImageAtIndex(rotatedReader,0,nil),rotatedImage.width==96,rotatedImage.height==220,
+              try pixel(77,55,in:rotatedImage)==line,try Data(contentsOf:input.url)==before else {
+            throw Failure(errorDescription:"Rotated PNG lost crop or source-space ink.")
+        }
         let docs=try FileManager.default.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
-        for (src,name) in [(input.url,"Angel-markup-source.png"),(result,"Angel-markup-result.png")] {
+        for (src,name) in [(input.url,"Angel-markup-source.png"),(result,"Angel-markup-result.png"),(cropOutput,"Angel-markup-crop.png"),(rotatedOutput,"Angel-markup-rotated.png")] {
             let path=docs.appendingPathComponent(name)
             try? FileManager.default.removeItem(at:path);try FileManager.default.copyItem(at:src,to:path)
         }
-        return "MARKUP_PNG_V1: actual 240×120 source and PNG, line/arrow/rectangle/ellipse pixel witnesses, clear corner, empty shape center, original bytes intact."
+        return "MARKUP_PNG_V1: actual 240×120 source and PNG, line/arrow/rectangle/ellipse pixel witnesses, clear corner, empty shape center, original bytes intact. MARKUP_CROP_V2: exact 220×96 crop, 96×220 rotated PNG, source-space ink and original bytes retained."
     }
 }
 #endif

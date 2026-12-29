@@ -56,4 +56,32 @@ final class MarkupTests:XCTestCase {
         let short=StudioCropLayout.shelfHeight(width:375,height:300,sourceWidth:1600,sourceHeight:739)
         XCTAssertLessThanOrEqual(short,186)
     }
+    func testCropRotationAndStrokeUndoKeepSourceCoordinates() throws {
+        let mark=stroke([(100,70),(140,70),(180,70)])
+        let region=try XCTUnwrap(UnitRegion(x:0.125,y:0,width:0.875,height:0.9))
+        var doc=MarkupDocument();XCTAssertTrue(doc.add(mark));let saved=doc
+        doc.setCrop(region);doc.rotate(by:1)
+        XCTAssertEqual(doc.strokes,[mark]);XCTAssertTrue(doc.hasEdits)
+        XCTAssertEqual(doc.cropRect(width:400,height:200),PixelRect(x:50,y:0,width:350,height:180))
+        doc.undo();XCTAssertEqual(doc.quarterTurns,0);XCTAssertEqual(doc.crop,region)
+        doc.undo();XCTAssertTrue(doc.sameOutput(as:saved));XCTAssertTrue(doc.canRedo)
+        doc.redo();XCTAssertEqual(doc.crop,region);doc.redo();XCTAssertEqual(doc.quarterTurns,1)
+        doc.undo();doc.setCrop(nil);XCTAssertFalse(doc.canRedo);XCTAssertTrue(doc.sameOutput(as:saved))
+        var cropOnly=MarkupDocument();cropOnly.setCrop(region);XCTAssertTrue(cropOnly.hasEdits);XCTAssertTrue(cropOnly.canUndo)
+        cropOnly.undo();XCTAssertFalse(cropOnly.hasEdits);cropOnly.redo();XCTAssertTrue(cropOnly.hasEdits)
+    }
+
+    func testViewportInverseAndCardinalSnap() throws {
+        let geometry=try XCTUnwrap(MarkupCropGeometry(source:EditingSize(width:500,height:300)!,rect:PixelRect(x:100,y:40,width:300,height:120)))
+        let center=try XCTUnwrap(geometry.sourcePoint(x:0.5,y:0.5));XCTAssertEqual(center.x,0.5,accuracy:1e-10);XCTAssertEqual(center.y,1.0/3,accuracy:1e-10)
+        var view=MarkupViewport();view.zoom(by:2);view.pan(dx:0.1,dy:-0.1);view.rotate(by:88 * .pi / 180);view.snapCardinal()
+        XCTAssertEqual(view.snappedQuarterTurns,1);XCTAssertEqual(view.angle,.pi/2,accuracy:1e-10)
+        // Image 300×120, center after pan is (600,320). A local point right
+        // of center moves down after a clockwise quarter-turn and 2x zoom.
+        let local=try XCTUnwrap(view.localPoint(screenX:600,screenY:470,viewportWidth:1000,viewportHeight:800,imageWidth:300,imageHeight:120))
+        XCTAssertEqual(local.x,0.75,accuracy:1e-10);XCTAssertEqual(local.y,0.5,accuracy:1e-10)
+        let source=try XCTUnwrap(geometry.sourcePoint(x:local.x,y:local.y));XCTAssertEqual(source.x,0.65,accuracy:1e-10)
+        var notNear=MarkupViewport();notNear.rotate(by:80 * .pi / 180);let angle=notNear.angle;notNear.snapCardinal();XCTAssertEqual(notNear.angle,angle);XCTAssertNil(notNear.snappedQuarterTurns)
+        XCTAssertEqual(MarkupOutputMode.read(nil),.copies);XCTAssertEqual(MarkupOutputMode.read("garbage"),.copies)
+    }
 }
