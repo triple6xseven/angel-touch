@@ -738,3 +738,7 @@
 "Stop after current photo" = "Остановить после текущего фото";
 "Copy save stopped summary" = "Остановлено: %d из %d копий. Оригиналы не изменены.";
 "Copy save completed summary" = "Сохранено %d из %d копий. Оригиналы не изменены.";
+
+"Original preview only. Your changes are preserved." = "Только просмотр оригинала. Изменения сохранены.";
+"Back to edits" = "К изменениям";
+"Compare original" = "Сравнить с оригиналом";

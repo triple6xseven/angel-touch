@@ -65,6 +65,8 @@ struct FastMarkup:View {
     @State private var activeTool:QuickPhotoTool = .crop
     @State private var selectedCutout:QuickPhotoCutout = .transparent
     @State private var choosingSubject=false
+    @State private var comparison=QuickPhotoComparison()
+    @State private var comparisonViewport=MarkupViewport()
     @State private var subjectViewport=MarkupViewport()
     @State private var cutoutImage:CGImage?
     @State private var cutoutKey:CutoutPreviewKey?
@@ -155,6 +157,7 @@ struct FastMarkup:View {
     private var requestedCutout:CutoutPreviewKey {
         CutoutPreviewKey(index:index,loadingToken:loadingToken,style:doc.cutout,subject:doc.subject,retry:cutoutRetry)
     }
+    private var comparisonActive:Bool { loadedIndex==index && comparison.isShowingOriginal(for:loadingToken) }
     private var visiblePreview:CGImage? {
         doc.cutout == nil ? preview : (cutoutKey == requestedCutout ? cutoutImage : nil)
     }
@@ -230,7 +233,7 @@ struct FastMarkup:View {
             Button { let i=index; requestSave([i],originals:editOriginals) } label: {
                 Text(editOriginals ? "Edit in Photos" : "Save copy").font(.caption.weight(.bold)).padding(.horizontal,10)
                     .frame(minHeight:44).foregroundStyle(palette.ground).background(palette.mint,in:Capsule()).contentShape(Capsule())
-            }.disabled(loading || saving || scanning || manualCrop != nil || choosingSubject || visiblePreview == nil || !unsaved.contains(index))
+            }.disabled(loading || saving || scanning || manualCrop != nil || choosingSubject || comparisonActive || visiblePreview == nil || !unsaved.contains(index))
             Menu {
                 Text("PNG copies, up to 4096 px. Originals unchanged.")
                 if doc.cutout != nil { Text("Cutouts are saved as separate transparent PNGs.") }
@@ -239,7 +242,7 @@ struct FastMarkup:View {
                     requestSave(unsaved,originals:batchOutput == .editOriginal)
                 }.disabled(unsaved.isEmpty)
             } label: {Image(systemName:"ellipsis.circle").frame(width:44,height:44).contentShape(Rectangle())}
-            .disabled(saving || scanning || loading || manualCrop != nil || choosingSubject).accessibilityLabel("Markup output options")
+            .disabled(saving || scanning || loading || manualCrop != nil || choosingSubject || comparisonActive).accessibilityLabel("Markup output options")
         }.buttonStyle(.plain).padding(.horizontal,8)
     }
 
@@ -249,6 +252,16 @@ struct FastMarkup:View {
                 PhotoCropFrameCanvas(edit:edit,original:preview,sourceSize:sourceSize) { value in
                     guard manualIndex==index else { return };manualCrop=value
                 }.id(index)
+            } else if comparisonActive,let original=comparison.originalRecipe(for:loadingToken) {
+                MarkupSurface(image:preview,source:sourceSize,document:.constant(original),viewport:$comparisonViewport,
+                              tool:.ink,color:color,width:width,drawingEnabled:false)
+                    .id("original-\(index)")
+                    .overlay(alignment:.topLeading) {
+                        Label("Original",systemImage:"eye")
+                            .font(.caption.bold()).padding(8)
+                            .background(.black.opacity(0.7),in:Capsule()).padding(8)
+                            .allowsHitTesting(false)
+                    }
             } else if choosingSubject {
                 // Pick from the entire original, not the current crop or
                 // the already-transparent result. Navigation in this mode
@@ -290,7 +303,20 @@ struct FastMarkup:View {
     }
     private var controls:some View {
         VStack(spacing:6) {
-            if manualCrop != nil {
+            if comparisonActive {
+                HStack(spacing:8) {
+                    Label("Original",systemImage:"eye").font(.caption.bold()).foregroundStyle(.secondary)
+                    Spacer(minLength:0)
+                    Button {
+                        comparison.end()
+                    } label:{
+                        Label("Back to edits",systemImage:"arrow.uturn.backward")
+                            .font(.caption.bold()).frame(minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).foregroundStyle(palette.mint)
+                }
+                Text("Original preview only. Your changes are preserved.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            } else if manualCrop != nil {
                 HStack(spacing:6) {
                     Button("Cancel") {manualCrop=nil;manualIndex=nil}.frame(maxWidth:.infinity,minHeight:44)
                     Button("Apply crop") {applyManualCrop()}.frame(maxWidth:.infinity,minHeight:44).foregroundStyle(palette.mint)
@@ -325,6 +351,13 @@ struct FastMarkup:View {
                     Button {if choosingSubject {subjectViewport=MarkupViewport()} else {viewports[index]=MarkupViewport()}} label:{
                         Image(systemName:"arrow.up.left.and.arrow.down.right").frame(width:44,height:44)
                     }.accessibilityLabel("Reset photo view")
+                    Button {
+                        guard loadedIndex==index,!scanning,!choosingSubject,doc.hasEdits else {return}
+                        comparisonViewport=MarkupViewport()
+                        _=comparison.toggle(source:loadingToken,hasEdits:doc.hasEdits)
+                    } label:{
+                        Image(systemName:"eye").frame(width:44,height:44).contentShape(Rectangle())
+                    }.accessibilityLabel("Compare original").disabled(!doc.hasEdits || scanning || choosingSubject)
                     Button {var d=doc;d.redo();documents[index]=d} label: {
                         Label("Redo",systemImage:"arrow.uturn.forward").frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
                     }.disabled(!doc.canRedo || choosingSubject)
@@ -452,7 +485,7 @@ struct FastMarkup:View {
 
     private func jump(to i:Int) {
         guard i>=0,i<count,i != index,!savingOriginals,manualCrop==nil else {return}
-        choosingSubject=false;index=i
+        choosingSubject=false;comparison.end();index=i
     }
     private func statusLabel(_ i:Int)->LocalizedStringKey {
         switch reviewStatus(i) {
@@ -509,7 +542,7 @@ struct FastMarkup:View {
                             .foregroundStyle(palette.mint)
                             .background(palette.mint.opacity(0.12),in:RoundedRectangle(cornerRadius:10))
                             .contentShape(Rectangle())
-                    }.disabled(saving || scanning || loading || manualCrop != nil || choosingSubject)
+                    }.disabled(saving || scanning || loading || manualCrop != nil || choosingSubject || comparisonActive)
                     .accessibilityLabel(Text(LocalizedStringKey(batchOutput == .editOriginal ? "Edit all marked photos" : "Save all marked copies")))
                 }
             }.buttonStyle(.plain).padding(.horizontal,8)
@@ -519,7 +552,7 @@ struct FastMarkup:View {
     }
 
     @MainActor private func openCurrent() async {
-        choosingSubject=false
+        choosingSubject=false;comparison.end()
         let i=index,token=UUID();loadingToken=token;preview=nil;sourceSize=nil;loadedIndex=nil;loading=true;notice=nil
         cutoutImage=nil;cutoutKey=nil;cutoutError=nil
         if let style=documents[i]?.cutout { selectedCutout=style }
@@ -537,14 +570,22 @@ struct FastMarkup:View {
                 // Commit the visible image state before the capture marker.
                 // Disappearing cover cancels this view's task and never passes.
                 loading=false
+                let comparing=ProcessInfo.processInfo.arguments.contains("--angel-markup-compare")
+                let recipeBefore=doc
+                if comparing {
+                    comparisonViewport=MarkupViewport()
+                    _=comparison.toggle(source:token,hasEdits:doc.hasEdits)
+                }
                 try await Task.sleep(for:.milliseconds(350))
                 try Task.checkCancellation()
                 guard loadingToken==token,index==i,loadedIndex==i,preview != nil,
                       count==4,reviewStatus(0) == .pending,reviewStatus(1) == .untouched,
                       reviewStatus(2) == .saved,reviewStatus(3) == .pending,unsaved == [0,3],
-                      batchOutput == .copies else {return}
+                      batchOutput == .copies,doc == recipeBefore,
+                      comparisonActive == comparing,
+                      !comparing || comparison.originalRecipe(for:token)?.hasEdits == false else {return}
                 let marker=FileManager.default.temporaryDirectory.appendingPathComponent("angel-markup-ready")
-                try Data("ready".utf8).write(to:marker,options:.atomic)
+                try Data((comparing ? "original-read-only" : "ready").utf8).write(to:marker,options:.atomic)
             }
 #endif
         } catch {if !Task.isCancelled,loadingToken==token {notice=error.localizedDescription}}
@@ -701,7 +742,7 @@ struct FastMarkup:View {
     }
 
     @MainActor private func requestSave(_ indices:[Int],originals:Bool) {
-        guard !saving,!loading,!scanning,manualCrop==nil,!choosingSubject else {return}
+        guard !saving,!loading,!scanning,manualCrop==nil,!choosingSubject,!comparisonActive else {return}
         let valid=indices.filter {unsaved.contains($0)}
         guard !valid.isEmpty else {return}
         if originals {
