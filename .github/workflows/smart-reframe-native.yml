@@ -1,0 +1,145 @@
+# Inert review template. GitHub does not discover workflows under docs/.
+# Copy to .github/workflows/smart-reframe-native.yml only when the owner has
+# cleared the existing Mac queue. Keep the exact branch-only trigger.
+name: Smart Reframe isolated native qualification
+on:
+  push:
+    branches:
+      - feature/smart-reframe
+permissions:
+  contents: read
+jobs:
+  smart-reframe-native:
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      EXPECTED_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-18-5
+      EXPECTED_DEVICE: iPhone SE (3rd generation)
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify the exact source and runtime
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/smart-reframe-receipt"
+          xcodebuild -version | tee "$RUNNER_TEMP/smart-reframe-receipt/xcode.txt"
+          uname -m | tee "$RUNNER_TEMP/smart-reframe-receipt/arch.txt"
+          xcrun simctl list -j runtimes > "$RUNNER_TEMP/smart-reframe-runtimes.json"
+          xcrun simctl list -j devices available > "$RUNNER_TEMP/smart-reframe-devices.json"
+          python3 - <<'PY'
+          import json, os, pathlib
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          receipt = temp / "smart-reframe-receipt"
+          expected = os.environ["EXPECTED_RUNTIME"]
+          name = os.environ["EXPECTED_DEVICE"]
+          runtimes = json.loads((temp / "smart-reframe-runtimes.json").read_text())["runtimes"]
+          matches = [r for r in runtimes if r["identifier"] == expected and r.get("isAvailable")]
+          if len(matches) != 1:
+              raise SystemExit(f"Required runtime not available: {expected}")
+          runtime = matches[0]
+          devices = json.loads((temp / "smart-reframe-devices.json").read_text())["devices"].get(expected, [])
+          matches = [d for d in devices if d["name"] == name and d.get("isAvailable")]
+          if not matches:
+              raise SystemExit(f"Required device {name} not available in {expected}")
+          device = sorted(matches, key=lambda d: d["udid"])[0]
+          meta = {
+              "source_sha": os.environ["GITHUB_SHA"], "runtime_id": runtime["identifier"],
+              "runtime_version": runtime["version"], "runtime_build": runtime.get("buildversion"),
+              "model": device["name"], "udid": device["udid"],
+              "runner_arch": (receipt / "arch.txt").read_text().strip(),
+              "xcode": (receipt / "xcode.txt").read_text().strip()
+          }
+          (receipt / "environment.json").write_text(json.dumps(meta, indent=2) + "\n")
+          print(json.dumps(meta, indent=2))
+          PY
+      - name: Build isolated fixture
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen generate --spec smart-reframe-fixture.yml
+          xcodebuild -project SmartReframeFixture.xcodeproj -scheme SmartReframeFixture -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/smart-reframe-build" CODE_SIGNING_ALLOWED=NO build
+      - name: Actual iOS Simulator receipt
+        run: |
+          set -euo pipefail
+          RECEIPT="$RUNNER_TEMP/smart-reframe-receipt"
+          UDID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["udid"])' "$RECEIPT/environment.json")
+          BUNDLE=io.github.triple6xseven.smartreframefixture
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$RUNNER_TEMP/smart-reframe-build/Build/Products/Debug-iphonesimulator/SmartReframeFixture.app"
+          DATA=$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data)
+          mkdir -p "$DATA/Documents"
+          rm -f -- "$DATA/Documents/smart-reframe-receipt.json"
+          xcrun simctl launch "$UDID" "$BUNDLE"
+          for i in $(seq 1 180); do
+            if test -f "$DATA/Documents/smart-reframe-receipt.json"; then break; fi
+            sleep 2
+          done
+          cp "$DATA/Documents/smart-reframe-receipt.json" "$RECEIPT/receipt.json"
+          cat "$RECEIPT/receipt.json"
+          python3 - "$RECEIPT" <<'PY'
+          import json, os, pathlib, sys
+          directory = pathlib.Path(sys.argv[1])
+          env = json.loads((directory / "environment.json").read_text())
+          assert env["source_sha"] == os.environ["GITHUB_SHA"]
+          assert env["runtime_id"] == os.environ["EXPECTED_RUNTIME"]
+          assert env["model"] == os.environ["EXPECTED_DEVICE"]
+          r = json.loads((directory / "receipt.json").read_text())
+          assert r["ok"] is True, r.get("error")
+          scan = r["scan"]
+          assert 0 < scan["observed"] <= scan["requested"] <= 240
+          assert scan["observed"] + scan["unavailable"] == scan["requested"]
+          assert scan["detector_reaction_suggested"] is False
+          first, last = r["first_actual_pts"], r["last_actual_pts"]
+          assert first["value"] == 0 and first["timescale"] > 0
+          assert last["timescale"] > 0 and last["value"] * 600 == last["timescale"] * 1180
+          graph = r["graph"]
+          assert graph["decoded_marker_checks"] == 40
+          assert graph["sequential_export_frames"] == 75
+          assert graph["sequential_export_marker_checks"] == 300
+          assert all(graph[k] is True for k in ("velocity_split_reopen", "original_unchanged",
+                     "gold_observations_injected", "native_render_with_existing_graph"))
+          for key, width, height, orientation, expected in (
+              ("rotated_source", 360, 640, "0,1,-1,0", [160, 32, 230, 90]),
+              ("mirrored_source", 640, 360, "-1,0,0,1", [90, 32, 230, 160])
+          ):
+              case = r[key]
+              assert (case["width"], case["height"], case["orientation"]) == (width, height, orientation)
+              assert case["raster_expected"] == expected and len(case["raster_actual"]) == 4
+              assert all(abs(a - b) < 25 for a, b in zip(case["raster_actual"], expected))
+              assert case["actual_observations"] > 0
+              assert all(case[k] is True for k in ("wrong_epoch_refused", "cancelled_before_scan",
+                         "stale_metadata_refused", "original_bytes_unchanged",
+                         "restored_identity_verified", "restored_mismatched_geometry_refused",
+                         "restored_stale_metadata_refused"))
+          multi = r["multizone"]
+          assert multi["manual_confirmation"] is True and multi["vision_recall_claimed"] is False
+          assert multi["frames"] == 60 and multi["cell_marker_checks"] == 120
+          assert multi["seam_y"] == 256 and multi["seam_checks"] == 120
+          assert multi["undo_redo_reopen"] is True and multi["original_unchanged"] is True
+          source, control, stack = multi["source_pcm"], multi["control_pcm"], multi["stack_pcm"]
+          for pulse in (source, control, stack):
+              assert pulse["event_count"] == 1 and pulse["bin_seconds"] == 0.02
+              assert 27 <= pulse["first_bin"] <= 32 and 37 <= pulse["last_bin"] <= 42
+              assert 7 <= pulse["last_bin"] - pulse["first_bin"] + 1 <= 15
+              assert 0.05 < pulse["rms"] < 0.25 and 1 <= pulse["channels"] <= 2
+          assert control["channels"] == stack["channels"]
+          for a, b in ((source, control), (control, stack)):
+              assert abs(a["first_bin"] - b["first_bin"]) <= 1
+              assert abs(a["last_bin"] - b["last_bin"]) <= 1
+          assert 0.85 <= control["rms"] / source["rms"] <= 1.15
+          assert 0.90 <= stack["rms"] / control["rms"] <= 1.10
+          assert abs(multi["control_to_source_rms"] - control["rms"] / source["rms"]) < 1e-8
+          assert abs(multi["stack_to_control_rms"] - stack["rms"] / control["rms"]) < 1e-8
+          print("Smart Reframe native fixture receipt verified")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: Smart-Reframe-native-receipt
+          path: ${{ runner.temp }}/smart-reframe-receipt/
+          if-no-files-found: warn
+          retention-days: 7
