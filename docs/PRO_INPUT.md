@@ -21,6 +21,7 @@ Connect a keyboard, mouse or trackpad through the operating system. There is no 
 | Multiple selection, finish selecting | V, D |
 | Find in timeline, enter timecode, browse clips and gaps | ⌘F, G, B |
 | [Review timeline](TIMELINE_REVIEW.md), compare two uses, inspect gaps | ⇧R |
+| [Extract original audio](AUDIO_FILES.md) from the selected video | ⇧E |
 | Commands and shortcuts | ⇧/ |
 
 ## Profiles and recovery

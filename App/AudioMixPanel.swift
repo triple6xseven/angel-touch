@@ -21,6 +21,7 @@ struct AudioMixPanel: View {
     @State private var edited = false
     @State private var fineStep = false
     @State private var applied = false
+    @State private var extracting = false
     @State private var numeric: WaveformMixNumberSheet.Target?
 
     init(request: AudioMixRequest, apply: @escaping (Int, Int64, Int64) -> Void) {
@@ -72,6 +73,15 @@ struct AudioMixPanel: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Label(request.asset.filename, systemImage: request.asset.kind == .audio ? "waveform" : "film")
                         .font(.headline.weight(.semibold)).lineLimit(2)
+                    if request.asset.kind == .video, request.asset.id == request.clip.assetID {
+                        Button { extracting = true } label: {
+                            Label(proText("Extract original audio"), systemImage: "waveform.badge.plus")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("audio.mix.extract")
+                    }
                     if let plan {
                         WaveformFadeEditor(asset: request.asset, clip: request.clip, plan: plan,
                                            onDrag: { side, position in edit { $0.drag(side, to: position) } },
@@ -111,6 +121,7 @@ struct AudioMixPanel: View {
             }
         }
         .presentationDetents([.large])
+        .sheet(isPresented: $extracting) { AudioFileSheet(asset: request.asset).id(request.asset.id) }
         .sheet(item: $numeric) { target in
             if let plan {
                 WaveformMixNumberSheet(target: target, plan: plan) { proposal in
