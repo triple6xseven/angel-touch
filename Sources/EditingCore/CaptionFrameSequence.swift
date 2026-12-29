@@ -19,6 +19,15 @@ public struct CaptionFrameSequence: Equatable, Sendable {
 
     public var isComplete: Bool { acceptedCount == frameCount }
 
+    /// A native intermediate can end one frame early after exact preceding
+    /// ticks. This is eligibility to request the missing final picture from
+    /// the original composition, never permission to duplicate a prior
+    /// image or advance the cursor without a verified presentation time.
+    public var missingTerminalTick: Int64? {
+        guard acceptedCount > 0, acceptedCount == frameCount - 1 else { return nil }
+        return acceptedCount * CaptionBurnPlan.frameTicks
+    }
+
     /// Accept only the next exact grid tick. Failed observations (negative,
     /// duplicate, skipped, out of order or extra) do not advance the cursor.
     public mutating func accept(tick: Int64) -> Bool {

@@ -185,4 +185,25 @@ final class CaptionFrameSequenceTests: XCTestCase {
         XCTAssertTrue(sequence.isComplete)
     }
 
+
+    func testOnlyExactlyOneTerminalPictureCanBeRequestedWithoutAdvancing() throws {
+        var sequence = try XCTUnwrap(CaptionFrameSequence(durationTicks: 1500))
+        XCTAssertEqual(sequence.frameCount, 75)
+        XCTAssertNil(sequence.missingTerminalTick)
+        for index in Int64(0)..<73 { XCTAssertTrue(sequence.accept(tick: index * 20)) }
+        XCTAssertNil(sequence.missingTerminalTick) // two missing frames, not a terminal recovery
+        XCTAssertFalse(sequence.accept(tick: 1480)) // a skipped interior frame still refuses
+        XCTAssertTrue(sequence.accept(tick: 1460))
+        let prefix = sequence
+        XCTAssertEqual(sequence.missingTerminalTick, 1480)
+        XCTAssertEqual(sequence, prefix) // eligibility is not acceptance
+        XCTAssertFalse(sequence.accept(tick: 1460)) // not allowed to duplicate the preceding frame
+        XCTAssertFalse(sequence.accept(tick: 1500)) // project endpoint is not a sample
+        XCTAssertEqual(sequence, prefix)
+        XCTAssertTrue(sequence.accept(tick: 1480))
+        XCTAssertTrue(sequence.isComplete)
+        XCTAssertNil(sequence.missingTerminalTick)
+        XCTAssertNil(try XCTUnwrap(CaptionFrameSequence(durationTicks: 20)).missingTerminalTick)
+    }
+
 }
