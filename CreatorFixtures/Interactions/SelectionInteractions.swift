@@ -39,6 +39,9 @@ final class SelectionInteractions: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--batch"]
         app.launch()
+        let bookmark = app.staticTexts["fixture.batch.bookmark"]
+        XCTAssertTrue(bookmark.waitForExistence(timeout: 10))
+        XCTAssertEqual(bookmark.label, "Playhead 120 · 0 selected")
         let first = app.buttons["Clip at 60"]
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         first.tap()
@@ -49,12 +52,12 @@ final class SelectionInteractions: XCTestCase {
         reveal(duplicate, in: app)
         duplicate.tap()
         XCTAssertTrue(app.staticTexts["Count 4"].waitForExistence(timeout: 4))
-        XCTAssertTrue(app.staticTexts["Playhead 1080 · 2 selected"].exists)
+        XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Playhead 1080 · 2 selected", timeout: 5), bookmark.label)
         app.buttons["Undo"].tap()
         XCTAssertTrue(app.staticTexts["Count 2"].exists)
-        XCTAssertTrue(app.staticTexts["Playhead 120 · 2 selected"].exists)
+        XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Playhead 120 · 2 selected", timeout: 5), bookmark.label)
         app.buttons["Redo"].tap()
         XCTAssertTrue(app.staticTexts["Count 4"].exists)
-        XCTAssertTrue(app.staticTexts["Playhead 1080 · 2 selected"].exists)
+        XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Playhead 1080 · 2 selected", timeout: 5), bookmark.label)
     }
 }

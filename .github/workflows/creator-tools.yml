@@ -26,8 +26,11 @@ jobs:
           persist-credentials: false
       - run: swift test -c release --filter TimelinePresentationIndexTests
   mounted:
-    runs-on: macos-26-intel
-    timeout-minutes: 35
+    runs-on: macos-26
+    timeout-minutes: 55
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -38,6 +41,8 @@ jobs:
           brew install xcodegen
           xcodegen generate --spec creator-fixture.yml
           udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for r, group in sorted(json.load(sys.stdin)["devices"].items(),reverse=True) if ".iOS-" in r for d in group if d["name"].startswith("iPhone")))')
+          echo "Running on an iPhone Simulator ($udid)"
+          xcrun simctl boot "$udid"
           xcodebuild -project CreatorFixture.xcodeproj -scheme CreatorFixture \
             -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO \
             -derivedDataPath "$RUNNER_TEMP/fixture" -resultBundlePath "$RUNNER_TEMP/Creator.xcresult" test
