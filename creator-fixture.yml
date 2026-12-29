@@ -1,0 +1,41 @@
+name: CreatorFixture
+options:
+  bundleIdPrefix: io.github.triple6xseven.fixture
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  ZXCEditing:
+    path: .
+settings:
+  base:
+    GENERATE_INFOPLIST_FILE: YES
+    SWIFT_VERSION: "5.0"
+targets:
+  CreatorFixture:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes: [ZXCApp.swift]
+      - path: CreatorFixtures/Host
+    dependencies:
+      - package: ZXCEditing
+        product: EditingCore
+    settings:
+      base:
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+  CreatorInteractions:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [CreatorFixtures/Interactions]
+    dependencies:
+      - target: CreatorFixture
+schemes:
+  CreatorFixture:
+    build:
+      targets:
+        CreatorFixture: all
+    test:
+      targets: [CreatorInteractions]
