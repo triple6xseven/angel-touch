@@ -21,7 +21,7 @@ struct QuickOutputReceipt: Identifiable {
 }
 
 enum QuickOutputIssue: LocalizedError {
-    case noAudio, invalidTime, existingDestination, cannotRender, wrongResult
+    case noAudio, invalidTime, existingDestination, cannotRender, wrongResult, wrongAudioResult(String)
     var errorDescription: String? {
         switch self {
         case .noAudio: return "This timeline contains no usable audio."
@@ -29,6 +29,7 @@ enum QuickOutputIssue: LocalizedError {
         case .existingDestination: return "An output with this filename already exists."
         case .cannotRender: return "This device could not create the requested quick output."
         case .wrongResult: return "The exported file did not match the requested audio or picture."
+        case .wrongAudioResult(let detail): return "The exported audio did not match the timeline. " + detail
         }
     }
 }
@@ -60,10 +61,17 @@ enum QuickOutput {
         let actual = try await out.load(.duration)
         // M4A packet rounding is allowed, but do not claim the timeline is
         // intact if AVFoundation omitted a substantial silent tail.
-        guard (try await out.loadTracks(withMediaType: .audio)).count == 1,
-              (try await out.loadTracks(withMediaType: .video)).isEmpty,
+        let audioTracks = try await out.loadTracks(withMediaType: .audio)
+        let videoTracks = try await out.loadTracks(withMediaType: .video)
+        guard audioTracks.count == 1, videoTracks.isEmpty,
               actual.isNumeric, abs(actual.seconds - duration.seconds) <= 0.065 else {
-            throw QuickOutputIssue.wrongResult
+            var ranges: [String] = []
+            for track in audioTracks {
+                let range = try await track.load(.timeRange)
+                ranges.append("\(range.start.value)/\(range.start.timescale)+\(range.duration.value)/\(range.duration.timescale)")
+            }
+            throw QuickOutputIssue.wrongAudioResult(
+                "Expected \(duration.value)/\(duration.timescale), observed \(actual.value)/\(actual.timescale), audio tracks \(audioTracks.count), video tracks \(videoTracks.count), audio ranges \(ranges).")
         }
         try Task.checkCancellation()
         finished = true

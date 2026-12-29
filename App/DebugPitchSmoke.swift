@@ -105,6 +105,7 @@ enum DebugPitchSmoke {
         let slowAudio = Clip(assetID: audio.id, sourceDurationTicks: 1200, timelineStartTicks: 600, track: 2, playbackSpeed: .half)
         var project = Project(assets: [video,audio], clips: [fast,slow,fastAudio,slowAudio], canvasWidth: 320,canvasHeight: 180)
         var details: [String] = []
+        var failures: [String] = []
         for mode in TimelineAudioPitch.allCases {
             project.audioPitch = mode
             let reopened = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
@@ -118,51 +119,70 @@ enum DebugPitchSmoke {
             let stem = mode == .preserve ? "preserve" : "follow"
             let movie = root.appendingPathComponent("pitch-\(stem).mp4")
             let sound = root.appendingPathComponent("pitch-\(stem).m4a")
-            try await MediaPipeline.export(prepared, to: movie)
-            // Preserve independent encoded witnesses even if the subsequent
-            // captioned export fails. These are synthetic DEBUG fixtures.
+            // Run the independent output paths even when one fails. A single
+            // native M4A timing error must not hide a caption writer error (or
+            // vice versa). The overall receipt still fails on any error.
             func retain(_ output: URL) throws {
                 let proof = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-"+output.lastPathComponent)
                 if FileManager.default.fileExists(atPath:proof.path) { try FileManager.default.removeItem(at:proof) }
                 try FileManager.default.copyItem(at:output,to:proof)
             }
-            try retain(movie)
-            _ = try await QuickOutput.audio(prepared, durationTicks: 3000, to: sound)
-            try retain(sound)
-            let encoded = AVURLAsset(url: movie), audioOnly = AVURLAsset(url: sound)
-            let movieLength = try await encoded.load(.duration).seconds
-            let audioLength = try await audioOnly.load(.duration).seconds
-            guard abs(movieLength-5)<0.08, abs(audioLength-5)<0.065 else {
-                throw Failure(detail: "Pitch mode changed project duration: \(movieLength)/\(audioLength).")
-            }
             var inputs: [(String,AVAsset,AVAudioMix?,AVAudioTimePitchAlgorithm?)] = [
-                ("pre-encode",player.asset,player.audioMix,expected),
-                ("MP4",encoded,nil,nil), ("M4A",audioOnly,nil,nil)
+                ("pre-encode",player.asset,player.audioMix,expected)
             ]
-            if mode == .followSpeed, let plan = try CaptionBurnPlan.make(project: reopened, style: .classic) {
-                let captioned = root.appendingPathComponent("pitch-captioned.mp4")
-                do { try await MediaPipeline.export(prepared, to: captioned, captionPlan: plan) }
-                catch { throw Failure(detail: "\(stem) captioned export: \(error.localizedDescription)") }
-                try retain(captioned)
-                let asset = AVURLAsset(url: captioned)
-                let length = try await asset.load(.duration).seconds
-                guard abs(length-5)<0.08 else { throw Failure(detail: "Captioned pitch duration \(length).") }
-                inputs.append(("captioned", asset,nil,nil))
+            func recordFailure(_ path: String, _ error: Error) throws {
+                try Task.checkCancellation()
+                failures.append("\(stem) \(path): \(error.localizedDescription)")
             }
-            guard inputs.count == (mode == .followSpeed ? 4 : 3) else {
-                throw Failure(detail: "Captioned pitch output fixture was not exercised.")
+            do {
+                try await MediaPipeline.export(prepared, to: movie)
+                try retain(movie)
+                let encoded = AVURLAsset(url: movie)
+                let length = try await encoded.load(.duration).seconds
+                guard abs(length-5)<0.08 else { throw Failure(detail: "MP4 duration \(length).") }
+                inputs.append(("MP4",encoded,nil,nil))
+            } catch { try recordFailure("MP4",error) }
+            do {
+                _ = try await QuickOutput.audio(prepared, durationTicks: 3000, to: sound)
+                try retain(sound)
+                let encoded = AVURLAsset(url: sound)
+                let length = try await encoded.load(.duration).seconds
+                guard abs(length-5)<0.065 else { throw Failure(detail: "M4A duration \(length).") }
+                inputs.append(("M4A",encoded,nil,nil))
+            } catch { try recordFailure("M4A",error) }
+            if mode == .followSpeed {
+                do {
+                    guard let plan = try CaptionBurnPlan.make(project: reopened, style: .classic) else {
+                        throw Failure(detail: "Captioned pitch output fixture was not exercised.")
+                    }
+                    let captioned = root.appendingPathComponent("pitch-captioned.mp4")
+                    try await MediaPipeline.export(prepared, to: captioned, captionPlan: plan)
+                    try retain(captioned)
+                    let asset = AVURLAsset(url: captioned)
+                    let length = try await asset.load(.duration).seconds
+                    guard abs(length-5)<0.08 else { throw Failure(detail: "Captioned pitch duration \(length).") }
+                    inputs.append(("captioned", asset,nil,nil))
+                } catch { try recordFailure("captioned",error) }
+            }
+            if inputs.count != (mode == .followSpeed ? 4 : 3) {
+                failures.append("\(stem): missing verified output paths (\(inputs.count)).")
             }
             for (name,av,mix,algorithm) in inputs {
-                let a = try await probe(asset: av,start: 0.24,mix:mix,algorithm:algorithm)
-                let b = try await probe(asset: av,start: 3.2,mix:mix,algorithm:algorithm)
-                let expectedA = mode == .preserve ? 440 : 880
-                let expectedB = mode == .preserve ? 440 : 220
-                guard abs(a.frequency-expectedA)<=15, abs(b.frequency-expectedB)<=15,
-                      a.ratio>4,b.ratio>4, a.concentration>0.04,b.concentration>0.04 else {
-                    throw Failure(detail: "\(stem) \(name) frequency \(a.frequency)/\(b.frequency) Hz, ratios \(a.ratio)/\(b.ratio), concentration \(a.concentration)/\(b.concentration), expected \(expectedA)/\(expectedB).")
-                }
-                details.append("\(stem) \(name): \(a.frequency)/\(b.frequency) Hz, RMS \(a.rms)/\(b.rms), ratio \(a.ratio)/\(b.ratio), samples \(a.count)/\(b.count), concentration \(a.concentration)/\(b.concentration)")
+                do {
+                    let a = try await probe(asset: av,start: 0.24,mix:mix,algorithm:algorithm)
+                    let b = try await probe(asset: av,start: 3.2,mix:mix,algorithm:algorithm)
+                    let expectedA = mode == .preserve ? 440 : 880
+                    let expectedB = mode == .preserve ? 440 : 220
+                    guard abs(a.frequency-expectedA)<=15, abs(b.frequency-expectedB)<=15,
+                          a.ratio>4,b.ratio>4, a.concentration>0.04,b.concentration>0.04 else {
+                        throw Failure(detail: "frequency \(a.frequency)/\(b.frequency) Hz, ratios \(a.ratio)/\(b.ratio), concentration \(a.concentration)/\(b.concentration), expected \(expectedA)/\(expectedB).")
+                    }
+                    details.append("\(stem) \(name): \(a.frequency)/\(b.frequency) Hz, RMS \(a.rms)/\(b.rms), ratio \(a.ratio)/\(b.ratio), samples \(a.count)/\(b.count), concentration \(a.concentration)/\(b.concentration)")
+                } catch { try recordFailure(name+" probe",error) }
             }
+        }
+        guard failures.isEmpty else {
+            throw Failure(detail: failures.joined(separator:" | ") + " | Passed independent probes: " + details.joined(separator:"; "))
         }
         guard try Data(contentsOf: source) == original else { throw Failure(detail: "Pitch edit modified original.") }
         return " | AUDIO_PITCH_V1: 440Hz test tone at 2×/0.5×; shared spectral/varispeed policy; 5s duration preserved; original unchanged. " + details.joined(separator:"; ")
