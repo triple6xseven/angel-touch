@@ -148,7 +148,7 @@ struct EditorSettings: View {
                         .padding(12).background(palette.raised,in:RoundedRectangle(cornerRadius:12))
                     Text("Every Photos edit requires a separate confirmation and exact source verification. No original is deleted.")
                         .font(.caption).foregroundStyle(.secondary)
-                    Text("Fast Markup output").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text("Fast Photo output").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                     Toggle("Edit the existing Photos photo",isOn:Binding(get:{MarkupOutputMode.read(markupMode) == .editOriginal},set:{markupMode=($0 ? MarkupOutputMode.editOriginal:MarkupOutputMode.copies).rawValue}))
                         .padding(12).background(palette.raised,in:RoundedRectangle(cornerRadius:12))
                         .accessibilityIdentifier("settings.markupEditOriginal")

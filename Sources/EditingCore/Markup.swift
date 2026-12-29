@@ -3,7 +3,7 @@ import Foundation
 
 /// Upright top-left normalized source coordinates. No viewport/letterbox
 /// coordinates, image bytes, or unbounded stroke storage in the document.
-public struct MarkupPoint: Equatable, Sendable {
+public struct MarkupPoint: Hashable, Sendable {
     public let x, y: Double
     public init?(x: Double,y: Double) {
         guard x.isFinite,y.isFinite,(0...1).contains(x),(0...1).contains(y) else { return nil }
@@ -91,27 +91,75 @@ public struct MarkupStroke: Equatable, Sendable {
     }
 }
 
+/// The matte is owned by the session's immutable source file, never by
+/// the edit history. A nil style restores the original; other styles share
+/// the same inferred foreground and preserve source-space crop and ink.
+public enum QuickPhotoCutout: String, CaseIterable, Sendable {
+    case transparent, stickerThin, stickerMedium, stickerStrong
+
+    public var outline: Double {
+        switch self {
+        case .transparent: 0
+        case .stickerThin: 0.30
+        case .stickerMedium: 0.65
+        case .stickerStrong: 1
+        }
+    }
+}
+
+/// The point is in the full upright source, independent of the current
+/// viewport and crop. Every recipe identifies its own immutable matte.
+public enum QuickPhotoSubject: Hashable, Sendable {
+    case all
+    case point(MarkupPoint)
+}
+
+/// Small read-only ticket for a scan on an immutable source. The UI can
+/// continue editing ink and rotation while a crop or matte is being computed.
+/// Versions detect even an edit followed by Undo (the visible values match
+/// again, but the user's intervention must win over the old scan).
+public struct QuickPhotoScanStamp: Equatable, Sendable {
+    fileprivate var cropVersion: UInt64 = 0
+    fileprivate var cutoutVersion: UInt64 = 0
+
+    public func permitsCrop(from previous: Self) -> Bool { cropVersion == previous.cropVersion }
+    public func permitsCutout(from previous: Self) -> Bool { cutoutVersion == previous.cutoutVersion }
+    public func permitsSubjectFit(from previous: Self) -> Bool { self == previous }
+}
+
 public struct MarkupDocument: Equatable, Sendable {
     public static let maximumStrokes = 128
     private static let maximumHistory = 256
     public private(set) var strokes: [MarkupStroke] = []
     public private(set) var crop: UnitRegion?
     public private(set) var quarterTurns = 0
+    public private(set) var cutout: QuickPhotoCutout?
+    public private(set) var subject: QuickPhotoSubject = .all
+    public private(set) var scanStamp = QuickPhotoScanStamp()
     private enum Change: Equatable, Sendable {
         case stroke(MarkupStroke)
         case crop(UnitRegion?, UnitRegion?)
         case rotation(Int, Int)
+        case cutout(QuickPhotoCutout?, QuickPhotoSubject, QuickPhotoCutout?, QuickPhotoSubject)
     }
     private var past: [Change] = []
     private var future: [Change] = []
     public init() {}
     public var canUndo: Bool { !past.isEmpty }
     public var canRedo: Bool { !future.isEmpty }
-    public var hasEdits: Bool { !strokes.isEmpty || crop != nil || quarterTurns != 0 }
+    public var hasEdits: Bool { !strokes.isEmpty || crop != nil || quarterTurns != 0 || cutout != nil }
     public func sameOutput(as other: Self) -> Bool {
-        strokes == other.strokes && crop == other.crop && quarterTurns == other.quarterTurns
+        strokes == other.strokes && crop == other.crop && quarterTurns == other.quarterTurns && cutout == other.cutout && subject == other.subject
+    }
+    private mutating func advanceScanStamp(for change: Change) {
+        switch change {
+        case .crop: scanStamp.cropVersion &+= 1
+        case .cutout: scanStamp.cutoutVersion &+= 1
+        case .stroke, .rotation: break
+        }
     }
     private mutating func record(_ change: Change) {
+        advanceScanStamp(for: change)
         if past.count == Self.maximumHistory { past.removeFirst() }
         past.append(change); future.removeAll(keepingCapacity: true)
     }
@@ -124,6 +172,16 @@ public struct MarkupDocument: Equatable, Sendable {
         guard crop != next else { return }
         let before = crop; crop = next; record(.crop(before, next))
     }
+    public mutating func setCutout(_ value: QuickPhotoCutout?) {
+        setCutout(value, subject: value == nil ? .all : subject)
+    }
+    public mutating func setCutout(_ value: QuickPhotoCutout?, subject target: QuickPhotoSubject) {
+        let next = value == nil ? QuickPhotoSubject.all : target
+        guard cutout != value || subject != next else { return }
+        let before = cutout, previous = subject
+        cutout = value; subject = next
+        record(.cutout(before, previous, value, next))
+    }
     public mutating func rotate(by turns: Int) {
         let next = (quarterTurns + turns % 4 + 4) % 4
         guard next != quarterTurns else { return }
@@ -135,7 +193,9 @@ public struct MarkupDocument: Equatable, Sendable {
         case .stroke: _ = strokes.popLast()
         case .crop(let before, _): crop = before
         case .rotation(let before, _): quarterTurns = before
+        case .cutout(let before, let target, _, _): cutout = before; subject = target
         }
+        advanceScanStamp(for: change)
         future.append(change)
     }
     public mutating func redo() {
@@ -144,7 +204,9 @@ public struct MarkupDocument: Equatable, Sendable {
         case .stroke(let stroke): strokes.append(stroke)
         case .crop(_, let after): crop = after
         case .rotation(_, let after): quarterTurns = after
+        case .cutout(_, _, let after, let target): cutout = after; subject = target
         }
+        advanceScanStamp(for: change)
         past.append(change)
     }
     public func cropRect(width: Int, height: Int) -> PixelRect? {

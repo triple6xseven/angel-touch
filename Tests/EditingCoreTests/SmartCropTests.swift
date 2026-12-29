@@ -115,3 +115,68 @@ extension SmartCropTests {
         XCTAssertGreaterThanOrEqual(cropped.rect!.y+cropped.rect!.height,79)
     }
 }
+
+extension SmartCropTests {
+    /// A vertical outer frame can hide horizontal matte edges until it has
+    /// been removed. Transposing the raster must not change the answer.
+    func testNestedMatteWithVerticalCornersAndTransposedHorizontalCorners() {
+        let w=160, h=120
+        let outer:Color=(13,16,19,255), inner:Color=(224,220,218,255), picture:Color=(85,130,180,255)
+        func pixel(_ x:Int,_ y:Int)->Color {
+            if x<12 || x>=w-8 {return outer}
+            if y<7 || y>=h-11 {return inner}
+            return picture
+        }
+        let source=image(w,h,pad:7,pixel)
+        let expected=PixelRect(x:12,y:7,width:140,height:102)
+        XCTAssertEqual(SmartCrop.detect(rgba:source,width:w,height:h,bytesPerRow:4*w+7,allowColoredBorders:true).rect,expected)
+        let transposed=image(h,w){x,y in pixel(y,x)}
+        XCTAssertEqual(SmartCrop.detect(rgba:transposed,width:h,height:w,allowColoredBorders:true).rect,
+                       PixelRect(x:7,y:12,width:102,height:140))
+    }
+
+    func testMixedFrameRetainsUnexpectedContentInInnerBoundary() {
+        let w=160,h=120
+        let outer:Color=(0,0,0,255),inner:Color=(255,255,255,255),picture:Color=(80,120,165,255)
+        let source=image(w,h){x,y in
+            if x<12 || x>=w-8 {return outer}
+            if y==3 && x==70 {return picture}
+            if y<7 || y>=h-11 {return inner}
+            return picture
+        }
+        let r=SmartCrop.detect(rgba:source,width:w,height:h,allowColoredBorders:true)
+        XCTAssertEqual(r.rect,PixelRect(x:12,y:0,width:140,height:109))
+    }
+}
+
+extension SmartCropTests {
+    func testNestedMatteMatrixAcrossOrientationAndPadding() {
+        let w=173,h=119
+        let outer: [Color]=[(0,0,0,255),(255,255,255,255),(50,70,100,255),(0,0,0,0)]
+        let inner: [Color]=[(0,0,0,255),(255,255,255,255),(220,174,90,255),(0,0,0,0)]
+        let picture:Color=(115,20,155,255)
+        // Different tones with sufficient separation; one-pixel and
+        // asymmetric cuts, both corner ownership orders, flipped source.
+        let pairs = [(0,1),(1,0),(2,3),(3,2),(2,1),(3,0)]
+        for (i,j) in pairs {
+            for left in [1,9] {for top in [1,6] {for verticalOuter in [false,true] {
+                let right=4,bottom=3
+                func px(_ x:Int,_ y:Int)->Color {
+                    let v=x<left || x>=w-right, t=y<top || y>=h-bottom
+                    if verticalOuter {return v ? outer[i] : t ? inner[j] : picture}
+                    return t ? outer[i] : v ? inner[j] : picture
+                }
+                let expected=PixelRect(x:left,y:top,width:w-left-right,height:h-top-bottom)
+                let raster=image(w,h,pad:5,px)
+                XCTAssertEqual(SmartCrop.detect(rgba:raster,width:w,height:h,bytesPerRow:4*w+5,allowColoredBorders:true).rect,expected)
+                let flipped=image(w,h){x,y in px(w-1-x,h-1-y)}
+                XCTAssertEqual(SmartCrop.detect(rgba:flipped,width:w,height:h,allowColoredBorders:true).rect,
+                               PixelRect(x:right,y:bottom,width:expected.width,height:expected.height))
+            }}}
+        }
+    }
+    func testIdenticalRowsCannotHideOneMeaningfulPixel() {
+        let p=image(256,32){x,y in y<8 && !(x==63 && y==5) ? black:content}
+        XCTAssertFalse(SmartCrop.detect(rgba:p,width:256,height:32).didCrop)
+    }
+}

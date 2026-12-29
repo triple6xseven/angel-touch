@@ -359,6 +359,7 @@ enum CaptionBurnExport {
         var tailGenerator: AVAssetImageGenerator?
         var pendingAudio: CMSampleBuffer?
         var audioReaderEnded = false
+        var recoveredAudio:[CMSampleBuffer] = []
         var lastAudioFormat: CMFormatDescription?
         var videoFinished = false
         var audioFinished = audioOutput == nil
@@ -438,8 +439,17 @@ enum CaptionBurnExport {
                     if let end = scaledAudioEnd, let previousAudioEnd, let lastAudioFormat {
                         let prior = try TimelinePCMExport.index(previousAudioEnd)
                         if prior < end {
-                            try TimelinePCMExport.requireNoMissingSource(prior..<end, expected: expectedScaledAudio)
-                            pendingAudio = try TimelinePCMExport.silence(format: lastAudioFormat, start: prior, end: end).0
+                            if !recoveredAudio.isEmpty {
+                                pendingAudio=recoveredAudio.removeFirst()
+                            } else if expectedScaledAudio.contains(where:{max(prior,$0.lowerBound)<min(end,$0.upperBound)}) {
+                                // The native mixer truncated an authored unity
+                                // suffix. Independently reread that lane only;
+                                // exact source coverage is required, not silence.
+                                recoveredAudio=try await TimelinePCMExport.recoverUnitySuffix(tracks:audioTracks,mix:input.audioMix,start:prior,end:end)
+                                pendingAudio=recoveredAudio.removeFirst()
+                            } else {
+                                pendingAudio = try TimelinePCMExport.silence(format: lastAudioFormat, start: prior, end: end).0
+                            }
                         }
                     }
                     if pendingAudio == nil {

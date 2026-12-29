@@ -267,7 +267,28 @@ enum DebugSpeedSmoke {
         let neutralPlayer = controlPrepared.makePlayerItem()
         try await verifyMappedAudio(neutralPlayer)
         try await verifyMappedAudio(varPlayer)
+        // Force the exact native fallback even on SDKs where the first
+        // mixed reader returns every sample. These were the omitted samples
+        // in Build 220, not a synthetic zero pad or a repeated waveform.
+        let tailEnd:Int64=132000,tailStart:Int64=131856
+        let halfTracks=try await varPlayer.asset.loadTracks(withMediaType:.audio)
+        let unityTracks=try await neutralPlayer.asset.loadTracks(withMediaType:.audio)
+        let recoveredHalf=try await TimelinePCMExport.recoverUnitySuffix(tracks:halfTracks,mix:varPlayer.audioMix,start:tailStart,end:tailEnd)
+        let recoveredUnity=try await TimelinePCMExport.recoverUnitySuffix(tracks:unityTracks,mix:neutralPlayer.audioMix,start:tailStart,end:tailEnd)
+        let halfTail=try terminalRMS(recoveredHalf,expected:144)
+        let unityTail=try terminalRMS(recoveredUnity,expected:144)
+        let tailRatio=halfTail/unityTail
+        guard unityTail>0.02,halfTail>0.01,(0.35...0.65).contains(tailRatio) else {
+            throw Failure(detail:"Terminal native source energy \(halfTail)/\(unityTail).")
+        }
         try await MediaPipeline.export(controlPrepared, to: controlMovie)
+        let halfDecoded=try await AudioEvidence.beatSamples(url:varMovie,start:Double(tailStart)/48000,duration:Double(tailEnd-tailStart)/48000)
+        let unityDecoded=try await AudioEvidence.beatSamples(url:controlMovie,start:Double(tailStart)/48000,duration:Double(tailEnd-tailStart)/48000)
+        guard halfDecoded.count==1,unityDecoded.count==1,
+              let hd=halfDecoded.first?.audioRMS,let ud=unityDecoded.first?.audioRMS,
+              hd>0.005,ud>0.01,(0.25...0.85).contains(hd/ud) else {
+            throw Failure(detail:"Exact decoded output terminal audio was incomplete or lost gain.")
+        }
         // These are synthetic fixtures, never operator media. Keep both
         // encoded outputs in the disposable simulator for failure analysis.
         for (source, name) in [(varMovie, "Angel-velocity-half.mp4"),
@@ -306,7 +327,26 @@ enum DebugSpeedSmoke {
         let pitchProof = try await DebugPitchSmoke.run(video: captioned, audio: audio, root: root)
         let reverseProof = try await qualifyReverse(video: video,root:root)
         let curveProof = " | VELOCITY_V1: actual single-clip three-rate MP4 2.75s, source caption 1200→1650, preview/decoded visual step, gain and A/V source energy step, v8 roundtrip and unchanged original; RMS \(varQuiet)→\(varLoud), 50% gain/control ratios \(quietRatio), \(middleRatio), \(loudRatio); independent pre-encode PCM ratio \(preRatio); three exact separate native source/target mappings."
-        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No optical-flow guarantee. VIDEO_TERMINAL_GRID_V1: independently decoded 405 exact frames; four terminal preview/output samples agree." + curveProof + smoothProof + freezeProof + pitchProof + reverseProof
+        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No optical-flow guarantee. VIDEO_TERMINAL_GRID_V1: independently decoded 405 exact frames; four terminal preview/output samples agree." + " | AUDIO_TERMINAL_SOURCE_V1: actual independent 144-frame unity suffix; recovered half/unity RMS \(halfTail)/\(unityTail); decoded terminal ratios \(hd)/\(ud), source and authored gain preserved." + curveProof + smoothProof + freezeProof + pitchProof + reverseProof
+    }
+
+    private static func terminalRMS(_ buffers:[CMSampleBuffer],expected:Int) throws -> Double {
+        var squares=0.0, count=0
+        for sample in buffers {
+            guard let block=CMSampleBufferGetDataBuffer(sample) else {throw Failure(detail:"Missing terminal PCM bytes.")}
+            let bytes=CMBlockBufferGetDataLength(block)
+            guard bytes==CMSampleBufferGetNumSamples(sample)*4 else {throw Failure(detail:"Invalid terminal PCM layout.")}
+            var values=[Int16](repeating:0,count:bytes/2)
+            let status=values.withUnsafeMutableBytes { raw -> OSStatus in
+                guard let address=raw.baseAddress else {return -1}
+                return CMBlockBufferCopyDataBytes(block,atOffset:0,dataLength:bytes,destination:address)
+            }
+            guard status == noErr else {throw Failure(detail:"Could not copy terminal PCM.")}
+            for value in values {let v=Double(Int16(littleEndian:value))/32768;squares += v*v}
+            count+=values.count
+        }
+        guard count==expected*2 else {throw Failure(detail:"Terminal PCM count \(count)/\(expected*2).")}
+        return sqrt(squares/Double(count))
     }
 
     private static func qualifySmooth(video: MediaAsset, audio: MediaAsset, root: URL,

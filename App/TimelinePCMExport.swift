@@ -129,6 +129,95 @@ enum TimelinePCMExport {
         }
     }
 
+    /// Recover only real source samples from an independently isolated
+    /// unity-rate terminal lane. Keep its absolute timing and original mix
+    /// parameters. Never invent active audio or conceal an interior hole.
+    static func recoverUnitySuffix(tracks: [AVAssetTrack], mix: AVAudioMix?,
+                                  start: Int64, end: Int64) async throws -> [CMSampleBuffer] {
+        guard start>0,end>start,end-start<=PCMTerminalRecovery.maximumFrames else {throw TimingError(detail:"Terminal PCM range is not bounded.")}
+        let suffix = start..<end
+        let expected = try expectedRanges(tracks: tracks, timelineEnd: end)
+        var matches: [(AVCompositionTrack, AVCompositionTrackSegment)] = []
+        for track in tracks {
+            guard let lane = track as? AVCompositionTrack else { throw TimingError(detail: "Expected composed audio.") }
+            for segment in lane.segments where !segment.isEmpty {
+                let t = segment.timeMapping.target
+                let low = try index(t.start), high = try index(CMTimeRangeGetEnd(t))
+                if max(start,low) < min(end,high) { matches.append((lane,segment)) }
+            }
+        }
+        guard matches.count == 1, let (lane,segment) = matches.first,
+              lane.segments.filter({ !$0.isEmpty }).count == 1,
+              let sourceURL = segment.sourceURL, sourceURL.isFileURL else {
+            throw TimingError(detail: "Cannot isolate missing audio \(start)..<\(end).")
+        }
+        let map = segment.timeMapping
+        guard CMTimeCompare(map.source.duration,map.target.duration) == 0,
+              CMTimeCompare(map.target.start,CMTime(value:try index(map.target.start),timescale:rate)) == 0,
+              CMTimeCompare(map.source.start,CMTime(value:try index(map.source.start),timescale:rate)) == 0 else {
+            throw TimingError(detail: "Terminal source is not exact unity-rate PCM.")
+        }
+        let targetLow = try index(map.target.start), targetHigh = try index(CMTimeRangeGetEnd(map.target))
+        let sourceLow = try index(map.source.start), sourceHigh = try index(CMTimeRangeGetEnd(map.source))
+        guard targetHigh == end,
+              PCMTerminalRecovery.eligible(suffix:suffix,expected:expected,
+                   source:sourceLow..<sourceHigh,target:targetLow..<targetHigh) else {
+            throw TimingError(detail: "Terminal source coverage is not eligible.")
+        }
+        let source = AVURLAsset(url:sourceURL,options:[AVURLAssetPreferPreciseDurationAndTimingKey:true])
+        guard let sourceTrack = try await source.loadTracks(withMediaType:.audio).first(where:{$0.trackID==segment.sourceTrackID}) else {
+            throw TimingError(detail: "Terminal source track unavailable.")
+        }
+        // The isolated native composition retains the same track ID and
+        // time range, so the authored gain/fade automations remain exact.
+        let isolated = AVMutableComposition()
+        guard let isolatedLane = isolated.addMutableTrack(withMediaType:.audio,preferredTrackID:lane.trackID),
+              isolatedLane.trackID == lane.trackID else {throw TimingError(detail:"Cannot create terminal lane.")}
+        try isolatedLane.insertTimeRange(map.source,of:sourceTrack,at:map.target.start)
+        let actual = isolatedLane.segments.filter{ !$0.isEmpty }
+        guard actual.count == 1,let copied=actual.first,
+              CMTimeCompare(copied.timeMapping.source.start,map.source.start)==0,
+              CMTimeCompare(copied.timeMapping.source.duration,map.source.duration)==0,
+              CMTimeCompare(copied.timeMapping.target.start,map.target.start)==0,
+              CMTimeCompare(copied.timeMapping.target.duration,map.target.duration)==0 else {
+            throw TimingError(detail:"Terminal lane changed its source mapping.")
+        }
+        let isolatedMix = AVMutableAudioMix()
+        isolatedMix.inputParameters = mix?.inputParameters.filter{$0.trackID==lane.trackID} ?? []
+        guard isolatedMix.inputParameters.count <= 1 else {throw TimingError(detail:"Ambiguous terminal audio mix.")}
+        let read = try AVAssetReader(asset:isolated)
+        read.timeRange = CMTimeRange(start:CMTime(value:start,timescale:rate),
+                                     duration:CMTime(value:end-start,timescale:rate))
+        let output = AVAssetReaderAudioMixOutput(audioTracks:[isolatedLane],audioSettings:pcm)
+        output.audioMix = isolatedMix.inputParameters.isEmpty ? nil : isolatedMix
+        output.alwaysCopiesSampleData=false
+        guard read.canAdd(output) else {throw TimingError(detail:"Cannot read isolated terminal audio.")}
+        read.add(output)
+        guard read.startReading() else {throw read.error ?? TimingError(detail:"Terminal PCM reader failed.")}
+        defer {if read.status == .reading {read.cancelReading()};withExtendedLifetime(source) {}}
+        var buffers: [CMSampleBuffer] = []
+        var cursor=start
+        while let sample=autoreleasepool(invoking:{output.copyNextSampleBuffer()}) {
+            try Task.checkCancellation()
+            if let (buffer,span)=try normalized(sample,timelineEnd:end,previousEnd:cursor) {
+                guard span.start==cursor,span.end<=end,buffers.count<16 else {
+                    throw TimingError(detail:"Isolated terminal source contains a hole or duplicate.")
+                }
+                buffers.append(buffer);cursor=span.end
+            }
+        }
+        let deadline=ProcessInfo.processInfo.systemUptime+2
+        while read.status == .reading {
+            try Task.checkCancellation()
+            guard ProcessInfo.processInfo.systemUptime<deadline else {throw TimingError(detail:"Terminal PCM reader stalled.")}
+            try await Task.sleep(nanoseconds:5_000_000)
+        }
+        guard read.status == .completed,cursor==end,!buffers.isEmpty else {
+            throw read.error ?? TimingError(detail:"Isolated terminal source incomplete: \(cursor)..<\(end).")
+        }
+        return buffers
+    }
+
     private struct Job: @unchecked Sendable {
         let asset: AVAsset
         let mix: AVAudioMix?
@@ -229,6 +318,22 @@ enum TimelinePCMExport {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
         guard reader.status == .completed, previous != nil, let lastFormat else { throw reader.error ?? TimingError(detail: "Incomplete PCM.") }
+        if let prior=previous,prior<end,
+           expected.contains(where:{max(prior,$0.lowerBound)<min(end,$0.upperBound)}) {
+            let tail=try await recoverUnitySuffix(tracks:tracks,mix:job.mix,start:prior,end:end)
+            for buffer in tail {
+                while !input.isReadyForMoreMediaData {
+                    try Task.checkCancellation()
+                    guard writer.status == .writing,ProcessInfo.processInfo.systemUptime-lastProgress<30 else {
+                        throw TimingError(detail:"Terminal audio append stalled.")
+                    }
+                    try await Task.sleep(nanoseconds:5_000_000)
+                }
+                guard input.append(buffer) else {throw writer.error ?? TimingError(detail:"Terminal audio append failed.")}
+                previous=try index(CMSampleBufferGetOutputPresentationTimeStamp(buffer)+CMSampleBufferGetOutputDuration(buffer))
+                lastProgress=ProcessInfo.processInfo.systemUptime
+            }
+        }
         try await fillGap(to: end, format: lastFormat)
         input.markAsFinished()
         writer.endSession(atSourceTime: job.duration)
