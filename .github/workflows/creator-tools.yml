@@ -46,6 +46,8 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-pro-* ]]; then
             export MODEL=iPad
             tests=(-only-testing:CreatorInteractions/ProInteractions)
+          elif [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-audio-* ]]; then
+            tests=(-only-testing:CreatorInteractions/AudioInteractions)
           fi
           udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys,os; print(next(d["udid"] for r, group in sorted(json.load(sys.stdin)["devices"].items(),reverse=True) if ".iOS-" in r for d in group if d["name"].startswith(os.environ["MODEL"])))')
           echo "Running on $MODEL ($udid)"

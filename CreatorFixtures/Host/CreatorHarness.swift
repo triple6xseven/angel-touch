@@ -7,7 +7,9 @@ import EditingCore
 struct CreatorHarness: App {
     var body: some Scene {
         WindowGroup {
-            if ProcessInfo.processInfo.arguments.contains("--jog") {
+            if ProcessInfo.processInfo.arguments.contains("--audio") {
+                AudioFixture().preferredColorScheme(.dark)
+            } else if ProcessInfo.processInfo.arguments.contains("--jog") {
                 JogInteractionFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--batch") {
                 TimelineBatchFixture()
