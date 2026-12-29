@@ -1,0 +1,33 @@
+name: SmartReframeFixture
+options:
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  ZXCEditing:
+    path: .
+targets:
+  SmartReframeFixture:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes:
+          - ZXCApp.swift
+      - path: SmartReframeFixtures
+    dependencies:
+      - package: ZXCEditing
+        product: EditingCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.triple6xseven.smartreframefixture
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        SWIFT_VERSION: "5.0"
+schemes:
+  SmartReframeFixture:
+    build:
+      targets:
+        SmartReframeFixture: all
+    run:
+      config: Debug

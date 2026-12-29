@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: MIT
+import Foundation
+import XCTest
+@testable import EditingCore
+
+final class SmartReframePlanTests:XCTestCase {
+    private func source(_ w:Int=1920,_ h:Int=1080,start:Int64=0,duration:Int64=1800,id:UUID=UUID())->SmartReframeSource {
+        .init(assetID:id,fileIdentity:"synthetic-v1",orientation:"1,0,0,1",width:w,height:h,startTick:start,durationTicks:duration)
+    }
+    private func box(_ x:Double,_ y:Double,_ w:Double,_ h:Double)->UnitRegion {
+        UnitRegion(x:x,y:y,width:w,height:h)!
+    }
+    private func face(_ x:Double,_ y:Double=0.35,_ w:Double=0.06,_ h:Double=0.24)->SmartReframeCandidate {
+        .init(region:box(x,y,w,h),kind:.face,confidence:0.92)
+    }
+    private func row(_ tick:Int64,_ values:[SmartReframeCandidate],cut:Bool=false,insets:[SmartReframeInset]=[])->SmartReframeObservation {
+        .init(pts:.init(value:tick,timescale:600),candidates:values,insets:insets,discontinuityBefore:cut)
+    }
+    private var portrait:EditingSize {EditingSize(width:1080,height:1920)!}
+
+    func testLandscapeExactGeometryAndEdgeContainment()throws {
+        let s=source()
+        let plan=try XCTUnwrap(SmartReframePlan.make(source:s,observations:[row(0,[face(0.95,0.05,0.05,0.90)]),row(600,[face(0.95,0.05,0.05,0.90)]),row(1200,[face(0.95,0.05,0.05,0.90)])]))
+        let key=try XCTUnwrap(plan.decision(atSourceTick:0)),crop=try XCTUnwrap(key.crop)
+        XCTAssertEqual(crop.width,81.0/256,accuracy:1e-10)
+        XCTAssertEqual(crop.height,1,accuracy:1e-10)
+        XCTAssertEqual(crop.x+crop.width,1,accuracy:1e-10)
+        XCTAssertTrue(SmartReframePlan.contains(crop,try XCTUnwrap(key.protectedRegion)))
+        let clip=Clip(assetID:s.assetID,sourceDurationTicks:1800)
+        guard case .editable(let layout,let motion)=plan.graphProposal(clip:clip,canvas:portrait,currentSource:s,expectedRevision:plan.revision) else{return XCTFail("static crop must be graph-native")}
+        XCTAssertEqual(layout.primary,crop);XCTAssertNil(motion)
+    }
+
+    func testMovingTargetDeadZoneAndPanRate()throws {
+        let s=source(duration:3600)
+        let observations=(0..<12).map{i in row(Int64(i*300),[face(0.26+Double(i)*0.024)])}
+        let plan=try XCTUnwrap(SmartReframePlan.make(source:s,observations:observations))
+        XCTAssertTrue(plan.keys.contains(where:{$0.reason == .deadZone}))
+        let measured=plan.keys.filter{$0.protectedRegion != nil}
+        XCTAssertEqual(measured.count,12)
+        for key in measured {
+            let crop=try XCTUnwrap(key.crop)
+            XCTAssertTrue(SmartReframePlan.isPortrait(crop,source:s));XCTAssertTrue(SmartReframePlan.contains(crop,try XCTUnwrap(key.protectedRegion)))
+        }
+        for (a,b) in zip(measured,measured.dropFirst()) {
+            let p=try XCTUnwrap(a.crop),q=try XCTUnwrap(b.crop)
+            XCTAssertLessThanOrEqual(abs((p.x+p.width/2)-(q.x+q.width/2)),q.width*0.8*0.5+1e-8)
+        }
+        // All generated sample viewports stay inside the original.
+        for tick in stride(from:Int64(0),to:3600,by:17) {
+            if let crop=plan.decision(atSourceTick:tick)?.crop {
+                XCTAssertTrue(SmartReframePlan.isPortrait(crop,source:s));XCTAssertLessThanOrEqual(crop.x+crop.width,1)
+            }
+        }
+        // Test a small enough sweep with quantization-friendly anchor.
+        let modest=try XCTUnwrap(SmartReframePlan.make(source:s,observations:(0..<12).map{i in row(Int64(i*300),[face(0.35+Double(i)*0.012)])}))
+        let outcome=modest.graphProposal(clip:Clip(assetID:s.assetID,sourceDurationTicks:3600),canvas:portrait,currentSource:s,expectedRevision:modest.revision)
+        if case .editable(let layout,let motion)=outcome {
+            XCTAssertNil(layout.webcam)
+            if let motion {XCTAssertLessThanOrEqual(motion.curve?.points.count ?? 0,16)}
+        } else {
+            // Unrepresentable quantized trajectory remains advisory instead of
+            // claiming native render support or silently changing the canvas.
+            XCTAssertEqual(outcome,.needsReview)
+        }
+    }
+
+    func testTwoSubjectsAndImpossiblePanAbstain()throws {
+        let s=source()
+        let plan=try XCTUnwrap(SmartReframePlan.make(source:s,observations:[
+            row(0,[face(0.08),face(0.84)]),row(300,[face(0.08),face(0.84)]),row(600,[face(0.2,0.2,0.5,0.5)])]))
+        XCTAssertNil(plan.decision(atSourceTick:0)?.crop)
+        XCTAssertEqual(plan.decision(atSourceTick:0)?.reason,.ambiguous)
+        XCTAssertNil(plan.decision(atSourceTick:600)?.crop)
+        let jump=try XCTUnwrap(SmartReframePlan.make(source:s,observations:[row(0,[face(0.05)]),row(60,[face(0.88)]),row(360,[face(0.88)])]))
+        XCTAssertNil(jump.decision(atSourceTick:60)?.crop)
+        XCTAssertNotNil(jump.decision(atSourceTick:360)?.crop)
+    }
+
+    func testDiscontinuityLossAndVerticalSource()throws {
+        let s=source(duration:3000)
+        let p=try XCTUnwrap(SmartReframePlan.make(source:s,observations:[
+            row(0,[face(0.19)]),row(300,[face(0.2)]),row(600,[]),row(1200,[face(0.76)],cut:true)]))
+        XCTAssertNil(p.decision(atSourceTick:600)?.crop)
+        XCTAssertNil(p.decision(atSourceTick:1199)?.crop)
+        XCTAssertNotNil(p.decision(atSourceTick:1200)?.crop)
+        XCTAssertNil(p.decision(atSourceTick:2000)?.crop)
+        XCTAssertNil(p.decision(atSourceTick:3000))
+        let vertical=source(1080,1920)
+        let q=try XCTUnwrap(SmartReframePlan.make(source:vertical,observations:[row(0,[face(0.01,0.05,0.98,0.90)])]))
+        let crop=try XCTUnwrap(q.decision(atSourceTick:0)?.crop)
+        XCTAssertEqual(crop,.full)
+    }
+
+    func testVelocitySampleClockAndSplitFreezeIdentity()throws {
+        let id=UUID(),s=source(start:100,duration:1800,id:id)
+        let plan=try XCTUnwrap(SmartReframePlan.make(source:s,observations:[row(100,[face(0.30)]),row(400,[face(0.32)]),row(700,[face(0.33)]),row(1000,[face(0.38)]),row(1300,[face(0.40)]),row(1600,[face(0.42)])]))
+        var clip=Clip(assetID:id,sourceStartTicks:100,sourceDurationTicks:1800,timelineStartTicks:50)
+        clip.velocityPlan=try XCTUnwrap(VelocityPlan(pieces:[try XCTUnwrap(VelocityPiece(sourceTicks:600,timelineTicks:1200)),try XCTUnwrap(VelocityPiece(sourceTicks:1200,timelineTicks:600))]))
+        XCTAssertNil(plan.decision(clip:clip,timelineTick:49,currentSource:s))
+        XCTAssertEqual(plan.decision(clip:clip,timelineTick:1250,currentSource:s),plan.decision(atSourceTick:700))
+        XCTAssertEqual(plan.decision(clip:clip,timelineTick:1251,currentSource:s),plan.decision(atSourceTick:702))
+        XCTAssertEqual(plan.decision(clip:clip,timelineTick:1550,currentSource:s),plan.decision(atSourceTick:1300))
+        XCTAssertNil(plan.decision(clip:clip,timelineTick:1850,currentSource:s))
+        var project=Project(assets:[.init(id:id,filename:"source.mov",kind:.video,durationTicks:2400)],clips:[clip])
+        let tail=try project.split(clipID:clip.id,atTimelineTick:1250)
+        let right=try XCTUnwrap(project.clips.first{$0.id==tail})
+        XCTAssertEqual(plan.decision(clip:right,timelineTick:1250,currentSource:s),plan.decision(atSourceTick:700))
+        let reopened=try JSONDecoder().decode(SmartReframePlan.self,from:JSONEncoder().encode(plan))
+        XCTAssertEqual(reopened,plan)
+        let freeze=Clip(assetID:UUID(),sourceDurationTicks:300,timelineStartTicks:1250)
+        XCTAssertNil(reopened.decision(clip:freeze,timelineTick:1250,currentSource:s))
+    }
+
+    func testFractionalVelocityBoundaryUsesActualSample()throws {
+        let s=source(duration:100)
+        let p=try XCTUnwrap(SmartReframePlan.make(source:s,observations:[row(0,[face(0.2)]),row(41,[])]))
+        var c=Clip(assetID:s.assetID,sourceDurationTicks:100)
+        c.velocityPlan=try XCTUnwrap(VelocityPlan(pieces:[try XCTUnwrap(VelocityPiece(sourceTicks:100,timelineTicks:50))]))
+        // Source sample at T20 is 40, not the projected boundary S41.
+        XCTAssertEqual(p.decision(clip:c,timelineTick:20,currentSource:s),p.decision(atSourceTick:40))
+        XCTAssertEqual(p.decision(clip:c,timelineTick:21,currentSource:s),p.decision(atSourceTick:42))
+        XCTAssertNotNil(p.decision(clip:c,timelineTick:20,currentSource:s)?.crop)
+        XCTAssertNil(p.decision(clip:c,timelineTick:21,currentSource:s)?.crop)
+        XCTAssertNil(p.decision(clip:c,timelineTick:50,currentSource:s))
+    }
+
+    func testSourceAndManualRevisionProtected()throws {
+        let s=source(),p=try XCTUnwrap(SmartReframePlan.make(source:s,observations:[row(0,[face(0.3)])]))
+        let c=Clip(assetID:s.assetID,sourceDurationTicks:1800)
+        let changed=SmartReframeSource(assetID:s.assetID,fileIdentity:"changed",orientation:s.orientation,width:s.width,height:s.height,startTick:s.startTick,durationTicks:s.durationTicks)
+        XCTAssertNil(p.decision(clip:c,timelineTick:0,currentSource:changed))
+        XCTAssertNil(p.editing(tick:0,crop:nil,expectedRevision:UUID()))
+        let manual=try XCTUnwrap(p.editing(tick:0,crop:nil,expectedRevision:p.revision))
+        XCTAssertEqual(manual.keys.first?.reason,.manual)
+        XCTAssertNil(manual.replacingAutomatic(with:p,expectedRevision:manual.revision))
+        let dismissed=try XCTUnwrap(p.dismissingReaction(expectedRevision:p.revision))
+        XCTAssertNil(dismissed.replacingAutomatic(with:p,expectedRevision:dismissed.revision))
+        var authored=c;authored.visualLayout=ClipVisualLayout(primary:.full)
+        XCTAssertEqual(p.graphProposal(clip:authored,canvas:portrait,currentSource:s,expectedRevision:p.revision),.needsReview)
+        XCTAssertEqual(p.graphProposal(clip:c,canvas:EditingSize(width:1920,height:1080)!,currentSource:s,expectedRevision:p.revision),.needsReview)
+    }
+
+    func testPossibleInsetNeedsEvidenceAndManualProtectedFill()throws {
+        let s=source()
+        let region=box(0.70,0.05,0.25,0.28),subject=box(0.78,0.12,0.06,0.10)
+        func inset(_ local:Double,_ outside:Double)->SmartReframeInset {
+            .init(region:region,face:subject,rectangleConfidence:0.9,localChange:local,outsideChange:outside)
+        }
+        let noMotion=try XCTUnwrap(SmartReframePlan.make(source:s,observations:[0,300,600].map{row($0,[face(0.78)],insets:[inset(0,0.02)])}))
+        XCTAssertNil(noMotion.reaction)
+        let globalPan=try XCTUnwrap(SmartReframePlan.make(source:s,observations:[0,300,600].map{row($0,[face(0.78)],insets:[inset(0.22,0.21)])}))
+        XCTAssertNil(globalPan.reaction)
+        let two=try XCTUnwrap(SmartReframePlan.make(source:s,observations:[0,300].map{row($0,[face(0.78)],insets:[inset(0.2,0.04)])}))
+        XCTAssertNil(two.reaction)
+        let possible=try XCTUnwrap(SmartReframePlan.make(source:s,observations:[0,300,600].map{row($0,[face(0.78)],insets:[inset(0.2,0.04)])}))
+        XCTAssertTrue(try XCTUnwrap(possible.reaction).requiresConfirmation)
+        let clip=Clip(assetID:s.assetID,sourceDurationTicks:600)
+        XCTAssertNil(possible.confirmedReaction(primary:.full,secondary:region,protectedPrimary:.full,protectedSecondary:subject,canvas:portrait,cameraFraction:0.3,expectedRevision:possible.revision,clip:clip,currentSource:s))
+        let primary=box(0.3,0.3,0.2,0.3)
+        let confirmed=possible.confirmedReaction(primary:.full,secondary:region,protectedPrimary:primary,protectedSecondary:subject,canvas:portrait,cameraFraction:0.3,expectedRevision:possible.revision,clip:clip,currentSource:s)
+        XCTAssertNotNil(confirmed);XCTAssertEqual(confirmed?.webcam,region)
+        let long=Clip(assetID:s.assetID,sourceDurationTicks:1800)
+        XCTAssertNil(possible.confirmedReaction(primary:.full,secondary:region,protectedPrimary:primary,protectedSecondary:subject,canvas:portrait,cameraFraction:0.3,expectedRevision:possible.revision,clip:long,currentSource:s))
+        XCTAssertNotNil(possible.confirmedReaction(primary:.full,secondary:region,protectedPrimary:primary,protectedSecondary:subject,canvas:portrait,cameraFraction:0.3,expectedRevision:possible.revision,clip:long,currentSource:s,allowUnobservedManualRange:true))
+        var authored=clip;authored.motion=ClipMotion(preset:.pushIn,sourceStartTicks:0,sourceEndTicks:1800)
+        XCTAssertNil(possible.confirmedReaction(primary:.full,secondary:region,protectedPrimary:primary,protectedSecondary:subject,canvas:portrait,cameraFraction:0.3,expectedRevision:possible.revision,clip:authored,currentSource:s))
+    }
+
+    func testInvalidEvidenceAndBoundedWorkload()throws {
+        let s=source(duration:72000)
+        XCTAssertNil(SmartReframePlan.make(source:s,observations:[row(0,[]),row(0,[])]))
+        XCTAssertNil(SmartReframePlan.make(source:s,observations:[row(0,[.init(region:.full,kind:.face,confidence:.nan)])]))
+        XCTAssertNil(SmartReframePlan.make(source:s,observations:Array(repeating:row(0,[]),count:241)))
+        let frames=(0..<240).map{row(Int64($0*300),[face(0.25+0.12*sin(Double($0)/20))])}
+        let begun=DispatchTime.now().uptimeNanoseconds
+        var plan:SmartReframePlan?
+        for _ in 0..<20{plan=SmartReframePlan.make(source:s,observations:frames)}
+        let ms=Double(DispatchTime.now().uptimeNanoseconds-begun)/1_000_000/20
+        let actual=try XCTUnwrap(plan)
+        XCTAssertLessThanOrEqual(actual.keys.count,SmartReframePlan.maximumKeys)
+        let size=try JSONEncoder().encode(actual).count
+        #if os(Linux)
+        let mem=(try? String(contentsOfFile:"/proc/self/status",encoding:.utf8))?.split(separator:"\n").first{$0.hasPrefix("VmHWM:")} ?? "VmHWM unavailable"
+        print("SMART_REFRAME_PORTABLE_METRICS samples=240 mean_ms=\(ms) keys=\(actual.keys.count) json_bytes=\(size) process_\(mem)")
+        #else
+        print("SMART_REFRAME_PORTABLE_METRICS samples=240 mean_ms=\(ms) keys=\(actual.keys.count) json_bytes=\(size)")
+        #endif
+    }
+}

@@ -1,0 +1,115 @@
+# Smart Reframe & MultiZone Intelligence — standalone local proposal
+
+Base main: `10f5a802f341d86010aa7cbb782b841a832245d4`. No shared editor,
+renderer, workspace history, privacy, audio, project schema, or common CI
+changes. This is a reviewable source-space plan, not an installed UI feature.
+Pending Director #54, Dynamic Captions #56 and Media I/O #65 keep their own
+branches and qualification. In particular #54's DirectorEvidence has scalar
+channels and possible discontinuity brackets, not subject boxes; a face or
+crop is never inferred from audio activity or gaming text.
+
+## What is implemented
+
+- `SmartReframeScan` reads only verified private app-owned originals using the
+  existing whole-file EvidenceCache identity pattern, a serial cancellable native
+  worker, 120 s maximum per request, 240 requests maximum, and thumbnail bounds
+  512×512. Require one readable video track, cardinal/mirrored display
+  transform, stable full square-pixel aperture. Prefer transformed image
+  generation once, pass the upright image to Vision as .up, convert Vision
+  lower-left boxes to source-normalized top-left. Reject repeat/out-of-bin PTS;
+  store actual rational PTS and projected 600Hz tick, not request timestamps.
+  Faces, human rectangles and attention saliency fallback are separate observed
+  types. Confidence is Vision's value, not a probability that a shot is good.
+  A large change in a tiny gray raster is only a possible discontinuity;
+  missing observations break continuity. No raw image cache, server or model
+  downloads. Thumbnail byte estimate is not peak RAM.
+- The portable planner uses exact 9:16 physical aspect by source dimensions,
+  bounded zoom and movement, dead-zone containment, comparable-object union,
+  edge constraints and full-frame fallback for unrepresentable or lost targets.
+  Actual source boxes are protected at measured observations, not proof about
+  unsampled content. Interpolation only within a continuous bounded interval;
+  explicit held/interpolated decisions are not new observations. Source ticks
+  drive decisions through the canonical ClipTimeMap.sourceSample once. No
+  second velocity clock. Freeze has a different asset; no source plan attaches
+  to it. Manual full-frame edits and explicit reaction dismissal are protected
+  by expected revision; replacement refuses to overwrite authored choices.
+- Possible reaction inset: sustained measured rectangle and face inside it,
+  three distinct samples across at least one source second, stable rectangle,
+  differential local change and observed outside activity. A static HUD,
+  simple global motion, multiple equally qualifying candidates, or missing
+  evidence cannot by themselves establish a webcam. Animated inset and real
+  camera are not necessarily distinguishable; suggestion is **possible**
+  reaction only and requires human selection. No automatic canvas mutation.
+- Graph adapter only on explicitly selected existing 9:16 canvas and untouched
+  clip. Static crop uses ClipVisualLayout. A representable continuous moving
+  proposal may use a bounded source envelope plus existing CameraCurve (at
+  most 16 knots; 1–2.5× zoom). Validate quantized pose against source bounds and
+  target retention at sample/adjacent/rate-related timeline checks; otherwise
+  return needsReview. Full 16:9 fit alone needs 3.16049× to fill portrait,
+  which the current graph cannot represent. Broad sweeps and discontinuous
+  shots can require explicitly reviewed segment splits; this adapter does not
+  mutate timeline or silently approximate them. MultiView and motion are
+  mutually exclusive per Timeline validation. A confirmed static stack uses
+  CompositionGeometry's actual fill visibility in both cells (rounded seam);
+  .full primary does not mean full gameplay visible. Default protected source
+  and observed inset range must fit; manual out-of-evidence override is
+  explicit. Both layers sample the same frame and use existing single audio.
+
+## Host handoff
+
+The owner passes asset/clip and captures project ID, history revision, workspace
+epoch and selected canvas before launching. Revalidate request epoch, staged-file
+identity, exact live graph and plan revision before preview/Apply. Trim/split use
+immutable source observations; re-evaluation is not permission to override an
+existing motion or layout. The adapter returns a typed graph proposal, rather
+than saving anything. The integrator may use one ProjectHistory.edit transaction
+only after human review; no renderer or schema migration introduced here.
+Do not change whole-project canvas automatically. Persist only bounded plan JSON
+using validated SmartReframePlan decode in a separate review store, not through
+the shared project format until designated integrator agrees. Capture manual
+dismissal and revision state alongside analysis; compare both on reopening.
+
+## Portable qualification
+
+`swift test`, with synthetic observed rectangles, real exact geometry and time
+contracts; not a native Vision recall claim. Test includes motion/edge/dead zone,
+disjoint comparable subjects, abrupt jump/loss/fallback, portrait source, observed
+inset vs static/global-motion/insufficient evidence, actual post-fill protection,
+velocity/source-sample boundary, split/reopen/freeze identity, stale source and
+manual revision, and 240-sample bounded planner loop. Report elapsed loop timing,
+encoded plan size and Linux process lifetime VmHWM separately, not mobile RSS or
+native-analysis timing.
+
+## Prepared independent native harness — do not enqueue until existing Mac jobs finish
+
+`smart-reframe-fixture.yml` is standalone, excludes the production @main, reuses
+actual shared native preview/export and generates its own silent synthetic 640×360
+MP4 with four independently authored moving color markers. The fixture invokes
+real Vision scan on a staged original (records actual observed/unavailable
+counts, elapsed time, thumbnail estimate and process lifetime high-water). It
+separately injects the known synthetic target as a graph oracle, rather than
+claiming a colored target is a real face detection. Tests exact 9:16 output and
+actual source-sampled marker locations in preview/export at multiple PTS through
+velocity and split/reopen; original SHA checked. A native failure is a real
+qualification blocker, not grounds for silently weakening the test.
+
+When the integrator authorizes the Mac runner:
+
+```sh
+xcodegen generate --spec smart-reframe-fixture.yml
+xcodebuild -project SmartReframeFixture.xcodeproj -scheme SmartReframeFixture \
+  -configuration Debug -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath /tmp/smart-reframe-build CODE_SIGNING_ALLOWED=NO build
+# Boot a verified installed iOS 18.x simulator; record actual model/runtime/Xcode/SHA.
+# Install Debug-iphonesimulator/SmartReframeFixture.app and launch
+# io.github.triple6xseven.smartreframefixture. Verify the actual JSON receipt
+# in its Documents folder, no stale result, and archive with environment sidecar.
+```
+
+Further independent native cases: mirrored and 90/270-degree video, moving
+background/pan versus actual detection, disappearing target at cut, distinct
+simultaneous subjects, false HUD/minimap, real rights-cleared face/reaction
+footage, preserved HUD in confirmed MultiView with one audio track, actual
+Freeze insertion and undo/reopen on joined host, cancellation and repeated
+analysis. No synthetic shape qualifies Vision face recall, no Simulator result
+qualifies physical XS Max speed. No new Mac CI launched by this branch.
