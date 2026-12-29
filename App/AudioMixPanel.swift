@@ -21,6 +21,7 @@ struct AudioMixPanel: View {
     @State private var edited = false
     @State private var fineStep = false
     @State private var applied = false
+    @State private var numeric: WaveformMixNumberSheet.Target?
 
     init(request: AudioMixRequest, apply: @escaping (Int, Int64, Int64) -> Void) {
         self.request = request
@@ -110,6 +111,14 @@ struct AudioMixPanel: View {
             }
         }
         .presentationDetents([.large])
+        .sheet(item: $numeric) { target in
+            if let plan {
+                WaveformMixNumberSheet(target: target, plan: plan) { proposal in
+                    guard self.plan == plan else { return }
+                    edit { $0 = proposal }
+                }
+            }
+        }
     }
 
     private var inheritedControls: some View {
@@ -123,13 +132,29 @@ struct AudioMixPanel: View {
         }
     }
 
+    private func numericButton(_ target: WaveformMixNumberSheet.Target) -> some View {
+        let title = target.side.map { words.title($0) } ?? words("Base volume", "Громкость")
+        return Button { numeric = target } label: {
+            Image(systemName: "number.square")
+                .font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityLabel(words("Enter a value", "Ввести значение") + " · " + title)
+        .accessibilityIdentifier("audio.mix." + target.rawValue + ".number")
+        .help(words("Enter a precise value", "Указать точное значение"))
+    }
+
     private func volumeControl(_ value: WaveformFadePlan) -> some View {
         let gain = value.draft.gainPercent
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading))
                                                  : AnyLayout(HStackLayout(spacing: 10))
         return VStack(alignment: .leading, spacing: 6) {
             layout {
-                Text("Base volume").font(.headline)
+                HStack(spacing: 0) {
+                    Text("Base volume").font(.headline)
+                    numericButton(.gain)
+                }
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
                 Text(words.volume(value))
                     .font(.title3.monospacedDigit().weight(.semibold))
@@ -199,6 +224,7 @@ struct AudioMixPanel: View {
                 }
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                 HStack(spacing: 0) {
+                    numericButton(side == .fadeIn ? .fadeIn : .fadeOut)
                     nudgeButton(side, increase: false, disabled: length == 0)
                     nudgeButton(side, increase: true, disabled: length == limit)
                 }

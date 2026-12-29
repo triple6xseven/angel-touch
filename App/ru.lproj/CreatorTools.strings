@@ -286,3 +286,8 @@
 "Shortcuts changed while you were editing. Reopen this command to review the new keys." = "Сочетания изменились во время правки. Снова откройте команду и проверьте новые клавиши.";
 "Profile actions" = "Действия с профилем";
 "Shortcut settings changed. Review the current layout and try again." = "Настройки клавиш изменились. Проверьте текущую раскладку и повторите попытку.";
+"Source waveforms" = "Волны исходного звука";
+"Source peak and RMS before gain. Dots mark unmeasured audio." = "Пик и среднеквадратичный уровень исходника до регулировки громкости. Точками отмечены участки без замеров.";
+"On" = "Вкл.";
+"Hide waveforms" = "Скрыть звуковые волны";
+"Show waveforms" = "Показать звуковые волны";

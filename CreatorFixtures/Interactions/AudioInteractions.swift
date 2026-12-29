@@ -180,6 +180,54 @@ final class AudioInteractions: XCTestCase {
     }
 
     @MainActor
+    func testTypedValuesPreviewCanonicalGainAndSourceTicksBeforeOneApply() throws {
+        let app = try start()
+        defer { cleanup(app) }
+        try mount(app)
+        try openMix(app)
+        let field = app.textFields["audio.number.input"]
+        let use = app.buttons["audio.number.use"]
+        let preview = app.staticTexts["audio.number.preview"]
+        let gain = app.buttons["audio.mix.gain.number"]
+        guard gain.isHittable else { throw Failure(detail: "Missing numeric gain button.") }
+        gain.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("101")
+        XCTAssertFalse(use.isEnabled)
+        XCTAssertTrue(app.staticTexts["audio.number.invalid"].waitForExistence(timeout: 5))
+        app.buttons["dB"].tap()
+        field.tap()
+        field.typeText("-6")
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertTrue(preview.label.contains("50%"), preview.label)
+        XCTAssertTrue(preview.label.contains("6.02"), preview.label)
+        use.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["audio.mix.level"].label.contains("50%"))
+        let fade = app.buttons["audio.mix.fadeIn.number"]
+        for _ in 0..<4 {
+            if fade.exists && fade.isHittable { break }
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.75))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.46))
+            start.press(forDuration: 0.10, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        guard fade.isHittable else { throw Failure(detail: "Missing numeric fade button.") }
+        fade.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        app.buttons["Seconds"].tap()
+        field.tap()
+        field.typeText("0,25")
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertTrue(preview.label.hasSuffix("150 ticks"), preview.label)
+        screenshot("Quarter second fade preview", in: app)
+        use.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        app.buttons["audio.mix.apply"].tap()
+        XCTAssertEqual(try result("fixture.audio.report", in: app), "Commit 1 · 50, 150, 0")
+    }
+
+    @MainActor
     func testInheritedMixRequiresExplicitReanchor() throws {
         let app = try start()
         defer { cleanup(app) }

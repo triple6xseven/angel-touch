@@ -211,8 +211,8 @@ struct TimelineWorkspace: View {
                     }.disabled(seekPending)
                     tool("waveform", "Source waveforms", "waveforms") { showWaveforms.toggle() }
                         .foregroundStyle(showWaveforms ? palette.lavender : Color.secondary)
-                        .accessibilityValue(showWaveforms ? "On" : "Off")
-                        .help("Source peak and RMS before gain. Dots mark unmeasured audio.")
+                        .accessibilityValue(proText(showWaveforms ? "On" : "Off"))
+                        .help(proText("Source peak and RMS before gain. Dots mark unmeasured audio."))
                     quickTools
                 }
                 .buttonStyle(.plain)
@@ -936,7 +936,7 @@ private extension TimelineWorkspace {
             .foregroundStyle(palette.mint)
             .help(proText("Commands and shortcuts"))
             .contextMenu {
-                Button(showWaveforms ? "Hide waveforms" : "Show waveforms", systemImage: "waveform") {
+                Button(proText(showWaveforms ? "Hide waveforms" : "Show waveforms"), systemImage: "waveform") {
                     showWaveforms.toggle()
                 }
                 Button(proText("Go to timecode"), systemImage: "timer") { perform(.timecode) }

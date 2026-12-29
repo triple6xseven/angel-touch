@@ -286,3 +286,8 @@
 "Shortcuts changed while you were editing. Reopen this command to review the new keys." = "Shortcuts changed while you were editing. Reopen this command to review the new keys.";
 "Profile actions" = "Profile actions";
 "Shortcut settings changed. Review the current layout and try again." = "Shortcut settings changed. Review the current layout and try again.";
+"Source waveforms" = "Source waveforms";
+"Source peak and RMS before gain. Dots mark unmeasured audio." = "Source peak and RMS before gain. Dots mark unmeasured audio.";
+"On" = "On";
+"Hide waveforms" = "Hide waveforms";
+"Show waveforms" = "Show waveforms";
