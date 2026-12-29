@@ -539,9 +539,10 @@ enum MediaPipeline {
         }
         guard let resolution = CanvasResolution(width: project.canvasWidth, height: project.canvasHeight)
         else { throw PipelineIssue.unsupported("Use even dimensions within the 7680 × 4320 UHD 8K pixel budget.") }
-        let hasGradeCandidate = project.clips.contains { ($0.colorGrade.map { !$0.isNeutral } ?? false) || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlate != nil || $0.hasPictureEffects }
+        let creativeTransitions=project.transitions.contains{$0.style != .black}
+        let hasGradeCandidate = creativeTransitions || project.clips.contains { ($0.colorGrade.map { !$0.isNeutral } ?? false) || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlate != nil || $0.hasPictureEffects }
         if hasGradeCandidate, resolution.exceedsUHD {
-            throw PipelineIssue.unsupported("Color grade, green screen, privacy masks and background repair currently support up to 4K. Choose a smaller canvas; effects are never silently removed.")
+            throw PipelineIssue.unsupported("Color grade, green screen, privacy masks, background repair and creative transitions currently support up to 4K. Choose a smaller canvas; effects are never silently removed.")
         }
         let preflight = fullResolutionStills && resolution.exceedsUHD
         if preflight { try await requireHighResolutionEncoder(resolution) }
@@ -767,7 +768,7 @@ enum MediaPipeline {
                 }
             }
         }
-        let useGradeCompositor = layers.contains { $0.grade != nil || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlatePatch != nil || !$0.pictureEffects.isEmpty }
+        let useGradeCompositor = creativeTransitions || layers.contains { $0.grade != nil || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlatePatch != nil || !$0.pictureEffects.isEmpty }
         if useGradeCompositor, !layers.allSatisfy({ $0.supportsGradeGeometry }) {
             // Every currently visible source (graded or not) will use the
             // custom compositor. Reject ambiguous source coordinates instead

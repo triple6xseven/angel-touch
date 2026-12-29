@@ -686,3 +686,13 @@ test. Back up important drafts before applying newer effects.
   sliders with decorative ruler ticks. Remove orphan landscape divider.
   Native proof uses synthetic media; actual finger targets and dwell must be
   verified on a real device.
+
+### Creative transitions (2026-12-29)
+
+- Edit a bounded symmetric window at adjacent picture cuts: legacy black
+  fade, white flash, blur cut and zoom cut. No overlap or source retiming,
+  audio is untouched; duration slider respects neighbor windows. Creative
+  modes reuse the grade compositor and are limited to supported 4K canvases.
+  Format v11 rejects unsupported old readers; black-only edits retain old
+  encodings. Native 4-second decoded output and independent PCM required.
+  These are stylized cuts, not an overlapping crossfade.

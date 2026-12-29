@@ -422,16 +422,31 @@ final class GradeVideoCompositor: NSObject, AVVideoCompositing, @unchecked Senda
             composed = placed.composited(over: composed)
         }
 
-        // The picture-only dip is a black overlay AFTER all source grades
-        // and placement; it also darkens overlapping picture layers, exactly
-        // as the built-in black plate ramp does, without touching audio.
+        // Picture-only transitions run AFTER all source grades
+        // and placement, on the full visible picture; captions/audio stay separate.
         if let dip = instruction.dip {
             let time = request.compositionTime
             guard time.isNumeric else { throw GradeRenderIssue.invalidInstruction }
-            let opacity = dip.opacity(at: time.seconds * Double(Project.timescale))
-            if opacity > 0 {
-                let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: CGFloat(opacity))).cropped(to: canvas)
-                composed = black.composited(over: composed)
+            let amount = dip.amount(at:time.seconds*Double(Project.timescale))
+            if amount>0 {
+                switch dip.style {
+                case .black,.white:
+                    let color:CGFloat=dip.style == .white ? 1:0
+                    let plate=CIImage(color:CIColor(red:color,green:color,blue:color,alpha:CGFloat(amount))).cropped(to:canvas)
+                    composed=plate.composited(over:composed)
+                case .softBlur:
+                    guard let filter=CIFilter(name:"CIGaussianBlur") else {throw GradeRenderIssue.invalidInstruction}
+                    filter.setValue(composed.clampedToExtent(),forKey:kCIInputImageKey)
+                    filter.setValue(min(36,Double(min(canvas.width,canvas.height))*0.065)*amount,forKey:kCIInputRadiusKey)
+                    guard let blurred=filter.outputImage?.cropped(to:canvas) else {throw GradeRenderIssue.invalidInstruction}
+                    composed=blurred
+                case .zoom:
+                    let s:CGFloat=1+0.28*CGFloat(amount)
+                    let transform=CGAffineTransform(a:s,b:0,c:0,d:s,tx:canvas.midX*(1-s),ty:canvas.midY*(1-s))
+                    composed=composed.clampedToExtent().transformed(by:transform).cropped(to:canvas)
+                    let shade=CIImage(color:CIColor(red:0,green:0,blue:0,alpha:0.25*CGFloat(amount))).cropped(to:canvas)
+                    composed=shade.composited(over:composed)
+                }
             }
         }
         guard isCurrent(ticket) else { throw CancellationError() }
