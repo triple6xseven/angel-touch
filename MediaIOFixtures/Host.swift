@@ -37,6 +37,10 @@ private struct FixtureHost:View {
             details["photos"] = try await photoChecks(root)
             details["video"] = try await videoChecks(root)
             details["storage_fault"] = try await storageFaultChecks(root)
+            details["codec_seek"] = try await codecSeekChecks(root)
+            let interrupted=try await interruptedVideoChecks(root)
+            details["interrupted_video"]=interrupted
+            try check(interrupted["no_incomplete_publication"] as? Bool == true,"interrupted input produced an incomplete admitted output")
             details["ok"]=true
         } catch {details["ok"]=false;details["error"]=error.localizedDescription}
         return details
@@ -300,6 +304,221 @@ private struct FixtureHost:View {
         try check(Set(try fm.contentsOfDirectory(atPath:root.path))==before,"refused multi-track input left staged/public file")
         try check(try digest(original)==hash,"multi-track source changed")
         return ["two_distinct_tracks":true,"track_RMS_witnesses":witnesses,"whole_file_conversion_refused":true,"no_result_or_stage":true,"source_unchanged":true]
+    }
+
+    // Review-only diagnostic corpus: original test clips copied into Documents by the fixture workflow.
+    // These are not shipping app resources or a third-party decoder.
+    private static func codecSeekChecks(_ root:URL) async throws->[String:Any] {
+        let corpus=try FileManager.default.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:false)
+            .appendingPathComponent("CodecCorpus",isDirectory:true)
+        let specs:[(String,String)]=[
+            ("control-h264.mp4","2e85f360fc16156661c88febd472b534daf59c2c92f9e3da0015dedfe5554365"),
+            ("sample-av1.mp4","b9b5b67a255436e9f9b78016dc90b32dcdc05c7086c4a1a843d8e5c29a5b01b8"),
+            ("sample-av1.webm","5ec6b9effa292011a4c4ca6a9d21bc887955efa0264a11408d039f1f89b36d41"),
+            ("sample-ffv1.mkv","255098222c49e8be70d9a82381a1bb392b3a1580e569f888056ddb1e6402ccae"),
+            ("sample-hevc.mp4","2a5d9a207fc440d546fd35142965e9f7cfd9cc35c167ac8190b4d648dc03f292"),
+            ("sample-prores.mov","efe9e777f750900fbd7ae574472a9c78cf45273d089fdd55d2d22bf5213a05de"),
+            ("sample-vp8.webm","a8f876e56740e9821cd7cf92d56dc009aa1e6031ee72a88c3f41c132a9128bdd"),
+            ("sample-vp9.webm","62acfa52267cfd343aa9a23208a52b75a82d398b30e4193f767d5d3407881185"),
+        ]
+        let seekOrder=[70,12,43,82,29,30,31,59,60,61,0,89]
+        let colors:[[Int]]=[[230,12,12],[12,230,12],[12,12,230],[230,230,12],[230,12,230],[12,230,230],[230,120,12],[120,12,230],[12,120,230]]
+        func verifyPixels(_ frame:Int,_ read:(Int,Int)throws->[Int]) throws {
+            let expected=colors[frame/10],col=frame%10
+            let center=try read(80,48)
+            try check(zip(center,expected).allSatisfy{abs($0.0-$0.1)<=32},"codec center color mismatch at frame \(frame)")
+            let patch=try read(14+14*col,16)
+            try check(patch.allSatisfy{$0>=200},"codec moving patch missing at frame \(frame)")
+            let neighbor=try read(14+14*((col+1)%10),16)
+            try check(zip(neighbor,expected).allSatisfy{abs($0.0-$0.1)<=32},"codec stale patch at frame \(frame)")
+        }
+        let fm=FileManager.default
+        var results:[[String:Any]]=[]
+        for (name,hash) in specs {
+            try Task.checkCancellation()
+            let source=corpus.appendingPathComponent(name)
+            try check(try digest(source)==hash,"codec fixture digest mismatch: \(name)")
+            let before=Set(try fm.contentsOfDirectory(atPath:root.path))
+            let started=ProcessInfo.processInfo.systemUptime
+            let input:MediaIOInput
+            do {input=try await MediaIOConverter.open(source,in:root)}
+            catch {
+                if error is CancellationError || error is MediaIOStageRetirementFailure {throw error}
+                // An admission failure on this runtime is an observation, not proof the codec
+                // is universally unsupported. The required H.264 control cannot be skipped.
+                let e=error as NSError
+                try check(name != "control-h264.mp4","required H.264 admission failed: \(e.domain)/\(e.code)")
+                try check(Set(try fm.contentsOfDirectory(atPath:root.path))==before,"refused codec left files")
+                try check(try digest(source)==hash,"refused codec original changed")
+                results.append(["file":name,"admission":"refused","domain":e.domain,"code":e.code,"detail":e.localizedDescription])
+                continue
+            }
+            do {
+                try check(input.probe.kind == .video && input.probe.width==160 && input.probe.height==96,"codec staged dimensions")
+                try check(try digest(input.stage.file)==hash,"codec staged bytes changed")
+                let asset=AVURLAsset(url:input.stage.file,options:[AVURLAssetPreferPreciseDurationAndTimingKey:true,
+                    AVURLAssetReferenceRestrictionsKey:AVAssetReferenceRestrictions.forbidAll.rawValue])
+                try check(asset.referenceRestrictions == .forbidAll,"codec asset restrictions")
+                let tracks=try await asset.load(.tracks)
+                try check(tracks.count==1 && tracks[0].mediaType == .video,"codec fixture track shape")
+                let reader=try AVAssetReader(asset:asset)
+                let output=AVAssetReaderTrackOutput(track:tracks[0],outputSettings:[kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA])
+                output.alwaysCopiesSampleData=false
+                try check(reader.canAdd(output),"codec reader output not admitted")
+                reader.add(output)
+                try check(reader.startReading(),"codec reader start failed")
+                defer{if reader.status == .reading {reader.cancelReading()}}
+                var times:[CMTime]=[]
+                var maximumError=0.0
+                while let sample=output.copyNextSampleBuffer() {
+                    try Task.checkCancellation()
+                    let frame=times.count
+                    try check(frame<90,"codec has more than 90 decoded frames")
+                    let time=CMSampleBufferGetPresentationTimeStamp(sample)
+                    let error=abs(time.seconds-Double(frame)/30)
+                    try check(error.isFinite && error<=0.001,"codec decoded PTS mismatch")
+                    maximumError=max(maximumError,error)
+                    guard let buffer=CMSampleBufferGetImageBuffer(sample),
+                          CVPixelBufferGetWidth(buffer)==160,CVPixelBufferGetHeight(buffer)==96,
+                          CVPixelBufferGetPixelFormatType(buffer)==kCVPixelFormatType_32BGRA,
+                          CVPixelBufferLockBaseAddress(buffer,.readOnly)==kCVReturnSuccess else{throw Failure(message:"codec decoded buffer")}
+                    do {
+                        defer{CVPixelBufferUnlockBaseAddress(buffer,.readOnly)}
+                        guard let base=CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to:UInt8.self) else{throw Failure(message:"codec decoded base")}
+                        let stride=CVPixelBufferGetBytesPerRow(buffer)
+                        try verifyPixels(frame){x,y in
+                            let i=y*stride+x*4
+                            return [Int(base[i+2]),Int(base[i+1]),Int(base[i])]
+                        }
+                    }
+                    times.append(time)
+                }
+                try check(reader.status == .completed && times.count==90,"codec sequential decode incomplete")
+                let generator=AVAssetImageGenerator(asset:asset)
+                generator.requestedTimeToleranceBefore = .zero
+                generator.requestedTimeToleranceAfter = .zero
+                var seeks:[[String:Any]]=[]
+                for frame in seekOrder {
+                    try Task.checkCancellation()
+                    let requested=times[frame]
+                    let image=try await generator.image(at:requested)
+                    try check(CMTimeCompare(image.actualTime,requested)==0,"codec seek wanted \(frame) but got another PTS")
+                    try check(image.image.width==160 && image.image.height==96,"codec seek dimensions")
+                    try verifyPixels(frame){x,y in try pixel(image.image,x:x,y:y).prefix(3).map{Int($0)}}
+                    seeks.append(["frame":frame,"requested_seconds":requested.seconds,"actual_seconds":image.actualTime.seconds])
+                }
+                try input.stage.discardChecked()
+                try check(Set(try fm.contentsOfDirectory(atPath:root.path))==before,"codec test left files")
+                try check(try digest(source)==hash,"codec original changed")
+                results.append(["file":name,"admission":"accepted","sequential_frames":times.count,"seek_checks":seeks,"max_pts_error_ms":maximumError*1000,"ms":(ProcessInfo.processInfo.systemUptime-started)*1000])
+            } catch {
+                let original=error
+                do {try input.stage.discardChecked()}
+                catch {throw Failure(message:"\(name): codec diagnostic cleanup failed: \(error.localizedDescription)")}
+                throw Failure(message:"\(name): admitted but codec decode/seek proof failed: \(original.localizedDescription)")
+            }
+        }
+        return ["results":results,"scope":"Local silent fixture; sequential AVAssetReader and same-session exact image-generator requests, not persistent AVPlayer playback, export, audio, or physical-device performance."]
+    }
+
+    // Ordinary interrupted-copy pair, local original synthetic samples.
+    // The full output must not lose frames or the distinctive late picture
+    // solely because initial decode and container duration appeared valid.
+    private static func interruptedVideoChecks(_ root:URL) async throws->[String:Any] {
+        let corpus=try FileManager.default.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:false)
+            .appendingPathComponent("CodecCorpus",isDirectory:true)
+        let complete=corpus.appendingPathComponent("complete.mp4"),interrupted=corpus.appendingPathComponent("interrupted.mp4")
+        let fullHash="732dab28ff6a61a6c0691f6a0fa95187498f8f8be57c6233ebd9a8a0b9dc2fbe"
+        let partialHash="6b745381abcfb6a537ce8c012a44e392fb4e415d85b02dab94486d40f69475b3"
+        try check(try digest(complete)==fullHash && digest(interrupted)==partialHash,"interrupted fixture hash")
+        let fm=FileManager.default
+        let workspace=root.appendingPathComponent("interrupted-fixture",isDirectory:true)
+        try fm.createDirectory(at:workspace,withIntermediateDirectories:false)
+        func inspect(_ url:URL) async throws->[String:Any] {
+            let asset=AVURLAsset(url:url,options:[AVURLAssetPreferPreciseDurationAndTimingKey:true,
+                AVURLAssetReferenceRestrictionsKey:AVAssetReferenceRestrictions.forbidAll.rawValue])
+            try check(asset.referenceRestrictions == .forbidAll,"interrupted fixture restrictions")
+            let duration=try await asset.load(.duration).seconds
+            let tracks=try await asset.load(.tracks).filter{$0.mediaType == .video}
+            guard tracks.count==1 else {throw Failure(message:"interrupted fixture video shape")}
+            let reader=try AVAssetReader(asset:asset)
+            let output=AVAssetReaderTrackOutput(track:tracks[0],outputSettings:[kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA])
+            output.alwaysCopiesSampleData=false
+            try check(reader.canAdd(output),"interrupted reader")
+            reader.add(output)
+            try check(reader.startReading(),"interrupted reader start")
+            defer{if reader.status == .reading {reader.cancelReading()}}
+            var count=0,maxError=0.0
+            while let sample=output.copyNextSampleBuffer() {
+                try Task.checkCancellation()
+                try check(count<91,"interrupted unexpected frame count")
+                let error=abs(CMSampleBufferGetPresentationTimeStamp(sample).seconds-Double(count)/30)
+                try check(error.isFinite,"interrupted invalid PTS")
+                maxError=max(maxError,error)
+                count+=1
+            }
+            let readerComplete=reader.status == .completed
+            let gen=AVAssetImageGenerator(asset:asset)
+            gen.requestedTimeToleranceBefore = .zero;gen.requestedTimeToleranceAfter = .zero
+            let time=CMTime(value:81,timescale:30)
+            var late=false
+            do {
+                let frame=try await gen.image(at:time)
+                let c=try pixel(frame.image,x:80,y:48),patch=try pixel(frame.image,x:28,y:16)
+                late=CMTimeCompare(frame.actualTime,time)==0 && abs(Int(c[0])-12)<=32 &&
+                    abs(Int(c[1])-120)<=32 && abs(Int(c[2])-230)<=32 && patch.prefix(3).allSatisfy{$0>=200}
+            } catch {try Task.checkCancellation()}
+            return ["frames":count,"duration_seconds":duration.isFinite ? duration : -1,
+                    "max_pts_error_ms":maxError*1000,"reader_completed":readerComplete,"late_picture_verified":late,
+                    "complete":readerComplete && count==90 && maxError<=0.001 && late && abs(duration-3)<=0.001]
+        }
+        let positive=try await inspect(complete)
+        try check(positive["complete"] as? Bool == true,"complete interruption control failed")
+        var witnesses:[[String:Any]]=[]
+        var safe=true
+        for (src,name) in [(complete,"complete"),(interrupted,"interrupted")] {
+            let before=Set(try fm.contentsOfDirectory(atPath:workspace.path))
+            let input:MediaIOInput
+            do {input=try await MediaIOConverter.open(src,in:workspace)}
+            catch {
+                if error is CancellationError || error is MediaIOStageRetirementFailure {throw error}
+                try check(name=="interrupted","positive control admission refused")
+                try check(Set(try fm.contentsOfDirectory(atPath:workspace.path))==before,"interrupted admission left files")
+                let e=error as NSError
+                witnesses.append(["source":name,"admission":"refused","domain":e.domain,"code":e.code])
+                continue
+            }
+            // First-picture-only admission is not treated as full-file integrity.
+            let stageBefore=Set(try fm.contentsOfDirectory(atPath:workspace.path))
+            for (mode,container,label) in [(MediaIOVideoMode.remux,MediaIOVideoContainer.mov,"remux"),(.h264,.mp4,"h264")] {
+                try Task.checkCancellation()
+                let result:MediaIOReceipt
+                do {result=try await MediaIOConverter.convertVideo(input,container:container,mode:mode,in:workspace)}
+                catch {
+                    if error is CancellationError || error is MediaIOStageRetirementFailure {throw error}
+                    try check(name=="interrupted","positive control conversion refused")
+                    try check(Set(try fm.contentsOfDirectory(atPath:workspace.path))==stageBefore,"refused conversion leaked files")
+                    let e=error as NSError
+                    witnesses.append(["source":name,"mode":label,"result":"refused","domain":e.domain,"code":e.code])
+                    continue
+                }
+                var evidence:[String:Any]
+                do {evidence=try await inspect(result.url)}
+                catch {try Task.checkCancellation();evidence=["complete":false,"error":error.localizedDescription]}
+                try check(result.pendingRetirement==nil,"interruption conversion left pending retirement")
+                try check(try result.output.release() == .removed,"interruption result release")
+                try check(Set(try fm.contentsOfDirectory(atPath:workspace.path))==stageBefore,"interruption result left files")
+                let full=evidence["complete"] as? Bool == true
+                // The truncated input has no authored late picture. Never let a successful
+                // return with only its prefix pass as a complete conversion.
+                safe=safe && full
+                witnesses.append(["source":name,"mode":label,"result":"returned","decode":evidence,"initial_only_detail":result.detail])
+            }
+            try input.stage.discardChecked()
+            try check(Set(try fm.contentsOfDirectory(atPath:workspace.path))==before,"interruption source left stage")
+        }
+        try check(try digest(complete)==fullHash && digest(interrupted)==partialHash,"interruption originals changed")
+        return ["positive_control":positive,"conversions":witnesses,"no_incomplete_publication":safe,"originals_unchanged":true]
     }
 
     private static func videoChecks(_ root:URL) async throws->[String:Any] {
