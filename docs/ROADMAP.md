@@ -643,3 +643,21 @@ test. Back up important drafts before applying newer effects.
 - Quick Pocket includes an inline drag-to-reorder grid of pinned tools, including temporarily unavailable ones. Drops update only the saved tool preference, not the project.
 - Floating tools support minimize, maximize, restore, close and a magnetic dock toggle. Move near the neighboring inspector boundary to dock with a highlighted outline; the explicit Dock tools action remains available. Docked timeline and tools share the inspector side-by-side on wider screens, vertically on tall enough compact screens, with an ordinary tab fallback in very short windows. Restored floating geometry is preserved independently.
 - Scope: one detachable tool panel, not arbitrary multi-window creation. Native gesture, rotation, compact-height and touch qualification on iPhone still required.
+
+### Free-position picture effect keyframes (next qualification)
+- The existing fixed five-point curve remains unchanged. Keys mode supports
+  2–16 strictly ordered source-relative points at 0.1% precision, with fixed
+  endpoints and independent 0–100% levels relative to overall strength.
+- Drag graph handles, select adjacent keys, use accessible precision sliders
+  or tap blank graph space to choose the insertion position. Add/remove is
+  draft-only; Apply commits one existing stack edit. Smoothstep follows the
+  same canonical source clock across cuts and velocity, binary-searches the
+  small curve without per-frame allocation, and cannot overshoot. Narrow
+  peaks remain visible in the graph because each segment is sampled.
+- Converting steady, breathe or the five-point curve preserves its exact shape. New envelope
+  identifier is intentionally rejected by older readers, even with the same
+  v9/v10 project schema; use a pre-edit backup for old-version rollback.
+- Native qualification checks an actual nonuniform glow curve at 20/30/80%
+  across a split, reopening, preview/export agreement and untouched input.
+  This is source keyframing, not beat-locked output-time automation or
+  physical-device gesture qualification.

@@ -374,9 +374,10 @@ enum DebugColorGradeSmoke {
                      gradedURL: documents.appendingPathComponent("ZXC-effect-peak.png"))
         let rgbReceipt = try await qualifyRGBSplit(project: project, clip: clip, source: source, bytes: bytes, root: root, documents: documents)
         let curveReceipt = try await qualifyEffectCurve(project: project, clip: clip, source: source, bytes: bytes, root: root, documents: documents)
+        let keyframeReceipt = try await qualifyEffectKeyframes(project: project, clip: clip, source: source, bytes: bytes, root: root, documents: documents)
         let grainReceipt = try await qualifyFilmGrain(project: project, clip: clip, source: source, bytes: bytes, baseline: start, root: root, documents: documents)
         let stackReceipt = try await qualifyEffectStack(project: project, clip: clip, source: source, bytes: bytes, root: root, documents: documents)
-        return "TIMED_GLOW_V1: actual native preview and MP4 start/half/peak: \(a.description) to \(mid.description) to \(b.description), preview \(c.description); localized colored halo, far SDR colors, black letterbox and original PNG preserved. " + rgbReceipt + " " + curveReceipt + " " + grainReceipt + " " + stackReceipt
+        return "TIMED_GLOW_V1: actual native preview and MP4 start/half/peak: \(a.description) to \(mid.description) to \(b.description), preview \(c.description); localized colored halo, far SDR colors, black letterbox and original PNG preserved. " + rgbReceipt + " " + curveReceipt + " " + keyframeReceipt + " " + grainReceipt + " " + stackReceipt
     }
 
     private static func qualifyEffectStack(project: Project, clip: Clip, source: URL, bytes: Data,
@@ -525,6 +526,52 @@ enum DebugColorGradeSmoke {
             baselineURL: documents.appendingPathComponent("ZXC-curve-trough.png"),
             gradedURL: documents.appendingPathComponent("ZXC-curve-peak.png"))
         return "EFFECT_CURVE_V1: actual MP4 first/trough/second \(a.description)/\(b.description)/\(c.description), preview \(p.description); original and bars preserved."
+    }
+
+    private static func qualifyEffectKeyframes(project: Project, clip: Clip, source: URL, bytes: Data,
+                                               root: URL, documents: URL) async throws -> String {
+        var candidate = project
+        let points = [EffectKeyframeCurve.Keyframe(position: 0, value: 0),
+                      .init(position: 200, value: 100), .init(position: 300, value: 0),
+                      .init(position: 600, value: 0), .init(position: 800, value: 55),
+                      .init(position: 1000, value: 0)]
+        guard let curve = EffectKeyframeCurve(points: points),
+              let effect = TimedPictureEffect(intensityPercent: 100, envelope: .keyframes,
+                  sourceStart: 0, sourceDuration: 1800, keyframeCurve: curve)
+        else { throw Failure(detail: "Invalid free keyframe fixture.") }
+        try candidate.setPictureEffect(clipID: clip.id, effect: effect)
+        // The second peak must retain the original absolute source position.
+        try candidate.split(clipID: clip.id, atTimelineTick: 1000)
+        let reopened = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(candidate))
+        guard reopened == candidate, reopened.clips.allSatisfy({ $0.pictureEffect == effect }) else {
+            throw Failure(detail: "Keyframes changed after split/reopen.")
+        }
+        let prepared = try await MediaPipeline.prepare(reopened)
+        let item = prepared.makePlayerItem()
+        let preview = AVAssetImageGenerator(asset: item.asset)
+        preview.videoComposition = item.videoComposition
+        setExactTime(preview)
+        let previewPeak = try await frame(preview, tick: 360)
+        let movie = root.appendingPathComponent("effect-keyframes.mp4")
+        try await MediaPipeline.export(prepared, to: movie)
+        let decoded = generator(movie)
+        let peak = try await frame(decoded, tick: 360)
+        let trough = try await frame(decoded, tick: 540)
+        let second = try await frame(decoded, tick: 1440)
+        let a = try pixel(peak, x: 136, y: 160)
+        let b = try pixel(trough, x: 136, y: 160)
+        let c = try pixel(second, x: 136, y: 160)
+        let p = try pixel(previewPeak, x: 136, y: 160)
+        let bar = try pixel(peak, x: 160, y: 20)
+        guard a.mean > c.mean + 10, c.mean > b.mean + 10, b.mean < 15,
+              a.distance(to: p) <= 16, bar.maximum <= 10,
+              try Data(contentsOf: source) == bytes else {
+            throw Failure(detail: "Free keyframes peak/trough/second/preview: \(a.description) / \(b.description) / \(c.description) / \(p.description).")
+        }
+        try savePair(baseline: trough, graded: peak, temporaryDirectory: root,
+            baselineURL: documents.appendingPathComponent("ZXC-keys-trough.png"),
+            gradedURL: documents.appendingPathComponent("ZXC-keys-peak.png"))
+        return "EFFECT_KEYFRAMES_V1: actual MP4 at source 20/30/80% \(a.description)/\(b.description)/\(c.description), preview \(p.description); split/reopen retained source anchor; original and bars preserved."
     }
 
     private static func qualifyRGBSplit(project: Project, clip: Clip, source: URL, bytes: Data,

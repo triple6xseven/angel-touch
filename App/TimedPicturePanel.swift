@@ -49,14 +49,15 @@ struct TimedPicturePanel: View {
     }
     private func update(style: TimedPictureEffect.Style? = nil, strength: Int? = nil,
                         envelope: TimedPictureEffect.Envelope? = nil, points: [Int]? = nil,
-                        reanchor: Bool = false) {
+                        keyframes: EffectKeyframeCurve? = nil, reanchor: Bool = false) {
         guard let old = current else { return }
         let mode = envelope ?? old.envelope
         guard let revised = TimedPictureEffect(style: style ?? old.style,
             intensityPercent: strength ?? old.intensityPercent, envelope: mode,
             sourceStart: reanchor ? request.clip.sourceStartTicks : old.sourceStart,
             sourceDuration: reanchor ? request.clip.sourceDurationTicks : old.sourceDuration,
-            controlPoints: mode == .custom ? points ?? old.controlPoints ?? TimedPictureEffect.defaultControlPoints : nil)
+            controlPoints: mode == .custom ? points ?? old.controlPoints ?? TimedPictureEffect.defaultControlPoints : nil,
+            keyframeCurve: mode == .keyframes ? keyframes ?? old.editableKeyframes : nil)
         else { return }
         var candidate = draft
         candidate[selected] = revised
@@ -167,6 +168,7 @@ struct TimedPicturePanel: View {
                 Text("Steady").tag(TimedPictureEffect.Envelope.steady)
                 Text("Breathe").tag(TimedPictureEffect.Envelope.breathe)
                 Text("Curve").tag(TimedPictureEffect.Envelope.custom)
+                Text("Keys").tag(TimedPictureEffect.Envelope.keyframes)
             }.pickerStyle(.segmented)
             HStack {
                 Text("Strength").font(.subheadline.weight(.semibold))
@@ -175,7 +177,11 @@ struct TimedPicturePanel: View {
                     .accessibilityLabel("Effect strength")
                 Text("\(effect.intensityPercent)%").font(.caption.monospacedDigit()).frame(minWidth: 42, alignment: .trailing)
             }
-            // Diagram of the renderer's real envelope, not a purported preview.
+            if let curve = effect.keyframeCurve {
+                EffectKeyframeEditor(curve: curve) { update(keyframes: $0) }
+                    .id(selected)
+            } else {
+                // Diagram of the renderer's real envelope, not a purported preview.
             GeometryReader { proxy in
                 Path { path in
                     for i in 0...100 {
@@ -188,6 +194,7 @@ struct TimedPicturePanel: View {
                 }.stroke(palette.mint, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
             }.frame(height: effect.envelope == .custom ? 64 : 32).padding(10)
                 .background(palette.raised, in: RoundedRectangle(cornerRadius: 10)).accessibilityHidden(true)
+            }
             if let points = effect.controlPoints {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Source curve").font(.subheadline.weight(.semibold))
