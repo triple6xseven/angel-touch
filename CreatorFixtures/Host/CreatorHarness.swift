@@ -7,7 +7,9 @@ import EditingCore
 struct CreatorHarness: App {
     var body: some Scene {
         WindowGroup {
-            if ProcessInfo.processInfo.arguments.contains("--soundfile") {
+            if ProcessInfo.processInfo.arguments.contains("--library") {
+                SoundShelfFixture().preferredColorScheme(.dark)
+            } else if ProcessInfo.processInfo.arguments.contains("--soundfile") {
                 AudioFileFixture().preferredColorScheme(.dark)
             } else if ProcessInfo.processInfo.arguments.contains("--review-playback") {
                 ReviewPlaybackFixture().preferredColorScheme(.dark)

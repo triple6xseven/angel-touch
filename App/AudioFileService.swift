@@ -92,13 +92,39 @@ struct AudioFileSource: Sendable {
 /// transferred. A file provider receives a copy, never write access to it.
 struct SharedAudioFile: Transferable, Sendable {
     let url: URL
-    let plan: AudioFilePlan
+    // Only source copies have a track plan. A rendered clip is derived
+    // from the canonical composition and carries its own actual duration.
+    let plan: AudioFilePlan?
     let format: AudioFilePlan.Format
     let payload: Int64
     let seconds: Double
-    fileprivate let stamp: Stamp
-    var bytes: Int64 { stamp.size }
-    var isCurrent: Bool { Stamp(url) == stamp }
+    fileprivate let lease: Lease
+    var bytes: Int64 { lease.stamp.size }
+    var isCurrent: Bool { lease.directory.matches && Stamp(url) == lease.stamp }
+
+    /// The preview, transfer, library import and any other window can retain
+    /// the same checked output. Only retire it after the last owner releases it.
+    fileprivate final class Lease: Sendable {
+        let directory: AudioShareDirectory
+        let url: URL
+        let stamp: Stamp
+
+        init(_ directory: AudioShareDirectory, _ url: URL, _ stamp: Stamp) {
+            self.directory = directory
+            self.url = url
+            self.stamp = stamp
+        }
+
+        deinit {
+            // Give an already handed-off provider time to open its copy.
+            // Never scan tmp, remove a replacement or follow a linked file.
+            let (folder, file, expected) = (directory, url, stamp)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 60) {
+                guard folder.matches, Stamp(file) == expected else { return }
+                folder.discardUnpublished(file)
+            }
+        }
+    }
     private static let waveType = UTType(filenameExtension: "wav", conformingTo: .audio) ?? .audio
     var contentType: UTType { format == .wave ? Self.waveType : .mpeg4Audio }
 
@@ -138,12 +164,55 @@ struct SharedAudioFile: Transferable, Sendable {
     }
 }
 
+struct ClipMixFile: Identifiable, Sendable {
+    let id = UUID()
+    let asset: MediaAsset
+    let clip: Clip
+    let gainPercent: Int
+    let fadeIn: Int64
+    let fadeOut: Int64
+    let changed: Bool
+}
+
 /// Serialize expensive work across windows, including cancellation cleanup.
 /// No decoder, project or captured player is kept after a request.
 actor AudioFileService {
     static let shared = AudioFileService()
     private var running = false
     private var recent: [(EvidenceCache.Key, SharedAudioFile)] = []
+
+    func render(_ request: ClipMixFile, progress: @escaping @Sendable (Double) -> Void) async throws -> SharedAudioFile {
+        try Task.checkCancellation()
+        guard !running else { throw AudioFileIssue.busy }
+        running = true
+        defer { running = false }
+        let directory = try AudioShareDirectory()
+        let url = directory.url.appendingPathComponent("Angel-Clip.wav")
+        var published = false
+        defer { if !published { directory.discardUnpublished(url) } }
+        let payload = try await ClipAudioRender.write(
+            asset: request.asset, clip: request.clip, gainPercent: request.gainPercent,
+            fadeIn: request.fadeIn, fadeOut: request.fadeOut, changed: request.changed,
+            destination: url, progress: progress
+        )
+        try Task.checkCancellation()
+        let audio = AVURLAsset(url: url, options: [
+            AVURLAssetPreferPreciseDurationAndTimingKey: true,
+            AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue
+        ])
+        let actual = try await audio.load(.duration)
+        guard actual.isNumeric, actual > .zero, actual.seconds.isFinite,
+              CMTimeCompare(actual, CMTime(value: request.clip.timelineDurationTicks,
+                                           timescale: Project.timescale)) == 0,
+              directory.matches, let stamp = SharedAudioFile.Stamp(url),
+              payload > 0, payload < stamp.size, stamp.size <= AudioFilePlan.maximumFileBytes
+        else { throw ClipAudioIssue.verification }
+        let item = SharedAudioFile(url: url, plan: nil, format: .wave, payload: payload,
+                                   seconds: actual.seconds, lease: .init(directory, url, stamp))
+        try Task.checkCancellation()
+        published = true
+        return item
+    }
 
     func make(_ plan: AudioFilePlan, from source: AudioFileSource, as format: AudioFilePlan.Format,
               progress: @escaping @Sendable (Double) -> Void) async throws -> SharedAudioFile {
@@ -184,18 +253,26 @@ actor AudioFileService {
         guard actual.isNumeric, actual > .zero, actual.seconds.isFinite,
               source.isCurrent, SharedAudioFile.Stamp(url) == stamp else { throw AudioFileIssue.verification }
         let output = SharedAudioFile(url: url, plan: plan, format: format, payload: payload,
-                                     seconds: actual.seconds, stamp: stamp)
+                                     seconds: actual.seconds, lease: .init(directory, url, stamp))
         try Task.checkCancellation()
         published = true
-        recent.insert((source.identity, output), at: 0)
-        if recent.count > 16 { recent.removeLast() }
+        // Bound both the entry count and retained file bytes. Large outputs
+        // live only while a sheet/provider owns them, like rendered WAV files.
+        let limit: Int64 = 64 * 1_024 * 1_024
+        recent.removeAll { !$0.1.isCurrent }
+        if output.bytes <= limit {
+            recent.insert((source.identity, output), at: 0)
+            while recent.count > 16 || recent.reduce(Int64.zero, { $0 + $1.1.bytes }) > limit {
+                recent.removeLast()
+            }
+        }
         return output
     }
 }
 
 /// A unique private child under the system temporary directory. Pin its
 /// descriptor so error cleanup can never traverse a replacement directory.
-private final class AudioShareDirectory {
+final class AudioShareDirectory: @unchecked Sendable {
     let url: URL
     private let fd: Int32
 
