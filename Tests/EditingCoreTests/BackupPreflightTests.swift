@@ -13,6 +13,10 @@ final class BackupPreflightTests: XCTestCase {
         let allowed = project(512)
         let result = try BackupPreflight.evaluate(project: allowed, title: "Test") { _ in .bytes(10) }
         XCTAssertTrue(result.fitsFormat)
+        XCTAssertEqual(result.items.count, 512)
+        XCTAssertEqual(result.items.last?.position, 512)
+        XCTAssertEqual(result.matchingOriginals(filter: .unused).count, 511)
+        XCTAssertTrue(result.matchingOriginals(filter: .unverified).isEmpty)
         XCTAssertEqual(result.unusedOriginals, 511)
         XCTAssertEqual(result.payloadBytes, 5_120)
         let draft = project(513)
@@ -27,9 +31,67 @@ final class BackupPreflightTests: XCTestCase {
             return .unknown
         }
         XCTAssertEqual(blocked.issues, [.originalCount])
+        XCTAssertTrue(blocked.items.isEmpty)
         XCTAssertNil(blocked.payloadBytes)
         XCTAssertNil(blocked.archiveBytes)
         XCTAssertEqual(draft, original)
+    }
+
+    func testBrowseUsesOneMeasurementPerOriginalAndRetainsDuplicateBasenames() throws {
+        var draft = project(6)
+        draft.assets[0].filename = "Сцена.mov"
+        draft.assets[1].filename = "Сцена.mov"
+        draft.assets[2].filename = "Café.mov"
+        draft.assets[3].filename = "silence.wav"
+        draft.assets[4].filename = "interview.mov"
+        draft.assets[5].filename = "archive.mov"
+        draft.clips += [
+            Clip(assetID: draft.assets[0].id, sourceDurationTicks: 600, timelineStartTicks: 600),
+            Clip(assetID: draft.assets[2].id, sourceDurationTicks: 600, timelineStartTicks: 1200)
+        ]
+        let measurements: [BackupPreflight.Original] = [
+            .missing, .bytes(2_097_152), .bytes(2_097_152), .bytes(0), .unknown, .unsafe
+        ]
+        var observed: [UUID] = []
+        let report = try BackupPreflight.evaluate(project: draft, title: "Test") { asset in
+            observed.append(asset.id)
+            return measurements[observed.count - 1]
+        }
+        XCTAssertEqual(report.items.map(\.id), draft.assets.map(\.id))
+        XCTAssertEqual(report.items.map(\.clipCount), [2, 0, 1, 0, 0, 0])
+        XCTAssertEqual(report.items.map(\.measurement), measurements)
+        XCTAssertEqual(report.items.map(\.measurement.issue), [.missing, nil, nil, .empty, .unknown, .unsafe])
+        XCTAssertEqual(report.unresolvedOriginals, 4)
+        XCTAssertEqual(report.unusedOriginals, 4)
+        XCTAssertEqual(report.matchingOriginals().map(\.position), [2, 3, 4, 1, 5, 6])
+        XCTAssertEqual(report.matchingOriginals(filter: .unverified).map(\.position), [4, 1, 5, 6])
+        XCTAssertEqual(report.matchingOriginals(filter: .unused).map(\.position), [2, 4, 5, 6])
+        XCTAssertEqual(report.matchingOriginals(order: .mostClips).map(\.position), [1, 3, 2, 4, 5, 6])
+        XCTAssertEqual(report.matchingOriginals(" сцЕНА ", order: .name).map(\.position), [1, 2])
+        XCTAssertEqual(report.matchingOriginals("сцена", filter: .unverified).map(\.position), [1])
+        XCTAssertEqual(report.matchingOriginals("cafe").map(\.position), [3])
+        XCTAssertEqual(report.matchingOriginals("2097152").map(\.position), [2, 3])
+        XCTAssertEqual(report.matchingOriginals("2").map(\.position), [1])
+        XCTAssertTrue(report.matchingOriginals("missing-file").isEmpty)
+        XCTAssertEqual(observed, draft.assets.map(\.id))
+        XCTAssertNil(report.payloadBytes)
+        XCTAssertFalse(report.fitsFormat)
+    }
+
+    func testFreshInspectionMatchesOnlyWhenEachOriginalStillMatches() throws {
+        let draft = project(2)
+        func check(_ first: UInt64) throws -> BackupPreflight {
+            try BackupPreflight.evaluate(project: draft, title: "Test") {
+                .bytes($0.id == draft.assets[0].id ? first : 30 - first)
+            }
+        }
+        let original = try check(10)
+        let swapped = try check(20)
+        XCTAssertTrue(original.fitsFormat && swapped.fitsFormat)
+        XCTAssertEqual(original.archiveBytes, swapped.archiveBytes)
+        XCTAssertEqual(original.payloadBytes, swapped.payloadBytes)
+        XCTAssertNotEqual(original, swapped)
+        XCTAssertEqual(original, try check(10))
     }
 
     func testPayloadBoundaryIncludesHeaderAndChecksumsOnlyInFinalSize() throws {
@@ -40,6 +102,8 @@ final class BackupPreflightTests: XCTestCase {
             let result = try BackupPreflight.evaluate(project: draft, title: "A / B") {
                 .bytes($0.id == first ? size : 1)
             }
+            XCTAssertEqual(result.matchingOriginals().first?.measurement.byteCount, size)
+            XCTAssertEqual(result.matchingOriginals(String(size)).map(\.position), [1])
             if size < maximum {
                 let lengths = draft.assets.map {
                     PortableDraftManifest.Original(id: $0.id, byteCount: $0.id == first ? size : 1)
@@ -87,6 +151,7 @@ final class BackupPreflightTests: XCTestCase {
         XCTAssertTrue(exact.fitsFormat)
         let excess = try BackupPreflight.evaluate(project: draft, title: "AA") { _ in .bytes(1) }
         XCTAssertEqual(excess.issues, [.manifest])
+        XCTAssertEqual(excess.items.count, 2)
         XCTAssertEqual(excess.manifestBytes, limit + 1)
         XCTAssertNil(excess.archiveBytes)
         XCTAssertThrowsError(try PortableDraftManifest(title: "AA", project: draft, originals: lengths).encoded())
@@ -109,6 +174,7 @@ final class BackupPreflightTests: XCTestCase {
             throw CocoaError(.fileReadNoPermission)
         }
         XCTAssertEqual(unreadable.issues, [.unknown])
+        XCTAssertEqual(unreadable.matchingOriginals(filter: .unverified).first?.measurement, .unknown)
         XCTAssertNil(unreadable.payloadBytes)
         XCTAssertThrowsError(try BackupPreflight.evaluate(project: draft, title: "Test") { _ in
             throw CancellationError()
@@ -130,6 +196,7 @@ final class BackupPreflightTests: XCTestCase {
             }
             XCTAssertEqual(report.manifestBytes, expected?.count)
             XCTAssertEqual(report.fitsFormat, expected != nil)
+            XCTAssertEqual(report.items.isEmpty, expected == nil)
             XCTAssertEqual(report.issues.contains(.invalidTitle), expected == nil)
         }
     }
@@ -142,8 +209,19 @@ final class BackupPreflightTests: XCTestCase {
             return .unknown
         }
         XCTAssertEqual(report.issues, [.invalidProject, .invalidTitle])
+        XCTAssertTrue(report.items.isEmpty)
+        for unsafe in ["/\u{0301}hidden", "text\\\u{0301}hidden"] {
+            draft.assets[0].filename = unsafe
+            let rejected = try BackupPreflight.evaluate(project: draft, title: "Valid") { _ in
+                XCTFail("A separator with a combining mark must not enter the file list")
+                return .bytes(1)
+            }
+            XCTAssertTrue(rejected.items.isEmpty)
+            XCTAssertEqual(rejected.issues, [.invalidProject])
+        }
         let empty = try BackupPreflight.evaluate(project: Project(), title: "Empty") { _ in .unknown }
         XCTAssertTrue(empty.fitsFormat)
+        XCTAssertTrue(empty.items.isEmpty)
         XCTAssertEqual(empty.payloadBytes, 0)
     }
 }

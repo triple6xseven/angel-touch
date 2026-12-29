@@ -11,6 +11,21 @@ import Glibc
 public struct BackupPreflight: Sendable, Equatable {
     public enum Original: Sendable, Equatable {
         case bytes(UInt64), missing, unsafe, unknown
+
+        public var byteCount: UInt64? {
+            if case .bytes(let count) = self { return count }
+            return nil
+        }
+
+        public var issue: Issue? {
+            switch self {
+            case .missing: .missing
+            case .unsafe: .unsafe
+            case .unknown: .unknown
+            case .bytes(0): .empty
+            case .bytes: nil
+            }
+        }
     }
 
     public enum Issue: String, Sendable, Hashable, CaseIterable {
@@ -18,7 +33,21 @@ public struct BackupPreflight: Sendable, Equatable {
         case missing, empty, unsafe, unknown, encoding
     }
 
+    /// One row per imported original, even when multiple clips use it.
+    /// The one-based position distinguishes equal basenames without exposing paths.
+    public struct Item: Identifiable, Equatable, Sendable {
+        public let id: UUID
+        public let position: Int
+        public let filename: String
+        public let clipCount: Int
+        public let measurement: Original
+    }
+
+    public enum Filter: String, CaseIterable, Sendable { case all, unverified, unused }
+    public enum Order: String, CaseIterable, Sendable { case largest, mostClips, name }
+
     public let originalCount: Int
+    public private(set) var items: [Item] = []
     public private(set) var unusedOriginals: Int?
     public private(set) var unresolvedOriginals = 0
     public private(set) var payloadBytes: UInt64?
@@ -27,11 +56,44 @@ public struct BackupPreflight: Sendable, Equatable {
     public private(set) var issues: Set<Issue> = []
     public var fitsFormat: Bool { issues.isEmpty && archiveBytes != nil }
 
+    /// Only filter and reorder the snapshot. Browsing never repeats a metadata lookup.
+    public func matchingOriginals(_ query: String = "", filter: Filter = .all,
+                                  order: Order = .largest) -> [Item] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let number = UInt64(term)
+        return items.filter { item in
+            switch filter {
+            case .unverified where item.measurement.issue == nil: return false
+            case .unused where item.clipCount != 0: return false
+            default: break
+            }
+            if let number, item.measurement.byteCount == number || UInt64(item.clipCount) == number { return true }
+            return term.isEmpty || item.filename.range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }.sorted { lhs, rhs in
+            switch order {
+            case .largest:
+                // A missing measurement belongs after every known size, including zero.
+                switch (lhs.measurement.byteCount, rhs.measurement.byteCount) {
+                case let (a?, b?) where a != b: return a > b
+                case (_?, nil): return true
+                case (nil, _?): return false
+                default: break
+                }
+            case .mostClips:
+                if lhs.clipCount != rhs.clipCount { return lhs.clipCount > rhs.clipCount }
+            case .name:
+                let comparison = lhs.filename.localizedStandardCompare(rhs.filename)
+                if comparison != .orderedSame { return comparison == .orderedAscending }
+            }
+            return lhs.position < rhs.position
+        }
+    }
+
     /// The app's file resolver creates directories. Use the same layout under
     /// the system-supplied support directory without creating or opening media.
     public static func inspect(project: Project, title: String) async throws -> Self {
         let task = Task.detached(priority: .utility) {
-            let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            lazy var root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             return try evaluate(project: project, title: title) { asset in
                 guard let root else { return .unknown }
                 return observe(asset, support: root)
@@ -49,34 +111,35 @@ public struct BackupPreflight: Sendable, Equatable {
                                 measure: (MediaAsset) throws -> Original) throws -> Self {
         try Task.checkCancellation()
         var report = Self(originalCount: project.assets.count)
-        guard (try? project.validate()) != nil else {
+        guard (try? project.validate()) != nil, project.assets.allSatisfy({ isBasename($0.filename) }) else {
             report.issues.insert(.invalidProject)
             if !acceptsTitle(title) { report.issues.insert(.invalidTitle) }
             return report
         }
         try Task.checkCancellation()
-        let used = Set(project.clips.lazy.map(\.assetID))
-        report.unusedOriginals = project.assets.count - used.count
+        var clipCounts: [UUID: Int] = [:]
+        for clip in project.clips { clipCounts[clip.assetID, default: 0] += 1 }
+        report.unusedOriginals = project.assets.count - clipCounts.count
         if project.assets.count > PortableDraftManifest.maximumOriginals { report.issues.insert(.originalCount) }
         if !acceptsTitle(title) { report.issues.insert(.invalidTitle) }
         guard report.issues.isEmpty else { return report }
 
         var entries: [PortableDraftManifest.Original] = []
         entries.reserveCapacity(project.assets.count)
+        report.items.reserveCapacity(project.assets.count)
         var total: UInt64 = 0
         var overflow = false
-        for asset in project.assets {
+        for (index, asset) in project.assets.enumerated() {
             try Task.checkCancellation()
             let result: Original
             do { result = try measure(asset) }
             catch is CancellationError { throw CancellationError() }
             catch { result = .unknown }
-            switch result {
-            case .missing: report.issues.insert(.missing)
-            case .unsafe: report.issues.insert(.unsafe)
-            case .unknown: report.issues.insert(.unknown)
-            case .bytes(0): report.issues.insert(.empty)
-            case .bytes(let count):
+            report.items.append(Item(id: asset.id, position: index + 1, filename: asset.filename,
+                                     clipCount: clipCounts[asset.id, default: 0], measurement: result))
+            if let issue = result.issue {
+                report.issues.insert(issue)
+            } else if let count = result.byteCount {
                 entries.append(.init(id: asset.id, byteCount: count))
                 let (next, failed) = total.addingReportingOverflow(count)
                 overflow = overflow || failed
@@ -129,6 +192,11 @@ public struct BackupPreflight: Sendable, Equatable {
         (try? PortableDraftManifest(title: title, project: Project(), originals: [])) != nil
     }
 
+    private static func isBasename(_ leaf: String) -> Bool {
+        !leaf.isEmpty && leaf != "." && leaf != ".." &&
+            !leaf.utf8.contains(where: { $0 == 0 || $0 == 47 || $0 == 92 })
+    }
+
     /// The only trusted prefix is the OS-supplied Application Support root.
     /// Each project-controlled component is a single basename relative to an
     /// already open directory. Metadata is never read through a symbolic link.
@@ -136,8 +204,7 @@ public struct BackupPreflight: Sendable, Equatable {
         #if canImport(Darwin) || canImport(Glibc)
         let leaf = asset.filename
         guard support.isFileURL, support.path.hasPrefix("/"), !support.path.utf8.contains(0),
-              !leaf.isEmpty, leaf != ".", leaf != "..",
-              !leaf.utf8.contains(where: { $0 == 0 || $0 == 47 || $0 == 92 }) else { return .unsafe }
+              isBasename(leaf) else { return .unsafe }
         func classify(_ code: Int32) -> Original {
             switch code {
             case ENOENT: return .missing

@@ -18,7 +18,12 @@ targets:
     type: application
     platform: iOS
     sources:
-      - path: App/BackupPreflightPanel.swift
+      - path: App
+        includes:
+          - BackupPreflightPanel.swift
+          - BackupOriginalsView.swift
+          - en.lproj/BackupOriginals.strings
+          - ru.lproj/BackupOriginals.strings
       - path: CreatorFixtures/Backup/Host
     dependencies:
       - package: ZXCEditing
