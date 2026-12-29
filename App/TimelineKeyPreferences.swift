@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MIT
+import SwiftUI
+import EditingCore
+
+func proText(_ value: String) -> String {
+    NSLocalizedString(value, tableName: "CreatorTools", comment: "")
+}
+
+extension TimelineCommand {
+    var title: String {
+        switch self {
+        case .playPause: proText("Play or pause")
+        case .pause: proText("Pause playback")
+        case .stepBack: proText("Previous frame on grid")
+        case .stepForward: proText("Next frame on grid")
+        case .secondBack: proText("Back one second")
+        case .secondForward: proText("Forward one second")
+        case .previousCut: proText("Previous cut")
+        case .nextCut: proText("Next cut")
+        case .projectStart: proText("Beginning of timeline")
+        case .projectEnd: proText("End of timeline")
+        case .clipStart: proText("Start of selection")
+        case .clipEnd: proText("End of selection")
+        case .zoomOut: proText("Zoom out")
+        case .zoomIn: proText("Zoom in")
+        case .fit: proText("Fit timeline")
+        case .focusClip: proText("Fit selected clip")
+        case .jog: proText("Show or hide jog wheel")
+        case .markIn: proText("Set IN")
+        case .markOut: proText("Set OUT")
+        case .markClip: proText("Mark selected clip")
+        case .clearRange: proText("Clear range")
+        case .goIn: proText("Go to IN")
+        case .goOut: proText("Go to OUT")
+        case .addMarker: proText("Add marker")
+        case .previousMarker: proText("Previous marker")
+        case .nextMarker: proText("Next marker")
+        case .toggleSnap: proText("Toggle snap")
+        case .selectRange: proText("Select clips in range")
+        case .selectTrack: proText("Select current track")
+        case .toggleMulti: proText("Toggle multi-selection")
+        case .finishSelecting: proText("Clear selection")
+        case .find: proText("Find in timeline")
+        case .timecode: proText("Go to timecode")
+        case .clipList: proText("Clips and gaps")
+        case .help: proText("Commands and shortcuts")
+        }
+    }
+
+    var category: Category {
+        switch self {
+        case .playPause, .pause, .stepBack, .stepForward, .secondBack, .secondForward: .transport
+        case .previousCut, .nextCut, .projectStart, .projectEnd, .clipStart, .clipEnd: .navigation
+        case .zoomOut, .zoomIn, .fit, .focusClip, .jog: .display
+        case .markIn, .markOut, .markClip, .clearRange, .goIn, .goOut, .addMarker, .previousMarker, .nextMarker: .marks
+        case .toggleSnap, .selectRange, .selectTrack, .toggleMulti, .finishSelecting: .selection
+        case .find, .timecode, .clipList, .help: .tools
+        }
+    }
+
+    enum Category: String, CaseIterable {
+        case tools = "Tools"
+        case transport = "Playback"
+        case navigation = "Navigation"
+        case display = "Viewport"
+        case marks = "Markers and range"
+        case selection = "Selection"
+    }
+}
+
+/// A tiny local preferences file shared across rotated layouts. Failed saves
+/// preserve the last working map. No project or media identity is stored.
+@MainActor
+final class TimelineKeyPreferences: ObservableObject {
+    static let shared = TimelineKeyPreferences()
+    @Published private(set) var layout = TimelineKeyboard()
+    @Published private(set) var warning: String?
+    private let file: URL?
+
+    init(directory: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first) {
+        file = directory?.appendingPathComponent("TimelineKeys-v1.json")
+        guard let file, FileManager.default.fileExists(atPath: file.path) else { return }
+        do {
+            let info = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+            guard info.isRegularFile == true, info.isSymbolicLink == false, let size = info.fileSize, size <= 16_384
+            else { throw TimelineKeyboard.Issue.invalidSettings }
+            layout = try TimelineKeyboard(saved: Data(contentsOf: file))
+        } catch { warning = proText("Shortcut settings could not be read. Defaults are active.") }
+    }
+
+    func save(_ value: TimelineKeyboard) throws {
+        guard let file else { throw TimelineKeyboard.Issue.invalidSettings }
+        let manager = FileManager.default
+        try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if manager.fileExists(atPath: file.path) {
+            let info = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard info.isRegularFile == true, info.isSymbolicLink == false else { throw TimelineKeyboard.Issue.invalidSettings }
+        }
+        try value.encoded().write(to: file, options: .atomic)
+        layout = value
+        warning = nil
+    }
+}

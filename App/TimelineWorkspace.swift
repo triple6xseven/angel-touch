@@ -20,6 +20,17 @@ struct TimelineWorkspace: View {
     var hostSession: Binding<TimelineEditSession>? = nil
     var applyBatch: ((TimelineBatchEditPlan) -> Void)? = nil
 
+    @StateObject private var keyboard = TimelineKeyPreferences.shared
+    @State private var keyboardActive = false
+    @State private var sheet: ToolSheet?
+    @State private var sheetTick: Int64 = 0
+    @State private var queuedCommand: TimelineCommand?
+    @State private var pendingHit: (id: UUID, tick: Int64)?
+    @State private var showJog = false
+    @State private var commandMessage: String?
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.scenePhase) private var scene
+
     @State private var mountedSession = TimelineEditSession()
     @State private var snapMessage: String?
     private var binding: Binding<TimelineEditSession> { hostSession ?? $mountedSession }
@@ -55,6 +66,11 @@ struct TimelineWorkspace: View {
         VStack(alignment: .leading, spacing: compact ? 3 : 9) {
             if duration > 0, !tracks.isEmpty {
                 controls
+                if showJog {
+                    TimelineJogStrip(playhead: { playhead }, duration: duration, seekPending: seekPending,
+                                     seek: jump, zoom: { setZoom($0 ? zoom * 2 : zoom / 2) })
+                        .id(cache.revision)
+                }
                 GeometryReader { proxy in
                     let width = max(1, Double(proxy.size.width - labelWidth))
                     if let viewport = TimelineViewport(durationTicks: duration, viewportWidth: width, zoom: zoom) {
@@ -90,11 +106,25 @@ struct TimelineWorkspace: View {
         }
         .onChange(of: project, initial: true) { _, snapshot in
             session.reconcile(with: snapshot)
+            pendingHit = nil
+            queuedCommand = nil
+            sheet = nil
             snapMessage = nil
         }
         .onChange(of: selectedID) { _, id in
             if let id, let entry = index[id] { reveal(entry) }
+            finishHit()
         }
+        .onChange(of: seekPending) { _, _ in finishHit() }
+        .onChange(of: scene) { _, value in if value != .active { keyboardActive = false } }
+        .onDisappear { keyboardActive = false; pendingHit = nil; queuedCommand = nil }
+        .background {
+            if keyboardActive && sheet == nil && !showList && isEnabled && scene == .active {
+                TimelineKeyInput(layout: keyboard.layout, recording: false, onCommand: perform,
+                                 lostFocus: { keyboardActive = false }).frame(width: 1, height: 1)
+            }
+        }
+        .sheet(item: $sheet, onDismiss: runAfterDismissal, content: proSheet)
         .onChange(of: duration) { _, newLength in
             if newLength <= 0 { setZoom(1) }
         }
@@ -111,6 +141,7 @@ struct TimelineWorkspace: View {
         HStack(spacing: 2) {
             ScrollView(.horizontal) {
                 HStack(spacing: 2) {
+                    commandControls
                     tool("list.bullet.rectangle", "Clips and gaps", "list", disabled: seekPending) {
                         showGaps = false
                         showList = true
@@ -163,6 +194,7 @@ struct TimelineWorkspace: View {
                         Text("1/30 s").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                         tool("chevron.right", "Next composition step, 1/30 second", "forward") { step(true) }
                     }.disabled(seekPending)
+                    quickTools
                 }
                 .buttonStyle(.plain)
             }
@@ -173,7 +205,16 @@ struct TimelineWorkspace: View {
         }
         .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
         .overlay(alignment: .trailing) {
-            if let snapMessage, session.snapEnabled {
+            if let commandMessage {
+                Text(commandMessage).font(.caption.weight(.medium)).padding(8)
+                    .background(palette.ground, in: Capsule())
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("timeline.command.result")
+                    .task(id: commandMessage) {
+                        do { try await Task.sleep(for: .seconds(1.45)) } catch { return }
+                        self.commandMessage = nil
+                    }
+            } else if let snapMessage, session.snapEnabled {
                 Label(snapMessage, systemImage: "scope")
                     .font(.caption.weight(.medium)).padding(8)
                     .background(palette.ground, in: Capsule())
@@ -199,6 +240,8 @@ struct TimelineWorkspace: View {
                 .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
         .disabled(disabled)
+        .hoverEffect(.highlight)
+        .help(Text(label))
         .accessibilityLabel(label)
         .accessibilityIdentifier("timeline." + key)
     }
@@ -384,10 +427,7 @@ struct TimelineWorkspace: View {
 
     private func trackLabels(_ tracks: [TimelineLane]) -> some View {
         VStack(spacing: rowSpacing) {
-            Image(systemName: "clock")
-                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                .frame(height: rulerHeight)
-                .accessibilityHidden(true)
+            keyboardButton.frame(height: rulerHeight)
             ForEach(tracks) { lane in
                 let kinds = lane.kinds
                 VStack(spacing: 4) {
@@ -565,6 +605,8 @@ struct TimelineWorkspace: View {
                 .buttonStyle(.plain)
                 .disabled(seekPending)
                 .accessibilityLabel("\(asset?.filename ?? "Clip"), track \(clip.track), start \(workspaceTime(clip.timelineStartTicks)), duration \(workspaceTime(clip.timelineDurationTicks, details: true))")
+                .contextMenu { clipMenu(clip) }
+                .hoverEffect(.highlight)
                 .accessibilityIdentifier("timeline.clip." + clip.id.uuidString)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityHint(session.isSelecting ? "Toggle this clip in the selection" : "Select clip and move playhead to its start")
@@ -774,6 +816,207 @@ private struct TimelinePlayhead: View {
             }
             .frame(width: width, height: height, alignment: .topLeading)
             .clipped()
+        }
+    }
+}
+
+
+// MARK: - Desktop controls
+
+private extension TimelineWorkspace {
+    enum ToolSheet: String, Identifiable {
+        case commands, find, timecode
+        var id: String { rawValue }
+    }
+
+    var keyboardButton: some View {
+        Button {
+            keyboardActive.toggle()
+            feedback(keyboardActive ? "Keyboard active · Esc to leave" : "Keyboard off")
+        } label: {
+            Image(systemName: keyboardActive ? "keyboard.fill" : "keyboard")
+                .font(.callout.weight(.medium))
+                .foregroundStyle(keyboardActive ? palette.mint : Color.secondary)
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityLabel(proText("Keyboard focus"))
+        .accessibilityValue(proText(keyboardActive ? "Active" : "Off"))
+        .accessibilityIdentifier("timeline.keyboard")
+        .help(proText("Focus the timeline. Press Esc to release it."))
+        .contextMenu {
+            Button(proText("Commands and shortcuts"), systemImage: "command") { perform(.help) }
+            Button(proText("Go to timecode"), systemImage: "timer") { perform(.timecode) }
+        }
+    }
+
+    @ViewBuilder
+    var commandControls: some View {
+        tool("command.square", LocalizedStringKey(proText("Commands and shortcuts")), "commands") { perform(.help) }
+            .foregroundStyle(palette.mint)
+            .help(proText("Commands and shortcuts"))
+            .contextMenu {
+                Button(proText("Go to timecode"), systemImage: "timer") { perform(.timecode) }
+                Button(proText("Find in timeline"), systemImage: "magnifyingglass") { perform(.find) }
+                Button(proText("Show or hide jog wheel"), systemImage: "dial.medium") { perform(.jog) }
+            }
+    }
+
+    var quickTools: some View {
+        HStack(spacing: 2) {
+            tool("magnifyingglass", LocalizedStringKey(proText("Find in timeline")), "find",
+                 disabled: seekPending) { perform(.find) }
+            tool("timer", LocalizedStringKey(proText("Go to timecode")), "timecode",
+                 disabled: seekPending) { perform(.timecode) }
+            tool("dial.medium", LocalizedStringKey(proText("Show or hide jog wheel")), "dial") { perform(.jog) }
+                .foregroundStyle(showJog ? palette.mint : Color.primary)
+        }
+    }
+
+    @ViewBuilder
+    func clipMenu(_ clip: Clip) -> some View {
+        if let item = index[clip.id] {
+            Button(proText("Fit selected clip"), systemImage: "scope") { fitClip(item) }
+            Button(proText("Start of selection"), systemImage: "arrow.left.to.line") { jump(item.range.lowerBound) }
+            Button(proText("End of selection"), systemImage: "arrow.right.to.line") { jump(item.range.upperBound) }
+            Divider()
+            Button(proText("Mark selected clip"), systemImage: "selection.pin.in.out") {
+                try? session.markClip(clip)
+            }
+            Button(proText("Toggle in selection"), systemImage: "checkmark.rectangle.stack") {
+                session.toggle(clip.id)
+            }
+            Button(proText("Select current track"), systemImage: "rectangle.stack") {
+                session.selectTrack(clip.track, in: project)
+            }
+        }
+    }
+
+    func fitClip(_ entry: TimelinePresentationIndex.Entry) {
+        setZoom(TimelineNavigationPlan.focus(entry.range, duration: duration), pin: (entry.range.lowerBound, 0))
+    }
+
+    @ViewBuilder
+    func proSheet(_ page: ToolSheet) -> some View {
+        switch page {
+        case .commands:
+            TimelineCommandSheet(preferences: keyboard, available: canPerform) { action in
+                queuedCommand = action
+                sheet = nil
+            }
+        case .timecode:
+            TimelineTimecodeSheet(current: sheetTick, duration: duration, seek: jump)
+        case .find:
+            TimelineFindSheet(index: index, selectedID: selectedID, current: sheetTick) { clip, tick in
+                guard !seekPending, let hit = index[clip.id], hit.clip == clip,
+                      hit.range.contains(tick) else { return }
+                if selectedID == clip.id {
+                    jump(tick)
+                } else {
+                    if tick != hit.range.lowerBound { pendingHit = (hit.id, tick) }
+                    choose(hit.clip)
+                    reveal(hit)
+                }
+            }
+        }
+    }
+
+    func finishHit() {
+        guard let hit = pendingHit, !seekPending else { return }
+        pendingHit = nil
+        guard selectedID == hit.id, let item = index[hit.id], item.range.contains(hit.tick) else { return }
+        jump(hit.tick)
+    }
+
+    func runAfterDismissal() {
+        guard let action = queuedCommand else { return }
+        queuedCommand = nil
+        perform(action)
+    }
+
+    func canPerform(_ action: TimelineCommand) -> Bool {
+        guard !seekPending || [.help, .zoomOut, .zoomIn, .fit, .focusClip, .pause, .jog].contains(action) else { return false }
+        switch action {
+        case .playPause, .pause: return player.currentItem != nil && player.currentItem?.status != .failed
+        case .clipStart, .clipEnd, .focusClip, .markClip, .selectTrack: return selectedEntry != nil
+        case .zoomOut: return zoom > 1
+        case .zoomIn: return zoom < maximumZoom
+        case .goIn: return session.inTick != nil
+        case .goOut: return session.outTick != nil
+        case .clearRange: return session.inTick != nil || session.outTick != nil
+        case .previousMarker, .nextMarker: return !session.markers.isEmpty
+        case .selectRange: return session.range != nil
+        case .finishSelecting: return session.isSelecting
+        default: return true
+        }
+    }
+
+    func feedback(_ key: String) {
+        commandMessage = proText(key)
+    }
+
+    func perform(_ action: TimelineCommand) {
+        guard canPerform(action) else { feedback("Unavailable at this position"); return }
+        let tick = playhead
+        switch action {
+        case .playPause:
+            if player.timeControlStatus != .paused { player.pause() }
+            else if tick >= duration { jump(0) }
+            else { player.play() }
+        case .pause: player.pause()
+        case .stepBack, .stepForward: step(action == .stepForward)
+        case .secondBack, .secondForward:
+            let delta = Int64(Project.timescale) * (action == .secondForward ? 1 : -1)
+            jump(TransportTicks.offset(tick, by: delta, duration: duration))
+        case .previousCut, .nextCut: moveCut(action == .nextCut)
+        case .projectStart: jump(0)
+        case .projectEnd: jump(duration)
+        case .clipStart, .clipEnd:
+            if let range = selectedEntry?.range { jump(action == .clipStart ? range.lowerBound : range.upperBound) }
+        case .zoomOut: setZoom(zoom / 2)
+        case .zoomIn: setZoom(zoom * 2)
+        case .fit: setZoom(1)
+        case .focusClip:
+            if let selectedEntry { fitClip(selectedEntry) }
+        case .jog: showJog.toggle()
+        case .markIn, .markOut, .markClip, .addMarker:
+            do {
+                switch action {
+                case .markIn: try session.markIn(at: tick)
+                case .markOut: try session.markOut(at: tick)
+                case .markClip:
+                    if let clip = selectedEntry?.clip { try session.markClip(clip) }
+                case .addMarker: try session.addMarker(at: tick, color: .gold, note: "")
+                default: return
+                }
+                commandMessage = action.title + " · " + TimelineTimecode.format(action == .markClip ? session.inTick ?? tick : tick)
+            } catch { feedback("IN must come before OUT") }
+        case .clearRange: session.clearRange()
+        case .goIn: if let value = session.inTick { jump(value) }
+        case .goOut: if let value = session.outTick { jump(value) }
+        case .previousMarker, .nextMarker:
+            let markers = session.markers
+            let target = action == .nextMarker
+                ? (markers.first(where: { $0.tick > tick }) ?? markers.first)
+                : (markers.last(where: { $0.tick < tick }) ?? markers.last)
+            if let target { jump(target.tick) }
+        case .toggleSnap:
+            session.snapEnabled.toggle()
+            feedback(session.snapEnabled ? "Snap on" : "Snap off")
+        case .selectRange: session.selectRange(in: project)
+        case .selectTrack:
+            if let track = selectedEntry?.clip.track { session.selectTrack(track, in: project) }
+        case .finishSelecting: session.clearSelection()
+        case .toggleMulti:
+            if session.isSelecting { session.clearSelection() } else { session.isSelecting = true }
+        case .clipList:
+            showGaps = false
+            showList = true
+        case .timecode, .find, .help:
+            if action != .help { player.pause() }
+            sheetTick = tick
+            sheet = action == .timecode ? .timecode : action == .find ? .find : .commands
         }
     }
 }
