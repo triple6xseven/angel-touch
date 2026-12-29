@@ -12,7 +12,8 @@ struct TimelineCommandSheet: View {
     @Environment(\.editorPalette) private var palette
     @State private var query = ""
     @State private var editing: TimelineCommand?
-    @State private var reset = false
+    @State private var reset: TimelineKeyboard?
+    @State private var recover = false
     @State private var failure = false
 
     var body: some View {
@@ -27,7 +28,15 @@ struct TimelineCommandSheet: View {
                         }
                         .accessibilityIdentifier("timeline.profiles.open")
                         instructions
-                        if let warning = preferences.warning { Text(warning).foregroundStyle(.orange) }
+                        if let warning = preferences.warning {
+                            Text(warning).foregroundStyle(.orange)
+                                .accessibilityIdentifier("timeline.keyboard.warning")
+                            Button(proText("Reload shortcut settings")) { preferences.reload() }
+                            if preferences.canRecover {
+                                Button(proText("Back up and restore defaults")) { recover = true }
+                                    .accessibilityIdentifier("timeline.keyboard.recover")
+                            }
+                        }
                     }
                 }
                 ForEach(TimelineCommand.Category.allCases, id: \.self) { category in
@@ -42,8 +51,9 @@ struct TimelineCommandSheet: View {
                     ContentUnavailableView.search(text: query)
                 }
                 Section {
-                    Button(proText("Restore default shortcuts"), role: .destructive) { reset = true }
+                    Button(proText("Restore default shortcuts"), role: .destructive) { reset = preferences.layout }
                         .frame(minHeight: 44)
+                        .disabled(!preferences.canSave)
                         .accessibilityIdentifier("timeline.keyboard.reset")
                 }
             }
@@ -56,13 +66,25 @@ struct TimelineCommandSheet: View {
             .sheet(item: $editing) { action in
                 ShortcutEditor(action: action, preferences: preferences)
             }
-            .confirmationDialog(proText("Restore all default shortcuts?"), isPresented: $reset,
-                                titleVisibility: .visible) {
+            .confirmationDialog(proText("Restore all default shortcuts?"), isPresented: Binding(
+                get: { reset != nil }, set: { if !$0 { reset = nil } }),
+                titleVisibility: .visible, presenting: reset) { baseline in
                 Button(proText("Restore defaults"), role: .destructive) {
-                    do { try preferences.save(TimelineKeyboard()) } catch { failure = true }
+                    do { try preferences.save(TimelineKeyboard(), replacing: baseline) } catch { failure = true }
                 }
             }
-            .alert(proText("Could not save shortcuts"), isPresented: $failure) { Button("OK") {} }
+            .alert(proText("Keep a backup and restore defaults?"), isPresented: $recover) {
+                Button(proText("Back up and reset"), role: .destructive) {
+                    do { try preferences.recoverDefaults() } catch { failure = true }
+                }
+                Button(proText("Cancel"), role: .cancel) {}
+            } message: {
+                Text(proText("A copy of the unreadable file stays on this device. Your saved profiles are unchanged."))
+            }
+            .alert(proText("Could not save shortcuts"), isPresented: $failure) {
+                Button(proText("Reload shortcut settings")) { preferences.reload() }
+                Button(proText("Cancel"), role: .cancel) {}
+            }
         }
     }
 
@@ -115,6 +137,7 @@ struct TimelineCommandSheet: View {
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
             }
+            .disabled(!preferences.canSave)
             .accessibilityLabel(proText("Change shortcut") + " · " + action.title)
             .accessibilityValue(preferences.layout[action]?.label ?? proText("Unassigned"))
             .accessibilityIdentifier("timeline.bind." + action.rawValue)
@@ -133,7 +156,14 @@ private struct ShortcutEditor: View {
     @State private var modifiers = TimelineShortcut.Modifiers()
     @State private var recording = false
     @State private var error: String?
-    @State private var conflict: TimelineCommand?
+    @State private var baseline: TimelineKeyboard?
+    @State private var conflict: Conflict?
+
+    private struct Conflict {
+        let shortcut: TimelineShortcut
+        let owner: TimelineCommand
+        let baseline: TimelineKeyboard
+    }
 
     private var shortcut: TimelineShortcut? { try? TimelineShortcut(key, modifiers) }
 
@@ -203,15 +233,19 @@ private struct ShortcutEditor: View {
                 }
             }
             .onAppear {
+                guard baseline == nil else { return }
+                baseline = preferences.layout
                 if let current = preferences.layout[action] { key = current.key; modifiers = current.modifiers }
             }
             .confirmationDialog(proText("Shortcut already in use"),
                                 isPresented: Binding(get: { conflict != nil }, set: { if !$0 { conflict = nil } }),
-                                titleVisibility: .visible, presenting: conflict) { _ in
-                Button(proText("Reassign shortcut"), role: .destructive) { save(shortcut, replace: true) }
+                                titleVisibility: .visible, presenting: conflict) { pending in
+                Button(proText("Reassign shortcut"), role: .destructive) {
+                    save(pending.shortcut, confirmation: pending)
+                }
                 Button(proText("Cancel"), role: .cancel) {}
             } message: { other in
-                Text(proText("This will remove the shortcut from") + " “" + other.title + "”.")
+                Text(proText("This will remove the shortcut from") + " “" + other.owner.title + "”.")
             }
         }
     }
@@ -236,14 +270,24 @@ private struct ShortcutEditor: View {
         }
     }
 
-    private func save(_ shortcut: TimelineShortcut?, replace: Bool = false) {
+    private func save(_ shortcut: TimelineShortcut?, confirmation: Conflict? = nil) {
         do {
-            var next = preferences.layout
-            try next.set(shortcut, for: action, replace: replace)
-            try preferences.save(next)
+            guard let baseline, preferences.layout == baseline else { throw TimelineShortcutProfiles.Issue.stale }
+            if let confirmation {
+                guard confirmation.baseline == baseline, confirmation.shortcut == shortcut,
+                      baseline.command(for: confirmation.shortcut) == confirmation.owner else {
+                    throw TimelineShortcutProfiles.Issue.stale
+                }
+            }
+            var next = baseline
+            try next.set(shortcut, for: action, replace: confirmation != nil)
+            try preferences.save(next, replacing: baseline)
             dismiss()
         } catch TimelineKeyboard.Issue.conflict(let other) {
-            conflict = other
+            if let shortcut, let baseline { conflict = Conflict(shortcut: shortcut, owner: other, baseline: baseline) }
+        } catch TimelineShortcutProfiles.Issue.stale {
+            preferences.reload()
+            self.error = proText("Shortcuts changed while you were editing. Reopen this command to review the new keys.")
         } catch {
             self.error = proText("Could not save shortcuts")
         }

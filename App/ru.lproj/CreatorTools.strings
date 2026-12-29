@@ -278,3 +278,11 @@
 "⇧ Shift" = "⇧ Shift";
 "⌥ Option" = "⌥ Option";
 "⌃ Control" = "⌃ Control";
+"Reload shortcut settings" = "Загрузить настройки клавиш заново";
+"Back up and restore defaults" = "Сохранить копию и вернуть стандартные клавиши";
+"Keep a backup and restore defaults?" = "Сохранить резервную копию и сбросить клавиши?";
+"Back up and reset" = "Сохранить копию и сбросить";
+"A copy of the unreadable file stays on this device. Your saved profiles are unchanged." = "Копия нечитаемого файла останется на устройстве. Сохранённые профили не изменятся.";
+"Shortcuts changed while you were editing. Reopen this command to review the new keys." = "Сочетания изменились во время правки. Снова откройте команду и проверьте новые клавиши.";
+"Profile actions" = "Действия с профилем";
+"Shortcut settings changed. Review the current layout and try again." = "Настройки клавиш изменились. Проверьте текущую раскладку и повторите попытку.";
