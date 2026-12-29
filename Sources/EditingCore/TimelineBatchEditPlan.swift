@@ -102,7 +102,20 @@ public struct TimelineBatchEditPlan: Sendable {
             focus = nearest?.id
             nextIDs = Set([focus].compactMap { $0 })
         case .closeGaps:
-            for track in tracks.sorted() { try candidate.closeGaps(on: track) }
+            // Group once, then compact the selected lanes in the same candidate.
+            // A per-lane Project edit would validate and copy every clip again.
+            var lanes: [Int: [Int]] = [:]
+            for i in project.clips.indices where tracks.contains(project.clips[i].track) {
+                lanes[project.clips[i].track, default: []].append(i)
+            }
+            for indices in lanes.values {
+                let ordered = indices.sorted { project.clips[$0].timelineStartTicks < project.clips[$1].timelineStartTicks }
+                var position: Int64 = 0
+                for i in ordered {
+                    candidate.clips[i].timelineStartTicks = position
+                    position = try Self.shift(position, by: project.clips[i].timelineDurationTicks)
+                }
+            }
         }
 
         // A stranded dip, overflow or collision rejects the entire plan.

@@ -20,6 +20,10 @@ public struct TimelineRange: Equatable, Sendable {
 
     public func intersects(_ clip: Clip) -> Bool {
         guard let span = TimelineRange(clip) else { return false }
+        return intersects(span)
+    }
+
+    fileprivate func intersects(_ span: TimelineRange) -> Bool {
         return span.startTick < endTick && span.endTick > startTick
     }
 }
@@ -61,36 +65,80 @@ public struct TimelineEditSession: Sendable {
         didSet { if !snapEnabled { lastSnap = nil } }
     }
 
-    private var assetIDs = Set<UUID>()
-    private var clipIDs = Set<UUID>()
+    // Keep only the identity and edit-clock geometry needed by delayed UI
+    // actions. No project, caption arrays, masks or effect stacks are retained.
+    private struct Placement: Equatable, Sendable {
+        let assetID: UUID
+        let track: Int
+        let span: TimelineRange
+
+        init?(_ clip: Clip) {
+            guard let span = TimelineRange(clip) else { return nil }
+            assetID = clip.assetID
+            track = clip.track
+            self.span = span
+        }
+    }
+
+    private var placements: [UUID: Placement] = [:]
+    private var beforeEmpty: [UUID: Placement]?
     private var notes: [TimelineMarker] = []
 
     public init() {}
 
     /// Keep notes outside a shortened project for a subsequent Undo.
-    public var markers: [TimelineMarker] { notes.filter { $0.tick <= duration } }
+    public var markers: [TimelineMarker] {
+        guard duration > 0 else { return [] }
+        guard let last = notes.last, last.tick > duration else { return notes }
+        return Array(notes.prefix { $0.tick <= duration })
+    }
 
     public var range: TimelineRange? {
         guard let inTick, let outTick else { return nil }
         return TimelineRange(startTick: inTick, endTick: outTick)
     }
 
-    /// Call on project changes only. A replacement with unrelated originals
-    /// should not expose notes from an earlier edit in a reused workspace.
+    /// Without a host epoch, require a surviving clip and original pair. A
+    /// duplicate draft with identical IDs still needs a new session on open.
     public mutating func reconcile(with project: Project) {
-        let assets = Set(project.assets.map(\.id))
-        if !assetIDs.isEmpty, assetIDs.isDisjoint(with: assets) { self = Self() }
-        assetIDs = assets
-        clipIDs = Set(project.clips.map(\.id))
-        selectedIDs.formIntersection(clipIDs)
-        duration = project.clips.reduce(0) { max($0, TimelineRange($1)?.endTick ?? 0) }
+        let prior = beforeEmpty ?? placements
+        var current: [UUID: Placement] = [:]
+        current.reserveCapacity(project.clips.count)
+        var end: Int64 = 0
+        var sharesClip = false
+        for clip in project.clips {
+            guard let placement = Placement(clip) else { continue }
+            current[clip.id] = placement
+            end = max(end, placement.span.endTick)
+            if prior[clip.id]?.assetID == clip.assetID { sharesClip = true }
+        }
+        if current.isEmpty {
+            // A deletion keeps the originals. Remember the old placements for
+            // Undo only, never as targets while the timeline is empty.
+            let assets = Set(project.assets.map(\.id))
+            guard prior.values.contains(where: { assets.contains($0.assetID) }) else {
+                self = Self()
+                return
+            }
+            beforeEmpty = prior
+            clearSelection()
+        } else {
+            if !prior.isEmpty, !sharesClip { self = Self() }
+            beforeEmpty = nil
+        }
+        placements = current
+        selectedIDs = selectedIDs.filter { id in
+            guard let placement = current[id] else { return false }
+            return prior[id]?.assetID == placement.assetID
+        }
+        duration = end
         if let inTick, inTick >= duration { self.inTick = nil }
         if let outTick, outTick > duration { self.outTick = nil }
         lastSnap = nil
     }
 
     public mutating func toggle(_ id: UUID) {
-        guard clipIDs.contains(id) else { return }
+        guard placements[id] != nil else { return }
         isSelecting = true
         if !selectedIDs.insert(id).inserted { selectedIDs.remove(id) }
     }
@@ -101,27 +149,36 @@ public struct TimelineEditSession: Sendable {
     }
 
     public mutating func selectTrack(_ track: Int, in project: Project) {
-        isSelecting = true
-        selectedIDs = Set(project.clips.lazy.filter { $0.track == track }.map(\.id))
+        select(in: project) { $0.track == track }
     }
 
     public mutating func selectRange(in project: Project) {
         guard let range else { return }
+        select(in: project) { range.intersects($0.span) }
+    }
+
+    private mutating func select(in project: Project, matching matches: (Placement) -> Bool) {
+        guard !placements.isEmpty, project.clips.count == placements.count else { return }
+        var ids = Set<UUID>()
+        for clip in project.clips {
+            guard let current = placements[clip.id], current == Placement(clip) else { return }
+            if matches(current) { ids.insert(clip.id) }
+        }
         isSelecting = true
-        selectedIDs = Set(project.clips.lazy.filter(range.intersects).map(\.id))
+        selectedIDs = ids
     }
 
     public mutating func restore(_ bookmark: TimelineSelection, in project: Project) {
         reconcile(with: project)
-        selectedIDs = bookmark.ids.intersection(clipIDs)
+        selectedIDs = bookmark.ids.intersection(placements.keys)
         isSelecting = !selectedIDs.isEmpty
     }
 
     public mutating func markClip(_ clip: Clip) throws {
-        guard clipIDs.contains(clip.id), let span = TimelineRange(clip), span.endTick <= duration
+        guard let current = placements[clip.id], current == Placement(clip)
         else { throw TimelineError.invalidRange }
-        inTick = span.startTick
-        outTick = span.endTick
+        inTick = current.span.startTick
+        outTick = current.span.endTick
     }
 
     public mutating func markIn(at tick: Int64) throws {

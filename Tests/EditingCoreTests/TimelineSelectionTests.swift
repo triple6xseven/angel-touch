@@ -46,6 +46,82 @@ final class TimelineSelectionTests: XCTestCase {
         XCTAssertEqual(s.range, TimelineRange(startTick: 0, endTick: 300))
     }
 
+    func testOldPlacementCannotChangeCurrentRangeOrSelectionAfterMove() throws {
+        let old = sample()
+        var current = old
+        current.clips[0].timelineStartTicks += 120
+        current.clips[2].track = 3
+        try current.validate()
+        var session = TimelineEditSession()
+        session.reconcile(with: old)
+        try session.markClip(old.clips[1])
+        session.selectTrack(1, in: old)
+        session.reconcile(with: current)
+        let range = session.range
+        let ids = session.selectedIDs
+        // The old interval still fits inside the new project. Checking the UUID
+        // and duration alone would authorize the obsolete placement.
+        XCTAssertThrowsError(try session.markClip(old.clips[0]))
+        XCTAssertThrowsError(try session.markClip(old.clips[2]))
+        XCTAssertEqual(session.range, range)
+        session.selectTrack(0, in: old)
+        XCTAssertEqual(session.selectedIDs, ids)
+        session.selectRange(in: old)
+        XCTAssertEqual(session.selectedIDs, ids)
+        try session.markClip(current.clips[0])
+        XCTAssertEqual(session.range, TimelineRange(startTick: 420, endTick: 1_020))
+        session.selectTrack(3, in: current)
+        XCTAssertEqual(session.selectedIDs, [current.clips[2].id])
+    }
+
+    func testReplacingAllClipsFromSameOriginalResetsToolsButUndoRestoresHiddenNotes() throws {
+        let original = sample()
+        var session = TimelineEditSession()
+        session.reconcile(with: original)
+        let start = try session.addMarker(at: 0, color: .mint, note: "Start")
+        let marker = try session.addMarker(at: 700, color: .gold, note: "First draft only")
+        var empty = original
+        empty.clips.removeAll()
+        session.reconcile(with: empty)
+        XCTAssertTrue(session.markers.isEmpty)
+        XCTAssertThrowsError(try session.markClip(original.clips[0]))
+        session.reconcile(with: original)
+        XCTAssertEqual(session.markers.map(\.id), [start, marker])
+
+        try session.markClip(original.clips[1])
+        session.selectTrack(0, in: original)
+        session.snapEnabled = true
+        var replacement = original
+        for i in replacement.clips.indices { replacement.clips[i].id = UUID() }
+        session.reconcile(with: replacement)
+        XCTAssertTrue(session.markers.isEmpty)
+        XCTAssertNil(session.range)
+        XCTAssertFalse(session.snapEnabled)
+        XCTAssertFalse(session.isSelecting)
+        XCTAssertTrue(session.selectedIDs.isEmpty)
+        session.toggle(original.clips[0].id)
+        XCTAssertFalse(session.isSelecting)
+    }
+
+    func testReusedClipIDWithDifferentOriginalDropsOnlyThatSelection() throws {
+        let original = sample()
+        var session = TimelineEditSession()
+        session.reconcile(with: original)
+        session.selectTrack(0, in: original)
+        let marker = try session.addMarker(at: 300, color: .gold, note: "Cut")
+        var edited = original
+        let replacement = MediaAsset(filename: "new.mov", kind: .video, durationTicks: 1_200)
+        edited.assets.append(replacement)
+        edited.clips[0].assetID = replacement.id
+        try edited.validate()
+        session.reconcile(with: edited)
+        XCTAssertEqual(session.selectedIDs, [original.clips[1].id])
+        XCTAssertEqual(session.markers.map(\.id), [marker])
+        XCTAssertThrowsError(try session.markClip(original.clips[0]))
+        try session.markClip(edited.clips[0])
+        XCTAssertEqual(session.range, TimelineRange(startTick: 300, endTick: 900))
+    }
+
     func testSessionOnlyNotesEditingAndProjectSwitch() throws {
         let p = sample()
         let encoder = JSONEncoder()

@@ -34,17 +34,36 @@ public extension TimelineEditSession {
     /// each kind prefer the earlier tick. Same-tick notes keep list order.
     /// Callers supply ascending cut ticks from the current project.
     mutating func snap(to tick: Int64, cuts: [Int64], playhead: Int64, tolerance: Int64) -> Int64 {
-        lastSnap = nil
         let tick = min(duration, max(0, tick))
-        guard snapEnabled, tolerance >= 0 else { return tick }
+        return closest(to: tick, cuts: cuts, playhead: playhead, tolerance: tolerance) { abs($0 - tick) }
+    }
+
+    /// The ruler's hit radius belongs to screen space. Only round the unsnapped
+    /// position for the eventual seek, never the radius or the tap distance.
+    mutating func snap(atX x: Double, in viewport: TimelineViewport, cuts: [Int64],
+                       playhead: Int64, radius: Double) -> Int64 {
+        let tick = min(duration, viewport.tick(atX: x))
+        guard x.isFinite, radius.isFinite, radius >= 0, viewport.durationTicks == duration else {
+            lastSnap = nil
+            return tick
+        }
+        return closest(to: tick, cuts: cuts, playhead: playhead, tolerance: radius) {
+            abs(viewport.x(forTick: $0) - x)
+        }
+    }
+
+    private mutating func closest<Distance: Comparable>(to tick: Int64, cuts: [Int64], playhead: Int64,
+                                                        tolerance: Distance, metric: (Int64) -> Distance) -> Int64 {
+        lastSnap = nil
+        guard snapEnabled else { return tick }
         let limit = duration
         var best: TimelineSnapTarget?
         func consider(_ point: Int64, _ kind: TimelineSnapTarget.Kind) {
             guard (0...limit).contains(point) else { return }
-            let distance = abs(point - tick)
+            let distance = metric(point)
             guard distance <= tolerance else { return }
             if let current = best {
-                let prior = (abs(current.tick - tick), current.kind.priority, current.tick)
+                let prior = (metric(current.tick), current.kind.priority, current.tick)
                 guard (distance, kind.priority, point) < prior else { return }
             }
             best = TimelineSnapTarget(tick: point, kind: kind)
