@@ -8,6 +8,7 @@ struct VelocityEditorPanel: View {
     @State private var draft: VelocityDraft
     @State private var cursor: Int64
     @State private var notice: String?
+    @State private var beforeSmooth: VelocityDraft?
     let cancel: () -> Void
     let apply: (VelocityPlan) -> Void
 
@@ -59,7 +60,7 @@ struct VelocityEditorPanel: View {
                     ForEach(VelocityRate.allCases,id:\.self) { choice in
                         Button(String(format:"%.2f×",choice.multiplier)) {
                             if !draft.setRate(choice,at:selected) { notice="This rate cannot preserve the source grid." }
-                            else { notice=nil }
+                            else { notice=nil; beforeSmooth=nil }
                         }
                     }
                 } label: {
@@ -72,20 +73,46 @@ struct VelocityEditorPanel: View {
                     Image(systemName:"chevron.right").frame(width:44,height:44)
                 }.disabled(selected == draft.sections.count-1).accessibilityLabel("Next velocity section")
                 Button {
-                    if let cut=draft.split(atSourceOffset:cursor) { cursor=cut; notice=nil }
+                    if let cut=draft.split(atSourceOffset:cursor) { cursor=cut; notice=nil; beforeSmooth=nil }
                     else { notice="Move the marker away from the section edge." }
                 } label: {
                     Image(systemName:"plus.circle").frame(width:44,height:44)
                 }.disabled(draft.snappedSplit(atSourceOffset:cursor)==nil)
                     .accessibilityLabel("Add velocity boundary at marker")
                 Button {
-                    if draft.mergeWithNext(at:selected) { notice=nil }
+                    if draft.mergeWithNext(at:selected) { notice=nil; beforeSmooth=nil }
                     else { notice="These sections cannot be joined at an exact rate." }
                 } label: {
                     Image(systemName:"minus.circle").frame(width:44,height:44)
                 }.disabled(selected >= draft.sections.count-1)
                     .accessibilityLabel("Merge with next velocity section")
             }.buttonStyle(.plain)
+            HStack(spacing: 6) {
+                Menu {
+                    ForEach([Int64(240), 480, 720, 1200, 2400], id: \.self) { window in
+                        Button("Up to " + seconds(window)) {
+                            let old = draft
+                            if let transition = draft.smoothWithNext(at: selected, maximumWindow: window) {
+                                beforeSmooth = old
+                                notice = "\(transition.transitionSteps) ramp steps · " + seconds(transition.sourceWindow) + " source · duration unchanged"
+                            } else {
+                                notice = "Not enough exact source frames or already smooth."
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Smooth next join", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                        .font(.caption.weight(.semibold))
+                }.disabled(selected >= draft.sections.count-1)
+                Spacer(minLength: 0)
+                if let beforeSmooth {
+                    Button("Undo smooth") {
+                        draft = beforeSmooth
+                        self.beforeSmooth = nil
+                        notice = nil
+                    }.font(.caption)
+                }
+            }.frame(minHeight: 34)
             if let notice { Text(notice).font(.caption2).foregroundStyle(.secondary) }
             else {
                 Text("Drag the marker, add a boundary, and set each section's speed.")

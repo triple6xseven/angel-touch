@@ -258,8 +258,72 @@ enum DebugSpeedSmoke {
               varQuiet > 0.004, varLoud > varQuiet * 1.8,
               try Data(contentsOf: vOriginal) == vBytes, try Data(contentsOf: aOriginal) == aBytes
         else { throw Failure(detail: "Variable-rate native MP4 parity, duration, audio or original bytes failed; gain ratios \(quietRatio), \(middleRatio), \(loudRatio); mixed RMS \(varQuiet), \(varMiddle), \(varLoud); unity RMS \(controlQuiet), \(controlMiddle), \(controlLoud); duration \(varDuration), pre-encode native mix \(preHalf)/\(preUnity).") }
+        let smoothProof = try await qualifySmooth(video: captioned, audio: audio, root: root,
+                                                   present: present, absent: absent)
         let curveProof = " | VELOCITY_V1: actual single-clip three-rate MP4 2.75s, source caption 1200→1650, preview/decoded visual step, gain and A/V source energy step, v8 roundtrip and unchanged original; RMS \(varQuiet)→\(varLoud), 50% gain/control ratios \(quietRatio), \(middleRatio), \(loudRatio); independent pre-encode PCM ratio \(preRatio); three exact separate native source/target mappings."
-        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No pitch or optical-flow guarantee." + curveProof
+        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No pitch or optical-flow guarantee." + curveProof + smoothProof
     }
+
+    private static func qualifySmooth(video: MediaAsset, audio: MediaAsset, root: URL,
+                                      present: Int, absent: Int) async throws -> String {
+        guard let left = VelocityPiece(sourceTicks: 600, timelineTicks: 1200),
+              let right = VelocityPiece(sourceTicks: 600, timelineTicks: 300),
+              let baseline = VelocityPlan(pieces: [left,right]) else {
+            throw Failure(detail: "Invalid smooth join baseline.")
+        }
+        var draft = VelocityDraft(plan: baseline)
+        guard let smoothing = draft.smoothWithNext(at: 0, maximumWindow: 480),
+              smoothing.transitionSteps == 8, draft.timelineDuration == 1500,
+              let expected = draft.plan.nativeSpans(sourceStart: 0, timelineStart: 0) else {
+            throw Failure(detail: "Smooth join did not preserve the exact source/output clock.")
+        }
+        let picture = Clip(assetID: video.id, sourceDurationTicks: 1200, velocityPlan: draft.plan)
+        let sound = Clip(assetID: audio.id, sourceDurationTicks: 1200, track: 1, velocityPlan: draft.plan)
+        let project = Project(assets: [video,audio], clips: [picture,sound], canvasWidth: 320, canvasHeight: 180)
+        let reopened = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
+        guard project == reopened, let map = picture.timeMap, let late = map.timelineBoundary(atSourceTick: 600),
+              try CaptionTimeline.projected(project: reopened).map(\.startTicks) == [late],
+              late < 1200 else { throw Failure(detail: "Smooth join did not preserve caption or persisted timing.") }
+        let prepared = try await MediaPipeline.prepare(reopened)
+        let player = prepared.makePlayerItem()
+        let tracks = try await player.asset.loadTracks(withMediaType: .audio)
+        var mappings: [CMTimeMapping] = []
+        guard tracks.count <= 4 else { throw Failure(detail: "Smooth join exceeded the bounded native audio lanes.") }
+        for track in tracks {
+            guard let native = track as? AVCompositionTrack else { throw Failure(detail: "Expected native composition track.") }
+            mappings += native.segments.filter { !$0.isEmpty }.map(\.timeMapping)
+        }
+        mappings.sort { $0.target.start < $1.target.start }
+        guard mappings.count == expected.count else { throw Failure(detail: "Smooth join lost or duplicated native audio spans.") }
+        func t(_ value: Int64) -> CMTime { CMTime(value: value, timescale: Project.timescale) }
+        for (m,e) in zip(mappings,expected) {
+            guard CMTimeCompare(m.source.start,t(e.sourceStart)) == 0,
+                  CMTimeCompare(m.source.duration,t(e.sourceDuration)) == 0,
+                  CMTimeCompare(m.target.start,t(e.timelineStart)) == 0,
+                  CMTimeCompare(m.target.duration,t(e.timelineDuration)) == 0 else {
+                throw Failure(detail: "Smooth join native span clock mismatch.")
+            }
+        }
+        let movie = root.appendingPathComponent("velocity-smooth.mp4")
+        try await MediaPipeline.export(prepared, to: movie)
+        let decoded = AVURLAsset(url: movie)
+        let duration = try await decoded.load(.duration).seconds
+        let early = try contrast(await frame(decoded, at: 0.4))
+        let later = try contrast(await frame(decoded, at: 2.2))
+        let preview = try contrast(await frame(player.asset, at: 0.4, composition: player.videoComposition))
+        let quiet = try await DebugAudioMixSmoke.rms(movie,start: 0.2)
+        let middle = try await DebugAudioMixSmoke.rms(movie,start: 1.1)
+        let loud = try await DebugAudioMixSmoke.rms(movie,start: 2.1)
+        guard abs(duration-2.5) < 0.08, later-early > 1200,
+              abs(early-present) < 650, abs(later-absent) < 650, abs(preview-early) < 650,
+              quiet > 0.01, middle > 0.006, loud > quiet*1.6 else {
+            throw Failure(detail: "Smooth join actual MP4 failed: duration \(duration), contrasts \(early)/\(later), PCM \(quiet)/\(middle)/\(loud).")
+        }
+        let proof = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-velocity-smooth.mp4")
+        if FileManager.default.fileExists(atPath: proof.path) { try FileManager.default.removeItem(at: proof) }
+        try FileManager.default.copyItem(at: movie, to: proof)
+        return " | VELOCITY_SMOOTH_JOIN_V1: eight eased native rational steps, \(mappings.count) exact audio mappings in \(tracks.count) lanes, 2.5s unchanged, caption at \(late), decoded and preview picture parity; PCM \(quiet)/\(middle)/\(loud). No continuous interpolation or pitch claim."
+    }
+
 }
 #endif

@@ -86,7 +86,10 @@ his iPhone XS Max; simulator evidence is not a physical-device benchmark.
   duration and one Apply/Undo. Caption, beat and motion projections share
   the same clock. Native preview and MP4 checks are mandatory; continuous
   speed curves, pitch preservation, optical flow and reverse/hold combinations
-  remain separate qualification work.
+  remain separate qualification work. Smooth Join candidate: local 4–8-step
+  monotonic acceleration transition across two editable sections, exact original
+  source extent and output duration, rejects overshoot/invalid grids. Actual
+  native video/audio qualification is required; not continuous motion interpolation.
 - Native **Beat Sync**: snap transitions/cuts/velocity keyframes to verified
   beat markers, selectable bar density and confidence; original audio and
   timeline untouched until a reviewed proposal is applied.
