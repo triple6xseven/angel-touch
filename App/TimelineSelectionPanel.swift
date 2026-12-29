@@ -92,7 +92,8 @@ struct TimelineSelectionPanel: View {
 
     private var workingRange: some View {
         Section {
-            if let selectedID, let clip = project.clips.first(where: { $0.id == selectedID }) {
+            if let target = session.commandTarget(hostID: selectedID),
+               let clip = project.clips.first(where: { $0.id == target }) {
                 Button(proText("Mark selected clip")) { try? session.markClip(clip) }
                     .accessibilityIdentifier("timeline.range.clip")
             }

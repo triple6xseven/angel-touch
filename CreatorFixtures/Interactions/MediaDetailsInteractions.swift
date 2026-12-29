@@ -16,13 +16,21 @@ final class MediaDetailsInteractions: XCTestCase {
             wait(app, "details.discard", timeout: 80)
             let keyboard = app.buttons["timeline.keyboard"]
             keyboard.tap()
-            let active = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", ru ? "Включено" : "Active"),
-                                                   object: keyboard)
-            XCTAssertEqual(XCTWaiter.wait(for: [active], timeout: 6), .completed, keyboard.debugDescription)
-            app.typeKey("d", modifierFlags: .shift)
-            wait(app, "tags.filename")
+            value(keyboard, ru ? "Включено" : "Active")
+            if kind != "pair" {
+                app.typeKey("d", modifierFlags: .shift)
+                wait(app, "tags.filename")
+            }
         }
         return app
+    }
+
+    @MainActor
+    private func value(_ element: XCUIElement, _ expected: String,
+                       file: StaticString = #filePath, line: UInt = #line) {
+        let state = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [state], timeout: 6), .completed,
+                       "Expected \(expected), got \(String(describing: element.value))", file: file, line: line)
     }
 
     @MainActor
@@ -45,12 +53,82 @@ final class MediaDetailsInteractions: XCTestCase {
     }
 
     @MainActor
-    private func close(_ app: XCUIApplication) {
+    private func dismissDetails(_ app: XCUIApplication) {
         app.buttons["tags.close"].tap()
         XCTAssertTrue(app.buttons["tags.close"].waitForNonExistence(timeout: 8))
+    }
+
+    @MainActor
+    private func discard(_ app: XCUIApplication, paired: Bool) {
         app.buttons["details.discard"].tap()
         wait(app, "details.receipt")
-        XCTAssertEqual(app.staticTexts["details.receipt"].label, "Synthetic original unchanged")
+        XCTAssertEqual(app.staticTexts["details.receipt"].label,
+                       paired ? "Both originals unchanged" : "Synthetic original unchanged")
+    }
+
+    @MainActor
+    private func close(_ app: XCUIApplication) {
+        dismissDetails(app)
+        discard(app, paired: false)
+    }
+
+    @MainActor
+    private func assertFilename(_ app: XCUIApplication, contains expected: String) {
+        wait(app, "tags.filename")
+        let match = NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "tags.filename", expected)
+        let name = app.descendants(matching: .any).matching(match).firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 4), "Expected original \(expected)")
+    }
+
+    @MainActor
+    func testMultiSelectionShortcutInspectsOnlyTheHighlightedOriginal() {
+        let app = open("pair")
+        let primary = app.staticTexts["details.primary"]
+        let photo = primary.label
+        XCTAssertTrue(photo.hasSuffix(".jpg"))
+        app.typeKey("v", modifierFlags: [])
+        app.typeKey("b", modifierFlags: [])
+        wait(app, "timeline.pick.900")
+        let sound = app.buttons["timeline.pick.900"]
+        sound.click()
+        XCTAssertTrue(sound.waitForNonExistence(timeout: 8))
+        let selection = app.buttons["timeline.selection.open"]
+        value(selection, "Markers 0 · Selected clips 1")
+        XCTAssertEqual(primary.label, photo)
+        app.typeKey("d", modifierFlags: .shift)
+        assertFilename(app, contains: "Diagnostic-Pulses.wav")
+        XCTAssertFalse(app.descendants(matching: .any)["tags.location"].exists)
+        evidence(app, "Keyboard details for the only highlighted sound")
+        dismissDetails(app)
+        app.typeKey("d", modifierFlags: [])
+        value(selection, "Markers 0 · Selected clips 0")
+        app.typeKey("d", modifierFlags: .shift)
+        assertFilename(app, contains: photo)
+        wait(app, "tags.location")
+        dismissDetails(app)
+        discard(app, paired: true)
+    }
+
+    @MainActor
+    func testSecondaryClickFromModalListOpensTappedOriginalAfterDismissal() {
+        let app = open("pair")
+        let primary = app.staticTexts["details.primary"]
+        let photo = primary.label
+        XCTAssertTrue(photo.hasSuffix(".jpg"))
+        app.typeKey("b", modifierFlags: [])
+        wait(app, "timeline.pick.900")
+        let sound = app.buttons["timeline.pick.900"]
+        XCTAssertFalse(sound.isSelected)
+        sound.rightClick()
+        let inspect = app.buttons["Media details and tags"]
+        XCTAssertTrue(inspect.waitForExistence(timeout: 6))
+        inspect.tap()
+        assertFilename(app, contains: "Diagnostic-Pulses.wav")
+        evidence(app, "Context menu opens the narrow clip's original")
+        dismissDetails(app)
+        XCTAssertFalse(sound.exists)
+        XCTAssertEqual(primary.label, photo)
+        discard(app, paired: true)
     }
 
     @MainActor

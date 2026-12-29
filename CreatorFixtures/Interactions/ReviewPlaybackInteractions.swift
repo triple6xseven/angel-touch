@@ -36,11 +36,22 @@ final class ReviewPlaybackInteractions: XCTestCase {
     }
 
     @MainActor
+    private func assertPosition(_ app: XCUIApplication, _ id: String, _ expected: String) throws {
+        let control = app.descendants(matching: .any)[id]
+        let value = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: control)
+        guard XCTWaiter.wait(for: [value], timeout: 6) == .completed else {
+            throw Failure(detail: "\(id) expected accessibility position \(expected), saw \(control.debugDescription)")
+        }
+    }
+
+    @MainActor
     private func arrowsAndMarker(_ app: XCUIApplication) throws {
         for _ in 0..<3 { app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: []) }
         try waitForClock(app, expected: "Paused 9060")
+        try assertPosition(app, "timeline.ruler", "00:00:15:03")
         app.typeKey(XCUIKeyboardKey.leftArrow, modifierFlags: [])
         try waitForClock(app, expected: "Paused 9040")
+        try assertPosition(app, "timeline.ruler", "00:00:15:02")
         app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: .shift)
         try waitForClock(app, expected: "Paused 9640")
         app.typeKey("m", modifierFlags: [])
@@ -79,6 +90,8 @@ final class ReviewPlaybackInteractions: XCTestCase {
         guard next.waitForExistence(timeout: 6) else { throw Failure(detail: "Missing pointer context menu.") }
         next.tap()
         try waitForClock(app, expected: "Paused 9100")
+        try assertPosition(app, "timeline.jog", "00:00:15:05")
+        try assertPosition(app, "timeline.ruler", "00:00:15:05")
         let point = dial.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         var previous = 9_100
         var moves: [Int] = []

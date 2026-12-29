@@ -84,6 +84,101 @@ final class WorkbenchInteractions: XCTestCase {
     }
 
     @MainActor
+    func testClipShortcutsUseOnlyTheVisibleSingleSelection() {
+        let app = start()
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let keyboard = button(app, "timeline.keyboard")
+        keyboard.click()
+        value(keyboard, "Active")
+        app.typeKey("b", modifierFlags: .shift)
+        let original = button(app, "timeline.pick.0")
+        let shortClip = button(app, "timeline.pick.900")
+        let selection = button(app, "timeline.selection.open")
+        XCTAssertTrue(original.isSelected)
+        app.typeKey("v", modifierFlags: [])
+        shortClip.click()
+        value(selection, "Selected clips 1")
+        XCTAssertTrue(shortClip.isSelected)
+        XCTAssertFalse(original.isSelected)
+        app.typeKey("[", modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["Requested 900"].waitForExistence(timeout: 6))
+        app.typeKey("]", modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["Requested 920"].waitForExistence(timeout: 6))
+
+        original.click()
+        value(selection, "Selected clips 2")
+        let focusClip = button(app, "timeline.focus")
+        XCTAssertFalse(focusClip.isEnabled)
+        app.typeKey("[", modifierFlags: [])
+        XCTAssertFalse(app.staticTexts["Requested 0"].waitForExistence(timeout: 1))
+        XCTAssertTrue(app.staticTexts["Requested 920"].exists)
+        app.typeKey("d", modifierFlags: [])
+        value(selection, "Selected clips 0")
+        XCTAssertTrue(original.isSelected)
+        XCTAssertFalse(shortClip.isSelected)
+        XCTAssertTrue(focusClip.isEnabled)
+        app.typeKey("]", modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["Requested 600"].waitForExistence(timeout: 6))
+    }
+
+    @MainActor
+    func testRightClickOnShortNavigatorClipMarksItsExactRange() {
+        let app = start()
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let keyboard = button(app, "timeline.keyboard")
+        keyboard.click()
+        value(keyboard, "Active")
+        app.typeKey("b", modifierFlags: .shift)
+        let shortClip = button(app, "timeline.pick.900")
+        XCTAssertGreaterThanOrEqual(shortClip.frame.height, 44)
+        shortClip.rightClick()
+        let mark = button(app, "Mark selected clip")
+        capture(app, "Clip commands for a single frame in the pinned list")
+        mark.tap()
+        value(button(app, "timeline.layout"), "Range marked")
+        XCTAssertTrue(button(app, "timeline.pick.0").isSelected)
+        XCTAssertFalse(shortClip.isSelected)
+        if keyboard.value as? String != "Active" { keyboard.click() }
+        value(keyboard, "Active")
+        app.typeKey("i", modifierFlags: .shift)
+        XCTAssertTrue(app.staticTexts["Requested 900"].waitForExistence(timeout: 6))
+        app.typeKey("o", modifierFlags: .shift)
+        XCTAssertTrue(app.staticTexts["Requested 920"].waitForExistence(timeout: 6))
+    }
+
+    @MainActor
+    func testHiddenToolsExposeKeyboardFocusAndSelection() {
+        let app = start()
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let keyboard = button(app, "timeline.keyboard")
+        keyboard.click()
+        value(keyboard, "Active")
+        app.typeKey("b", modifierFlags: .shift)
+        let shortClip = button(app, "timeline.pick.900")
+        app.typeKey("v", modifierFlags: [])
+        shortClip.click()
+        value(button(app, "timeline.selection.open"), "Selected clips 1")
+        app.typeKey("h", modifierFlags: .shift)
+        let restore = button(app, "timeline.restoreTools")
+        value(restore, "Active")
+        value(restore, "Selected clips 1")
+        XCTAssertTrue(shortClip.waitForNonExistence(timeout: 6))
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        value(restore, "Off")
+        app.typeKey("m", modifierFlags: [])
+        restore.rightClick()
+        button(app, "Keyboard focus").tap()
+        value(restore, "Active")
+        value(restore, "Selected clips 1")
+        capture(app, "Hidden tools with active keyboard and one selected clip")
+        app.typeKey("m", modifierFlags: [])
+        restore.tap()
+        value(keyboard, "Active")
+        value(button(app, "timeline.selection.open"), "Markers 1 · Selected clips 1")
+        XCTAssertTrue(button(app, "timeline.pick.900").isSelected)
+    }
+
+    @MainActor
     func testHideRestoreAndSwitchSetsWithoutLosingMarksOrZoom() {
         let app = start()
         defer { XCUIDevice.shared.orientation = .portrait }

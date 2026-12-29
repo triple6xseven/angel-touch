@@ -50,7 +50,7 @@ jobs:
           tests=()
           if [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-metadata-* ]]; then
             export MODEL=iPad
-            tests=(-only-testing:CreatorInteractions/MediaDetailsInteractions)
+            tests=(-only-testing:CreatorInteractions/MediaDetailsInteractions -only-testing:CreatorInteractions/WorkbenchInteractions -only-testing:CreatorInteractions/ReviewPlaybackInteractions)
           elif [[ "$GITHUB_REF_NAME" == codex/angel-creator-tools-pro-* ]]; then
             export MODEL=iPad
             tests=(-only-testing:CreatorInteractions/ProInteractions)

@@ -50,6 +50,14 @@ Choose **Editing**, **Markers**, **Audio**, **Review** or **My tools**. In **Cho
 
 The **iPad interaction fixture** exercises a 274-point pane, full width, a larger text setting, Russian controls, focus and restore, a moved clip at 64×, pointer clicks and keyboard control. Physical iPad, iPhone and the iPad app running on a Mac still need device checks. These changes do not create a native macOS target or change the project's window policy.
 
+## Work on a single highlighted clip
+
+Press **V** and pick one clip to work on it without changing the project's primary clip. Jump to its bounds with **[** and **]**, mark its span, fit it, inspect its media using **Shift+D**, or extract a video's original sound with **Shift+E**. These commands require exactly one highlighted clip. With no selection or several clips, the old primary is never substituted. **D** exits the group and restores single-clip targeting. Undo and Redo keep their existing primary bookmark.
+
+Use a secondary click, long press or VoiceOver actions on a row in **Clips and gaps** for the same clip commands. This includes one-frame clips too narrow to show a separate button on a dense timeline. The menu acts on the row even if another clip is active. Opening an original from the list dismisses the list first. A changed project invalidates pending requests.
+
+With tools hidden, the restore button shows keyboard focus and the group count. A secondary click can toggle focus or end grouping. Escape releases focus. The ruler and jog dial announce the settled 30 fps timecode and any subframe ticks, and indicate a pending seek.
+
 ## Find a shot again
 
 Search local filenames, captions or effect names, or filter by lane, media and edit type. **Same file** finds repetitions. **Match frame** projects a source tick through each clip's time map, excluding skipped samples and clips trimmed past it. It reports project positions on the existing clock. It does not claim that a decoded picture exists at every tick.
