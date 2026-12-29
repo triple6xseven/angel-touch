@@ -1,8 +1,6 @@
 # Angel Touch research and verification
 
-**Owner-tested (qualitative) · 29 December 2026.** The owner describes the version used on a real iPhone as smooth, responsive and polished, with no noticeable lag. The 28 December feedback emphasized the resizable landscape workspace and compact preview and transport. The build was unspecified. Record this as feedback about usability. Measuring frame pacing, memory or heat requires a separate run.
-
-**Shipped on main / released.** [0.3.29 · build 161](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-161) corresponds to [`a930818efceb05c9ef553dba789a27a51f7bbfa3`](https://github.com/triple6xseven/angel-touch/tree/a930818efceb05c9ef553dba789a27a51f7bbfa3). Both required CI jobs passed. The baseline regression run passed 324 Swift and 5 Python tests. The [architecture](ARCHITECTURE.md) describes the implementation at this checkpoint.
+The [release and evidence summary](../README.md) records the current packaged build, native verification and maintainer feedback. The implementation and research boundaries below describe the corresponding tested scope.
 
 ## Where editors lose control
 
