@@ -157,7 +157,7 @@ public enum MediaIOEBMLProbe {
                 guard let child = element(at: cursor, limit: end),
                       let next = child.end, next <= end else { return nil }
                 if child.id == 0x4282 {
-                    guard type == nil, let name = text(child.payload, next, maximum: 16),
+                    guard type == nil, let name = ebmlString(child.payload, next, maximum: 16),
                           let known = DocumentType(rawValue: name) else { return nil }
                     type = known
                 }
@@ -214,7 +214,7 @@ public enum MediaIOEBMLProbe {
                     guard type == nil, let value = unsigned(child.payload, next), value > 0 else { return nil }
                     type = value
                 case 0x86:
-                    guard codec == nil, let value = text(child.payload, next, maximum: 64) else { return nil }
+                    guard codec == nil, let value = ebmlString(child.payload, next, maximum: 64) else { return nil }
                     codec = value
                 case 0x63A2:
                     guard privateRange == nil else { return nil }
@@ -243,6 +243,16 @@ public enum MediaIOEBMLProbe {
             var result: UInt64 = 0
             for b in bytes[start..<end] { result = (result << 8) | UInt64(b) }
             return result
+        }
+
+        // RFC 8794 section 13: the first NUL terminates the semantic
+        // value, including when old nonzero bytes remain after it. The
+        // caller still requires the whole declared element in this prefix.
+        // Bound the semantic value, not its padding; binary FourCC does
+        // not use this interpretation.
+        private func ebmlString(_ start: Int, _ end: Int, maximum: Int) -> String? {
+            let stop = bytes[start..<end].firstIndex(of: 0) ?? end
+            return text(start, stop, maximum: maximum)
         }
 
         private func text(_ start: Int, _ end: Int, maximum: Int) -> String? {
