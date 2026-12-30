@@ -109,4 +109,83 @@ final class DirectTrimTests: XCTestCase {
         XCTAssertNil(atMax.marks[5])
     }
 
+    func testHalfRateRetainsExactOppositeEdgeAndLegalMagnetGrid() throws {
+        let media=MediaAsset(filename:"speed.mov",kind:.video,durationTicks:4000)
+        let clip=Clip(assetID:media.id,sourceStartTicks:300,sourceDurationTicks:600,timelineStartTicks:601,playbackSpeed:.half)
+        let next=Clip(assetID:media.id,sourceDurationTicks:50,timelineStartTicks:2000)
+        let audio=Clip(assetID:media.id,sourceDurationTicks:2500,track:1)
+        let original=Project(assets:[media],clips:[clip,next,audio])
+        let plan=try XCTUnwrap(DirectTrimPlan(project:original,clipID:clip.id,edge:.trailing))
+        XCTAssertEqual(plan.gridStep,2)
+        XCTAssertEqual(plan.bounds,603...1999)
+        XCTAssertFalse(plan.magnets.contains(2000))
+        XCTAssertEqual(plan.resolve(proposed:2000,pointsPerTick:1).tick,1999)
+        XCTAssertEqual(plan.resolve(proposed:1800,pointsPerTick:1,magnet:false).tick,1799)
+        XCTAssertNil(plan.changedClip(at:1800))
+        var changed=original
+        XCTAssertThrowsError(try changed.applyDirectTrim(plan,at:1800));XCTAssertEqual(changed,original)
+        try changed.applyDirectTrim(plan,at:1999)
+        XCTAssertEqual(changed.clips[0].sourceDurationTicks,699)
+        XCTAssertEqual(changed.clips[0].timelineDurationTicks,1398)
+        XCTAssertEqual(changed.clips[0].playbackSpeed,.half)
+        XCTAssertEqual(changed.clips[1],next);XCTAssertEqual(changed.clips[2],audio)
+        var history=try ProjectHistory(original)
+        try history.edit { $0=changed };history.undo();XCTAssertEqual(history.current,original)
+        history.redo();XCTAssertEqual(history.current,changed)
+    }
+
+    func testOnePieceVelocityTrimsAndExtendsWithoutChangingRationalSlope() throws {
+        let media=MediaAsset(filename:"speed.mov",kind:.video,durationTicks:1200)
+        let piece=try XCTUnwrap(VelocityPiece(sourceTicks:201,timelineTicks:300))
+        let velocity=try XCTUnwrap(VelocityPlan(pieces:[piece]))
+        let clip=Clip(assetID:media.id,sourceStartTicks:201,sourceDurationTicks:201,timelineStartTicks:501,velocityPlan:velocity)
+        let next=Clip(assetID:media.id,sourceDurationTicks:67,timelineStartTicks:950)
+        let original=Project(assets:[media],clips:[clip,next])
+        let leading=try XCTUnwrap(DirectTrimPlan(project:original,clipID:clip.id,edge:.leading))
+        XCTAssertEqual(leading.gridStep,100)
+        XCTAssertEqual(leading.bounds,201...701)
+        XCTAssertNil(leading.changedClip(at:550))
+        let shorter=try XCTUnwrap(leading.changedClip(at:601))
+        XCTAssertEqual(shorter.timelineStartTicks,601)
+        XCTAssertEqual(shorter.sourceStartTicks,268);XCTAssertEqual(shorter.sourceDurationTicks,134)
+        XCTAssertEqual(shorter.timelineDurationTicks,200)
+        XCTAssertEqual(shorter.velocityPlan?.pieces.first?.sourceUnit,67)
+        XCTAssertEqual(shorter.velocityPlan?.pieces.first?.timelineUnit,100)
+        let trailing=try XCTUnwrap(DirectTrimPlan(project:original,clipID:clip.id,edge:.trailing))
+        XCTAssertEqual(trailing.bounds,601...901)
+        var output=original
+        try output.applyDirectTrim(trailing,at:901)
+        XCTAssertEqual(output.clips[0].sourceDurationTicks,268)
+        XCTAssertEqual(output.clips[0].timelineDurationTicks,400)
+        XCTAssertEqual(output.clips[1],next)
+        XCTAssertNoThrow(try output.validate())
+    }
+
+    func testFastRateDoesNotExtendBeyondWholeSourceGroupsAndVariablePlanStaysExplicit() throws {
+        let media=MediaAsset(filename:"speed.mov",kind:.video,durationTicks:101)
+        let clip=Clip(assetID:media.id,sourceStartTicks:1,sourceDurationTicks:96,timelineStartTicks:0,playbackSpeed:.quadruple)
+        let p=Project(assets:[media],clips:[clip])
+        let plan=try XCTUnwrap(DirectTrimPlan(project:p,clipID:clip.id,edge:.trailing))
+        XCTAssertEqual(plan.bounds,1...25)
+        var changed=p;try changed.applyDirectTrim(plan,at:25)
+        XCTAssertEqual(changed.clips[0].sourceDurationTicks,100)
+        XCTAssertEqual(changed.clips[0].sourceStartTicks,1)
+        let a=try XCTUnwrap(VelocityPiece(sourceTicks:30,timelineTicks:60))
+        let b=try XCTUnwrap(VelocityPiece(sourceTicks:30,timelineTicks:15))
+        let variable=try XCTUnwrap(VelocityPlan(pieces:[a,b]))
+        let ramp=Clip(assetID:media.id,sourceDurationTicks:60,velocityPlan:variable)
+        let rampProject=Project(assets:[media],clips:[ramp])
+        XCTAssertNil(DirectTrimPlan(project:rampProject,clipID:ramp.id,edge:.leading))
+        XCTAssertNil(DirectTrimPlan(project:rampProject,clipID:ramp.id,edge:.trailing))
+    }
+
+    func testFineRulerOnlyShowsLegalSpeedGrid() {
+        let window=TrimRulerWindow(center:601,bounds:201...901,pointsPerTick:1,fine:true,gridStep:100)
+        XCTAssertEqual(window.strideTicks,100)
+        XCTAssertEqual(window.marks,[201,301,401,501,601,701,801,901,nil])
+        let large=TrimRulerWindow(center:Int64.max,bounds:0...Int64.max,pointsPerTick:1,fine:true,gridStep:Int64.max)
+        XCTAssertEqual(large.marks[4],Int64.max)
+        XCTAssertNil(large.marks[0])
+    }
+
 }

@@ -904,3 +904,4 @@
 "Select a clip first." = "Сначала выберите клип.";
 "Selected clip does not fit this gap." = "Выбранный клип не помещается в этот промежуток.";
 "Go to gap start" = "Перейти к началу промежутка";
+"Drag the edge; swipe up or down for one legal edit boundary" = "Тяните край; свайп вверх или вниз перемещает его на одну допустимую границу монтажа";
