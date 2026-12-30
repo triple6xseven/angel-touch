@@ -4,10 +4,10 @@ public struct LandscapeWorkspaceLayout: Equatable, Sendable {
     public static let dividerWidth: Double = 44
     public static let minimumPanelWidth: Double = 228
 
-    /// Five 44-point command targets plus spacing fit vertically in a
-    /// 240-point inspector. Reserve at least 292 points for editing content.
+    /// Six 44-point command targets plus spacing fit vertically in a
+    /// 284-point inspector. Reserve at least 292 points for editing content.
     public static func usesTrailingCommands(width: Double, height: Double) -> Bool {
-        width.isFinite && height.isFinite && width >= 340 && height >= 240
+        width.isFinite && height.isFinite && width >= 340 && height >= 284
     }
 
     public let usableWidth: Double
