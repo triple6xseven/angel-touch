@@ -34,10 +34,34 @@ targets:
         MARKETING_VERSION: "0.3.29"
         CURRENT_PROJECT_VERSION: "10"
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
+  AngelTouchUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: AppUITests
+    dependencies:
+      - target: AngelTouch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.triple6xseven.zxctouch.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        TEST_TARGET_NAME: AngelTouch
 schemes:
   AngelTouch:
     build:
       targets:
         AngelTouch: all
+    run:
+      config: Debug
+  AngelTouchGestures:
+    build:
+      targets:
+        AngelTouch: all
+        AngelTouchUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - AngelTouchUITests
     run:
       config: Debug
