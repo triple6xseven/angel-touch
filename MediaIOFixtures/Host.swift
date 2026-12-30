@@ -415,41 +415,52 @@ private struct FixtureHost:View {
                 let generator=AVAssetImageGenerator(asset:asset)
                 generator.requestedTimeToleranceBefore = .zero
                 generator.requestedTimeToleranceAfter = .zero
-                var seeks:[[String:Any]]=[],colorFailures:[[String:Any]]=[]
-                // The independent authored RGB threshold remains unchanged.
-                // For a failing seek only, compare a fresh generator and
-                // the same CGImage rendered to explicit RGB spaces.
-                func colorWitness(_ image:CGImage,frame:Int)->[String:Any] {
-                    let col=frame%10,positions=[(80,48),(14+14*col,16),(14+14*((col+1)%10),16)]
-                    var record:[String:Any]=["image_space":String(describing:image.colorSpace?.name)]
-                    func sample(_ space:CGColorSpace)throws->[[Int]] {
-                        try positions.map{try pixel(image,x:$0.0,y:$0.1,space:space).prefix(3).map{Int($0)}}
-                    }
-                    record["device_rgb"]=(try? sample(CGColorSpaceCreateDeviceRGB())) ?? []
-                    if let space=CGColorSpace(name:CGColorSpace.sRGB) {record["srgb"]=(try? sample(space)) ?? []}
-                    if let space=image.colorSpace,space.model == .rgb {record["native_rgb"]=(try? sample(space)) ?? []}
-                    return record
-                }
+                var seeks:[[String:Any]]=[],colorFailures:[[String:Any]]=[],presentationDifferences:[[String:Any]]=[]
+                // This untagged corpus has authored numeric RGB markers, not an
+                // authored sRGB display reference. Match the seek image in its own
+                // RGB space to the sequential decoder's numeric samples. In the
+                // previous exact run, all six DeviceRGB failures matched the
+                // sequential values exactly when read in the image's own space.
+                // Keep the DeviceRGB/sRGB presentation discrepancy separately.
                 for frame in seekOrder {
                     try Task.checkCancellation()
                     let requested=times[frame]
                     let image=try await generator.image(at:requested)
                     try check(CMTimeCompare(image.actualTime,requested)==0,"codec seek wanted \(frame) PTS \(requested.value)/\(requested.timescale), got \(image.actualTime.value)/\(image.actualTime.timescale)")
                     try check(image.image.width==160 && image.image.height==96,"codec seek dimensions")
+                    guard let native=image.image.colorSpace,native.model == .rgb,
+                          let srgb=CGColorSpace(name:CGColorSpace.sRGB),
+                          let reference=sequentialRGB[frame] else{throw Failure(message:"codec numeric comparison space or reference absent")}
+                    let col=frame%10,positions=[(80,48),(14+14*col,16),(14+14*((col+1)%10),16)]
+                    func sample(_ graphic:CGImage,_ space:CGColorSpace)throws->[[Int]] {
+                        try positions.map{try pixel(graphic,x:$0.0,y:$0.1,space:space).prefix(3).map{Int($0)}}
+                    }
+                    let nativeRGB=try sample(image.image,native)
+                    let deviceRGB=try sample(image.image,CGColorSpaceCreateDeviceRGB())
+                    let srgbRGB=try sample(image.image,srgb)
+                    let fresh=AVAssetImageGenerator(asset:asset)
+                    fresh.requestedTimeToleranceBefore = .zero;fresh.requestedTimeToleranceAfter = .zero
+                    let independent=try await fresh.image(at:requested)
+                    try check(CMTimeCompare(independent.actualTime,requested)==0 && independent.image.width==160 && independent.image.height==96,"codec fresh seek position or dimensions")
+                    guard let freshSpace=independent.image.colorSpace,freshSpace.model == .rgb else{throw Failure(message:"codec fresh numeric comparison space absent")}
+                    let freshRGB=try sample(independent.image,freshSpace)
+                    let witness:[String:Any]=["frame":frame,"requested_seconds":requested.seconds,"actual_seconds":image.actualTime.seconds,
+                        "image_space":String(describing:native.name),"fresh_space":String(describing:freshSpace.name),
+                        "sequential_rgb":reference,"native_rgb":nativeRGB,"fresh_native_rgb":freshRGB,
+                        "device_rgb":deviceRGB,"srgb":srgbRGB,"fresh_exact_pts":true]
                     do {
-                        try verifyPixels(frame,lane:"same-session seek",pts:image.actualTime){x,y in try pixel(image.image,x:x,y:y).prefix(3).map{Int($0)}}
-                        seeks.append(["frame":frame,"requested_seconds":requested.seconds,"actual_seconds":image.actualTime.seconds]);seekCount=seeks.count
+                        try verifyPixels(frame,lane:"same-session native RGB",pts:image.actualTime){x,y in try pixel(image.image,x:x,y:y,space:native).prefix(3).map{Int($0)}}
+                        try verifyPixels(frame,lane:"fresh native RGB",pts:independent.actualTime){x,y in try pixel(independent.image,x:x,y:y,space:freshSpace).prefix(3).map{Int($0)}}
+                        try check(nativeRGB==reference && freshRGB==reference,"codec same-space numeric mismatch frame \(frame): \(nativeRGB), \(freshRGB), reader \(reference)")
+                        seeks.append(witness);seekCount=seeks.count
                     } catch {
-                        var failure:[String:Any]=["frame":frame,"error":error.localizedDescription,"sequential_rgb":sequentialRGB[frame] ?? [],
-                             "same_session":colorWitness(image.image,frame:frame)]
-                        let fresh=AVAssetImageGenerator(asset:asset)
-                        fresh.requestedTimeToleranceBefore = .zero;fresh.requestedTimeToleranceAfter = .zero
-                        do {
-                            let reference=try await fresh.image(at:requested)
-                            failure["fresh_exact_pts"]=CMTimeCompare(reference.actualTime,requested)==0
-                            failure["fresh"]=colorWitness(reference.image,frame:frame)
-                        } catch {try Task.checkCancellation();failure["fresh_error"]=error.localizedDescription}
-                        colorFailures.append(failure)
+                        var failure=witness;failure["error"]=error.localizedDescription;colorFailures.append(failure)
+                    }
+                    do {
+                        try verifyPixels(frame,lane:"DeviceRGB presentation",pts:image.actualTime){x,y in try pixel(image.image,x:x,y:y).prefix(3).map{Int($0)}}
+                        try verifyPixels(frame,lane:"sRGB presentation",pts:image.actualTime){x,y in try pixel(image.image,x:x,y:y,space:srgb).prefix(3).map{Int($0)}}
+                    } catch {
+                        var difference=witness;difference["error"]=error.localizedDescription;presentationDifferences.append(difference)
                     }
                 }
                 try input.stage.discardChecked()
@@ -458,6 +469,7 @@ private struct FixtureHost:View {
                 if !colorFailures.isEmpty {allPassed=false}
                 results.append(["file":name,"admission":colorFailures.isEmpty ? "accepted" : "accepted_but_unqualified",
                                 "sequential_frames":times.count,"seek_checks":seeks,"seek_color_failures":colorFailures,
+                                "presentation_differences":presentationDifferences,"presentation_qualified":false,
                                 "seek_attempted":seeks.count+colorFailures.count,"max_pts_error_ms":maximumError*1000,"ms":(ProcessInfo.processInfo.systemUptime-started)*1000])
             } catch {
                 let original=error
@@ -470,7 +482,7 @@ private struct FixtureHost:View {
                 results.append(["file":name,"admission":"accepted_but_unqualified","phase":phase,"sequential_frames_verified":sequentialFrames,"seek_checks_verified":seekCount,"error":original.localizedDescription])
             }
         }
-        return ["results":results,"all_passed":allPassed && results.count==specs.count,"scope":"Local silent fixture; sequential AVAssetReader and same-session exact image-generator requests, not persistent AVPlayer playback, export, audio, or physical-device performance."]
+        return ["results":results,"all_passed":allPassed && results.count==specs.count,"scope":"Local untagged silent fixture; authored numeric RGB markers, sequential AVAssetReader and exact same-session/fresh image-generator samples in each image’s own RGB space. Presentation differences retained; no display color fidelity, persistent AVPlayer playback, export, audio, or physical-device qualification."]
     }
 
     // Ordinary interrupted-copy pair, local original synthetic samples.
