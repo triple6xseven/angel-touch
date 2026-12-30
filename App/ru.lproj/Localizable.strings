@@ -796,3 +796,5 @@
 "Clear marks" = "Очистить разметку";
 "Draw with one finger. Pinch or rotate the view with two. Marks stay with this photo." = "Рисуйте одним пальцем. Два пальца меняют масштаб и поворот просмотра. Разметка остаётся на фото.";
 "Mask preview only. Export uses the selected background." = "Это просмотр маски. При экспорте используется выбранный фон.";
+"Drag one or several corners together. Drag inside with one finger to move the frame." = "Тяните один или несколько углов одновременно. Одним пальцем внутри перемещайте рамку.";
+"Erase removes opacity and reveals the stage underneath." = "Ластик убирает непрозрачность и открывает фон рабочей области.";

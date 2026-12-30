@@ -796,3 +796,5 @@
 "Clear marks" = "Clear marks";
 "Draw with one finger. Pinch or rotate the view with two. Marks stay with this photo." = "Draw with one finger. Pinch or rotate the view with two. Marks stay with this photo.";
 "Mask preview only. Export uses the selected background." = "Mask preview only. Export uses the selected background.";
+"Drag one or several corners together. Drag inside with one finger to move the frame." = "Drag one or several corners together. Drag inside with one finger to move the frame.";
+"Erase removes opacity and reveals the stage underneath." = "Erase removes opacity and reveals the stage underneath.";

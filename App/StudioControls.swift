@@ -93,7 +93,7 @@ struct StudioControls: View {
                         .frame(width: 34)
                 }
                 Text(LocalizedStringKey(brush == .erase
-                    ? "Erase removes opacity. Checkerboard means transparent."
+                    ? "Erase removes opacity and reveals the stage underneath."
                     : "Restore brings back original pixels."))
                     .font(.caption).foregroundStyle(.secondary)
                 Text("Mask preview only. Export uses the selected background.")
@@ -284,7 +284,7 @@ struct StudioControls: View {
             if session.edit.crop != .free {
                 slider("Zoom", \.zoom, 1...4, reset: 1)
             }
-            Text("Drag any corner to resize freely; drag inside to move the crop.")
+            Text("Drag one or several corners together. Drag inside with one finger to move the frame.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
