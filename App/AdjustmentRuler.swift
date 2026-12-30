@@ -112,10 +112,14 @@ private final class RulerView: UIView, UIGestureRecognizerDelegate {
     override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: 44) }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard super.gestureRecognizerShouldBegin(gestureRecognizer) else { return false }
         guard enabled, scale != nil else { return false }
-        if let pan = gestureRecognizer as? UIPanGestureRecognizer {
+        if gestureRecognizer === pan {
+            let movement = pan.translation(in: self)
             let velocity = pan.velocity(in: self)
-            return abs(velocity.x) > abs(velocity.y) * 1.2
+            return AdjustmentRulerScale.acceptsHorizontalPan(
+                translationX: Double(movement.x), translationY: Double(movement.y),
+                velocityX: Double(velocity.x), velocityY: Double(velocity.y))
         }
         return true
     }
@@ -169,12 +173,13 @@ private final class RulerView: UIView, UIGestureRecognizerDelegate {
     @objc private func drag(_ recognizer: UIPanGestureRecognizer) {
         switch recognizer.state {
         case .began: begin(); fallthrough
-        case .changed:
+        case .changed, .ended:
             if let scale, let origin {
                 setUserValue(scale.dragged(from: origin, translation: Double(recognizer.translation(in: self).x),
                                            travel: travel))
             }
-        case .ended, .cancelled, .failed: finish()
+            if recognizer.state == .ended { finish() }
+        case .cancelled, .failed: finish()
         default: break
         }
     }
