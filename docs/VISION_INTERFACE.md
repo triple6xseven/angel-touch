@@ -99,3 +99,12 @@ project-document reopen. The capture device/runtime is selected at run time;
 record it and the actual image orientation for each receipt. The six routes
 have mixed portrait/landscape orientations, not all six in both orientations
 or a physical XS Max claim.
+
+The review host keeps the original canvas selector and committed-caption
+preview toggle, style selector, and SRT prepare/share route in the scrollable
+Vision preview. The authored cue fixture carries the same admitted source
+identity as real recognition; the native six-surface case now commits the cue,
+toggles preview, chooses Bold, sets 720 × 1280 through the real canvas menu,
+prepares SRT, and checks all resulting controls after switching back to OG.
+The native witness is planned, not executed; it verifies SRT readiness rather
+than inspecting exported bytes and does not expand the current #56 capability.

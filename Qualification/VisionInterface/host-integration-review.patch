@@ -95,11 +95,11 @@
 +            // Only a disposable UI-test fixture. No ASR claim or project mutation.
 +            if ProcessInfo.processInfo.arguments.contains("--angel-gesture-ui-test"),
 +               ProcessInfo.processInfo.arguments.contains("--angel-vision-caption-fixture"),
-+               let clip=desk.selection,let asset=desk.asset(clip),asset.kind != .image,
-+               clip.sourceDurationTicks>=600 {
-+                let start=clip.sourceStartTicks
-+                let cue=CaptionCue(startTicks:start,durationTicks:600,text:"Authored fixture cue")
-+                desk.captionReview=CaptionReviewRequest(original:clip,asset:asset,cues:[cue],localeIdentifier:"en")
++               let source=desk.captureScanSource(),let key=source.key,
++               source.asset.kind != .image,source.clip.sourceDurationTicks>=600 {
++                let cue=CaptionCue(startTicks:source.clip.sourceStartTicks,durationTicks:600,text:"Authored fixture cue")
++                desk.captionReview=CaptionReviewRequest(original:source.clip,asset:source.asset,cues:[cue],
++                                                         localeIdentifier:"en",sourceKey:key)
 +            }
              if ProcessInfo.processInfo.arguments.contains("--angel-fullscreen-demo") {
                  let path = FileManager.default.temporaryDirectory.appendingPathComponent("angel-fullscreen-ready")
@@ -173,15 +173,15 @@
              inlineDurationPhoto = nil; inlineAudioMix = nil
              inlineVelocity = clip
              landscapeInspectorTab = "timeline"; floatingTools = false; toolsDockedBesideTimeline = false
-@@ -3759,14 +3783,99 @@
+@@ -3759,14 +3783,105 @@
 
      private func openProjects() {
          showHomeWhenClosed = false
 +        visionManageProjects = false
          if desk.isProjectOpen { desk.closeProject() }
          else { desk.refreshDrafts() }
-+    }
-+
+     }
+
 +    private var visionProjectsHome: some View {
 +        VisionProjectBrowser(drafts:desk.drafts,busy:desk.busy,
 +            newProject:{ Task { await desk.newProject() } },
@@ -217,8 +217,14 @@
 +                }
 +            },
 +            preview: .init(.preview,scrolls:true) { size in
-+                previewWorkspace(height:max(74,(size?.height ?? 260)-60),
-+                    compactTransport:true,showControls:false,showCaptionControls:false)
++                VStack(alignment:.leading,spacing:6) {
++                    // Same canvas/export state and controls as OG. Keep the
++                    // preview region scrollable for committed caption controls.
++                    HStack { Spacer(minLength:0); canvasMenu }
++                        .padding(.horizontal,8)
++                    previewWorkspace(height:max(74,(size?.height ?? 260)-108),
++                        compactTransport:true,showControls:false,showCaptionControls:true)
++                }
 +            },
 +            inspector: .init(.inspector,scrolls:true) { _ in
 +                if let clip=desk.selection,let asset=desk.asset(clip) {
@@ -261,8 +267,8 @@
 +            .init(title:"Audio",icon:"waveform",action:action(.audioMix)),
 +            .init(title:"Delete",icon:"trash",action:clip == nil ? nil : { Task { await desk.remove() } })
 +        ])
-     }
-
++    }
++
      private var projectsHome: some View {
          ProjectLibrary(drafts: desk.drafts, busy: desk.busy,
                         newProject: { Task { await desk.newProject() } },
@@ -274,6 +280,14 @@
                         settings: { showSettings = true },
                         delete: { id in Task { await desk.deleteProject(id) } },
                         open: { id in Task { await desk.openProject(id) } },
+@@ -4038,6 +4153,7 @@
+             }.padding(.horizontal, 9).frame(minHeight: 44)
+                 .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
+         }.buttonStyle(.plain).accessibilityLabel("Canvas size")
++            .accessibilityValue("\(desk.project.canvasWidth) × \(desk.project.canvasHeight)")
+     }
+
+     private var emptyPreview: some View {
 --- a/App/ColorGradePanel.swift
 +++ b/App/ColorGradePanel.swift
 @@ -53,6 +53,8 @@

@@ -184,5 +184,28 @@ final class VisionInterfaceTests: XCTestCase {
             app.textViews.containing(NSPredicate(format:"value CONTAINS %@", "Authored fixture cue")).firstMatch.exists
         }) else{return}
         capture("Vision_04_Captions_AuthoredFixture")
+        // Commit through the same review transaction as recognized cues. A
+        // review-only draft alone cannot prove editor caption control parity.
+        guard tap(app.navigationBars["Review captions"].buttons["Apply"],in:app) else{return}
+        let preview=app.switches["Preview captions"]
+        guard wait("Committed cues did not expose preview controls",timeout:100,{ preview.exists }) else{return}
+        guard tap(preview,in:app),wait("Caption preview did not toggle off",{ preview.value as? String == "0" }),
+              tap(preview,in:app),wait("Caption preview did not toggle on",{ preview.value as? String == "1" }) else{return}
+        let style=app.buttons["Caption style"]
+        guard tap(style,in:app),tap(app.buttons["Bold"],in:app),
+              wait("Caption style not applied",{ style.value as? String == "Bold" }) else{return}
+        let canvas=app.buttons["Canvas size"]
+        guard reveal(canvas,in:app) else{XCTFail("Canvas menu missing in Vision");return}
+        XCTAssertEqual(canvas.value as? String,"320 × 180")
+        guard tap(canvas,in:app),tap(app.buttons["Portrait 9:16"],in:app),
+              tap(app.buttons["720 × 1280"],in:app),
+              wait("Actual portrait canvas not committed",timeout:100,{ canvas.value as? String == "720 × 1280" }) else{return}
+        guard tap(app.buttons["Export SRT"],in:app),
+              wait("Subtitle file was not prepared",timeout:100,{ app.buttons["Share SRT"].exists }) else{return}
+        capture("Vision_CommittedCaptions_Portrait_SRT")
+        guard setMode("OG",app:app),wait("OG lost committed canvas and captions",{
+            canvas.value as? String == "720 × 1280" && style.value as? String == "Bold" && preview.value as? String == "1" &&
+            app.buttons["Share SRT"].exists
+        }) else{return}
     }
 }
