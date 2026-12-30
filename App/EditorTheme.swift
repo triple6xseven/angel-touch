@@ -2,13 +2,14 @@ import SwiftUI
 import EditingCore
 
 enum EditorTheme: String, CaseIterable {
-    case classic, cuteAngel
+    case classic, cuteAngel, experimentalGlass
     static let storageKey = "angel.appearance.v1"
 
     var title: LocalizedStringKey {
         switch self {
         case .classic: "Classic"
         case .cuteAngel: "Cute Angel"
+        case .experimentalGlass: "Experimental Glass"
         }
     }
 
@@ -16,6 +17,7 @@ enum EditorTheme: String, CaseIterable {
         switch self {
         case .classic: .classic
         case .cuteAngel: .cuteAngel
+        case .experimentalGlass: .experimentalGlass
         }
     }
 }
@@ -50,6 +52,17 @@ struct EditorPalette {
         lavender: Color(red: 0.80, green: 0.72, blue: 1.00),
         hairline: Color(red: 0.95, green: 0.82, blue: 1.0).opacity(0.21)
     )
+
+    static let experimentalGlass = Self(
+        theme: .experimentalGlass,
+        ground: Color(red: 0.045, green: 0.047, blue: 0.087),
+        panel: Color(red: 0.12, green: 0.10, blue: 0.19),
+        raised: Color(red: 0.24, green: 0.22, blue: 0.34),
+        mint: Color(red: 1.00, green: 0.75, blue: 0.91),
+        lavender: Color(red: 0.68, green: 0.82, blue: 1.00),
+        hairline: Color.white.opacity(0.23)
+    )
+
 }
 
 private struct EditorPaletteKey: EnvironmentKey {
@@ -118,6 +131,7 @@ struct EditorSettings: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage(EditorTheme.storageKey) private var selected = EditorTheme.classic.rawValue
+    @AppStorage(AdjustmentRuler.hapticsKey) private var tactileFeedback = true
     @AppStorage(WorkspaceStartup.resumeKey) private var resumeLastProject = false
     @AppStorage(FastCropOutputMode.storageKey) private var fastCropMode = FastCropOutputMode.copies.rawValue
     @AppStorage(MarkupOutputMode.storageKey) private var markupMode = MarkupOutputMode.copies.rawValue
@@ -134,6 +148,12 @@ struct EditorSettings: View {
                     ForEach(EditorTheme.allCases, id: \.self) { theme in
                         themeRow(theme)
                     }
+                    Text("Interaction").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Toggle("Adjustment haptics", isOn: $tactileFeedback)
+                        .padding(12).background(palette.raised, in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityIdentifier("settings.adjustmentHaptics")
+                    Text("Feel major ruler divisions while adjusting. Turn off to stop custom vibration.")
+                        .font(.caption).foregroundStyle(.secondary)
                     Text("Privacy & startup").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                     Toggle("Resume last project on launch", isOn: $resumeLastProject)
                         .padding(12).background(palette.raised, in: RoundedRectangle(cornerRadius: 12))
@@ -195,6 +215,9 @@ struct EditorSettings: View {
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Text(theme.title).font(.headline)
+                    if theme == .experimentalGlass {
+                        Text("Responsive glass · optional").font(.caption).foregroundStyle(.secondary)
+                    }
                     HStack(spacing: 4) {
                         ForEach(0..<3) { index in
                             Circle().fill([colors.ground, colors.mint, colors.lavender][index])

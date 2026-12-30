@@ -767,3 +767,16 @@
 "Draw region" = "Нарисовать область";
 "Cancel drawing" = "Отменить выделение";
 "Drag a rectangle around what you want to cover." = "Проведите рамку вокруг области, которую нужно закрыть.";
+
+/* Experimental optics and cinematic looks */
+"Experimental Glass" = "Экспериментальное стекло";
+"Responsive glass · optional" = "Интерактивное стекло · по желанию";
+"Interaction" = "Управление";
+"Adjustment haptics" = "Вибрация при настройке";
+"Feel major ruler divisions while adjusting. Turn off to stop custom vibration." = "Ощущайте крупные деления шкалы при настройке. Отключите, чтобы убрать вибрацию.";
+"Pine Mist" = "Хвойный туман";
+"Silver Rain" = "Серебряный дождь";
+"Blue Hour" = "Синий час";
+"Amber Dusk" = "Янтарные сумерки";
+"Moonshade" = "Лунная тень";
+"Cedar Haze" = "Кедровая дымка";

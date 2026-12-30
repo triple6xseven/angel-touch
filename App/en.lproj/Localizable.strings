@@ -767,3 +767,16 @@
 "Draw region" = "Draw region";
 "Cancel drawing" = "Cancel drawing";
 "Drag a rectangle around what you want to cover." = "Drag a rectangle around what you want to cover.";
+
+/* Experimental optics and cinematic looks */
+"Experimental Glass" = "Experimental Glass";
+"Responsive glass · optional" = "Responsive glass · optional";
+"Interaction" = "Interaction";
+"Adjustment haptics" = "Adjustment haptics";
+"Feel major ruler divisions while adjusting. Turn off to stop custom vibration." = "Feel major ruler divisions while adjusting. Turn off to stop custom vibration.";
+"Pine Mist" = "Pine Mist";
+"Silver Rain" = "Silver Rain";
+"Blue Hour" = "Blue Hour";
+"Amber Dusk" = "Amber Dusk";
+"Moonshade" = "Moonshade";
+"Cedar Haze" = "Cedar Haze";

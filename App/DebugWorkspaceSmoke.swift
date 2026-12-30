@@ -154,10 +154,11 @@ enum DebugWorkspaceSmoke {
             throw Failure(detail: "Thumbnail cache supplied a decoded image after its source was removed.")
         }
         try Task.checkCancellation()
+        let ruler = try AdjustmentRulerQualification.run()
         return String(format: "Workspace native media: %dx%d landscape video thumbnail (mint position verified, repeat exact, missing/endpoint unavailable), %dx%d EXIF-rotated portrait (red above blue), audio no fake frame; six-second pulse fixture %d observed guide marks at %.2f BPM. Timeline real two-second gap %.2f points, overlapping audio lane, exact inverse mapping, %d visible ruler marks; source bytes unchanged. Video thumbnail %.3f ms. Not a screenshot or device performance claim.",
                       videoThumb.width, videoThumb.height, portrait.width, portrait.height,
                       guide.timelineTicks.count, bpm,
-                      zoom.x(forTick: p.timelineStartTicks) - zoom.x(forTick: endV), marks.count, thumbnailMS)
+                      zoom.x(forTick: p.timelineStartTicks) - zoom.x(forTick: endV), marks.count, thumbnailMS) + " | " + ruler
     }
 
     private struct RGB: Equatable { let r, g, b: Int }

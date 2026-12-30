@@ -68,7 +68,7 @@ struct StudioControls: View {
             } else {
                 HStack {
                     Text("Brush").font(.subheadline.weight(.medium))
-                    Slider(value: $brushSize, in: 0.008...0.28)
+                    AdjustmentRuler(value: $brushSize, range: 0.008...0.28, neutral: 0.085, label: "Brush size")
                         .accessibilityLabel("Brush size")
                     Circle().fill(brush == .erase ? Color.pink : EditorPalette.classic.mint)
                         .frame(width: 4 + brushSize * 95, height: 4 + brushSize * 95)
@@ -270,19 +270,9 @@ struct StudioControls: View {
         })
         return HStack(spacing: 8) {
             Text(LocalizedStringKey(label)).font(.caption.weight(.semibold)).frame(minWidth: 66, alignment: .leading)
-            VStack(spacing:0) {
-                Slider(value: binding, in: range, onEditingChanged: { active in
-                    if active { session.startGesture() } else { session.endGesture() }
-                }).accessibilityLabel(Text(LocalizedStringKey(label))).frame(minHeight:33)
-                Canvas { context,size in
-                    for i in 0...20 {
-                        let x=CGFloat(i)*size.width/20
-                        var tick=Path();tick.move(to:CGPoint(x:x,y:0))
-                        tick.addLine(to:CGPoint(x:x,y:i.isMultiple(of:5) ? 8:4))
-                        context.stroke(tick,with:.color(i.isMultiple(of:5) ? palette.mint.opacity(0.7):palette.hairline),lineWidth:1)
-                    }
-                }.frame(height:9).padding(.horizontal,12).allowsHitTesting(false).accessibilityHidden(true)
-            }.frame(minHeight:44)
+            AdjustmentRuler(value: binding, range: range, neutral: reset, label: label) { active in
+                if active { session.startGesture() } else { session.endGesture() }
+            }
             Button { binding.wrappedValue = reset } label: {
                 Text(binding.wrappedValue, format: .number.precision(.fractionLength(2)))
                     .font(.caption.monospacedDigit()).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
