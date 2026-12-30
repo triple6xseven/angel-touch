@@ -985,7 +985,7 @@ struct MarkupTouchSurface:UIViewRepresentable {
         private weak var ink:UITouch?
         private var navigators:[UIGestureRecognizer]=[]
         override init(frame:CGRect) {
-            super.init(frame:frame);isMultipleTouchEnabled=true;backgroundColor = .clear
+            super.init(frame:frame);isMultipleTouchEnabled=true;isOpaque=false;backgroundColor = .clear
             let pan=UIPanGestureRecognizer(target:self,action:#selector(panned(_:)));pan.minimumNumberOfTouches=2;pan.maximumNumberOfTouches=2
             let pinch=UIPinchGestureRecognizer(target:self,action:#selector(pinched(_:)))
             let rotation=UIRotationGestureRecognizer(target:self,action:#selector(rotated(_:)))

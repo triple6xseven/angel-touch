@@ -74,9 +74,6 @@ struct PhotoCropFrameCanvas: View {
     private func surface(edit: PhotoEdit, available: CGSize, size: CGSize, frame: CGRect,
                          box: CGRect, rotated: Bool) -> some View {
         ZStack {
-            TransparencyGrid()
-                .frame(width: size.width, height: size.height)
-                .position(x: frame.midX, y: frame.midY)
             photo(edit: edit, size: size, frame: frame, rotated: rotated)
             Canvas { context, _ in
                 drawGuides(context: context, frame: frame, box: box)

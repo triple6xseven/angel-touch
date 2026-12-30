@@ -31,7 +31,6 @@ struct StudioMarkupStage: View {
                 let source = CGSize(width: geometry.width, height: geometry.height)
                 ZStack {
                     ZStack {
-                        TransparencyGrid()
                         Image(decorative: image, scale: 1).resizable().interpolation(.high)
                         Canvas { context, _ in
                             let temporary = snapped ?? draft ?? (session.rendering ? pendingMark : nil)
@@ -60,6 +59,17 @@ struct StudioMarkupStage: View {
                 .accessibilityLabel("Markup preview")
                 .onChange(of: area.size) { _, _ in cancel() }
                 .onChange(of: geometry) { _, _ in cancel(); pendingMark = nil }
+            } else if let image=session.preview {
+                // A crop render may still be running. Preserve the last
+                // accepted pixels; do not mount a touch surface on stale geometry.
+                Image(decorative:image,scale:1).resizable().interpolation(.high)
+                    .aspectRatio(contentMode:.fit)
+                    .frame(width:area.size.width,height:area.size.height)
+                    .scaleEffect(CGFloat(viewport.scale))
+                    .rotationEffect(.radians(viewport.angle))
+                    .position(x:area.size.width*(0.5+viewport.panX),y:area.size.height*(0.5+viewport.panY))
+                    .clipped().allowsHitTesting(false)
+                    .accessibilityLabel("Markup preview")
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }

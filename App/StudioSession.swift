@@ -50,6 +50,18 @@ final class StudioSession: ObservableObject {
     private var maskIntent = UUID()
     private var operation: Task<Void, Never>?
     private var renderTask: Task<Void, Never>?
+    private struct DisplayFrame {
+        let source:UUID
+        let base:StudioRecipe
+        let snapshot:StudioRecipe
+        let image:CGImage
+    }
+    private var acceptedDisplay:DisplayFrame?
+    // Only the opposite render intent for the exact same source/recipe.
+    // 1600px previews, never export-resolution buffers or history entries.
+    private var alternateDisplay:DisplayFrame?
+
+    func releaseAlternatePreview() { alternateDisplay=nil }
     private var compareTask: Task<Void, Never>?
     private var back: [StudioRecipe] = []
     private var forward: [StudioRecipe] = []
@@ -91,6 +103,8 @@ final class StudioSession: ObservableObject {
         leaveRetouch()
         cancelOperation()
         renderTask?.cancel()
+        alternateDisplay=nil
+        acceptedDisplay=nil
         setRetouchComparison(false)
         maskReveal = nil
         rendering = false
@@ -156,6 +170,7 @@ final class StudioSession: ObservableObject {
 
     private func load(_ url: URL, owner: PickerOwnedFile?) async throws {
         cancelBorderScan()
+        renderTask?.cancel()
         let (image, dimensions) = try await lab.open(url: url, owner: owner)
         let swatches = try? await lab.thumbnails()
         try Task.checkCancellation()
@@ -171,6 +186,8 @@ final class StudioSession: ObservableObject {
         original = image
         subjectPicking = nil
         preview = image
+        acceptedDisplay=DisplayFrame(source:exportSource,base:StudioRecipe(),snapshot:StudioRecipe(),image:image)
+        alternateDisplay=nil
         thumbnails = swatches ?? [:]
 #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo") {
@@ -414,6 +431,15 @@ final class StudioSession: ObservableObject {
         guard let baseline = preview else { throw StudioIssue.input }
         let x = baseline.width / 2, y = baseline.height / 2
         let originalPixel = RetouchQualification.pixel(baseline, x, y)
+        let transparentPoint=(3,baseline.height-5)
+        try RetouchQualification.require(RetouchQualification.pixel(baseline,transparentPoint.0,transparentPoint.1)[3]<5,
+                                         "fixture is not a transparent PNG")
+        setMaskEditing(true)
+        try RetouchQualification.require(!rendering && preview.map{RetouchQualification.pixel($0,transparentPoint.0,transparentPoint.1)[3]<5}==true,
+                                         "unchanged transparent PNG triggered a tool-switch render")
+        setMaskEditing(false)
+        try RetouchQualification.require(!rendering && preview.map{RetouchQualification.pixel($0,transparentPoint.0,transparentPoint.1)[3]<5}==true,
+                                         "unchanged transparent PNG lost alpha on return")
         change { $0.edit.backdrop = .white }
         await renderTask?.value
         guard let unmasked = preview else { throw StudioIssue.input }
@@ -438,7 +464,15 @@ final class StudioSession: ObservableObject {
         let decodedFill = try PhotoRenderer().load(filledExport.url)
         try RetouchQualification.require(RetouchQualification.pixel(decodedFill, x, y).allSatisfy { $0 > 245 },
                                          "actual exported fill differs from composed preview")
-        setMaskEditing(true); await renderTask?.value
+        setMaskEditing(true)
+        try RetouchQualification.require(!rendering && preview.map{RetouchQualification.pixel($0,x,y)[3]<5}==true,
+                                         "raw mask preview flashed the filled frame on tool switch")
+        setMaskEditing(false)
+        try RetouchQualification.require(!rendering && preview.map{RetouchQualification.pixel($0,x,y).allSatisfy{$0>245}}==true,
+                                         "composed preview flashed the raw mask on tool switch")
+        setMaskEditing(true)
+        try RetouchQualification.require(!rendering && preview.map{RetouchQualification.pixel($0,x,y)[3]<5}==true,
+                                         "second raw-mask switch did not use its exact accepted frame")
         draw(MaskStroke(points: [point], diameter: 0.18, restore: true))
         await renderTask?.value
         guard let restored = preview else { throw StudioIssue.input }
@@ -483,7 +517,7 @@ final class StudioSession: ObservableObject {
                                          zip(ink, RetouchQualification.pixel(png, px, py)).allSatisfy { abs(Int($0.0)-Int($0.1)) <= 1 } &&
                                          sourceUnchanged,
                                          "source anchored mark missing from decoded PNG")
-        return "PHOTO_WORKSPACE_V1: preselected fill, transparent erase/restore, unchanged export recipe, one mark Undo/Redo, stale gesture refused and rotated marked PNG."
+        return "PHOTO_SWITCH_FRAME_V1: synchronous raw/composed preview swaps with exact alpha, no intermediate render on repeat. PHOTO_WORKSPACE_V1: preselected fill, transparent erase/restore, unchanged export recipe, one mark Undo/Redo, stale gesture refused and rotated marked PNG."
     }
 
 #endif
@@ -816,11 +850,30 @@ final class StudioSession: ObservableObject {
         setRetouchComparison(false)
         invalidateReveal()
         let epoch = revealGate.token
-        var snapshot = maskEditing && !pickingSubjects ? recipe.maskEditingPreview() : recipe
+        let source=exportSource,base=recipe
+        var snapshot = maskEditing && !pickingSubjects ? base.maskEditingPreview() : base
         if pickingSubjects {
             snapshot.subjects = nil
             snapshot.strokes = []
             snapshot.markup = []
+        }
+        // Never use an image keyed only by tool, dimensions or source URL.
+        // A no-op switch avoids another decode/render; toggling between raw
+        // mask and composed pixels reuses the bounded opposite frame.
+        if alternateDisplay?.source != source || alternateDisplay?.base != base {alternateDisplay=nil}
+        if !reveal, !previewFailed {
+            if let current=acceptedDisplay,current.source==source,current.base==base,current.snapshot==snapshot {
+                renderTask=nil;rendering=false
+                return
+            }
+            if let alternate=alternateDisplay,alternate.snapshot==snapshot {
+                let current=acceptedDisplay
+                acceptedDisplay=alternate
+                alternateDisplay=current?.source==source && current?.base==base ? current : nil
+                preview=alternate.image
+                renderTask=nil;rendering=false
+                return
+            }
         }
         rendering = true
         renderTask = Task {
@@ -835,15 +888,20 @@ final class StudioSession: ObservableObject {
                     image = try await lab.display(snapshot)
                 }
                 try Task.checkCancellation()
+                guard exportSource==source,recipe==base else{throw CancellationError()}
                 if let previous, previous.width == image.width, previous.height == image.height {
                     frame?.previous = previous
                 }
+                if let current=acceptedDisplay,current.source==source,current.base==base,current.snapshot != snapshot {
+                    alternateDisplay=current
+                } else {alternateDisplay=nil}
+                acceptedDisplay=DisplayFrame(source:source,base:base,snapshot:snapshot,image:image)
                 preview = image
                 maskReveal = revealGate.admits(epoch) ? frame : nil
                 previewFailed = false
                 rendering = false
             } catch {
-                if !Task.isCancelled {
+                if !Task.isCancelled,exportSource==source,recipe==base {
                     rendering = false
                     previewFailed = true
                     issue = error.localizedDescription

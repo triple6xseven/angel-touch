@@ -52,7 +52,8 @@ struct PhotoStage: View {
                 let scale = min(space.size.width / w, space.size.height / h)
                 let size = CGSize(width: w * scale, height: h * scale)
                 ZStack {
-                    TransparencyGrid()
+                    // Transparent pixels reveal the same stage as every
+                    // other tool, without a new opaque rectangular backing.
                     Image(decorative: image, scale: 1).resizable().interpolation(.high)
                     if !comparing {
                         if tool == .cutout, brush.isMaskBrush { paintedTrail(size) }

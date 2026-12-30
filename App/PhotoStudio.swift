@@ -83,6 +83,7 @@ struct PhotoStudio: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             session.leaveRetouch()
+            session.releaseAlternatePreview()
         }
         .onChange(of: tool) { _, _ in session.invalidateMarkupGesture(); updateRevealPreference() }
         .onChange(of: brush) { _, _ in updateRevealPreference() }
@@ -330,9 +331,9 @@ struct PhotoStudio: View {
             session.endGesture()
             if retouching { session.leaveRetouch(); selectedRetouch = nil }
             if item != .cutout { session.leaveCutout() }
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0)) {
-                retouching = false; tool = item
-            }
+            // The photo and tools must not crossfade as one page. Only the
+            // selection pill animates locally; image identity stays stable.
+            retouching = false; tool = item
         } label: {
             VStack(spacing: 4) {
                 Image(systemName: item.icon).font(.title3)
@@ -343,7 +344,9 @@ struct PhotoStudio: View {
                 .background(active ? palette.mint.opacity(0.10) : .clear,
                             in: RoundedRectangle(cornerRadius: 14))
                 .contentShape(Rectangle())
+                .animation(reduceMotion ? nil : .easeInOut(duration:0.16),value:active)
         }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+            .accessibilityIdentifier("photo.tool."+item.rawValue.lowercased())
     }
 
     private var retouchButton: some View {
@@ -352,7 +355,7 @@ struct PhotoStudio: View {
             endComparison()
             session.endGesture()
             session.leaveCutout()
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0)) { retouching = true }
+            retouching = true
         } label: {
             VStack(spacing: 4) {
                 Image(systemName: "bandage").font(.title3)
@@ -363,7 +366,9 @@ struct PhotoStudio: View {
                 .background(retouching ? palette.mint.opacity(0.10) : .clear,
                             in: RoundedRectangle(cornerRadius: 14))
                 .contentShape(Rectangle())
+                .animation(reduceMotion ? nil : .easeInOut(duration:0.16),value:retouching)
         }.buttonStyle(.plain).accessibilityAddTraits(retouching ? .isSelected : [])
+            .accessibilityIdentifier("photo.tool.retouch")
     }
 }
 
