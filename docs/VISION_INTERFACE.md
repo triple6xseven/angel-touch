@@ -108,3 +108,14 @@ toggles preview, chooses Bold, sets 720 × 1280 through the real canvas menu,
 prepares SRT, and checks all resulting controls after switching back to OG.
 The native witness is planned, not executed; it verifies SRT readiness rather
 than inspecting exported bytes and does not expand the current #56 capability.
+
+The bounded Vision luma scope distinguishes unavailable measurement, a valid
+sample with no fully opaque pixels, and measured occupancy. The previous
+all-transparent sample produced an empty graph labeled as measured, while a
+failed conversion could remain in the measuring state indefinitely. The shared
+portable histogram counts only opaque pixels in the same fixed 128 × 72 RGBA
+sample, retains exact per-column 64-bin occupancy, and never presents absence
+as black; tests cover black, white, primaries, transparency, malformed sizes
+and full-sample count conservation. It is encoded SDR sample luma, not a
+calibrated video/HDR waveform. Native CG sampling/typecheck remains a separate
+gate.

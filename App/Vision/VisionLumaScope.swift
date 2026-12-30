@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 import SwiftUI
 @preconcurrency import CoreGraphics
+import EditingCore
 
 /// A display-only luma scope of the actual bounded SDR grade sample.
 /// Not a calibrated HDR or legal-range video signal measurement.
 struct VisionLumaScope: View {
-    private nonisolated static let columns=128, levels=64, rows=72
+    private nonisolated static let columns=VisionLumaHistogram.columns, levels=VisionLumaHistogram.levels, rows=VisionLumaHistogram.rows
     let image: CGImage?
-    @State private var bins: [UInt16] = []
+    @State private var result: VisionLumaHistogram?
     @State private var identity: ObjectIdentifier?
 
     private var requested: ObjectIdentifier? { image.map { ObjectIdentifier($0) } }
@@ -15,7 +16,7 @@ struct VisionLumaScope: View {
     var body: some View {
         VStack(alignment:.leading,spacing:4) {
             Text("Opaque SDR sample luma").font(.caption.weight(.semibold))
-            if identity == requested, bins.count == Self.columns*Self.levels {
+            if identity == requested, case let .measured(bins, _)? = result {
                 Canvas { context,size in
                     var grid=Path()
                     for i in [0,25,50,75,100] {
@@ -33,23 +34,33 @@ struct VisionLumaScope: View {
                     context.fill(points,with:.color(.white.opacity(0.7)))
                 }.frame(minHeight:48).accessibilityLabel("Measured SDR source sample luma")
             } else {
-                Text(image == nil ? "Sample unavailable" : "Measuring sample…")
+                Text(status)
                     .font(.caption).foregroundStyle(.secondary).frame(minHeight:44)
             }
         }.task(id:requested) {
-            bins=[];identity=nil
+            result=nil;identity=nil
             guard let image, let id=requested else{return}
             let worker=Task.detached(priority:.utility) { Self.measure(image) }
             let measured=await withTaskCancellationHandler(operation:{ await worker.value },onCancel:{ worker.cancel() })
             guard !Task.isCancelled,requested==id else{return}
-            bins=measured;identity=id
+            result=measured;identity=id
         }
     }
 
-    private nonisolated static func measure(_ image:CGImage)->[UInt16] {
+    private var status: String {
+        guard image != nil else { return "Sample unavailable" }
+        guard identity == requested, let result else { return "Measuring sample…" }
+        switch result {
+        case .unavailable: return "Sample measurement unavailable"
+        case .noOpaquePixels: return "No opaque sample pixels"
+        case .measured: return "Sample measured"
+        }
+    }
+
+    private nonisolated static func measure(_ image:CGImage)->VisionLumaHistogram {
         let w=columns,h=rows
         guard image.width>0,image.height>0,image.width<=512,image.height<=512,
-              let space=CGColorSpace(name:CGColorSpace.sRGB) else{return []}
+              let space=CGColorSpace(name:CGColorSpace.sRGB) else{return .unavailable}
         var bytes=[UInt8](repeating:0,count:w*h*4)
         let rendered=bytes.withUnsafeMutableBytes { raw -> Bool in
             guard let base=raw.baseAddress,
@@ -60,17 +71,7 @@ struct VisionLumaScope: View {
             bitmap.draw(image,in:CGRect(x:0,y:0,width:w,height:h))
             return true
         }
-        guard rendered,!Task.isCancelled else{return []}
-        var result=[UInt16](repeating:0,count:w*levels)
-        for y in 0..<h {
-            for x in 0..<w {
-                let p=(y*w+x)*4
-                guard bytes[p+3]==255 else{continue}
-                let value=(0.2126*Double(bytes[p])+0.7152*Double(bytes[p+1])+0.0722*Double(bytes[p+2]))/255
-                let l=min(levels-1,max(0,Int(value*Double(levels-1))))
-                result[x*levels+l]+=1
-            }
-        }
-        return result
+        guard rendered,!Task.isCancelled else{return .unavailable}
+        return VisionLumaHistogram.measure(rgba:bytes)
     }
 }
