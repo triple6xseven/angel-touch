@@ -74,7 +74,8 @@ class LocalizationTests(unittest.TestCase):
 
     def test_activity_widget_resources(self):
         en, ru = self.bilingual("StudioActivity")
-        for key in ("Floating task widget", "Show all tasks", "Hide widget", "Dismiss"):
+        for key in ("Floating task widget", "Show all tasks", "Hide widget", "Dismiss",
+                    "Export queue paused · %lld waiting", "Resume or stop the queue to unlock media tasks."):
             self.assertIn(key, en)
             self.assertNotEqual(en[key], ru[key])
 

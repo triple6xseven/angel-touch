@@ -64,7 +64,38 @@ enum DebugExportStudioSmoke {
             throw Failure("batch.start", describe(queue))
         }
         queue.pause(true)
+        guard queue.activityStatus.isWorking, !queue.activityStatus.heldPause else {
+            throw Failure("batch.pauseWhileRendering", describe(queue))
+        }
         await queue.waitForCurrent()
+        guard queue.activityStatus.heldPause, !queue.activityStatus.isWorking,
+              queue.activityStatus.phase == .paused, queue.activityStatus.waiting == 1 else {
+            throw Failure("batch.pausedPresentation", describe(queue))
+        }
+        // Exercise the real widget item projection and its existing open route.
+        // No mount/physical gesture claim is made by this fixture.
+        var openedExports = 0
+        let idleCrops = FastCropController()
+        let pausedItem = ActivityDockItem.jobs(exports: queue, crops: idleCrops,
+            openExports: { openedExports += 1 }, openCrops: {}).first { $0.id.slot == .exports }
+        guard let pausedItem, pausedItem.signal.phase == .paused,
+              pausedItem.title == actFormat("Export queue paused · %lld waiting", Int64(1)),
+              pausedItem.detail.contains(actText("Resume or stop the queue to unlock media tasks.")),
+              let openPaused = pausedItem.primary else {
+            throw Failure("batch.pausedTaskItem", describe(queue))
+        }
+        let pausedJobs = queue.jobs
+        openPaused.perform()
+        guard openedExports == 1, queue.jobs == pausedJobs, queue.running, finished == 0 else {
+            throw Failure("batch.pausedRoute", describe(queue))
+        }
+        let staged = BackgroundMovieQueue(directory: root.appendingPathComponent("staged-presentation"))
+        guard staged.enqueue(source, presets: [.original]),
+              !staged.activityStatus.heldPause, !staged.activityStatus.isWorking,
+              ActivityDockItem.jobs(exports: staged, crops: idleCrops, openExports: {}, openCrops: {})
+                .first(where: { $0.id.slot == .exports })?.title == actText("Exports staged") else {
+            throw Failure("batch.stagedPresentation", describe(staged))
+        }
         guard finished == 0, queue.jobs.map(\.status) == [.completed, .waiting],
               let previous = queue.jobs.first, let next = queue.jobs.last else {
             throw Failure("batch.pause", "releases=\(finished) · \(describe(queue))")
@@ -72,12 +103,14 @@ enum DebugExportStudioSmoke {
         queue.pause(false)
         // The second task has the lane but cannot run before this actor yields.
         // Replay the first row's delayed tap at that exact boundary.
-        guard queue.attempt == next.id, next.id != previous.id else {
+        guard queue.attempt == next.id, next.id != previous.id,
+              queue.activityStatus.isWorking, !queue.activityStatus.heldPause else {
             throw Failure("batch.resume", "claimedNext=\(queue.attempt == next.id) distinct=\(next.id != previous.id)")
         }
         queue.cancel(attempt: previous.id)
         await queue.waitForCurrent()
         guard finished == 1, queue.issue == nil, !queue.running, queue.receipts.count == 2,
+              queue.activityStatus.phase == .ready, !queue.activityStatus.isWorking, !queue.activityStatus.heldPause,
               Set(queue.receipts.map(\.url)).count == 2 else {
             throw Failure("batch.complete", "releases=\(finished) unique=\(Set(queue.receipts.map(\.url)).count) · \(describe(queue))")
         }
@@ -171,7 +204,7 @@ enum DebugExportStudioSmoke {
         try await atStage("sourceSwap") { try await checkChangedSource(source, root: root, pictureURL: originals[0]) }
         try checkOriginals("final.SHA256")
         if !captionFailures.isEmpty { throw Failure("caption", captionFailures.joined(separator: " | ")) }
-        return "EXPORT_STUDIO_V1 verified serial 320×180 and 320×320 MP4s, fit borders, decoded colors, timed captions on static and moving photos (60/60 each) and PCM, original SHA-256, delayed sound, truncated audio rejection, edit-bound receipts, paused reorder, failed write, targeted cancel, stale tap, source labels, expiry, interrupted retry, competing editor, swapped file and recovered movie."
+        return "EXPORT_PAUSED_PRESENTATION_V1: actual paused batch holds the lease with one waiting job; static status and real widget item/open route, staged title, resumed job and final drain distinguished. | EXPORT_STUDIO_V1 verified serial 320×180 and 320×320 MP4s, fit borders, decoded colors, timed captions on static and moving photos (60/60 each) and PCM, original SHA-256, delayed sound, truncated audio rejection, edit-bound receipts, paused reorder, failed write, targeted cancel, stale tap, source labels, expiry, interrupted retry, competing editor, swapped file and recovered movie."
     }
 
     /// Keep a same-size replacement distinct from a verified receipt.
@@ -379,6 +412,7 @@ enum DebugExportStudioSmoke {
         }
         queue.cancel(reason: "Explicit stop")
         guard releases == 1, !queue.running, queue.receipts.count == 1,
+              !queue.activityStatus.isWorking, !queue.activityStatus.heldPause,
               queue.jobs.last?.status == .interrupted else {
             throw Failure("pause.release", "releases=\(releases) · \(describe(queue))")
         }

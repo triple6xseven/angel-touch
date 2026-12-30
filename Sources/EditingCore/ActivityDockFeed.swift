@@ -72,6 +72,27 @@ public struct ActivityDockFeed: Sendable, Equatable {
         self.scope == scope && items.contains(where: { $0.id == id })
     }
 
+    /// The render lease spans pauses, but only in-flight work should animate.
+    /// A staged batch that has not acquired a lease is a separate state.
+    public struct ExportStatus: Sendable, Equatable {
+        public let phase: Phase?
+        public let heldPause: Bool
+        public let isWorking: Bool
+        public let waiting: Int
+
+        public init(running: Bool, paused: Bool, hasActiveJob: Bool, hasActivePhase: Bool,
+                    stopping: Bool, waiting: Int, ready: Int, hasIssue: Bool) {
+            self.waiting = max(0, waiting)
+            heldPause = running && paused && !hasActiveJob && !hasActivePhase && !stopping && waiting > 0
+            isWorking = running && !heldPause
+            if hasIssue { phase = .warning }
+            else if isWorking { phase = .working }
+            else if waiting > 0 { phase = .paused }
+            else if ready > 0 { phase = .ready }
+            else { phase = nil }
+        }
+    }
+
     /// Separate the number checked from the number of copies available.
     /// A Photos result of unknown status must never be treated as saved.
     public struct CropStatus: Sendable, Equatable {

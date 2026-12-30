@@ -36,6 +36,14 @@ final class BackgroundMovieQueue: ObservableObject {
         }
     }
 
+    var activityStatus: ActivityDockFeed.ExportStatus {
+        .init(running: running, paused: state.paused, hasActiveJob: active != nil || attempt != nil,
+              hasActivePhase: phase != nil, stopping: stopping,
+              waiting: jobs.lazy.filter { $0.status.queued }.count,
+              ready: files == nil ? 0 : jobs.lazy.filter { $0.status == .completed }.count,
+              hasIssue: issue != nil)
+    }
+
     var ready: Bool { files != nil && !loading }
     var stopping: Bool { running && cancellationReason != nil }
     var availableStageSlots: Int { stopping ? 0 : max(0, state.freeSlots - (running ? 0 : nextPresets.count)) }

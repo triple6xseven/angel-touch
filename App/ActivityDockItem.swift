@@ -92,10 +92,11 @@ struct ActivityDockItem: Identifiable {
         var items: [Self] = []
         let finished = exports.receipts
         let waiting = exports.jobs.filter { $0.status.queued }
-        if exports.running || exports.issue != nil || !finished.isEmpty || !waiting.isEmpty {
-            let phase: Phase = exports.issue != nil ? .warning : exports.running ? .working : waiting.isEmpty ? .ready : .paused
+        let status = exports.activityStatus
+        if let phase = status.phase {
             let title: String
-            if exports.issue != nil { title = actText("Export update") }
+            if status.heldPause { title = actFormat("Export queue paused · %lld waiting", Int64(status.waiting)) }
+            else if exports.issue != nil { title = actText("Export update") }
             else if exports.running {
                 switch exports.phase {
                 case .rendering: title = actText("Rendering video")
@@ -107,7 +108,8 @@ struct ActivityDockItem: Identifiable {
             var detail: [String] = []
             if let message = exports.issue { detail.append(NSLocalizedString(message, comment: "")) }
             if !finished.isEmpty { detail.append(actFormat("Videos ready · %lld", Int64(finished.count))) }
-            if !waiting.isEmpty { detail.append(actFormat("Exports waiting · %lld",Int64(waiting.count))) }
+            if status.heldPause { detail.append(actText("Resume or stop the queue to unlock media tasks.")) }
+            else if !waiting.isEmpty { detail.append(actFormat("Exports waiting · %lld", Int64(waiting.count))) }
             let identity = exports.attempt?.uuidString ?? waiting.first?.id.uuidString ?? finished.last?.id.uuidString ?? "export-update"
             items.append(.init(slot: .exports, token: identity, phase: phase, title: title,
                                detail: detail.joined(separator: "\n"),

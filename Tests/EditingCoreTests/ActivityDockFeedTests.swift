@@ -60,6 +60,39 @@ final class ActivityDockFeedTests: XCTestCase {
         }
     }
 
+    func testExportPauseAfterCurrentIsNotAStallOrAnUnstartedBatch() {
+        func status(_ running: Bool, _ paused: Bool, active: Bool = false,
+                    phase: Bool = false, stopping: Bool = false, waiting: Int = 2,
+                    ready: Int = 1, issue: Bool = false) -> Feed.ExportStatus {
+            .init(running: running, paused: paused, hasActiveJob: active,
+                  hasActivePhase: phase, stopping: stopping, waiting: waiting, ready: ready, hasIssue: issue)
+        }
+        for active in [status(true, true, active: true), status(true, true, phase: true),
+                       status(true, true, stopping: true), status(true, false)] {
+            XCTAssertTrue(active.isWorking)
+            XCTAssertFalse(active.heldPause)
+            XCTAssertEqual(active.phase, .working)
+        }
+        let held = status(true, true)
+        XCTAssertTrue(held.heldPause)
+        XCTAssertFalse(held.isWorking)
+        XCTAssertEqual(held.phase, .paused)
+        XCTAssertEqual(held.waiting, 2)
+        let staged = status(false, true)
+        XCTAssertFalse(staged.heldPause)
+        XCTAssertFalse(staged.isWorking)
+        XCTAssertEqual(staged.phase, .paused)
+        let failedPause = status(true, true, issue: true)
+        XCTAssertTrue(failedPause.heldPause)
+        XCTAssertFalse(failedPause.isWorking)
+        XCTAssertEqual(failedPause.phase, .warning)
+        let drained = status(false, false, waiting: 0)
+        XCTAssertFalse(drained.isWorking)
+        XCTAssertFalse(drained.heldPause)
+        XCTAssertEqual(drained.phase, .ready)
+        XCTAssertNil(status(false, false, waiting: 0, ready: 0).phase)
+    }
+
     func testCropProgressPauseAndMixedResultsStayDistinct() throws {
         func state(_ batch: FastCropBatch?, _ running: Bool = false, saving: Bool = false) -> Status? {
             Status(batch: batch, running: running, saving: saving, hasIssue: false)

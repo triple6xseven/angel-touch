@@ -4090,7 +4090,7 @@ struct EditorView: View {
         (desk.beatNotice == nil ? 0 : 1) + (movieUpdates ? 1 : 0) + (cropUpdates ? 1 : 0)
     }
     private var taskRunning: Bool {
-        desk.scanStatus != nil || backgroundMovie.running || fastCrop.running || fastCrop.saving
+        desk.scanStatus != nil || backgroundMovie.activityStatus.isWorking || fastCrop.running || fastCrop.saving
     }
 
     private var workspaceImportButton: some View {
@@ -4115,6 +4115,12 @@ struct EditorView: View {
                 if taskRunning {
                     ProgressView().controlSize(.mini)
                         .padding(3).background(palette.ground, in: Circle())
+                } else if backgroundMovie.activityStatus.heldPause {
+                    Image(systemName: "pause.fill")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(palette.ground)
+                        .padding(.horizontal, 4).frame(height: 15)
+                        .background(palette.lavender, in: Capsule())
                 } else if taskCount > 0 {
                     Text(taskCount > 9 ? "9+" : String(taskCount))
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
@@ -4125,7 +4131,9 @@ struct EditorView: View {
             }.frame(width: 44, height: 44).contentShape(Rectangle())
         }.buttonStyle(.plain)
             .accessibilityLabel("Workspace tasks")
-            .accessibilityValue(Text("\(taskCount) task updates"))
+            .accessibilityValue(backgroundMovie.activityStatus.heldPause
+                                ? Text(verbatim: actFormat("Export queue paused · %lld waiting", Int64(backgroundMovie.activityStatus.waiting)))
+                                : Text("\(taskCount) task updates"))
             .accessibilityIdentifier("workspace.tasks")
     }
 
@@ -4187,11 +4195,19 @@ struct EditorView: View {
                         Button {
                             closeTasks { showBackgroundMovies = true }
                         } label: {
-                            let waiting = backgroundMovie.jobs.filter { $0.status.queued }.count
-                            Label(backgroundMovie.running ? "Rendering in background" :
-                                    backgroundMovie.issue != nil ? "Export notice" :
-                                    waiting > 0 ? actFormat("Exports waiting · %lld",Int64(waiting)) :
-                                    "\(backgroundMovie.receipts.count) exports ready", systemImage: "film")
+                            let status = backgroundMovie.activityStatus
+                            VStack(alignment: .leading, spacing: 4) {
+                                if status.heldPause {
+                                    Label(actFormat("Export queue paused · %lld waiting", Int64(status.waiting)), systemImage: "pause.circle")
+                                    Text(actText("Resume or stop the queue to unlock media tasks."))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                } else {
+                                    Label(backgroundMovie.running ? "Rendering in background" :
+                                          backgroundMovie.issue != nil ? "Export notice" :
+                                          status.waiting > 0 ? actFormat("Exports waiting · %lld", Int64(status.waiting)) :
+                                          "\(backgroundMovie.receipts.count) exports ready", systemImage: "film")
+                                }
+                            }
                         }
                     }
                     if cropUpdates, let batch = fastCrop.batch {

@@ -51,3 +51,5 @@
 "Checking video" = "Проверка видео";
 "Exports staged" = "Экспорт в очереди";
 "Exports waiting · %lld" = "Ожидают экспорта · %lld";
+"Export queue paused · %lld waiting" = "Экспорт на паузе · ожидают: %lld";
+"Resume or stop the queue to unlock media tasks." = "Возобновите или остановите очередь, чтобы продолжить обработку.";
