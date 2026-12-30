@@ -110,4 +110,23 @@ final class SourceSlipEditTests: XCTestCase {
         a.velocityPlan=nil;a.reversed=true
         XCTAssertThrowsError(try SourceSlipEdit.prepare(in:Project(assets:[project.assets[0]],clips:[a]),clipID:a.id,sourceStartTicks:160)) {XCTAssertEqual($0 as? SourceSlipError,.unsupportedClip)}
     }
+
+    func testAudioConstantRateAndStaleProtection()throws {
+        let sound=MediaAsset(filename:"track.wav",kind:.audio,durationTicks:1200)
+        let speed=PlaybackSpeed.double
+        let clip=Clip(assetID:sound.id,sourceStartTicks:0,sourceDurationTicks:400,timelineStartTicks:80,playbackSpeed:speed)
+        let project=Project(assets:[sound],clips:[clip])
+        let edit=try SourceSlipEdit.prepare(in:project,clipID:clip.id,sourceStartTicks:800)
+        let result=try edit.applying(to:project),map=try XCTUnwrap(result.clips.first?.timeMap)
+        XCTAssertEqual(map.timelineStart,80);XCTAssertEqual(map.timelineEnd,280)
+        XCTAssertEqual(map.sourceSample(atTimelineTick:80),800)
+        XCTAssertEqual(map.sourceSample(atTimelineTick:279),1198)
+        XCTAssertNil(map.sourceSample(atTimelineTick:280))
+        let (original,a,_,_)=try fixture()
+        let reviewed=try SourceSlipEdit.prepare(in:original,clipID:a.id,sourceStartTicks:160)
+        var protected=original
+        protected.clips[2].privacyMask=try XCTUnwrap(PrivacyMask(style:.cover,region:UnitRegion(x:0.1,y:0.1,width:0.2,height:0.2)!))
+        XCTAssertThrowsError(try reviewed.applying(to:protected)) {XCTAssertEqual($0 as? SourceSlipError,.staleTarget)}
+    }
+
 }

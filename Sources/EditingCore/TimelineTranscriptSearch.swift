@@ -20,6 +20,10 @@ public enum TimelineTranscriptSearchError: Error, Equatable, Sendable, Localized
 public struct TimelineTranscriptSearch: Sendable {
     public static let maximumCues = 10_000
     public static let maximumTextBytes = 8 * 1024 * 1024
+    public static let maximumAssets = 512
+    public static let maximumClips = 16_384
+    public static let maximumSourceCues = 32_768
+    public static let maximumSourceTextBytes = 16 * 1024 * 1024
     public static let maximumQueryBytes = 512
     public static let maximumPageSize = 128
 
@@ -47,9 +51,29 @@ public struct TimelineTranscriptSearch: Sendable {
     /// revision; the host must verify its current project before seeking.
     public init(project: Project) throws {
         try Task.checkCancellation()
+        // Bound preprocessing BEFORE Project.validate / projection sorts and
+        // traverses the graph. The retained index cap alone did not constrain
+        // a huge caption-free project or unused source transcripts.
+        guard project.assets.count<=Self.maximumAssets,project.clips.count<=Self.maximumClips else {
+            throw TimelineTranscriptSearchError.budgetExceeded
+        }
+        var sourceCount=0,sourceBytes=0
+        for asset in project.assets {
+            try Task.checkCancellation()
+            guard let source=asset.captionCues else{continue}
+            guard source.count<=Self.maximumSourceCues-sourceCount else{throw TimelineTranscriptSearchError.budgetExceeded}
+            sourceCount+=source.count
+            for cue in source {
+                try Task.checkCancellation()
+                let size=cue.text.utf8.count
+                guard size<=Self.maximumSourceTextBytes-sourceBytes else{throw TimelineTranscriptSearchError.budgetExceeded}
+                sourceBytes+=size
+            }
+        }
         let projected: [TimelineCaption]
         do { projected=try CaptionTimeline.projected(project:project,limit:Self.maximumCues) }
         catch CaptionTimelineError.tooManyCaptions { throw TimelineTranscriptSearchError.budgetExceeded }
+        try Task.checkCancellation()
         var text: [String]=[];text.reserveCapacity(projected.count)
         var bytes=0
         for cue in projected {

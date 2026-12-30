@@ -17,7 +17,9 @@ final class TimelineTranscriptSearchTests: XCTestCase {
         let original=project
         let projected=try CaptionTimeline.projected(project:project)
         let expected=projected.filter{$0.text.contains("Привет")}
-        XCTAssertEqual(expected.count,3)
+        XCTAssertEqual(expected,[.init(startTicks:100,durationTicks:600,text:"Привет\nМир Café",track:1),
+                                 .init(startTicks:300,durationTicks:150,text:"Привет\nМир Café"),
+                                 .init(startTicks:450,durationTicks:400,text:"Привет\nМир Café")])
         let search=try TimelineTranscriptSearch(project:project)
         let first=try search.search("ПРИВЕТ   мир cafe\u{301}",limit:1)
         XCTAssertEqual(first.hits.map(\.cue),Array(expected.prefix(1)))
@@ -28,6 +30,7 @@ final class TimelineTranscriptSearchTests: XCTestCase {
         XCTAssertEqual(first.hits.map(\.ordinal)+rest.hits.map(\.ordinal),[0,1,2])
         XCTAssertEqual(project,original)
         XCTAssertTrue(try search.search("not present").hits.isEmpty)
+        XCTAssertTrue(try search.search("Café Unrelated").hits.isEmpty)
         XCTAssertTrue(try search.search(" \n ").hits.isEmpty)
         XCTAssertThrowsError(try search.search("different",after:cursor)) {XCTAssertEqual($0 as? TimelineTranscriptSearchError,.staleCursor)}
         let fresh=try TimelineTranscriptSearch(project:project)
@@ -57,4 +60,35 @@ final class TimelineTranscriptSearchTests: XCTestCase {
         let clips=(0..<3).map{Clip(assetID:asset.id,sourceDurationTicks:4096,timelineStartTicks:Int64($0*4096))}
         XCTAssertThrowsError(try TimelineTranscriptSearch(project:Project(assets:[asset],clips:clips))) {XCTAssertEqual($0 as? TimelineTranscriptSearchError,.budgetExceeded)}
     }
+
+    func testPreflightAndRetainedPayloadBudgets()throws {
+        let noCaptions=MediaAsset(filename:"silent.mov",kind:.video,durationTicks:1)
+        let tooManyClips=(0...TimelineTranscriptSearch.maximumClips).map{Clip(assetID:noCaptions.id,sourceDurationTicks:1,timelineStartTicks:Int64($0))}
+        XCTAssertThrowsError(try TimelineTranscriptSearch(project:Project(assets:[noCaptions],clips:tooManyClips))) {XCTAssertEqual($0 as? TimelineTranscriptSearchError,.budgetExceeded)}
+        let manyAssets=(0...TimelineTranscriptSearch.maximumAssets).map{MediaAsset(filename:"asset-\($0).mov",kind:.video,durationTicks:1)}
+        XCTAssertThrowsError(try TimelineTranscriptSearch(project:Project(assets:manyAssets))) {XCTAssertEqual($0 as? TimelineTranscriptSearchError,.budgetExceeded)}
+        let unused=(0..<9).map{n in MediaAsset(filename:"unused-\(n).mov",kind:.video,durationTicks:4096,captionCues:(0..<4096).map{.init(startTicks:Int64($0),durationTicks:1,text:"x")})}
+        XCTAssertThrowsError(try TimelineTranscriptSearch(project:Project(assets:unused))) {XCTAssertEqual($0 as? TimelineTranscriptSearchError,.budgetExceeded)}
+        let fullText=String(repeating:"A",count:1024)
+        let unusedText=(0..<5).map{n in MediaAsset(filename:"unused-text-\(n).mov",kind:.video,durationTicks:4096,captionCues:(0..<4096).map{.init(startTicks:Int64($0),durationTicks:1,text:fullText)})}
+        XCTAssertThrowsError(try TimelineTranscriptSearch(project:Project(assets:unusedText))) {XCTAssertEqual($0 as? TimelineTranscriptSearchError,.budgetExceeded)}
+        let large=MediaAsset(filename:"large.mov",kind:.video,durationTicks:4096,captionCues:(0..<4096).map{.init(startTicks:Int64($0),durationTicks:1,text:fullText)})
+        let a=Clip(assetID:large.id,sourceDurationTicks:4096),b=Clip(assetID:large.id,sourceDurationTicks:4096,timelineStartTicks:4096)
+        XCTAssertEqual(try TimelineTranscriptSearch(project:Project(assets:[large],clips:[a])).cueCount,4096)
+        // 8192 projected cues fit the count, but not the original + normalized payload.
+        XCTAssertThrowsError(try TimelineTranscriptSearch(project:Project(assets:[large],clips:[a,b]))) {XCTAssertEqual($0 as? TimelineTranscriptSearchError,.budgetExceeded)}
+    }
+
+    func testCancelledPrepareAndQueryReturnNoPartialResults()async throws {
+        let empty=Project(),index=try TimelineTranscriptSearch(project:empty)
+        let cancelled=await Task.detached {
+            withUnsafeCurrentTask {$0?.cancel()}
+            var build=false,query=false
+            do {_=try TimelineTranscriptSearch(project:empty)} catch is CancellationError {build=true} catch {}
+            do {_=try index.search("word")} catch is CancellationError {query=true} catch {}
+            return build && query
+        }.value
+        XCTAssertTrue(cancelled)
+    }
+
 }
