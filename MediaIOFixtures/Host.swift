@@ -57,6 +57,7 @@ private struct FixtureHost:View {
                     errors.append("\(name): \(error.localizedDescription)")
                 }
             }
+            try await lane("photo_orientation"){try await photoOrientationChecks($0)}
             try await lane("codec_seek"){try await codecSeekChecks($0)}
             try await lane("interrupted_video"){try await interruptedVideoChecks($0)}
             try await lane("copy_benchmark"){try copyBenchmark($0)}
@@ -164,6 +165,77 @@ private struct FixtureHost:View {
         try check(try digest(source)==before,"image original changed")
         return ["PNG_alpha":true,"JPEG_explicit_matte":true,"opaque_rgba_to_jpeg":true,"one_translucent_pixel_refused":true,"content_detection":true,"formats_reported":MediaIOConverter.imageFormats().map(\.rawValue),"optional_formats":optional,"png_ms":png.seconds*1000,"jpeg_ms":jpg.seconds*1000]
     }
+    private static func photoOrientationChecks(_ root:URL) async throws->[String:Any] {
+        // Distinct corner colors generated on-device, with independently known
+        // EXIF permutations. Read the stored (untransformed) raster first;
+        // never use the same ImageIO orientation transform as the oracle.
+        let colors:[[Int]]=[[255,0,0],[0,255,0],[0,0,255],[255,255,0]]
+        func corners(_ bitmap:CGImage)throws->[[Int]] {
+            guard let sRGB=CGColorSpace(name:CGColorSpace.sRGB) else{throw Failure(message:"sRGB unavailable")}
+            let coords=[(8,8),(bitmap.width-9,8),(8,bitmap.height-9),(bitmap.width-9,bitmap.height-9)]
+            return try coords.map {x,y in try pixel(bitmap,x:x,y:y,space:sRGB).prefix(3).map{Int($0)}}
+        }
+        func identify(_ rgb:[Int])throws->Int {
+            let matches=colors.indices.filter {i in zip(rgb,colors[i]).allSatisfy{abs($0.0-$0.1)<=24}}
+            guard matches.count==1,let first=matches.first else{throw Failure(message:"orientation color marker missing")}
+            return first
+        }
+        func tags(_ url:URL)throws->[CFString:Any] {
+            guard let source=CGImageSourceCreateWithURL(url as CFURL,nil),
+                  let properties=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any] else{throw Failure(message:"orientation metadata")}
+            return properties
+        }
+        let cases:[(Int,Int,Int,[Int])]=[
+            (80,48,1,[0,1,2,3]),(80,48,2,[1,0,3,2]),(48,48,3,[3,2,1,0]),(80,48,4,[2,3,0,1]),
+            (48,48,5,[0,2,1,3]),(80,48,6,[2,0,3,1]),(48,48,7,[3,1,2,0]),(80,48,8,[1,3,0,2])
+        ]
+        let fm=FileManager.default
+        var rows:[[String:Any]]=[]
+        for (w,h,orientation,permutation) in cases {
+            try Task.checkCancellation()
+            let source=root.appendingPathComponent("orientation-\(orientation).tiff")
+            guard let space=CGColorSpace(name:CGColorSpace.sRGB),
+                  let c=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:0,
+                  space:space,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue|CGBitmapInfo.byteOrder32Big.rawValue)else{throw Failure(message:"orientation context")}
+            for i in 0..<4 {
+                let rgb=colors[i]
+                c.setFillColor(red:CGFloat(rgb[0])/255,green:CGFloat(rgb[1])/255,blue:CGFloat(rgb[2])/255,alpha:1)
+                c.fill(CGRect(x:(i%2)*(w/2),y:(i/2)*(h/2),width:w/2,height:h/2))
+            }
+            guard let bitmap=c.makeImage(),let writer=CGImageDestinationCreateWithURL(source as CFURL,UTType.tiff.identifier as CFString,1,nil)else{throw Failure(message:"orientation source writer")}
+            CGImageDestinationAddImage(writer,bitmap,[kCGImagePropertyOrientation:orientation] as CFDictionary)
+            try check(CGImageDestinationFinalize(writer),"oriented source encode")
+            let tag=try tags(source)[kCGImagePropertyOrientation]
+            try check(tag == nil ? orientation==1 : (tag as? Int)==orientation,"fixture orientation tag missing: \(orientation)")
+            let raw=try image(source)
+            try check(raw.width==w && raw.height==h,"untransformed input raster dimensions")
+            let rawMarkers=try corners(raw).map(identify)
+            try check(Set(rawMarkers).count==4,"orientation fixture must have four distinct raw corners")
+            let expected=permutation.map{rawMarkers[$0]}
+            let hash=try digest(source),before=Set(try fm.contentsOfDirectory(atPath:root.path))
+            let input=try await MediaIOConverter.open(source,in:root)
+            for format in [MediaIOImageFormat.png,.jpeg] {
+                let label="EXIF \(orientation) → \(format.rawValue)"
+                let out=try await MediaIOConverter.convertPhoto(input,format:format,alpha:.preserve,in:root)
+                let decoded=try image(out.url),attrs=try tags(out.url)
+                let outputTag=attrs[kCGImagePropertyOrientation]
+                try check(outputTag == nil || (outputTag as? Int)==1,"\(label): orientation retained instead of normalized")
+                let expectedWidth=orientation>=5 ? h:w,expectedHeight=orientation>=5 ? w:h
+                try check(decoded.width==expectedWidth && decoded.height==expectedHeight,"\(label): orientation changed displayed size")
+                let actual=try corners(decoded).map(identify)
+                try check(actual==expected,"\(label): expected \(expected), got \(actual)")
+                try check(out.pendingRetirement==nil,"orientation result pending retirement")
+                try check(try out.output.release() == .removed,"orientation output release")
+                rows.append(["format":format.rawValue,"source_orientation":orientation,"raw_markers":rawMarkers,"expected":expected,"actual":actual,
+                             "width":decoded.width,"height":decoded.height,"output_orientation":outputTag as? Int ?? 1])
+            }
+            try input.stage.discardChecked()
+            try check(Set(try fm.contentsOfDirectory(atPath:root.path))==before,"orientation left stages/results")
+            try check(try digest(source)==hash,"orientation original changed")
+        }
+        return ["ok":true,"cases":rows,"count":rows.count,"originals_unchanged":true]
+    }
+
     private static func storageFaultChecks(_ root:URL) async throws->[String:Any] {
         let fm=FileManager.default,workspace=root.appendingPathComponent("storage-fixture",isDirectory:true)
         try fm.createDirectory(at:workspace,withIntermediateDirectories:false)
@@ -527,12 +599,31 @@ private struct FixtureHost:View {
             try check(reader.startReading(),"interrupted reader start")
             defer{if reader.status == .reading {reader.cancelReading()}}
             var count=0,maxError=0.0
+            var firstMarkerMismatch:Int?=nil
+            let colors:[[Int]]=[[230,12,12],[12,230,12],[12,12,230],[230,230,12],[230,12,230],[12,230,230],[230,120,12],[120,12,230],[12,120,230]]
             while let sample=output.copyNextSampleBuffer() {
                 try Task.checkCancellation()
                 try check(count<91,"interrupted unexpected frame count")
                 let error=abs(CMSampleBufferGetPresentationTimeStamp(sample).seconds-Double(count)/30)
                 try check(error.isFinite,"interrupted invalid PTS")
                 maxError=max(maxError,error)
+                if count<90,let buffer=CMSampleBufferGetImageBuffer(sample),
+                   CVPixelBufferGetWidth(buffer)==160,CVPixelBufferGetHeight(buffer)==96,
+                   CVPixelBufferGetPixelFormatType(buffer)==kCVPixelFormatType_32BGRA,
+                   CVPixelBufferLockBaseAddress(buffer,.readOnly)==kCVReturnSuccess {
+                    defer{CVPixelBufferUnlockBaseAddress(buffer,.readOnly)}
+                    if let base=CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to:UInt8.self) {
+                        let stride=CVPixelBufferGetBytesPerRow(buffer)
+                        func rgb(_ x:Int,_ y:Int)->[Int] {
+                            let i=y*stride+x*4;return [Int(base[i+2]),Int(base[i+1]),Int(base[i])]
+                        }
+                        let expected=colors[count/10],col=count%10
+                        let center=rgb(80,48),patch=rgb(14+14*col,16),neighbor=rgb(14+14*((col+1)%10),16)
+                        let matches=zip(center,expected).allSatisfy{abs($0.0-$0.1)<=32} &&
+                            patch.allSatisfy{$0>=200} && zip(neighbor,expected).allSatisfy{abs($0.0-$0.1)<=32}
+                        if !matches && firstMarkerMismatch==nil{firstMarkerMismatch=count}
+                    } else if firstMarkerMismatch==nil{firstMarkerMismatch=count}
+                } else if firstMarkerMismatch==nil{firstMarkerMismatch=count}
                 count+=1
             }
             let readerComplete=reader.status == .completed
@@ -548,7 +639,8 @@ private struct FixtureHost:View {
             } catch {try Task.checkCancellation()}
             return ["frames":count,"duration_seconds":duration.isFinite ? duration : -1,
                     "max_pts_error_ms":maxError*1000,"reader_completed":readerComplete,"late_picture_verified":late,
-                    "complete":readerComplete && count==90 && maxError<=0.001 && late && abs(duration-3)<=0.001]
+                    "first_marker_mismatch":firstMarkerMismatch ?? -1,
+                    "complete":readerComplete && count==90 && firstMarkerMismatch==nil && maxError<=0.001 && late && abs(duration-3)<=0.001]
         }
         let positive=try await inspect(complete)
         try check(positive["complete"] as? Bool == true,"complete interruption control failed")
