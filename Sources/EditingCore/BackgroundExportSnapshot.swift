@@ -7,6 +7,7 @@ public struct BackgroundExportSnapshot: Identifiable, Equatable, Sendable {
     public static let maxPixels=1920*1080
     public let id:UUID
     public let projectKey:String
+    public let sequenceID:UUID?
     public let project:Project
     public let captionStyle:CaptionBurnStyle?
 
@@ -23,7 +24,7 @@ public struct BackgroundExportSnapshot: Identifiable, Equatable, Sendable {
         }
     }
 
-    public init(projectKey:String, project:Project,captionStyle:CaptionBurnStyle?=nil)throws {
+    public init(projectKey:String, project:Project,captionStyle:CaptionBurnStyle?=nil, sequenceID:UUID?=nil)throws {
         try project.validate()
         guard !project.clips.isEmpty,!projectKey.isEmpty else { throw Issue.empty }
         let w=project.canvasWidth,h=project.canvasHeight
@@ -31,10 +32,10 @@ public struct BackgroundExportSnapshot: Identifiable, Equatable, Sendable {
         else { throw Issue.tooLarge }
         guard !project.clips.contains(where:{$0.reversed}) else { throw Issue.reversed }
         if let style=captionStyle,try CaptionBurnPlan.make(project:project,style:style)==nil { throw Issue.noCaptions }
-        id=UUID();self.projectKey=projectKey;self.project=project;self.captionStyle=captionStyle
+        id=UUID();self.projectKey=projectKey;self.sequenceID=sequenceID;self.project=project;self.captionStyle=captionStyle
     }
 
-    public func matches(projectKey:String,project:Project)->Bool {
-        self.projectKey==projectKey && self.project==project
+    public func matches(projectKey:String,project:Project,sequenceID:UUID?=nil)->Bool {
+        self.projectKey==projectKey && self.sequenceID==sequenceID && self.project==project
     }
 }
