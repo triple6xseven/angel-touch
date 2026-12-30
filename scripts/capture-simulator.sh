@@ -354,6 +354,8 @@ if not any("SMART_CROP_BACKGROUND_V1" in observation for observation in receipt.
     sys.exit("Background crop qualification is missing")
 if not any("BACKGROUND_MOVIE_SNAPSHOT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background movie snapshot native fixture missing")
+if not any("DIRECT_TIMELINE_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native direct timeline trim and move proof missing")
 if not any("BACKGROUND_IMPORT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background import qualification is missing")
 print("Nonmodal scan, crop, import and snapshot export smoke passed")
@@ -622,3 +624,13 @@ assert all(image.startswith(b"\x89PNG\r\n\x1a\n") for image in images)
 assert struct.unpack(">II", images[0][16:24]) == struct.unpack(">II", images[1][16:24])
 assert hashlib.sha256(images[0]).digest() != hashlib.sha256(images[1]).digest(), "Original and edited comparison must produce distinct native screens"
 PYCOMPARE
+
+# Actual full-screen player uses the current project. Its readiness also
+# requires normalized viewport focus/rotation checks, not a mock bitmap.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-fullscreen-demo
+wait_file "$DATA/tmp/angel-fullscreen-ready" 90
+[[ "$(cat "$DATA/tmp/angel-fullscreen-ready")" == ready ]]
+sleep 2
+screenshot "$OUT/30-full-screen-preview.png"
+cp "$DATA/tmp/angel-fullscreen-ready" "$OUT/Angel-fullscreen-ready.txt"

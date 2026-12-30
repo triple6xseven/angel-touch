@@ -767,3 +767,15 @@
 "Draw region" = "Нарисовать область";
 "Cancel drawing" = "Отменить выделение";
 "Drag a rectangle around what you want to cover." = "Проведите рамку вокруг области, которую нужно закрыть.";
+
+"Drag to trim" = "Потяните для обрезки";
+"Magnetic trim" = "Магнитная обрезка";
+"Fine" = "Точно";
+"Drag the edge; swipe up or down for one precise timeline tick" = "Потяните за край; свайп вверх или вниз — один точный шаг шкалы";
+"Video preview" = "Предпросмотр видео";
+"Pinch to zoom, drag to move, double tap to reset" = "Сведите пальцы для масштаба, перетащите для перемещения, двойное касание для сброса";
+"Close full-screen preview" = "Закрыть полноэкранный просмотр";
+"Open full-screen preview" = "Открыть полноэкранный просмотр";
+"Reset preview zoom" = "Сбросить масштаб просмотра";
+"Pinch to zoom. Tap a clip to select, hold and drag to move; tap it again for actions." = "Сводите пальцы для масштаба. Выберите клип, удерживайте и перетаскивайте; повторное касание откроет действия.";
+"Editing clip" = "Редактирование клипа";

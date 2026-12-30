@@ -767,3 +767,15 @@
 "Draw region" = "Draw region";
 "Cancel drawing" = "Cancel drawing";
 "Drag a rectangle around what you want to cover." = "Drag a rectangle around what you want to cover.";
+
+"Drag to trim" = "Drag to trim";
+"Magnetic trim" = "Magnetic trim";
+"Fine" = "Fine";
+"Drag the edge; swipe up or down for one precise timeline tick" = "Drag the edge; swipe up or down for one precise timeline tick";
+"Video preview" = "Video preview";
+"Pinch to zoom, drag to move, double tap to reset" = "Pinch to zoom, drag to move, double tap to reset";
+"Close full-screen preview" = "Close full-screen preview";
+"Open full-screen preview" = "Open full-screen preview";
+"Reset preview zoom" = "Reset preview zoom";
+"Pinch to zoom. Tap a clip to select, hold and drag to move; tap it again for actions." = "Pinch to zoom. Tap a clip to select, hold and drag to move; tap it again for actions.";
+"Editing clip" = "Editing clip";

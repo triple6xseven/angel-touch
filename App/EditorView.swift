@@ -891,6 +891,47 @@ private final class CutDesk: ObservableObject {
         }
     }
 
+    func applyDirectMove(_ plan: DirectMovePlan, placement: DirectMovePlan.Placement, epoch: UUID) async {
+        await run("Moving clip") { [self] in
+            guard isProjectOpen, workspaceEpoch == epoch, project.clips.contains(plan.clip) else {
+                throw DeskError.selectionChanged
+            }
+            var value = project
+            try value.applyDirectMove(plan, placement: placement)
+            guard value != project else { return }
+            try await commit(value, selecting: plan.clip.id)
+        }
+    }
+
+    func applyTimelineAction(_ action: TimelineClipAction, clip: Clip, epoch: UUID) async {
+        await run("Editing clip") { [self] in
+            guard isProjectOpen, workspaceEpoch == epoch, project.clips.contains(clip) else {
+                throw DeskError.selectionChanged
+            }
+            var value = project
+            let selected: UUID?
+            switch action {
+            case .duplicate: selected = try value.duplicate(clipID: clip.id)
+            case .delete: try value.delete(clipID: clip.id); selected = nil
+            case let .split(tick): selected = try value.split(clipID: clip.id, atTimelineTick: tick)
+            case .trim: return
+            }
+            try await commit(value, selecting: selected)
+        }
+    }
+
+    func applyDirectTrim(_ plan: DirectTrimPlan, tick: Int64, epoch: UUID) async {
+        await run("Trimming clip") { [self] in
+            guard isProjectOpen, workspaceEpoch == epoch, selection == plan.clip else {
+                throw DeskError.selectionChanged
+            }
+            var value = project
+            try value.applyDirectTrim(plan, at: tick)
+            guard value != project else { return }
+            try await commit(value, selecting: plan.clip.id)
+        }
+    }
+
     func applyVelocity(_ clip: Clip, preset: VelocityPreset) async {
         guard let plan = preset.plan(sourceDuration: clip.sourceDurationTicks) else { return }
         await applyVelocity(clip, plan: plan)
@@ -1400,6 +1441,51 @@ private final class CutDesk: ObservableObject {
         }
     }
 #if DEBUG
+    func debugDirectTimeline() async throws -> String {
+        let test = CutDesk(recordsLastProject: false)
+        await test.newProject(persistEmpty: false)
+        guard test.isProjectOpen else { throw DeskError.empty }
+        let id = test.projectID
+        let fixture = try await DemoFixture.make()
+        defer {
+            let assets = test.project.assets
+            test.closeProject()
+            try? WorkspaceProjects.remove(id)
+            for asset in assets { try? MediaPipeline.discardUncommittedImport(asset) }
+            try? FileManager.default.removeItem(at: fixture)
+        }
+        let asset = try await MediaPipeline.importFile(fixture)
+        let url = try MediaPipeline.mediaURL(for: asset)
+        let source = try Data(contentsOf: url)
+        guard asset.durationTicks >= 1800 else { throw DeskError.empty }
+        let a = Clip(assetID: asset.id, sourceStartTicks: 300, sourceDurationTicks: 600, timelineStartTicks: 600)
+        let b = Clip(assetID: asset.id, sourceDurationTicks: 600, timelineStartTicks: 1500)
+        let c = Clip(assetID: asset.id, sourceDurationTicks: 600, timelineStartTicks: 2400, track: 2)
+        let base = Project(assets: [asset], clips: [a, b, c], canvasWidth: 320, canvasHeight: 180)
+        try await test.replace(base, selecting: a.id)
+        test.setHistory(try ProjectHistory(base, capacity: 30))
+        guard let trim = DirectTrimPlan(project: base, clipID: a.id, edge: .trailing),
+              trim.resolve(proposed: 1495, pointsPerTick: 1).tick == 1500 else { throw DeskError.cannotSplit }
+        await test.applyDirectTrim(trim, tick: 1500, epoch: test.workspaceEpoch)
+        let extended = test.project
+        guard test.selection?.sourceDurationTicks == 900, extended.clips.contains(b),
+              extended.clips.contains(c), test.canUndo, test.player.currentItem != nil,
+              let move = DirectMovePlan(project: extended, clipID: a.id),
+              let destination = move.placement(start: 1496, track: 2, pointsPerTick: 1),
+              destination.start == 1500, destination.magnet else { throw DeskError.selectionChanged }
+        await test.applyDirectMove(move, placement: destination, epoch: test.workspaceEpoch)
+        guard test.selection?.track == 2, test.selection?.timelineStartTicks == 1500,
+              test.project.clips.contains(b), test.project.clips.contains(c),
+              test.player.currentItem != nil else { throw DeskError.selectionChanged }
+        await test.undo(false)
+        guard test.project == extended else { throw DeskError.selectionChanged }
+        await test.undo(false)
+        guard test.project == base, !test.canUndo else { throw DeskError.selectionChanged }
+        await test.applyDirectTrim(trim, tick: 1500, epoch: UUID())
+        guard test.project == base, try Data(contentsOf: url) == source else { throw DeskError.selectionChanged }
+        return "DIRECT_TIMELINE_V1: actual H264 source, anchored trim to exact adjacent edge, move across lanes into a gap, two independent Undo steps, stale project epoch rejected, original bytes unchanged."
+    }
+
     func debugBackgroundScan() async throws -> String {
         guard let a = project.clips.first(where: { asset($0)?.kind == .video }),
               let b = project.clips.first(where: { $0.id != a.id }),
@@ -1892,8 +1978,19 @@ private enum ToolGroup: String, CaseIterable {
     }
 }
 
+private struct CompactShelfRailKey: EnvironmentKey {
+    static let defaultValue = false
+}
+private extension EnvironmentValues {
+    var compactShelfRail: Bool {
+        get { self[CompactShelfRailKey.self] }
+        set { self[CompactShelfRailKey.self] = newValue }
+    }
+}
+
 struct ShelfTile: View {
     @Environment(\.editorPalette) private var palette
+    @Environment(\.compactShelfRail) private var compactRail
     let title: String
     let icon: String
     var accent: Color = .white
@@ -1903,9 +2000,12 @@ struct ShelfTile: View {
                 .foregroundStyle(accent)
             Text(LocalizedStringKey(title)).font(.caption.weight(.medium))
                 .multilineTextAlignment(.center).foregroundStyle(.primary)
+                .lineLimit(compactRail ? 2 : nil)
+                .minimumScaleFactor(compactRail ? 0.8 : 1)
                 .fixedSize(horizontal: false, vertical: true)
         }.padding(.horizontal, 4).padding(.vertical, 7)
-            .frame(maxWidth: .infinity, minHeight: 55)
+            .frame(minWidth: compactRail ? 96 : nil, maxWidth: .infinity,
+                   minHeight: compactRail ? 64 : 55, maxHeight: compactRail ? 64 : nil)
             .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
             .contentShape(RoundedRectangle(cornerRadius: 9))
     }
@@ -1923,6 +2023,8 @@ struct EditorView: View {
     @State private var studio: StudioRequest?
     @State private var showHomeWhenClosed = true
     @State private var showSettings = false
+    @State private var showFullscreenPreview = false
+    @State private var previewZoom = PlayerViewportZoom()
     @State private var pickingFiles = false
     @State private var pickingPhotos = false
     @State private var pickerEpoch: UUID?
@@ -1948,7 +2050,7 @@ struct EditorView: View {
     @State private var showCaptions = true
     @State private var captionStyle: CaptionBurnStyle = .classic
     @State private var toolGroup: ToolGroup = .edit
-    @State private var compactToolsOpen = false
+    @State private var compactToolsOpen = true
     @State private var largePortraitPreview = false
     @AppStorage("angel.workspace.landscapeSplit.v1") private var landscapeSplit = 0.45
     @AppStorage("angel.workspace.previewOnRight.v1") private var previewOnRight = false
@@ -2043,7 +2145,7 @@ struct EditorView: View {
                 }
                 if pinned && !phoneLandscape {
                     Rectangle().fill(palette.hairline).frame(height: 1)
-                    toolShelf(collapsible: multiLaneCompact).padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 5)
+                    toolShelf(collapsible: true, compactRail: true).padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 5)
                         .background(palette.ground)
                 }
             }
@@ -2133,6 +2235,16 @@ struct EditorView: View {
 
             await desk.loadDemoIfRequested()
             desk.markEmptyLaunchIfNeeded()
+            if ProcessInfo.processInfo.arguments.contains("--angel-fullscreen-demo") {
+                let path = FileManager.default.temporaryDirectory.appendingPathComponent("angel-fullscreen-ready")
+                let ok = desk.player.currentItem != nil && !desk.project.clips.isEmpty && PlayerViewportZoom.qualify()
+                if ok {
+                    showFullscreenPreview = true
+                    // Let the actual full-screen surface mount before capture.
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                }
+                try? Data((ok && showFullscreenPreview ? "ready" : "failed").utf8).write(to: path, options: .atomic)
+            }
             if ProcessInfo.processInfo.arguments.contains("--angel-projects-demo") {
                 openProjects()
                 let marker = FileManager.default.temporaryDirectory.appendingPathComponent("angel-projects-ready")
@@ -2259,7 +2371,8 @@ struct EditorView: View {
                     let crop = try await desk.debugBackgroundCrop()
                     let imported = try await desk.debugBackgroundImport()
                     let movie = try await desk.debugBackgroundMovieExport()
-                    receipt = .init(ok: true, observations: [motion, crop, imported, movie])
+                    let timeline = try await desk.debugDirectTimeline()
+                    receipt = .init(ok: true, observations: [motion, crop, imported, movie, timeline])
                 } catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
                 if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
             }
@@ -2424,6 +2537,16 @@ struct EditorView: View {
         }
         .sheet(isPresented: $showSettings) {
             EditorSettings()
+        }
+        .fullScreenCover(isPresented: $showFullscreenPreview) {
+            FullScreenEditorPlayer(player: desk.player, aspect: previewAspect, duration: desk.length,
+                                   seekPending: desk.seekPending,
+                                   captions: showCaptions ? desk.captionTimeline : nil, style: captionStyle,
+                                   seek: { seekTimeline($0) }, dismiss: { showFullscreenPreview = false },
+                                   zoom: $previewZoom)
+        }
+        .onChange(of: desk.workspaceEpoch) { _, _ in
+            showFullscreenPreview = false; previewZoom = .init()
         }
         .fullScreenCover(item: $studio) { request in
             PhotoStudio(request: request, addToTimeline: studioAppender)
@@ -3390,6 +3513,10 @@ struct EditorView: View {
             .contentShape(RoundedRectangle(cornerRadius: 11))
     }
 
+    private var previewAspect: CGSize {
+        CGSize(width: CGFloat(desk.project.canvasWidth), height: CGFloat(desk.project.canvasHeight))
+    }
+
     private func previewWorkspace(height: CGFloat, compactTransport: Bool, canResizePreview: Bool = false,
                                   showControls: Bool = true, showCaptionControls: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -3429,17 +3556,29 @@ struct EditorView: View {
             ZStack {
                 Color.black
                 if count > 0 {
-                    VideoPlayer(player: desk.player) {
-                        if showCaptions, !desk.captionTimeline.isEmpty {
-                            CaptionOverlay(player: desk.player, timeline: desk.captionTimeline, style: captionStyle)
-                        }
+                    if !showFullscreenPreview {
+                        ZoomableEditorPlayer(player: desk.player, aspect: previewAspect,
+                                             captions: showCaptions ? desk.captionTimeline : nil,
+                                             style: captionStyle, viewport: $previewZoom)
                     }
                 } else {
                     emptyPreview
                 }
             }.frame(height: height)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.hairline) }
+                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.hairline).allowsHitTesting(false) }
+                .overlay(alignment: .bottomTrailing) {
+                    if count > 0 {
+                        Button { showFullscreenPreview = true } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.subheadline.weight(.bold)).foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 11))
+                        }.buttonStyle(.plain).padding(5)
+                            .accessibilityLabel("Open full-screen preview")
+                            .accessibilityIdentifier("preview.fullscreen")
+                    }
+                }
 
             if count > 0 {
                 EditorTransport(player: desk.player, durationTicks: desk.length,
@@ -3640,7 +3779,23 @@ struct EditorView: View {
             if count > 0 {
                 TimelineWorkspace(project: desk.project, selectedID: desk.selectedID,
                                   player: desk.player, seekPending: desk.seekPending,
-                                  choose: { desk.choose($0) }, seek: { seekTimeline($0) }, compact: compact)
+                                  choose: { desk.choose($0) }, seek: { seekTimeline($0) }, compact: compact,
+                                  editsLocked: desk.busy != nil || desk.backgroundRenderActive,
+                                  trimEdge: { plan, tick in
+                                      let epoch = desk.workspaceEpoch
+                                      Task { await desk.applyDirectTrim(plan, tick: tick, epoch: epoch) }
+                                  }, clipAction: { clip, action in
+                                      let epoch = desk.workspaceEpoch
+                                      guard desk.busy == nil, desk.project.clips.contains(clip) else { return }
+                                      if case .trim = action {
+                                          desk.choose(clip); trimming = clip
+                                      } else {
+                                          Task { await desk.applyTimelineAction(action, clip: clip, epoch: epoch) }
+                                      }
+                                  }, moveClip: { plan, placement in
+                                      let epoch = desk.workspaceEpoch
+                                      Task { await desk.applyDirectMove(plan, placement: placement, epoch: epoch) }
+                                  })
             } else {
                 Text("Clips will appear here with their exact timing.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -3795,7 +3950,7 @@ struct EditorView: View {
                      count: typeSize.isAccessibilitySize ? min(2, count) : count)
     }
 
-    private func toolShelf(collapsible: Bool = false, landscapeGrid: Bool = false) -> some View {
+    private func toolShelf(collapsible: Bool = false, landscapeGrid: Bool = false, compactRail: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             if let clip = desk.selection, let asset = desk.asset(clip) {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
@@ -3816,7 +3971,12 @@ struct EditorView: View {
                 }
                 groupRail(landscapeGrid: landscapeGrid)
                 if !collapsible || compactToolsOpen {
-                    if landscapeGrid {
+                    if compactRail {
+                        ScrollView(.horizontal, showsIndicators: true) {
+                            HStack(spacing: 6) { tools(for: shownGroup, clip: clip) }
+                                .environment(\.compactShelfRail, true)
+                        }.frame(height: 70)
+                    } else if landscapeGrid {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 106), spacing: 6)], spacing: 6) {
                             tools(for: shownGroup, clip: clip, inlineControls: true)
                         }
@@ -3829,13 +3989,13 @@ struct EditorView: View {
                             tools(for: shownGroup, clip: clip)
                         }
                     }
-                    if shownGroup == .ai {
+                    if !compactRail && shownGroup == .ai {
                         Text("Motion picks works without sound · Game events reads on-screen text")
                             .font(.caption2).foregroundStyle(.secondary)
-                    } else if shownGroup == .audio {
+                    } else if !compactRail && shownGroup == .audio {
                         Text("Speech ≤60 sec · Beat guide ≤5 min · On-device")
                             .font(.caption2).foregroundStyle(.secondary)
-                    } else if shownGroup == .frame {
+                    } else if !compactRail && shownGroup == .frame {
                         let framingStatus = clip.visualLayout.map { $0.webcam == nil ? "Custom crop applied" : "MultiView applied" }
                         let gradeStatus = clip.colorGrade?.isNeutral == false ? "Color grade applied" : nil
                         let keyStatus = clip.chromaKey == nil ? nil : "Green screen applied"
