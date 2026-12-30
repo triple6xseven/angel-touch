@@ -384,8 +384,71 @@ final class MediaIOProjectIndexTests:XCTestCase {
             XCTAssertEqual(full.rows.count,count)
             XCTAssertEqual(recent.snapshot.rows,Array(full.rows.prefix(limit)))
             XCTAssertTrue(full.rows.allSatisfy{$0.clipCount==clipsPerProject && $0.coverAsset?.captionCues==nil})
+            XCTAssertTrue(full.rows.allSatisfy { row in
+                guard let input=row.footprintInputs else{return false}
+                return input.mediaReferences.count==assetsPerProject && input.mediaReferences.allSatisfy{$0.captionCues==nil}
+            })
         }
         print("MEDIA_INDEX_FIRST_PAGE_TIMING_V1 documents=\(count) bytes=\(bytes) clips_per_document=\(clipsPerProject) captions_per_document=\(assetsPerProject*cuesPerAsset) cold_recent_ms=\(recentMS) cold_full_ms=\(fullMS) warm_recent_ms=\(warmMS) index_cache_only=true")
+    }
+
+    func testFootprintInputsAreCompleteBoundedAndCached() async throws {
+        let fm=FileManager.default,root=fm.temporaryDirectory.appendingPathComponent("angel-index-footprint-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:root,withIntermediateDirectories:false);defer{try? fm.removeItem(at:root)}
+        let video=MediaAsset(filename:"same.mov",kind:.video,durationTicks:1200,
+                             captionCues:[CaptionCue(startTicks:0,durationTicks:300,text:"Do not retain")])
+        let audio=MediaAsset(filename:"same.mov",kind:.audio,durationTicks:1200)
+        let unused=MediaAsset(filename:"unused.png",kind:.image,durationTicks:600)
+        let rich=Project(assets:[video,audio,unused],clips:[
+            Clip(assetID:video.id,sourceDurationTicks:600),
+            Clip(assetID:video.id,sourceDurationTicks:600,timelineStartTicks:600)
+        ])
+        func inventory(_ count:Int,nameBytes:Int)->Project {
+            Project(assets:(0..<count).map{_ in
+                MediaAsset(filename:String(repeating:"a",count:nameBytes),kind:.video,durationTicks:600)
+            })
+        }
+        let projects=[rich,Project(),inventory(32,nameBytes:128),inventory(33,nameBytes:1),
+                      inventory(5,nameBytes:820),inventory(1,nameBytes:1025)]
+        let encoder=JSONEncoder()
+        var fixtures:[(String,URL,Data)]=[]
+        for project in projects {
+            try project.validate()
+            let id=UUID().uuidString,url=root.appendingPathComponent("draft-"+id+".json")
+            let bytes=try encoder.encode(project)
+            try bytes.write(to:url,options:.atomic)
+            fixtures.append((id,url,bytes))
+        }
+        let invalid=root.appendingPathComponent("project.json")
+        try Data("invalid".utf8).write(to:invalid)
+        let index=MediaIOProjectIndex(),cold=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(cold.rows.count,7);XCTAssertEqual(cold.documentDecodes,7)
+        for (i,fixture) in fixtures.enumerated() {
+            let row=try XCTUnwrap(cold.rows.first{$0.id==fixture.0})
+            XCTAssertEqual(row.clipCount,projects[i].clips.count)
+            if i<3 {
+                let input=try XCTUnwrap(row.footprintInputs)
+                XCTAssertEqual(input.documentBytes,Int64(fixture.2.count))
+                XCTAssertEqual(input.mediaReferences.map(\.id),projects[i].assets.map(\.id))
+                XCTAssertEqual(input.mediaReferences.map(\.filename),projects[i].assets.map(\.filename))
+                XCTAssertTrue(input.mediaReferences.allSatisfy{$0.captionCues==nil})
+            } else {XCTAssertNil(row.footprintInputs)}
+            XCTAssertEqual(try Data(contentsOf:fixture.1),fixture.2)
+        }
+        XCTAssertNil(cold.rows.first{$0.id=="legacy"}?.footprintInputs)
+        let warm=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(warm.documentDecodes,0);XCTAssertEqual(warm.rows,cold.rows)
+        // Replacing an over-budget inventory with an empty valid document
+        // recovers exact inputs without touching unrelated titles or rows.
+        let replacement=try encoder.encode(Project())
+        try replacement.write(to:fixtures[3].1,options:.atomic)
+        let fixed=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(fixed.documentDecodes,1)
+        let input=try XCTUnwrap(fixed.rows.first{$0.id==fixtures[3].0}?.footprintInputs)
+        XCTAssertEqual(input.documentBytes,Int64(replacement.count));XCTAssertTrue(input.mediaReferences.isEmpty)
+        let page=try await index.recent(root:root,generation:UUID(),limit:24)
+        XCTAssertTrue(page.isComplete);XCTAssertEqual(page.snapshot.documentDecodes,0)
+        XCTAssertEqual(page.snapshot.rows,fixed.rows)
     }
 
     func testCorruptAndSymlinksDoNotBecomeValidRows() async throws {

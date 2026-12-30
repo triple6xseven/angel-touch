@@ -6,6 +6,14 @@ import Darwin
 import Glibc
 #endif
 
+/// Complete bounded metadata inputs for the host's separate logical-size
+/// measurement. Nothing here opens media, measures disk allocation or counts
+/// bytes freed by deleting a project. Nil inputs mean unavailable, not zero.
+public struct MediaIOProjectFootprintInputs: Equatable, Sendable {
+    public let documentBytes: Int64
+    public let mediaReferences: [MediaAsset]
+}
+
 /// A read-only library row, never a replacement for the canonical Project.
 /// File identity is a cache key and does not prove content authenticity.
 public struct MediaIOProjectRow: Equatable, Sendable {
@@ -17,6 +25,7 @@ public struct MediaIOProjectRow: Equatable, Sendable {
     public let durationTicks: Int64
     public let coverAsset: MediaAsset?
     public let coverTick: Int64?
+    public let footprintInputs: MediaIOProjectFootprintInputs?
 }
 
 /// Generation belongs to the calling workspace. The host must discard an
@@ -63,6 +72,7 @@ public actor MediaIOProjectIndex {
         let duration:Int64
         let cover:MediaAsset?
         let tick:Int64?
+        let footprintReferences:[MediaAsset]?
         // The canonical Project format has no filename byte bound. Do not retain
         // arbitrarily large strings in either the summary cache or returned rows.
         // This is a presentation budget, not an on-disk filename validation rule.
@@ -73,6 +83,25 @@ public actor MediaIOProjectIndex {
                 fallback=name.utf8.count<=Self.maximumNameBytes ? name:nil
             } else {fallback=nil}
             clips=project.clips.count
+            // Match the host's whole-project asset inventory (including unused
+            // and audio assets), but keep cache retention predictable. Do not
+            // substitute a prefix or the cover for a complete inventory.
+            // Over-budget projects still have their ordinary summary.
+            var references:[MediaAsset]?=nil
+            if project.assets.count<=32 {
+                var remainingNameBytes=4096
+                var complete:[MediaAsset]=[]
+                complete.reserveCapacity(project.assets.count)
+                for var asset in project.assets {
+                    let bytes=asset.filename.utf8.count
+                    guard bytes<=Self.maximumNameBytes,bytes<=remainingNameBytes else{break}
+                    remainingNameBytes-=bytes
+                    asset.captionCues=nil
+                    complete.append(asset)
+                }
+                if complete.count==project.assets.count {references=complete}
+            }
+            footprintReferences=references
             var assets:[UUID:MediaAsset]=[:]
             assets.reserveCapacity(project.assets.count)
             for asset in project.assets { assets[asset.id]=asset }
@@ -204,7 +233,11 @@ public actor MediaIOProjectIndex {
             guard Self.stamp(url)==key else{continue}
             if let document,nextDocs.count<capacity{nextDocs[path]=document}
             let s=document?.summary
-            rows.append(.init(id:id,title:title,fallbackTitle:s?.fallback,clipCount:s?.clips,modified:key.date,durationTicks:s?.duration ?? 0,coverAsset:s?.cover,coverTick:s?.tick))
+            let footprint:MediaIOProjectFootprintInputs?
+            if let references=s?.footprintReferences {
+                footprint = .init(documentBytes:key.size,mediaReferences:references)
+            } else {footprint=nil}
+            rows.append(.init(id:id,title:title,fallbackTitle:s?.fallback,clipCount:s?.clips,modified:key.date,durationTicks:s?.duration ?? 0,coverAsset:s?.cover,coverTick:s?.tick,footprintInputs:footprint))
         }
         try Task.checkCancellation()
         if recentLimit != nil {
