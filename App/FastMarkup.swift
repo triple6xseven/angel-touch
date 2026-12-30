@@ -165,32 +165,12 @@ struct FastMarkup:View {
     var body:some View {
         VStack(spacing:6) {
             header
-            if scanning {
-                HStack { ProgressView(); Text(scanProgress).font(.caption).lineLimit(1); Spacer()
-                    Button("Cancel") { cancelScan() }.font(.caption.bold()).frame(minHeight:44) }
-                    .padding(.horizontal,12)
-            }
-            if let batch=copyBatch {
-                HStack(spacing:8) {
-                    VStack(alignment:.leading,spacing:3) {
-                        Text(batch.stopRequested ? "Finishing current photo…" : "Saving photo copies")
-                            .font(.caption.weight(.semibold))
-                        ProgressView(value:Double(batch.completed),total:Double(batch.total))
-                    }
-                    Text("\(batch.completed) / \(batch.total)").font(.caption.monospacedDigit())
-                    Button("Stop") {
-                        copyBatch?.requestStop()
-                    }.frame(minWidth:44,minHeight:44).disabled(batch.stopRequested)
-                    .accessibilityLabel("Stop after current photo")
-                }.padding(.horizontal,12)
-            }
-            if let notice { Text(notice).font(.caption).foregroundStyle(.secondary).lineLimit(3).padding(.horizontal,12) }
             GeometryReader { area in
                 if area.size.width>area.size.height && area.size.width>=560 {
-                    HStack(spacing:8) { picture; ScrollView { controls }.frame(width:min(250,area.size.width*0.36)) }
+                    HStack(spacing:8) { statusPicture; ScrollView { controls }.frame(width:min(250,area.size.width*0.36)) }
                 } else {
                     VStack(spacing:8) {
-                        picture.frame(maxHeight:.infinity)
+                        statusPicture.frame(maxHeight:.infinity)
                         ViewThatFits(in:.vertical) {
                             controls.fixedSize(horizontal:false,vertical:true)
                             ScrollView { controls }.frame(maxHeight:max(112,area.size.height*0.52))
@@ -218,6 +198,32 @@ struct FastMarkup:View {
                 Button("Discard unsaved edits",role:.destructive){dismiss()}
                 Button("Keep editing",role:.cancel){}
             } message: {Text("Originals and saved copies stay intact.")}
+    }
+
+    private var statusPicture: some View {
+        picture.modifier(PhotoFloatingStatus { floatingStatus })
+    }
+
+    @ViewBuilder private var floatingStatus: some View {
+        if scanning {
+            EditorTaskBar(title: scanProgress, cancel: cancelScan)
+        } else if let batch = copyBatch {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(batch.stopRequested ? "Finishing current photo…" : "Saving photo copies")
+                        .font(.caption.weight(.semibold)).lineLimit(1)
+                    ProgressView(value: Double(batch.completed), total: Double(batch.total))
+                }
+                Text("\(batch.completed) / \(batch.total)").font(.caption.monospacedDigit())
+                Button("Stop") { copyBatch?.requestStop() }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .disabled(batch.stopRequested)
+                    .accessibilityLabel("Stop after current photo")
+            }.padding(.leading, 12).padding(.trailing, 6)
+                .modifier(EditorGlass(radius: 22))
+        } else if let notice {
+            PhotoNoticeBubble(message: notice) { self.notice = nil }
+        }
     }
 
     private var header:some View {
