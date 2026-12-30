@@ -1,0 +1,38 @@
+name: Caption fragment shared-project review
+on:
+  push:
+    branches: ['dot-b/caption-fragment-review-20261230']
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: swift --version
+      - name: Reproduce shared seam and test proposed integration in disposable checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=Sources/EditingCore/Timeline.swift
+          fixture=Tests/EditingCoreTests/PartialReplacementTests.swift
+          restore() {
+            git -c safe.directory="$GITHUB_WORKSPACE" show "HEAD:$source" > "$source"
+            rm -f "$fixture"
+          }
+          trap restore EXIT
+          test ! -e "$fixture"
+          cp Qualification/CaptionFragments/PartialReplacementTests.swift "$fixture"
+          if swift test --filter PartialReplacementTests.testSpanningRecognitionPreservesEvidenceAndUndoAfterReplacingMiddle > /tmp/caption-fragments-before.log 2>&1; then
+            cat /tmp/caption-fragments-before.log
+            exit 1
+          fi
+          cat /tmp/caption-fragments-before.log
+          grep -F 'error: PartialReplacementTests.testSpanningRecognitionPreservesEvidenceAndUndoAfterReplacingMiddle : failed - BASELINE_PARTIAL_REPLACEMENT_REJECTED' /tmp/caption-fragments-before.log
+          git -c safe.directory="$GITHUB_WORKSPACE" apply --check Qualification/CaptionFragments/shared-project-review.patch
+          git -c safe.directory="$GITHUB_WORKSPACE" apply Qualification/CaptionFragments/shared-project-review.patch
+          swift test
+      - run: git -c safe.directory="$GITHUB_WORKSPACE" diff --exit-code

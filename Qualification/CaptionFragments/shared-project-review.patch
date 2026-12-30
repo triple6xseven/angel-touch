@@ -1,0 +1,49 @@
+--- a/Sources/EditingCore/Timeline.swift
++++ b/Sources/EditingCore/Timeline.swift
+@@ -357,25 +357,25 @@
+             } else if old.startTicks >= sliceEnd {
+                 after.append(old)
+             } else {
+-                if old.startTicks < sourceStartTicks {
+-                    var prefix = old
+-                    prefix.durationTicks = sourceStartTicks - old.startTicks
++                var retainedPrefix = false
++                if old.startTicks < sourceStartTicks,
++                   let prefix = try old.dynamicFragment(in: old.startTicks..<sourceStartTicks, id: old.id) {
+                     before.append(prefix)
++                    retainedPrefix = true
+                 }
+                 if oldEnd > sliceEnd {
+-                    var suffix = old
+-                    suffix.startTicks = sliceEnd
+-                    suffix.durationTicks = oldEnd - sliceEnd
+-                    if old.startTicks < sourceStartTicks {
+-                        // Only a spanning cue needs an additional ID. Check it
+-                        // against the project's existing and incoming IDs.
++                    var suffixID = old.id
++                    if retainedPrefix {
++                        // Only two retained fragments need distinct cue IDs.
+                         repeat {
+-                            suffix.id = UUID()
+-                        } while incomingIDs.contains(suffix.id) || assets.contains(where: {
+-                            $0.captionCues?.contains(where: { $0.id == suffix.id }) == true
++                            suffixID = UUID()
++                        } while incomingIDs.contains(suffixID) || assets.contains(where: {
++                            $0.captionCues?.contains(where: { $0.id == suffixID }) == true
+                         })
+                     }
+-                    after.append(suffix)
++                    if let suffix = try old.dynamicFragment(in: sliceEnd..<oldEnd, id: suffixID) {
++                        after.append(suffix)
++                    }
+                 }
+             }
+         }
+@@ -385,6 +385,7 @@
+         // of unrelated assets' transcript arrays is needed.
+         before.append(contentsOf: cues)
+         before.append(contentsOf: after)
++        try CaptionCue.validateObservationBounds(before, assetDuration: asset.durationTicks)
+         var candidate = self
+         candidate.assets[index].captionCues = before
+         try candidate.validate() // also protects IDs in preserved fragments/other assets
