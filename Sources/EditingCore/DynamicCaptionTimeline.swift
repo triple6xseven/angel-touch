@@ -105,10 +105,12 @@ public struct DynamicCaptionTimeline: Equatable, Sendable {
                 guard cue.startTicks < map.sourceEnd else { break }
                 let a = max(map.sourceStart, cue.startTicks), b = min(map.sourceEnd, try cue.checkedEndTicks())
                 guard a < b else { continue }
-                guard !clip.reversed else { throw CaptionTimelineError.reversedCaption }
                 let payload = try cue.resolvedDynamicPayload(style:fallback)
+                let intersecting = payload.groups(intersecting: a..<b)
+                guard !intersecting.isEmpty else { continue }
+                guard !clip.reversed else { throw CaptionTimelineError.reversedCaption }
                 var groups: [DynamicCaptionProjectedGroup] = []
-                for group in payload.groups(intersecting: a..<b) {
+                for group in intersecting {
                     let l = max(a, group.startTicks), r = min(b, group.endTicks)
                     let identity = DynamicCaptionOccurrence(clipID: clip.id, cueID: cue.id, groupID: group.id)
                     totalGroups += 1

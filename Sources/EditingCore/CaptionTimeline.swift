@@ -170,15 +170,20 @@ public enum CaptionTimeline {
                 let left = max(clip.sourceStartTicks, cue.startTicks)
                 let right = min(sourceEnd, cueEnd)
                 guard right > left else { continue }
+                let intersecting = cue.dynamic?.groups(intersecting: left..<right)
+                // A reversed slice wholly inside an inactive dynamic page gap
+                // has no caption to render. Actual group overlap (even below
+                // one output tick) and legacy cues still refuse reversal.
+                guard intersecting?.isEmpty != true else { continue }
                 guard !clip.reversed else { throw CaptionTimelineError.reversedCaption }
                 guard let range = map.timelineRange(forSourceRange: left..<right) else { continue }
                 let text: String
-                if let payload = cue.dynamic {
+                if let payload = cue.dynamic, let intersecting {
                     // Plain preview/SRT and the dynamic renderer must agree
                     // about which groups survived a trim or Velocity mapping.
                     // Preserve page timing (including an internal quiet gap),
                     // but do not print text from a wholly excluded group.
-                    let visible = payload.groups(intersecting: left..<right).filter {
+                    let visible = intersecting.filter {
                         map.timelineRange(forSourceRange: $0.startTicks..<$0.endTicks) != nil
                     }
                     guard !visible.isEmpty else { continue }
