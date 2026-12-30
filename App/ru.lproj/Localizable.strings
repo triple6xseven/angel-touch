@@ -782,3 +782,21 @@
 "Cedar Haze" = "Кедровая дымка";
 "Precision rulers" = "Точные шкалы";
 "Off by default. Keep the existing sliders or try the new interactive rulers." = "Выключено по умолчанию. Оставьте прежние ползунки или попробуйте новые интерактивные шкалы.";
+
+"Adding media to timeline" = "Добавление медиа на таймлайн";
+"Add to timeline · %lld" = "На таймлайн · %lld";
+"Discard import" = "Отменить импорт";
+"Your media is ready" = "Медиа готовы";
+"Open your selected media on the timeline." = "Откройте выбранные файлы на таймлайне.";
+"Open video" = "Открыть видео";
+"Add to timeline" = "Добавить на таймлайн";
+"Opening media…" = "Открываем медиа…";
+"Workspace tasks" = "Задачи проекта";
+"No pending tasks" = "Нет активных задач";
+"Open workspace tasks" = "Открыть задачи проекта";
+"Quick pocket options" = "Настройки быстрых инструментов";
+"Largest projects" = "Самые большие проекты";
+"Smallest projects" = "Самые маленькие проекты";
+"Calculating size…" = "Вычисляем размер…";
+"Size unavailable" = "Размер неизвестен";
+"Dismiss" = "Закрыть";

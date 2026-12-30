@@ -16,9 +16,18 @@ enum TimelineThumbnails {
         case unavailable
     }
 
+    enum Purpose: Hashable, Sendable {
+        case timeline, projectCover
+        nonisolated var width: Int { self == .timeline ? 128 : 512 }
+        nonisolated var videoHeight: Int { self == .timeline ? 72 : 512 }
+        nonisolated var entryLimit: Int { self == .timeline ? 32 : 12 }
+        nonisolated var byteLimit: Int { (self == .timeline ? 4 : 8) * 1024 * 1024 }
+    }
+
     private struct Key: Hashable {
         let identity: EvidenceCache.Key
         let kind: String
+        let purpose: Purpose
     }
 
     private struct Entry {
@@ -29,26 +38,26 @@ enum TimelineThumbnails {
 
     private enum DecodeIssue: Error { case unavailable }
 
-    private nonisolated static let videoWidth = 128
-    private nonisolated static let videoHeight = 72
-    private nonisolated static let stillLimit = 128
-    private static let maximumEntries = 32
-    private static let maximumBytes = 4 * 1024 * 1024
     private static let maximumDecoders = 2
     private static var entries: [Entry] = [] // most recently used first
-    private static var retainedBytes = 0
+    private static var retainedBytes: [Purpose: Int] = [:]
     private static var active: Set<Key> = []
+
+    private static func remove(at index: Int) {
+        let entry = entries.remove(at: index)
+        retainedBytes[entry.key.purpose, default: 0] -= entry.bytes
+    }
 
     /// A stable source tick, not the current playback time. Exposed for the
     /// simulator fixture as well as the timeline thumbnails.
-    static func load(asset: MediaAsset, sourceTick: Int64) async -> Outcome {
+    static func load(asset: MediaAsset, sourceTick: Int64, purpose: Purpose = .timeline) async -> Outcome {
         guard !Task.isCancelled, asset.kind != .audio,
               sourceTick >= 0, sourceTick < asset.durationTicks,
               let url = try? MediaPipeline.mediaURL(for: asset),
               let identity = EvidenceCache.key(for: url, assetID: asset.id,
                                                 startTicks: sourceTick, durationTicks: 1)
         else { return .unavailable }
-        let key = Key(identity: identity, kind: asset.kind.rawValue)
+        let key = Key(identity: identity, kind: asset.kind.rawValue, purpose: purpose)
 
         func isCurrent() -> Bool {
             !Task.isCancelled &&
@@ -59,14 +68,16 @@ enum TimelineThumbnails {
         // A changed source identity must not return an older cached image.
         if let position = entries.firstIndex(where: { $0.key == key }) {
             guard isCurrent() else {
-                retainedBytes -= entries.remove(at: position).bytes
+                remove(at: position)
                 return .unavailable
             }
             let entry = entries.remove(at: position)
             entries.insert(entry, at: 0)
             return .image(entry.image)
         }
-        guard active.count < maximumDecoders, !active.contains(key) else { return .busy }
+        guard active.count < maximumDecoders, !active.contains(key),
+              purpose != .projectCover || !active.contains(where: { $0.purpose == .projectCover })
+        else { return .busy }
         active.insert(key)
         // Keep the slot occupied until the actual worker exits, including
         // when cancellation has been requested but native decode is draining.
@@ -74,7 +85,7 @@ enum TimelineThumbnails {
 
         let kind = asset.kind
         let worker = Task.detached(priority: .utility) {
-            try await decode(url: url, kind: kind, sourceTick: sourceTick)
+            try await decode(url: url, kind: kind, sourceTick: sourceTick, purpose: purpose)
         }
         do {
             let frame = try await withTaskCancellationHandler(operation: {
@@ -82,28 +93,32 @@ enum TimelineThumbnails {
             }, onCancel: { worker.cancel() })
             guard isCurrent() else { return .unavailable }
             let (bytes, overflow) = frame.bytesPerRow.multipliedReportingOverflow(by: frame.height)
-            guard !overflow, bytes > 0, bytes <= maximumBytes else { return .unavailable }
+            guard !overflow, bytes > 0, bytes <= purpose.byteLimit else { return .unavailable }
 
             // Same key requests are excluded while decoding; replacement is
             // also handled explicitly for a stale/evicted entry.
             if let prior = entries.firstIndex(where: { $0.key == key }) {
-                retainedBytes -= entries.remove(at: prior).bytes
+                remove(at: prior)
             }
             // Drop other identities for this exact asset/tick after a
             // replacement, so stale frames do not consume the cache budget.
             for index in entries.indices.reversed() where
+                entries[index].key.purpose == purpose &&
                 entries[index].key.identity.assetID == key.identity.assetID &&
                 entries[index].key.identity.startTicks == key.identity.startTicks {
-                retainedBytes -= entries.remove(at: index).bytes
+                remove(at: index)
             }
-            while !entries.isEmpty &&
-                  (entries.count >= maximumEntries || retainedBytes + bytes > maximumBytes) {
-                retainedBytes -= entries.removeLast().bytes
+            // Evict only within this profile: higher-resolution covers
+            // cannot evict the cheap montage frames.
+            while entries.filter({ $0.key.purpose == purpose }).count >= purpose.entryLimit ||
+                  retainedBytes[purpose, default: 0] + bytes > purpose.byteLimit {
+                guard let oldest = entries.lastIndex(where: { $0.key.purpose == purpose }) else {
+                    return .unavailable
+                }
+                remove(at: oldest)
             }
-            guard entries.count < maximumEntries, retainedBytes + bytes <= maximumBytes
-            else { return .unavailable }
             entries.insert(Entry(key: key, image: frame, bytes: bytes), at: 0)
-            retainedBytes += bytes
+            retainedBytes[purpose, default: 0] += bytes
             return .image(frame)
         } catch {
             // No placeholder bitmap is returned as if a media frame had
@@ -113,7 +128,7 @@ enum TimelineThumbnails {
     }
 
     private nonisolated static func decode(url: URL, kind: MediaAsset.Kind,
-                                           sourceTick: Int64) async throws -> CGImage {
+                                           sourceTick: Int64, purpose: Purpose) async throws -> CGImage {
         try Task.checkCancellation()
         switch kind {
         case .audio:
@@ -126,14 +141,15 @@ enum TimelineThumbnails {
                 let options: [CFString: Any] = [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
                     kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: stillLimit,
+                    kCGImageSourceThumbnailMaxPixelSize: purpose.width,
                     kCGImageSourceShouldCacheImmediately: true
                 ]
                 guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions),
-                      let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+                      let image = CGImageSourceCreateThumbnailAtIndex(source, CGImageSourceGetPrimaryImageIndex(source), options as CFDictionary)
                 else { throw DecodeIssue.unavailable }
                 try Task.checkCancellation()
-                return try independentBitmap(image, maxWidth: stillLimit, maxHeight: stillLimit)
+                return try independentBitmap(image, maxWidth: purpose.width, maxHeight: purpose.width,
+                                             decodeLimit: purpose.width, cover: purpose == .projectCover)
             }
         case .video:
             let source = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
@@ -151,11 +167,9 @@ enum TimelineThumbnails {
 
             let generator = AVAssetImageGenerator(asset: source)
             generator.appliesPreferredTrackTransform = true
-            // Bound both decoder dimensions before/after right-angle
-            // orientation, then fit the independent bitmap into 128×72.
-            // A portrait decode must not be rejected just because its
-            // upright height exceeds the landscape cell height.
-            generator.maximumSize = CGSize(width: videoWidth, height: videoWidth)
+            // Timeline stays at 128×72. Draft covers retain orientation
+            // in a separately bounded 512×512 square decode budget.
+            generator.maximumSize = CGSize(width: purpose.width, height: purpose.width)
             // Bound seek approximation so thumbnails don't jump to arbitrary
             // far-away keyframes. This view represents the requested source
             // position; nearest presentation frame within 100ms is sufficient.
@@ -176,7 +190,8 @@ enum TimelineThumbnails {
                   decoded.actualTime <= requested + after
             else { throw DecodeIssue.unavailable }
             return try autoreleasepool {
-                try independentBitmap(decoded.image, maxWidth: videoWidth, maxHeight: videoHeight)
+                try independentBitmap(decoded.image, maxWidth: purpose.width, maxHeight: purpose.videoHeight,
+                                      decodeLimit: purpose.width, cover: purpose == .projectCover)
             }
         }
     }
@@ -184,10 +199,10 @@ enum TimelineThumbnails {
     /// Retain only a small independent 8-bit bitmap, not an AVFoundation
     /// decoder surface or a source image provider backed by a large image.
     private nonisolated static func independentBitmap(_ image: CGImage, maxWidth: Int,
-                                                      maxHeight: Int) throws -> CGImage {
+                                                      maxHeight: Int, decodeLimit: Int, cover: Bool) throws -> CGImage {
         let sourceWidth = image.width, sourceHeight = image.height
         guard sourceWidth > 0, sourceHeight > 0,
-              sourceWidth <= stillLimit, sourceHeight <= stillLimit
+              sourceWidth <= decodeLimit, sourceHeight <= decodeLimit
         else { throw DecodeIssue.unavailable }
         let scale = min(1, min(Double(maxWidth) / Double(sourceWidth), Double(maxHeight) / Double(sourceHeight)))
         let width = max(1, Int((Double(sourceWidth) * scale).rounded(.down)))
@@ -198,7 +213,7 @@ enum TimelineThumbnails {
                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { throw DecodeIssue.unavailable }
         bitmap.setBlendMode(.copy)
-        bitmap.interpolationQuality = .medium
+        bitmap.interpolationQuality = cover ? .high : .medium
         bitmap.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         try Task.checkCancellation()
         guard let copy = bitmap.makeImage() else { throw DecodeIssue.unavailable }
@@ -212,6 +227,7 @@ enum TimelineThumbnails {
 struct TimelineThumbnailView: View {
     let asset: MediaAsset
     let sourceTick: Int64
+    var purpose: TimelineThumbnails.Purpose = .timeline
 
     private struct RequestIdentity: Hashable {
         let assetID: UUID
@@ -219,6 +235,7 @@ struct TimelineThumbnailView: View {
         let kind: String
         let duration: Int64
         let tick: Int64
+        let purpose: TimelineThumbnails.Purpose
     }
 
     private struct Presented {
@@ -231,7 +248,7 @@ struct TimelineThumbnailView: View {
 
     private var identity: RequestIdentity {
         RequestIdentity(assetID: asset.id, filename: asset.filename, kind: asset.kind.rawValue,
-                        duration: asset.durationTicks, tick: sourceTick)
+                        duration: asset.durationTicks, tick: sourceTick, purpose: purpose)
     }
 
     var body: some View {
@@ -241,7 +258,7 @@ struct TimelineThumbnailView: View {
                 fallback
                 if let displayed, displayed.request == request {
                     Image(decorative: displayed.image, scale: 1, orientation: .up)
-                        .resizable().scaledToFill()
+                        .resizable().interpolation(purpose == .projectCover ? .high : .medium).scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .clipped()
                 }
@@ -257,7 +274,7 @@ struct TimelineThumbnailView: View {
             // of times while this exact cell's task remains visible.
             for attempt in 0..<5 {
                 guard !Task.isCancelled, activeIdentity == request else { return }
-                let outcome = await TimelineThumbnails.load(asset: asset, sourceTick: sourceTick)
+                let outcome = await TimelineThumbnails.load(asset: asset, sourceTick: sourceTick, purpose: purpose)
                 guard !Task.isCancelled, activeIdentity == request else { return }
                 switch outcome {
                 case .image(let frame):

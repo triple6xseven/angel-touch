@@ -782,3 +782,21 @@
 "Cedar Haze" = "Cedar Haze";
 "Precision rulers" = "Precision rulers";
 "Off by default. Keep the existing sliders or try the new interactive rulers." = "Off by default. Keep the existing sliders or try the new interactive rulers.";
+
+"Adding media to timeline" = "Adding media to timeline";
+"Add to timeline · %lld" = "Add to timeline · %lld";
+"Discard import" = "Discard import";
+"Your media is ready" = "Your media is ready";
+"Open your selected media on the timeline." = "Open your selected media on the timeline.";
+"Open video" = "Open video";
+"Add to timeline" = "Add to timeline";
+"Opening media…" = "Opening media…";
+"Workspace tasks" = "Workspace tasks";
+"No pending tasks" = "No pending tasks";
+"Open workspace tasks" = "Open workspace tasks";
+"Quick pocket options" = "Quick pocket options";
+"Largest projects" = "Largest projects";
+"Smallest projects" = "Smallest projects";
+"Calculating size…" = "Calculating size…";
+"Size unavailable" = "Size unavailable";
+"Dismiss" = "Dismiss";
