@@ -14,6 +14,8 @@ public struct PrivacyMask: Codable, Equatable, Sendable {
     // Both directions can each round up one endpoint. Keep a strict
     // bounded decode budget without reducing the original sampling cadence.
     public static let maximumSamples = Int(PrivacyTrackingPlan.maximumDuration / PrivacyTrackingPlan.step) + 3
+    /// Older builds fail closed when decoding paths above this count.
+    public static let legacyMaximumSamples = 302
     public static let maximumGapTicks: Int64 = 120
     public let style: Style
     public let region: UnitRegion
@@ -61,6 +63,7 @@ public struct PrivacyMask: Codable, Equatable, Sendable {
     }
 
     public var isTracked: Bool { !samples.isEmpty }
+    public var exceedsLegacySampleLimit: Bool { samples.count > Self.legacyMaximumSamples }
 
     public func covers(start: Int64, end: Int64, assetEnd: Int64) -> Bool {
         guard start >= 0, end > start, end <= assetEnd else { return false }

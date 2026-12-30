@@ -790,3 +790,4 @@
 
 "Split clips longer than 5 minutes to track." = "Split clips longer than 5 minutes to track.";
 "Tracking: up to 5 minutes" = "Tracking: up to 5 minutes";
+"Older builds cannot reopen this long track. Keep a pre-edit project backup before applying." = "Older builds cannot reopen this long track. Keep a pre-edit project backup before applying.";

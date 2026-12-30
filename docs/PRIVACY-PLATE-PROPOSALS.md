@@ -44,7 +44,13 @@ Longer tracks keep the same six-observations-per-second cadence; the
 bounded path holds at most 1,803 lightweight regions, not decoded video
 frames. The panel reports progress and supports cancellation without
 committing a partial path. Longer than five minutes requires splitting
-the clip. LONG_PRIVACY_TRACK_V1 requires a native 32-second fixture,
+the clip. Older builds (including build 255) reject more than 302
+observations, even in an otherwise familiar project format. They cannot
+reopen such editable drafts; keep a pre-edit portable project backup
+before using a longer path and do not downgrade to edit it. The panel
+warns before Apply when the actual path exceeds this threshold. The
+portable regression checks 302 and 303 observations through project
+encode/decode. LONG_PRIVACY_TRACK_V1 requires a native 32-second fixture,
 middle-anchor tracking, full-path serialization and actual exported
 cover pixels past the former 30-second limit.
 

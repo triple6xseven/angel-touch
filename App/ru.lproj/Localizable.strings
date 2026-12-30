@@ -790,3 +790,4 @@
 
 "Split clips longer than 5 minutes to track." = "Разделите клипы длиннее 5 минут для отслеживания.";
 "Tracking: up to 5 minutes" = "Отслеживание: до 5 минут";
+"Older builds cannot reopen this long track. Keep a pre-edit project backup before applying." = "Старые версии не откроют эту длинную маску. Перед применением сохраните резервную копию проекта.";

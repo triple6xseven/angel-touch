@@ -296,6 +296,10 @@ struct PrivacyMaskPanel: View {
                     } else {
                         Label("Tracked region — review every frame", systemImage: "checkmark.circle")
                             .font(.subheadline).foregroundStyle(palette.mint)
+                        if trackedPath?.exceedsLegacySampleLimit == true {
+                            Label("Older builds cannot reopen this long track. Keep a pre-edit project backup before applying.",systemImage:"exclamationmark.triangle")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         Button("Use a fixed region instead") { trackedPath = nil; offset = 0 }
                             .buttonStyle(.bordered)
                     }

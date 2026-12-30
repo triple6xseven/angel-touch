@@ -38,6 +38,23 @@ final class PrivacyTrackingPlanTests:XCTestCase {
         XCTAssertNil(PrivacyMask(style:.cover,region:region,samples:Array(repeating:samples[0],count:PrivacyMask.maximumSamples+1)))
     }
 
+    func testLegacyObservationBoundaryPreservesEditableProject() throws {
+        let r=try XCTUnwrap(UnitRegion(x:0.1,y:0.1,width:0.2,height:0.2))
+        for count in [302,303] {
+            let samples=(0..<count).map {PrivacyMask.Sample(tick:Int64($0)*100,region:r)}
+            let asset=MediaAsset(filename:"legacy-boundary.mov",kind:.video,durationTicks:Int64(count-1)*100)
+            let clip=Clip(assetID:asset.id,sourceDurationTicks:asset.durationTicks)
+            var project=Project(assets:[asset],clips:[clip])
+            let mask=try XCTUnwrap(PrivacyMask(style:.cover,region:r,samples:samples))
+            XCTAssertEqual(mask.exceedsLegacySampleLimit,count==303)
+            try project.setPrivacyMask(clipID:clip.id,mask:mask)
+            let data=try JSONEncoder().encode(project)
+            let restored=try JSONDecoder().decode(Project.self,from:data)
+            XCTAssertEqual(restored,project)
+            XCTAssertEqual(restored.clips[0].privacyMask?.samples.count,count)
+        }
+    }
+
     func testBoundariesAndOverflow() throws {
         for d in [Int64(120),121,600,18000,18001,36000,180000] {
             for a in [0,1,d/2,d-2,d-1] {
