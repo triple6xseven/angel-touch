@@ -63,6 +63,7 @@ private struct FixtureHost:View {
             try await lane("vfr_remux"){try await vfrRemuxChecks($0)}
             try await lane("photo_orientation"){try await photoOrientationChecks($0)}
             try await lane("codec_seek"){try await codecSeekChecks($0)}
+            try await lane("ebml_refusal"){try await ebmlRefusalChecks($0)}
             try await lane("interrupted_video"){try await interruptedVideoChecks($0)}
             try await lane("copy_benchmark"){try copyBenchmark($0)}
             try await lane("photos"){try await photoChecks($0)}
@@ -577,6 +578,77 @@ private struct FixtureHost:View {
 
     // Review-only diagnostic corpus: original test clips copied into Documents by the fixture workflow.
     // These are not shipping app resources or a third-party decoder.
+    private static func ebmlRefusalChecks(_ root:URL) async throws->[String:Any] {
+        let corpus=try FileManager.default.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:false)
+            .appendingPathComponent("CodecCorpus",isDirectory:true)
+        let fm=FileManager.default
+        let before=Set(try fm.contentsOfDirectory(atPath:root.path))
+        let specs:[(String,MediaIOEBMLProbe.DocumentType,String,String?)]=[
+            ("sample-av1.webm",.webm,"V_AV1",nil),
+            ("sample-vp8.webm",.webm,"V_VP8",nil),
+            ("sample-vp9.webm",.webm,"V_VP9",nil),
+            ("sample-ffv1.mkv",.matroska,"V_MS/VFW/FOURCC","FFV1")]
+        func refused(_ url:URL, limit:Int64?=nil,
+                     callback:(@MainActor (MediaIOEBMLProbe.StagedInspection)->Void)?=nil) async throws -> NSError {
+            let admitted:MediaIOInput
+            do { admitted=try await MediaIOConverter.open(url,in:root,writeLimit:limit,onVideoRefusal:callback) }
+            catch {
+                if error is MediaIOStageRetirementFailure || error is CancellationError { throw error }
+                return error as NSError
+            }
+            try admitted.stage.discardChecked()
+            throw Failure(message:"Unexpected native admission for refusal fixture")
+        }
+        var witnesses:[[String:Any]]=[]
+        for (name,type,codec,fourCC) in specs {
+            let url=corpus.appendingPathComponent(name), hash=try digest(url)
+            let baseline=try await refused(url)
+            try check(Set(try fm.contentsOfDirectory(atPath:root.path))==before,"baseline leaked stage")
+            var events:[MediaIOEBMLProbe.StagedInspection]=[]
+            var callbackSawRetiredStage=false
+            let diagnosed=try await refused(url,callback:{ witness in
+                events.append(witness)
+                callbackSawRetiredStage=(try? Set(fm.contentsOfDirectory(atPath:root.path)))==before
+            })
+            try check(baseline.domain==diagnosed.domain && baseline.code==diagnosed.code,"diagnostic changed native error")
+            try check(events.count==1 && callbackSawRetiredStage,"missing/duplicate diagnostic or stage not retired")
+            guard let observed=events.first,let evidence=observed.evidence,let tracks=evidence.tracks else{throw Failure(message:"missing staged EBML evidence")}
+            try check(evidence.documentType==type && tracks.count==1 && tracks[0].codecID==codec && tracks[0].declaredVFWFourCC==fourCC,"codec declaration mismatch")
+            let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? -1
+            try check(observed.bytesRead==min(size,MediaIOEBMLProbe.maximumPrefixBytes),"unbounded EBML read")
+            let unchanged=try digest(url)==hash
+            try check(Set(try fm.contentsOfDirectory(atPath:root.path))==before && unchanged,"diagnostic leaked a stage or changed original")
+            witnesses.append(["file":name,"domain":diagnosed.domain,"code":diagnosed.code,"codec_declaration":codec,"VFW_fourCC":fourCC ?? "","bytes_read":observed.bytesRead,"after_retirement":callbackSawRetiredStage])
+        }
+        var unrelated=0
+        let webm=corpus.appendingPathComponent("sample-av1.webm")
+        let copyError=try await refused(webm,limit:0,callback:{_ in unrelated+=1})
+        let expectedCopyError=MediaIOIssue.storageLimit as NSError
+        try check(copyError.code==expectedCopyError.code && copyError.domain==expectedCopyError.domain && unrelated==0,"copy refusal generated codec metadata")
+        let unrelatedMovie=corpus.appendingPathComponent("sample-av1.mp4")
+        let unrelatedBaseline=try await refused(unrelatedMovie)
+        let unrelatedDiagnostic=try await refused(unrelatedMovie,callback:{_ in unrelated+=1})
+        try check(unrelatedDiagnostic.domain==unrelatedBaseline.domain && unrelatedDiagnostic.code==unrelatedBaseline.code && unrelated==0,"non-EBML refusal gained false evidence")
+        // Actual native video and still admission must never emit a refusal.
+        let control=corpus.appendingPathComponent("control-h264.mp4")
+        let movie=try await MediaIOConverter.open(control,in:root,onVideoRefusal:{_ in unrelated+=1})
+        try check(movie.probe.kind == .video,"native control admission")
+        try movie.stage.discardChecked()
+        let photoURL=root.appendingPathComponent("refusal-control.png")
+        try alphaControl(photoURL,translucent:false)
+        let photo=try await MediaIOConverter.open(photoURL,in:root,onVideoRefusal:{_ in unrelated+=1})
+        try check(photo.probe.kind == .image,"native photo control admission")
+        try photo.stage.discardChecked();try fm.removeItem(at:photoURL)
+        let canceled=await Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            do {let unexpected=try await MediaIOConverter.open(webm,in:root,onVideoRefusal:{_ in unrelated+=1});try unexpected.stage.discardChecked();return false}
+            catch is CancellationError {return true}
+            catch {return false}
+        }.value
+        try check(canceled && unrelated==0 && Set(try fm.contentsOfDirectory(atPath:root.path))==before,"cancellation/control diagnostic or stage leak")
+        return ["ok":true,"native_refusals":witnesses,"copy_nonEBML_photo_video_cancel_no_diagnostic":true,"scope":"Declarations only; not decoder or playback capability."]
+    }
+
     private static func codecSeekChecks(_ root:URL) async throws->[String:Any] {
         let corpus=try FileManager.default.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:false)
             .appendingPathComponent("CodecCorpus",isDirectory:true)
