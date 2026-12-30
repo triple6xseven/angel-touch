@@ -119,6 +119,9 @@ enum DebugSpeedSmoke {
         let root = fm.temporaryDirectory.appendingPathComponent("AngelSpeed-" + UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: root) }
+        // Capture the independent source-clock/encoder evidence first, even
+        // if the separately mandatory legacy native gate times out later.
+        try await DebugPitchSmoke.qualifySourceClock(root:root)
         let videoURL = root.appendingPathComponent("reference.mov")
         let audioURL = root.appendingPathComponent("diagnostic.wav")
         try await DebugPrivacySmoke.writeFixture(videoURL, showUntil: 24)

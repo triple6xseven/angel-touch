@@ -43,7 +43,7 @@ cleanup() {
   # Preserve bounded, synthetic-only failure evidence before deleting the VM.
   # Never turn an absent/failed receipt into a passing job.
   if [[ "$status" -ne 0 && -n "${DATA:-}" ]]; then
-    for diagnostic in Angel-terminal-audio-diagnostic.json Angel-terminal-audio-diagnostic-post.json Angel-terminal-recovery-phase.json Angel-terminal-phase-witness.json Angel-silent-split-receipt.json Angel-silent-split.mp4 Angel-silent-split-native-control.mp4 Angel-scaled-pcm-diagnostic.json Angel-scaled-pcm-probe-error.json Angel-scaled-recovery-attempts.json Angel-deterministic-pcm-receipt.json Angel-deterministic-preserve-receipt.json Angel-deterministic-gap.wav Angel-deterministic-gap.m4a Angel-deterministic-preserve.wav Angel-deterministic-preserve.m4a; do
+    for diagnostic in Angel-terminal-audio-diagnostic.json Angel-terminal-audio-diagnostic-post.json Angel-terminal-recovery-phase.json Angel-terminal-phase-witness.json Angel-silent-split-receipt.json Angel-silent-split.mp4 Angel-silent-split-native-control.mp4 Angel-scaled-pcm-diagnostic.json Angel-scaled-pcm-probe-error.json Angel-scaled-recovery-attempts.json Angel-deterministic-pcm-receipt.json Angel-deterministic-preserve-receipt.json Angel-deterministic-gap.wav Angel-deterministic-gap.m4a Angel-deterministic-preserve.wav Angel-deterministic-preserve.m4a Angel-exact-gap.m4a Angel-exact-preserve.m4a Angel-exact-gap-receipt.json Angel-exact-preserve-receipt.json; do
       if [[ -s "$DATA/tmp/$diagnostic" ]]; then cp "$DATA/tmp/$diagnostic" "$OUT/$diagnostic" || true; fi
     done
     if [[ -s "$DATA/tmp/Angel-preview-inspection.json" ]]; then
@@ -150,9 +150,25 @@ wait_file "$speed" 600
 cp "$speed" "$OUT/Angel-speed-receipt.json"
 test -s "$DATA/tmp/Angel-terminal-audio-diagnostic.json"
 cp "$DATA/tmp/Angel-terminal-audio-diagnostic.json" "$OUT/Angel-terminal-audio-diagnostic.json"
-for fixture in Angel-speed-tail.mp4 Angel-silent-split.mp4 Angel-silent-split-native-control.mp4 Angel-deterministic-gap.wav Angel-deterministic-gap.m4a Angel-deterministic-preserve.wav Angel-deterministic-preserve.m4a Angel-deterministic-pcm-receipt.json Angel-deterministic-preserve-receipt.json Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4 Angel-pitch-preserve.mp4 Angel-pitch-preserve.m4a Angel-pitch-follow.mp4 Angel-pitch-follow.m4a Angel-pitch-captioned.mp4 Angel-pitch-gaps.m4a Angel-pitch-gaps.mp4 Angel-pitch-gaps-clean.mp4 Angel-reverse-copy.mp4 Angel-reverse-portrait.mp4; do
+for fixture in Angel-speed-tail.mp4 Angel-silent-split.mp4 Angel-silent-split-native-control.mp4 Angel-deterministic-gap.wav Angel-deterministic-gap.m4a Angel-deterministic-preserve.wav Angel-deterministic-preserve.m4a Angel-deterministic-pcm-receipt.json Angel-deterministic-preserve-receipt.json Angel-exact-gap.m4a Angel-exact-preserve.m4a Angel-exact-gap-receipt.json Angel-exact-preserve-receipt.json Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4 Angel-pitch-preserve.mp4 Angel-pitch-preserve.m4a Angel-pitch-follow.mp4 Angel-pitch-follow.m4a Angel-pitch-captioned.mp4 Angel-pitch-gaps.m4a Angel-pitch-gaps.mp4 Angel-pitch-gaps-clean.mp4 Angel-reverse-copy.mp4 Angel-reverse-portrait.mp4; do
   if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
 done
+python3 - "$OUT" <<'PYEXACTAAC'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+for name, schema in [
+    ("Angel-deterministic-pcm-receipt.json", "DETERMINISTIC_PCM_GAP_V1"),
+    ("Angel-deterministic-preserve-receipt.json", "DETERMINISTIC_PCM_PRESERVE_V1"),
+    ("Angel-exact-gap-receipt.json", "EXACT_AAC_CLOCK_V1"),
+    ("Angel-exact-preserve-receipt.json", "EXACT_AAC_CLOCK_V1"),
+]:
+    path = root / name
+    if not path.is_file():
+        sys.exit("Missing independent PCM/AAC receipt: " + name)
+    receipt = json.loads(path.read_text())
+    if receipt.get("schema") != schema or receipt.get("ok") is not True:
+        sys.exit("Independent PCM/AAC qualification failed: " + name)
+PYEXACTAAC
 python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
 import json, sys
 with open(sys.argv[1]) as file:

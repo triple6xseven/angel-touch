@@ -403,6 +403,87 @@ enum TimelinePCMExport {
         return Array(converted[offset...])
     }
 
+    /// Candidate encoder for an already-rendered, exact 48 kHz stereo
+    /// timeline. This is intentionally disconnected from the shipping routes
+    /// until the native clock witness qualifies. The producer owns source
+    /// coverage; this boundary refuses any incomplete or non-finite block.
+    @MainActor
+    static func encodeExactPCM(frameCount: Int64, to destination: URL,
+                               read: (Range<Int64>) throws -> [Float]) async throws {
+        guard frameCount > 0, frameCount <= DeterministicPCMSpan.maximumOutputFrames,
+              destination.isFileURL, destination.pathExtension.lowercased() == "m4a",
+              !FileManager.default.fileExists(atPath:destination.path)
+        else { throw TimingError(detail:"Exact PCM destination or extent is invalid.") }
+
+        var asbd = AudioStreamBasicDescription(mSampleRate:Double(rate),
+            mFormatID:kAudioFormatLinearPCM,
+            mFormatFlags:kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+            mBytesPerPacket:4,mFramesPerPacket:1,mBytesPerFrame:4,
+            mChannelsPerFrame:2,mBitsPerChannel:16,mReserved:0)
+        var desc: CMAudioFormatDescription?
+        let status = CMAudioFormatDescriptionCreate(allocator:kCFAllocatorDefault,
+            asbd:&asbd,layoutSize:0,layout:nil,magicCookieSize:0,magicCookie:nil,
+            extensions:nil,formatDescriptionOut:&desc)
+        guard status == noErr, let desc else { throw TimingError(detail:"Exact PCM format could not be created.") }
+        let writer = try AVAssetWriter(outputURL:destination,fileType:.m4a)
+        let input = AVAssetWriterInput(mediaType:.audio,outputSettings:aac,sourceFormatHint:desc)
+        input.expectsMediaDataInRealTime = false
+        guard writer.canApply(outputSettings:aac,forMediaType:.audio),writer.canAdd(input)
+        else { throw TimingError(detail:"Exact AAC encoder unavailable.") }
+        writer.add(input)
+        var completed = false
+        defer {
+            if !completed {
+                if writer.status == .writing { writer.cancelWriting() }
+                try? FileManager.default.removeItem(at:destination)
+            }
+        }
+        guard writer.startWriting() else { throw writer.error ?? TimingError(detail:"Exact writer start failed.") }
+        writer.startSession(atSourceTime:.zero)
+        var cursor: Int64 = 0
+        var lastProgress = ProcessInfo.processInfo.systemUptime
+        while cursor < frameCount {
+            try Task.checkCancellation()
+            guard writer.status == .writing,ProcessInfo.processInfo.systemUptime-lastProgress<30
+            else { throw writer.error ?? TimingError(detail:"Exact AAC writer stalled.") }
+            if !input.isReadyForMoreMediaData {
+                try await Task.sleep(nanoseconds:5_000_000)
+                continue
+            }
+            let end = min(frameCount,cursor+4096), count = Int(end-cursor)
+            let pcm = try read(cursor..<end)
+            guard pcm.count == count*2,pcm.allSatisfy(\.isFinite)
+            else { throw TimingError(detail:"Exact PCM producer omitted or invalidated samples.") }
+            // Final quantization only: no independent voice clipping.
+            let words = pcm.map { sample -> Int16 in
+                let scaled = (Double(max(-1,min(1,sample)))*32768).rounded()
+                return Int16(max(-32768,min(32767,scaled))).littleEndian
+            }
+            var block: CMBlockBuffer?
+            guard CMBlockBufferCreateWithMemoryBlock(allocator:kCFAllocatorDefault,memoryBlock:nil,
+                    blockLength:count*4,blockAllocator:kCFAllocatorDefault,customBlockSource:nil,
+                    offsetToData:0,dataLength:count*4,flags:kCMBlockBufferAssureMemoryNowFlag,
+                    blockBufferOut:&block) == noErr, let block
+            else { throw TimingError(detail:"Exact PCM block allocation failed.") }
+            let copy = words.withUnsafeBytes { bytes -> OSStatus in
+                guard let address = bytes.baseAddress else { return -1 }
+                return CMBlockBufferReplaceDataBytes(with:address,blockBuffer:block,offsetIntoDestination:0,
+                    dataLength:count*4)
+            }
+            guard copy == noErr else { throw TimingError(detail:"Exact PCM block copy failed.") }
+            let buffer = try makeBuffer(block:block,format:desc,start:cursor,count:count)
+            guard input.append(buffer) else { throw writer.error ?? TimingError(detail:"Exact PCM append failed.") }
+            cursor = end; lastProgress = ProcessInfo.processInfo.systemUptime
+            await Task.yield()
+        }
+        input.markAsFinished()
+        writer.endSession(atSourceTime:CMTime(value:frameCount,timescale:rate))
+        await writer.finishWriting()
+        try Task.checkCancellation()
+        guard writer.status == .completed else { throw writer.error ?? TimingError(detail:"Exact AAC writer did not finish.") }
+        completed = true
+    }
+
     private struct Job: @unchecked Sendable {
         let asset: AVAsset
         let mix: AVAudioMix?

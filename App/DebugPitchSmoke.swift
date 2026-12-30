@@ -143,7 +143,10 @@ enum DebugPitchSmoke {
         else { throw Failure(detail: "Canonical pitch fixture.") }
         let canonical = [DeterministicPCMRenderer(span:ca),DeterministicPCMRenderer(span:cb)]
         let islands = [ia,ib]
-        var streams = try islands.map { try PitchPreservingPCMStream(island:$0) }
+        var streams = try islands.enumerated().map {
+            try PitchPreservingPCMStream(island:$0.element,
+                maximumInputMagnitude:canonical[$0.offset].maximumOutputMagnitude)
+        }
         let stem = preservePitch ? "deterministic-preserve" : "deterministic-gap"
         let schema = preservePitch ? "DETERMINISTIC_PCM_PRESERVE_V1" : "DETERMINISTIC_PCM_GAP_V1"
         let wave = root.appendingPathComponent(stem + ".wav")
@@ -264,6 +267,64 @@ enum DebugPitchSmoke {
             "originalUnchanged":true],options:[.prettyPrinted,.sortedKeys])
         let receipt = preservePitch ? "Angel-deterministic-preserve-receipt.json" : "Angel-deterministic-pcm-receipt.json"
         try data.write(to:fm.temporaryDirectory.appendingPathComponent(receipt),options:.atomic)
+        // A separate controlled 48 kHz writer replaces the system M4A
+        // preset only in this witness. Keep the prior 44.1 kHz padded file for
+        // direct A/B comparison; never hide a failed exact-clock receipt.
+        let exactName = preservePitch ? "Angel-exact-preserve" : "Angel-exact-gap"
+        let exactReceipt = fm.temporaryDirectory.appendingPathComponent(exactName+"-receipt.json")
+        do {
+            let exact = root.appendingPathComponent(exactName+".m4a")
+            let input = try AVAudioFile(forReading:wave,commonFormat:.pcmFormatFloat32,interleaved:false)
+            guard input.length==expected,input.processingFormat.sampleRate==48_000,
+                  input.processingFormat.channelCount==2 else { throw Failure(detail:"Exact WAV not canonical.") }
+            try await TimelinePCMExport.encodeExactPCM(frameCount:expected,to:exact) { range in
+                let count = range.count
+                guard let buffer = AVAudioPCMBuffer(pcmFormat:input.processingFormat,frameCapacity:AVAudioFrameCount(count))
+                else { throw Failure(detail:"Exact encoder could not allocate input.") }
+                input.framePosition=range.lowerBound
+                try input.read(into:buffer,frameCount:AVAudioFrameCount(count))
+                guard Int(buffer.frameLength)==count,input.framePosition==range.upperBound,
+                      let l=buffer.floatChannelData?[0],let r=buffer.floatChannelData?[1]
+                else { throw Failure(detail:"Exact encoder read incomplete source.") }
+                return (0..<count).flatMap { [l[$0],r[$0]] }
+            }
+            let proof = fm.temporaryDirectory.appendingPathComponent(exactName+".m4a")
+            if fm.fileExists(atPath:proof.path) { try fm.removeItem(at:proof) }
+            try fm.copyItem(at:exact,to:proof)
+            let asset = AVURLAsset(url:exact)
+            let duration = try await asset.load(.duration)
+            let tracks = try await asset.loadTracks(withMediaType:.audio)
+            guard tracks.count==1,let track=tracks.first else { throw Failure(detail:"Exact AAC track count.") }
+            let range = try await track.load(.timeRange)
+            let formats = try await track.load(.formatDescriptions)
+            let expectedTime = CMTime(value:expected,timescale:48_000)
+            let observedRate = formats.first.flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee.mSampleRate } ?? 0
+            let early = try await probe(asset:asset,start:0.6)
+            let late = try await probe(asset:asset,start:2.4)
+            let tail = try await probe(asset:asset,start:3.90,window:0.095)
+            let beginning = try await probe(asset:asset,start:0.05,window:0.2,allowSilence:true)
+            let middle = try await probe(asset:asset,start:1.55,window:0.25,allowSilence:true)
+            let ending = try await probe(asset:asset,start:4.9,window:0.1,allowSilence:true)
+            let marker = preservePitch ? try await probe(asset:asset,start:1.36,window:0.035) : nil
+            let markerOK = marker.map { abs($0.frequency-990)<=15 && $0.count==1680 && $0.rms>0.01 } ?? true
+            let clockOK = duration == expectedTime && range.start == .zero && range.duration == expectedTime && observedRate==48_000
+            let signalOK = abs(early.frequency-(preservePitch ? 440 : 880))<=15 &&
+                abs(late.frequency-(preservePitch ? 440 : 220))<=15 &&
+                abs(tail.frequency-(preservePitch ? 440 : 220))<=15 && tail.count==4560 &&
+                tail.rms>0.01 && ending.count==4800 && max(beginning.rms,middle.rms,ending.rms)<0.01 &&
+                markerOK
+            var evidence: [String:Any] = ["schema":"EXACT_AAC_CLOCK_V1","ok":clockOK && signalOK,
+                "sampleRate":observedRate,"duration":duration.seconds,"trackStart":range.start.seconds,
+                "trackDuration":range.duration.seconds,"fastHz":early.frequency,"slowHz":late.frequency,
+                "activeTailFrames":tail.count,"tailHz":tail.frequency,"endingFrames":ending.count,
+                "gapRMS":[beginning.rms,middle.rms,ending.rms]]
+            if let marker { evidence["fastTerminalMarkerHz"]=marker.frequency; evidence["fastTerminalMarkerFrames"]=marker.count }
+            try JSONSerialization.data(withJSONObject:evidence,options:[.prettyPrinted,.sortedKeys]).write(to:exactReceipt,options:.atomic)
+        } catch is CancellationError { throw CancellationError() }
+        catch {
+            try JSONSerialization.data(withJSONObject:["schema":"EXACT_AAC_CLOCK_V1","ok":false,
+                "error":error.localizedDescription]).write(to:exactReceipt,options:.atomic)
+        }
         return schema + ": exact 240,000-frame local WAV, native AAC, 4,560-frame active tail and explicit gaps, original sample clock."
     }
 
@@ -316,6 +377,28 @@ enum DebugPitchSmoke {
         }
     }
 
+    static func qualifySourceClock(root: URL) async throws {
+        let source = root.appendingPathComponent("independent-source-clock.wav")
+        try DebugAudioMixSmoke.writeDiagnosticWave(source,frequency:440,early:0.1,
+                                                    later:0.32,length:2,pitchTailWitness:true)
+        // A separate actual local source-clock render. Its receipt remains
+        // independent of the still-unqualified native pitch/read routes.
+        do { _ = try await qualifyDeterministicGap(source: source, root: root) }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            let path = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-deterministic-pcm-receipt.json")
+            try JSONSerialization.data(withJSONObject: ["schema":"DETERMINISTIC_PCM_GAP_V1","ok":false,
+                "error":error.localizedDescription]).write(to:path,options:.atomic)
+        }
+        do { _ = try await qualifyDeterministicGap(source:source,root:root,preservePitch:true) }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            let path = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-deterministic-preserve-receipt.json")
+            try JSONSerialization.data(withJSONObject:["schema":"DETERMINISTIC_PCM_PRESERVE_V1","ok":false,
+                "error":error.localizedDescription]).write(to:path,options:.atomic)
+        }
+    }
+
     static func run(video: MediaAsset, audio _: MediaAsset, root: URL) async throws -> String {
         // This fixture owns a distinct late-frequency marker and intentional
         // silence; the earlier speed/gain fixture remains untouched.
@@ -342,22 +425,6 @@ enum DebugPitchSmoke {
         let fastAudio = Clip(assetID: audio.id, sourceDurationTicks: 1200, track: 1, playbackSpeed: .double)
         let slowAudio = Clip(assetID: audio.id, sourceDurationTicks: 1200, timelineStartTicks: 600, track: 2, playbackSpeed: .half)
         var project = Project(assets: [video,audio], clips: [fast,slow,fastAudio,slowAudio], canvasWidth: 320,canvasHeight: 180)
-        // A separate actual local source-clock render. Its receipt remains
-        // independent of the still-unqualified native pitch/read routes.
-        do { _ = try await qualifyDeterministicGap(source: source, root: root) }
-        catch is CancellationError { throw CancellationError() }
-        catch {
-            let path = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-deterministic-pcm-receipt.json")
-            try JSONSerialization.data(withJSONObject: ["schema":"DETERMINISTIC_PCM_GAP_V1","ok":false,
-                "error":error.localizedDescription]).write(to:path,options:.atomic)
-        }
-        do { _ = try await qualifyDeterministicGap(source:source,root:root,preservePitch:true) }
-        catch is CancellationError { throw CancellationError() }
-        catch {
-            let path = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-deterministic-preserve-receipt.json")
-            try JSONSerialization.data(withJSONObject:["schema":"DETERMINISTIC_PCM_PRESERVE_V1","ok":false,
-                "error":error.localizedDescription]).write(to:path,options:.atomic)
-        }
         // Preserve the alternative source-clock experiment; qualification
         // below must still pass independently on the unmodified graph.
         do { try await DebugScaledPCMProbe.run(project: project, audio: audio, source: source, original: original, root: root) }
