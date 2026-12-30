@@ -206,6 +206,7 @@ enum TimelinePCMExport {
         defer { if read.status == .reading { read.cancelReading() }; withExtendedLifetime(source) {} }
         var buffers: [CMSampleBuffer] = []
         var cursor = sourceWindow.lowerBound
+        var decodedFormat: CMFormatDescription?
         #if DEBUG
         let isSyntheticSpeedTest = ProcessInfo.processInfo.arguments.contains("--angel-speed-smoke")
         var observed: [[String: Int64]] = []
@@ -221,6 +222,7 @@ enum TimelinePCMExport {
             }
             #endif
             guard let (buffer,span) = try normalized(sample, timelineEnd: sourceWindow.upperBound, previousEnd: nil) else { continue }
+            decodedFormat = CMSampleBufferGetFormatDescription(buffer)
             if span.end <= sourceWindow.lowerBound { continue }
             let low = max(span.start, sourceWindow.lowerBound)
             guard low == cursor, span.end <= sourceWindow.upperBound,
@@ -274,9 +276,112 @@ enum TimelinePCMExport {
                 }
             }
             #endif
+            // The native reader can end short when it resamples 16 kHz PCM.
+            // Only recover a wholly missing suffix from the exact uncompressed
+            // mono source, anchored to its native frame grid and physical EOF.
+            // A partial direct recovery, ambiguous track or other format stays
+            // an error rather than splicing unverified samples.
+            if read.status == .completed, cursor == sourceWindow.lowerBound, buffers.isEmpty,
+               let format = decodedFormat,
+               let values = try await nativeMonoSuffix(url: sourceURL, track: sourceTrack,
+                                                       window: sourceWindow) {
+                var samples: [Int16] = []
+                samples.reserveCapacity(values.count * 2)
+                for value in values {
+                    let scaled = Int16(clamping: Int((value * gain * 32_768).rounded())).littleEndian
+                    samples.append(scaled); samples.append(scaled)
+                }
+                let bytes = samples.count * MemoryLayout<Int16>.size
+                var block: CMBlockBuffer?
+                guard CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault,
+                    memoryBlock: nil, blockLength: bytes, blockAllocator: kCFAllocatorDefault,
+                    customBlockSource: nil, offsetToData: 0, dataLength: bytes,
+                    flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block) == noErr,
+                    let block,
+                    samples.withUnsafeBytes({ raw in
+                        guard let base = raw.baseAddress else { return OSStatus(-1) }
+                        return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: block,
+                            offsetIntoDestination: 0, dataLength: bytes)
+                    }) == noErr else { throw TimingError(detail: "Cannot write native terminal PCM.") }
+                return [try makeBuffer(block: block, format: format, start: start, count: values.count)]
+            }
             throw read.error ?? TimingError(detail: "Direct terminal source incomplete: \(cursor)..<\(sourceWindow.upperBound).")
         }
         return buffers
+    }
+
+    /// One deliberately narrow fallback supported by the native probes: a
+    /// zero-origin, 16-bit mono 16 kHz PCM WAV file, ending at its physical EOF.
+    /// The input starts on the integer 3:1 sample grid. Normal converter
+    /// priming must emit exactly three output frames per real input frame.
+    /// No inferred phase, resampled seek, silence, or repeated samples.
+    static func nativeMonoSuffix(url: URL, track: AVAssetTrack,
+                                 window: Range<Int64>) async throws -> [Float]? {
+        guard url.isFileURL, url.pathExtension.lowercased() == "wav",
+              window.lowerBound >= 0, !window.isEmpty,
+              window.count <= Int(PCMTerminalRecovery.maximumFrames) else { return nil }
+        let trackRange = try await track.load(.timeRange)
+        guard trackRange.isValid, trackRange.start.isNumeric, trackRange.duration.isNumeric,
+              CMTimeCompare(trackRange.start, .zero) == 0,
+              CMTimeCompare(CMTimeRangeGetEnd(trackRange),
+                            CMTime(value: window.upperBound, timescale: rate)) == 0,
+              window.upperBound.isMultiple(of: 3) else { return nil }
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let sourceTracks = try await asset.loadTracks(withMediaType: .audio)
+        guard sourceTracks.count == 1, sourceTracks.first?.trackID == track.trackID else { return nil }
+        let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let native = file.fileFormat.streamDescription.pointee
+        let inputFormat = file.processingFormat
+        guard native.mFormatID == kAudioFormatLinearPCM, native.mSampleRate == 16_000,
+              native.mChannelsPerFrame == 1, native.mBitsPerChannel == 16,
+              native.mBytesPerFrame == 2, native.mFramesPerPacket == 1,
+              native.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0,
+              native.mFormatFlags & (kAudioFormatFlagIsFloat | kAudioFormatFlagIsBigEndian) == 0,
+              inputFormat.sampleRate == 16_000, inputFormat.channelCount == 1,
+              file.length == window.upperBound / 3 else { return nil }
+        let count = Int(min(file.length, 4096))
+        guard count > 0 else { return nil }
+        let first = file.length - Int64(count)
+        let firstOutput = first * 3
+        guard firstOutput <= window.lowerBound,
+              let input = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: AVAudioFrameCount(count)),
+              let destination = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
+                                              channels: 1, interleaved: false),
+              let converter = AVAudioConverter(from: inputFormat, to: destination) else { return nil }
+        file.framePosition = first
+        try file.read(into: input, frameCount: AVAudioFrameCount(count))
+        guard Int(input.frameLength) == count, file.framePosition == file.length,
+              let plane = input.floatChannelData?[0] else { return nil }
+        converter.primeMethod = .normal
+        var consumed = 0, converted: [Float] = []
+        converted.reserveCapacity(count * 3)
+        var finished = false
+        for _ in 0..<8 {
+            try Task.checkCancellation()
+            guard let output = AVAudioPCMBuffer(pcmFormat: destination, frameCapacity: 4096) else { return nil }
+            var error: NSError?
+            let status = converter.convert(to: output, error: &error) { requested, ioStatus in
+                let take = min(Int(requested), count - consumed)
+                guard take > 0 else { ioStatus.pointee = .endOfStream; return nil }
+                guard let chunk = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: AVAudioFrameCount(take)),
+                      let target = chunk.floatChannelData?[0] else { ioStatus.pointee = .noDataNow; return nil }
+                target.update(from: plane.advanced(by: consumed), count: take)
+                chunk.frameLength = AVAudioFrameCount(take)
+                consumed += take
+                ioStatus.pointee = .haveData
+                return chunk
+            }
+            if let error { throw error }
+            guard status != .error, let samples = output.floatChannelData?[0],
+                  converted.count + Int(output.frameLength) <= count * 3 else { return nil }
+            converted.append(contentsOf: UnsafeBufferPointer(start: samples, count: Int(output.frameLength)))
+            if status == .endOfStream { finished = true; break }
+        }
+        guard finished, consumed == count, converted.count == count * 3,
+              converted.allSatisfy({ $0.isFinite && abs($0) <= 2 }) else { return nil }
+        let offset = Int(window.lowerBound - firstOutput)
+        guard offset >= 0, offset + window.count == converted.count else { return nil }
+        return Array(converted[offset...])
     }
 
     private struct Job: @unchecked Sendable {

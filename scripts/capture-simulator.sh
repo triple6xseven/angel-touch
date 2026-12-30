@@ -43,7 +43,7 @@ cleanup() {
   # Preserve bounded, synthetic-only failure evidence before deleting the VM.
   # Never turn an absent/failed receipt into a passing job.
   if [[ "$status" -ne 0 && -n "${DATA:-}" ]]; then
-    for diagnostic in Angel-terminal-audio-diagnostic.json Angel-terminal-audio-diagnostic-post.json Angel-terminal-recovery-phase.json; do
+    for diagnostic in Angel-terminal-audio-diagnostic.json Angel-terminal-audio-diagnostic-post.json Angel-terminal-recovery-phase.json Angel-terminal-phase-witness.json Angel-silent-split-receipt.json; do
       if [[ -s "$DATA/tmp/$diagnostic" ]]; then cp "$DATA/tmp/$diagnostic" "$OUT/$diagnostic" || true; fi
     done
     if [[ -s "$DATA/tmp/Angel-preview-inspection.json" ]]; then
@@ -150,7 +150,7 @@ wait_file "$speed" 540
 cp "$speed" "$OUT/Angel-speed-receipt.json"
 test -s "$DATA/tmp/Angel-terminal-audio-diagnostic.json"
 cp "$DATA/tmp/Angel-terminal-audio-diagnostic.json" "$OUT/Angel-terminal-audio-diagnostic.json"
-for fixture in Angel-speed-tail.mp4 Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4 Angel-pitch-preserve.mp4 Angel-pitch-preserve.m4a Angel-pitch-follow.mp4 Angel-pitch-follow.m4a Angel-pitch-captioned.mp4 Angel-pitch-gaps.m4a Angel-pitch-gaps.mp4 Angel-pitch-gaps-clean.mp4 Angel-reverse-copy.mp4 Angel-reverse-portrait.mp4; do
+for fixture in Angel-speed-tail.mp4 Angel-silent-split.mp4 Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4 Angel-pitch-preserve.mp4 Angel-pitch-preserve.m4a Angel-pitch-follow.mp4 Angel-pitch-follow.m4a Angel-pitch-captioned.mp4 Angel-pitch-gaps.m4a Angel-pitch-gaps.mp4 Angel-pitch-gaps-clean.mp4 Angel-reverse-copy.mp4 Angel-reverse-portrait.mp4; do
   if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
 done
 python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
@@ -161,6 +161,10 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native speed smoke did not pass; see Angel-speed-receipt.json")
 if not any("VIDEO_TERMINAL_GRID_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Terminal 405-frame native grid witness missing")
+if not any("SILENT_SPLIT_GRID_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Silent split picture grid witness missing")
+if not any("NATIVE_MONO_PHASE_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native mono source phase witness missing")
 if not any("AUDIO_TERMINAL_SOURCE_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Exact active terminal source audio proof missing")
 if not any("VELOCITY_V1" in observation for observation in receipt.get("observations", [])):

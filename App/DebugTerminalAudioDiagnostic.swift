@@ -14,6 +14,102 @@ enum DebugTerminalAudioDiagnostic {
         var errorDescription: String? { detail }
     }
 
+    /// Distinct asymmetric source; compare bounded production conversion
+    /// against a separate decode/converter starting at the physical origin.
+    /// Both common-grid and one-frame off-grid suffixes must match including
+    /// the pre-AAC overlap. A repeated tone or RMS alone could hide a shift.
+    static func qualifyPhase(root: URL, original: Data) async throws -> String {
+        guard original.count == 64_044 else { throw Failure(detail: "Invalid phase fixture header.") }
+        var bytes = Data(original.prefix(44))
+        var state: UInt32 = 0x7f31_2ab1
+        for i in 0..<32_000 {
+            state = state &* 1_664_525 &+ 1_013_904_223
+            let noise = Double(Int32(state >> 16) - 32_768) / 32_768
+            let x = Double(i)
+            let value = Int16((10_000 * sin(x * 0.051 + x*x*0.000002)
+                              + 4_000 * noise + Double((i / 79) % 7 - 3) * 700).rounded())
+            var word = value.littleEndian
+            withUnsafeBytes(of: &word) { bytes.append(contentsOf: $0) }
+        }
+        let url = root.appendingPathComponent("asymmetric-terminal.wav")
+        try bytes.write(to: url, options: .atomic)
+        let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let fmt = file.processingFormat
+        guard file.length == 32_000, fmt.sampleRate == 16_000, fmt.channelCount == 1,
+              let input = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 32_000),
+              let dest = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
+                                       channels: 1, interleaved: false),
+              let converter = AVAudioConverter(from: fmt, to: dest)
+        else { throw Failure(detail: "Cannot create full-origin phase witness.") }
+        try file.read(into: input, frameCount: 32_000)
+        guard input.frameLength == 32_000, let plane = input.floatChannelData?[0] else {
+            throw Failure(detail: "Incomplete full-origin phase witness.")
+        }
+        converter.primeMethod = .normal
+        var consumed = 0, reference: [Float] = [], finished = false
+        for _ in 0..<32 {
+            try Task.checkCancellation()
+            guard let output = AVAudioPCMBuffer(pcmFormat: dest, frameCapacity: 4096) else {
+                throw Failure(detail: "Cannot allocate phase reference.")
+            }
+            var error: NSError?
+            let status = converter.convert(to: output, error: &error) { requested, ioStatus in
+                let take = min(32_000 - consumed, Int(requested))
+                guard take > 0 else { ioStatus.pointee = .endOfStream; return nil }
+                guard let chunk = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(take)),
+                      let target = chunk.floatChannelData?[0] else { ioStatus.pointee = .noDataNow; return nil }
+                target.update(from: plane.advanced(by: consumed), count: take)
+                chunk.frameLength = AVAudioFrameCount(take)
+                consumed += take
+                ioStatus.pointee = .haveData
+                return chunk
+            }
+            if let error { throw error }
+            guard status != .error, let samples = output.floatChannelData?[0],
+                  reference.count + Int(output.frameLength) <= 96_000 else {
+                throw Failure(detail: "Unexpected full-origin conversion extent.")
+            }
+            reference.append(contentsOf: UnsafeBufferPointer(start: samples, count: Int(output.frameLength)))
+            if status == .endOfStream { finished = true; break }
+        }
+        guard finished, consumed == 32_000, reference.count == 96_000,
+              reference.allSatisfy(\.isFinite) else { throw Failure(detail: "Incomplete source-origin conversion.") }
+        // Verify a source landmark far from the converter's initialization
+        // or endpoint; this fixture's asymmetric low-frequency component
+        // makes the one-frame-shift control readily distinguishable.
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
+            throw Failure(detail: "Phase witness track missing.")
+        }
+        var comparisons: [[String: Any]] = []
+        for start in [Int64(95_856), 95_855, 95_712] {
+            let window = start..<96_000
+            guard let observed = try await TimelinePCMExport.nativeMonoSuffix(url: url, track: track, window: window),
+                  observed.count == window.count else { throw Failure(detail: "Bounded native suffix unavailable.") }
+            let expected = reference[Int(start)..<96_000]
+            let errors = zip(observed, expected).map { Double($0 - $1) }
+            let shifted = zip(observed, reference[(Int(start)-1)..<95_999]).map { Double($0 - $1) }
+            let rms = sqrt(errors.reduce(0) { $0 + $1*$1 } / Double(errors.count))
+            let shiftedRMS = sqrt(shifted.reduce(0) { $0 + $1*$1 } / Double(shifted.count))
+            let maxError = errors.map(abs).max() ?? .infinity
+            guard rms < 0.0003, maxError < 0.0015, shiftedRMS > max(0.005, rms * 8) else {
+                throw Failure(detail: "Bounded source phase mismatch at \(start): \(rms)/\(maxError), shift \(shiftedRMS).")
+            }
+            comparisons.append(["start": start, "count": observed.count,
+                                "rmsError": rms, "maxError": maxError, "oneFrameShiftRMS": shiftedRMS])
+        }
+        let refused = try await TimelinePCMExport.nativeMonoSuffix(url: url, track: track, window: 95_856..<95_997)
+        guard refused == nil, try Data(contentsOf: url) == bytes else {
+            throw Failure(detail: "Interior suffix accepted or source changed.")
+        }
+        let report: [String: Any] = ["schema": "NATIVE_MONO_PHASE_V1", "fullOriginFrames": reference.count,
+                                    "comparisons": comparisons, "interiorRefused": true, "sourceUnchanged": true]
+        let receipt = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-terminal-phase-witness.json")
+        try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+            .write(to: receipt, options: .atomic)
+        return " | NATIVE_MONO_PHASE_V1: asymmetric 16 kHz source against 96,000-frame origin conversion; on/off-grid suffixes and overlap match, deliberate one-frame shift fails, interior suffix refused."
+    }
+
     static func run(url: URL, original: Data, phase: String = "before-export") async throws {
         let destination = FileManager.default.temporaryDirectory
             .appendingPathComponent(phase == "before-export" ? "Angel-terminal-audio-diagnostic.json" : "Angel-terminal-audio-diagnostic-post.json")

@@ -164,6 +164,7 @@ struct PreparedMedia {
     fileprivate let duration: CMTime
     fileprivate let hasAudio: Bool
     fileprivate let hasPicture: Bool
+    fileprivate let hasScaledPicture: Bool
     // AVAssetTrack references an owning asset; keep inputs alive through export.
     fileprivate let sources: [AVURLAsset]
     fileprivate let temporaryFiles: RenderTemporaryFiles?
@@ -556,6 +557,7 @@ enum MediaPipeline {
         var videoLanes: [PictureLane: AVMutableCompositionTrack] = [:]
         var audioLanes: [AudioLane: AVMutableCompositionTrack] = [:]
         var hasScaledAudio = false
+        var hasScaledPicture = false
         let evaluateAudioEnvelopes = project.clips.contains { clip in
             guard let envelope = clip.audioEnvelope else { return false }
             return envelope.gainPercent != 100 || envelope.fadeInTicks > 0 || envelope.fadeOutTicks > 0
@@ -719,6 +721,7 @@ enum MediaPipeline {
                         continue
                     }
 
+                    if !still, CMTimeCompare(outputDuration, portion.duration) != 0 { hasScaledPicture = true }
                     if visual == nil {
                         let info: VideoMetadata
                         if let cached = metadata[asset.id] { info = cached }
@@ -932,7 +935,7 @@ enum MediaPipeline {
             }
         }
         return PreparedMedia(composition: comp, visuals: visuals, audioMix: audioMix, timePitch: timePitch, duration: end,
-                             hasAudio: !audioLanes.isEmpty, hasPicture: !layers.isEmpty, sources: Array(opened.values) + [backgroundAsset], temporaryFiles: temporaryFiles, highResolutionPreflight: preflight)
+                             hasAudio: !audioLanes.isEmpty, hasPicture: !layers.isEmpty, hasScaledPicture: hasScaledPicture, sources: Array(opened.values) + [backgroundAsset], temporaryFiles: temporaryFiles, highResolutionPreflight: preflight)
     }
 
     private static func requireHighResolutionEncoder(_ size: CanvasResolution) async throws {
@@ -1066,7 +1069,7 @@ enum MediaPipeline {
                                                visuals: prepared.visuals, audioMix: prepared.audioMix, timePitch: prepared.timePitch,
                                                duration: prepared.duration, overlay: overlay, blackOnly: !prepared.hasPicture, to: scratch)
             guard prepared.visuals.animationTool == nil else { throw PipelineIssue.cannotRender }
-        } else if prepared.timePitch != nil, !resolution.exceedsUHD,
+        } else if (prepared.timePitch != nil || (prepared.hasScaledPicture && !prepared.hasAudio)), !resolution.exceedsUHD,
                   let durationTicks = exactProjectTicks(prepared.duration),
                   CMTimeCompare(tick(durationTicks), prepared.duration) == 0,
                   CaptionFrameSequence(durationTicks: durationTicks) != nil {
@@ -1075,7 +1078,10 @@ enum MediaPipeline {
             // Route this bounded class through the same independent picture
             // clock and full-graph PCM writer as captioned export. The clean
             // overlay is empty: no captions, no source changes, no audio
-            // re-encode. This incurs a temporary silent picture encode.
+            // re-encode. Silent retimed picture graphs also lost the final
+            // tick (74/75) even without a reframe; route that bounded class
+            // here independently of audio pitch. Ordinary stills and
+            // unscaled movies retain the original one-encode path.
             let overlay = CaptionFrameOverlay.clean(width: width, height: height, durationTicks: durationTicks)
             try await CaptionBurnExport.export(composition: prepared.composition,
                                                visuals: prepared.visuals, audioMix: prepared.audioMix, timePitch: prepared.timePitch,

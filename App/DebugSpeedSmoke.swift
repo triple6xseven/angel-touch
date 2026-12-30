@@ -130,6 +130,20 @@ enum DebugSpeedSmoke {
         let vOriginal = try MediaPipeline.mediaURL(for: video), aOriginal = try MediaPipeline.mediaURL(for: audio)
         let vBytes = try Data(contentsOf: vOriginal), aBytes = try Data(contentsOf: aOriginal)
         try await DebugTerminalAudioDiagnostic.run(url: aOriginal, original: aBytes)
+        let nativePhaseProof = try await DebugTerminalAudioDiagnostic.qualifyPhase(root: root, original: aBytes)
+        // Preserve the result of the independent picture control without
+        // preventing the actual audio regression from being exercised.
+        let splitPictureResult: Result<String, Error>
+        do { splitPictureResult = .success(try await qualifySilentSplit(root: root)) }
+        catch is CancellationError { throw CancellationError() }
+        catch { splitPictureResult = .failure(error) }
+        let splitReceipt = fm.temporaryDirectory.appendingPathComponent("Angel-silent-split-receipt.json")
+        let splitEvidence: [String: Any]
+        switch splitPictureResult {
+        case .success(let proof): splitEvidence = ["ok": true, "observations": [proof]]
+        case .failure(let error): splitEvidence = ["ok": false, "observations": [error.localizedDescription]]
+        }
+        try JSONSerialization.data(withJSONObject: splitEvidence).write(to: splitReceipt, options: .atomic)
         guard video.durationTicks >= 1200, audio.durationTicks >= 1200 else {
             throw Failure(detail: "Source fixture is shorter than 2 seconds.")
         }
@@ -340,7 +354,127 @@ enum DebugSpeedSmoke {
         let pitchProof = try await DebugPitchSmoke.run(video: captioned, audio: audio, root: root)
         let reverseProof = try await qualifyReverse(video: video,root:root)
         let curveProof = " | VELOCITY_V1: actual single-clip three-rate MP4 2.75s, source caption 1200→1650, preview/decoded visual step, gain and A/V source energy step, v8 roundtrip and unchanged original; RMS \(varQuiet)→\(varLoud), 50% gain/control ratios \(quietRatio), \(middleRatio), \(loudRatio); independent pre-encode PCM ratio \(preRatio); three exact separate native source/target mappings."
-        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No optical-flow guarantee. VIDEO_TERMINAL_GRID_V1: independently decoded 405 exact frames; four terminal preview/output samples agree." + " | AUDIO_TERMINAL_SOURCE_V1: actual independent 144-frame unity suffix; recovered half/unity RMS \(halfTail)/\(unityTail); decoded terminal ratios \(hd)/\(ud), source and authored gain preserved." + curveProof + smoothProof + freezeProof + pitchProof + reverseProof
+        let splitPictureProof = try splitPictureResult.get()
+        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No optical-flow guarantee. VIDEO_TERMINAL_GRID_V1: independently decoded 405 exact frames; four terminal preview/output samples agree." + " | AUDIO_TERMINAL_SOURCE_V1: actual independent 144-frame unity suffix; recovered half/unity RMS \(halfTail)/\(unityTail); decoded terminal ratios \(hd)/\(ud), source and authored gain preserved." + nativePhaseProof + splitPictureProof + curveProof + smoothProof + freezeProof + pitchProof + reverseProof
+    }
+
+    /// Reproduce the separate no-reframe control: 60 source frames at
+    /// 30 fps, two exact velocity pieces, split at their boundary, portrait
+    /// output, no audio. The final source frame carries a unique color.
+    private static func qualifySilentSplit(root: URL) async throws -> String {
+        let source = root.appendingPathComponent("silent-split-input.mp4")
+        let writer = try AVAssetWriter(outputURL: source, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 640, AVVideoHeightKey: 360
+        ])
+        input.expectsMediaDataInRealTime = false
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: 640, kCVPixelBufferHeightKey as String: 360
+        ])
+        guard writer.canAdd(input) else { throw Failure(detail: "Silent split source input.") }
+        writer.add(input)
+        guard writer.startWriting() else { throw Failure(detail: "Silent split source writer.") }
+        writer.startSession(atSourceTime: .zero)
+        defer { if writer.status == .writing { writer.cancelWriting() } }
+        guard let pool = adaptor.pixelBufferPool else { throw Failure(detail: "Silent split source pool.") }
+        for i in 0..<60 {
+            let deadline = ProcessInfo.processInfo.systemUptime + 10
+            while !input.isReadyForMoreMediaData {
+                try Task.checkCancellation()
+                guard writer.status == .writing, ProcessInfo.processInfo.systemUptime < deadline else {
+                    throw Failure(detail: "Silent split source stalled.")
+                }
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+            var buffer: CVPixelBuffer?
+            guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer) == kCVReturnSuccess,
+                  let buffer, CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess
+            else { throw Failure(detail: "Silent split source buffer.") }
+            let drawn: Bool = {
+                defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+                guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return false }
+                let stride = CVPixelBufferGetBytesPerRow(buffer)
+                for y in 0..<360 { for x in 0..<640 {
+                    let o = y * stride + x * 4
+                    base[o] = i == 59 ? 24 : 220
+                    base[o+1] = i == 59 ? 230 : 24
+                    base[o+2] = 24
+                    base[o+3] = 255
+                }}
+                return true
+            }()
+            guard drawn, adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(i), timescale: 30)) else {
+                throw Failure(detail: "Silent split source append.")
+            }
+        }
+        writer.endSession(atSourceTime: CMTime(value: 60, timescale: 30))
+        input.markAsFinished()
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw Failure(detail: "Silent split source incomplete.") }
+        let asset = try await MediaPipeline.importFile(source)
+        defer { try? MediaPipeline.discardUncommittedImport(asset) }
+        let original = try MediaPipeline.mediaURL(for: asset)
+        let bytes = try Data(contentsOf: original)
+        guard asset.durationTicks == 1200,
+              let fast = VelocityPiece(sourceTicks: 600, timelineTicks: 300),
+              let slow = VelocityPiece(sourceTicks: 600, timelineTicks: 1200),
+              let velocity = VelocityPlan(pieces: [fast, slow]) else { throw Failure(detail: "Silent split source timing.") }
+        let clip = Clip(assetID: asset.id, sourceDurationTicks: 1200, velocityPlan: velocity)
+        var project = Project(assets: [asset], clips: [clip], canvasWidth: 360, canvasHeight: 640)
+        try project.validate()
+        try project.split(clipID: clip.id, atTimelineTick: 300)
+        let reopened = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
+        guard project == reopened else { throw Failure(detail: "Silent split reopen changed graph.") }
+        let prepared = try await MediaPipeline.prepare(reopened)
+        let movie = root.appendingPathComponent("silent-split.mp4")
+        try await MediaPipeline.export(prepared, to: movie)
+        let proof = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-silent-split.mp4")
+        if FileManager.default.fileExists(atPath: proof.path) { try FileManager.default.removeItem(at: proof) }
+        try FileManager.default.copyItem(at: movie, to: proof)
+        let encoded = AVURLAsset(url: movie)
+        let tracks = try await encoded.loadTracks(withMediaType: .video)
+        guard tracks.count == 1, let track = tracks.first,
+              try await encoded.loadTracks(withMediaType: .audio).isEmpty,
+              var sequence = CaptionFrameSequence(durationTicks: 1500) else { throw Failure(detail: "Silent split output tracks.") }
+        let reader = try AVAssetReader(asset: encoded)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+        ])
+        guard reader.canAdd(output) else { throw Failure(detail: "Silent split output reader.") }
+        reader.add(output)
+        guard reader.startReading() else { throw Failure(detail: "Silent split reader start.") }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        var terminalColors: [[Int]] = []
+        while let sample = autoreleasepool(invoking: { output.copyNextSampleBuffer() }) {
+            try Task.checkCancellation()
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            guard pts.isNumeric, pts.epoch == 0,
+                  sequence.acceptNative(value: pts.value, timescale: pts.timescale) != nil,
+                  let buffer = CMSampleBufferGetImageBuffer(sample),
+                  CVPixelBufferGetWidth(buffer) == 360, CVPixelBufferGetHeight(buffer) == 640
+            else { throw Failure(detail: "Silent split grid mismatch at \(sequence.acceptedCount).") }
+            if sequence.acceptedCount >= 73 {
+                guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else {
+                    throw Failure(detail: "Silent split pixel lock.")
+                }
+                let color: [Int]? = {
+                    defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+                    guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+                    let o = 320 * CVPixelBufferGetBytesPerRow(buffer) + 180 * 4
+                    return [Int(base[o+2]), Int(base[o+1]), Int(base[o])]
+                }()
+                guard let color else { throw Failure(detail: "Silent split pixel data.") }
+                terminalColors.append(color)
+            }
+        }
+        guard reader.status == .completed, sequence.isComplete, sequence.acceptedCount == 75,
+              terminalColors.count == 3, terminalColors[0][2] > terminalColors[0][1] + 50,
+              terminalColors[1...].allSatisfy({ $0[1] > $0[2] + 50 && $0[1] > $0[0] + 50 }),
+              try Data(contentsOf: original) == bytes else {
+            throw Failure(detail: "Silent split decoded \(sequence.acceptedCount)/75 frames, terminal colors \(terminalColors).")
+        }
+        return " | SILENT_SPLIT_GRID_V1: actual 60-frame silent two-rate source split at 300 ticks, 75 sequential portrait output frames and distinct final marker at both final ticks, source unchanged."
     }
 
     private static func terminalRMS(_ buffers:[CMSampleBuffer],expected:Int) throws -> Double {
