@@ -44,7 +44,12 @@ final class EditorGestureTests: XCTestCase {
         guard wait("Real editor and video fixture did not appear", timeout: 100, { fullscreen.exists && fullscreen.isHittable && fullscreen.value as? String == "gesture-fixture" }) else { return }
         fullscreen.tap()
         let close = app.buttons["preview.fullscreen.close"]
-        guard wait("Full-screen cover did not mount", { close.exists && close.isHittable }) else { return }
+        guard wait("Full-screen close control not independently addressable", { close.exists && close.isHittable }) else {
+            let hierarchy = XCTAttachment(string: app.debugDescription)
+            hierarchy.name = "Full-screen accessibility hierarchy"
+            hierarchy.lifetime = .keepAlways; add(hierarchy)
+            return
+        }
 
         let preview = app.descendants(matching: .any)["preview.zoom.surface"]
         guard wait("Zoomable native surface missing", { preview.exists && preview.isHittable && self.readZoom(preview)?.first == 1 }) else { return }

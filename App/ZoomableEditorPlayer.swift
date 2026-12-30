@@ -197,7 +197,9 @@ struct FullScreenEditorPlayer: View {
                     .padding(8)
             }
         }.preferredColorScheme(.dark)
-        .accessibilityIdentifier("editor.fullscreen")
+        // Do not identify the entire non-element ZStack. SwiftUI propagates
+        // that identifier to the actual buttons and adjustable video surface,
+        // erasing their distinct accessibility identities.
     }
 }
 
