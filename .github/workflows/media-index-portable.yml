@@ -13,5 +13,20 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          fetch-depth: 2
       - run: swift --version
-      - run: swift test
+      - name: Reproduce old index against new document envelope
+        shell: bash
+        run: |
+          set -euo pipefail
+          file=Sources/EditingCore/MediaIOProjectIndex.swift
+          restore() { git -c safe.directory="$GITHUB_WORKSPACE" show "HEAD:$file" > "$file"; }
+          trap restore EXIT
+          git -c safe.directory="$GITHUB_WORKSPACE" show "30fcb93120718c682988834a00a9f7f3ea4251fd:$file" > "$file"
+          if swift test --filter MediaIOProjectIndexTests.testMultiSequenceDocumentIndexMatchesHostAndInvalidatesActiveSequence > /tmp/sequence-index-before.log 2>&1; then
+            cat /tmp/sequence-index-before.log
+            exit 1
+          fi
+          cat /tmp/sequence-index-before.log
+          grep -F 'XCTAssertEqual failed' /tmp/sequence-index-before.log | grep -F 'BASELINE_SEQUENCE_DOCUMENT_UNREADABLE'
+      - run: git -c safe.directory="$GITHUB_WORKSPACE" diff --exit-code && swift test

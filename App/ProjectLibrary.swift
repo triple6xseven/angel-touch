@@ -4,21 +4,30 @@ import EditingCore
 import UniformTypeIdentifiers
 
 private enum ProjectOrder: CaseIterable {
-    case recent, name, clips
+    case recent, name, clips, largest, smallest
 
     var title: LocalizedStringKey {
         switch self {
         case .recent: "Recently edited"
         case .name: "Name"
         case .clips: "Most clips"
+        case .largest: "Largest projects"
+        case .smallest: "Smallest projects"
         }
     }
 
-    func precedes(_ a: WorkspaceDraft, _ b: WorkspaceDraft) -> Bool {
+    func precedes(_ a: WorkspaceDraft, _ b: WorkspaceDraft, sizes: [String: Int64]) -> Bool {
         switch self {
         case .name:
             let result = a.title.localizedStandardCompare(b.title)
             if result != .orderedSame { return result == .orderedAscending }
+        case .largest, .smallest:
+            switch (sizes[a.id], sizes[b.id]) {
+            case let (lhs?, rhs?) where lhs != rhs: return self == .largest ? lhs > rhs : lhs < rhs
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: break
+            }
         case .clips:
             let lhs = a.clipCount ?? -1, rhs = b.clipCount ?? -1
             if lhs != rhs { return lhs > rhs }
@@ -34,7 +43,7 @@ private struct DraftNaming: Identifiable {
     let copy: Bool
 }
 
-struct ProjectLibrary: View {
+struct ProjectLibrary<TaskControl: View>: View {
     @Environment(\.editorPalette) private var palette
     let drafts: [WorkspaceDraft]
     let busy: String?
@@ -50,6 +59,7 @@ struct ProjectLibrary: View {
     let backupReceipt: URL?
     let cancelOperation: () -> Void
     let reportIssue: (String) -> Void
+    @ViewBuilder let taskControl: () -> TaskControl
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var query = ""
@@ -57,11 +67,20 @@ struct ProjectLibrary: View {
     @State private var naming: DraftNaming?
     @State private var pendingDeletion: WorkspaceDraft?
     @State private var pickingBackup = false
+    @State private var storageSizes: [String: Int64] = [:]
+    @State private var measuringSizes = false
+
+    private var sizeRequest: [String] {
+        drafts.map { draft in
+            draft.id + ":" + String(draft.modified.timeIntervalSinceReferenceDate) + ":" +
+            String(draft.documentBytes ?? -1)
+        }
+    }
 
     private var results: [WorkspaceDraft] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return drafts.filter { text.isEmpty || $0.title.localizedStandardContains(text) }
-            .sorted(by: order.precedes)
+            .sorted { order.precedes($0, $1, sizes: storageSizes) }
     }
 
     var body: some View {
@@ -95,6 +114,7 @@ struct ProjectLibrary: View {
                         }
                         ForEach(visible) { draft in row(draft) }
                     }
+                    PrivacyButton()
                     if let releases = URL(string: "https://github.com/triple6xseven/angel-touch/releases/latest") {
                         Link(destination: releases) {
                             Label("Check updates", systemImage: "arrow.down.app")
@@ -105,6 +125,18 @@ struct ProjectLibrary: View {
                 }
                 .padding(16).frame(maxWidth: 700).frame(maxWidth: .infinity)
             }
+        }
+        .task(id: sizeRequest) {
+            let request = sizeRequest
+            measuringSizes = true
+            storageSizes = [:]
+            let inputs = ProjectFootprint.inputs(drafts)
+            let worker = Task.detached(priority: .utility) { ProjectFootprint.measure(inputs) }
+            let measured = await withTaskCancellationHandler(operation: { await worker.value },
+                                                              onCancel: { worker.cancel() })
+            guard !Task.isCancelled, sizeRequest == request else { return }
+            storageSizes = measured
+            measuringSizes = false
         }
         .scrollDismissesKeyboard(.interactively)
         .disabled(busy != nil)
@@ -167,6 +199,7 @@ struct ProjectLibrary: View {
                         .foregroundStyle(.secondary)
                         .accessibilityLabel("Saved projects: \(drafts.count)")
                 }
+                taskControl()
                 Button(action: settings) {
                     Image(systemName: "gearshape").frame(width: 44, height: 44)
                 }.buttonStyle(.plain).accessibilityLabel("Settings")
@@ -246,7 +279,7 @@ struct ProjectLibrary: View {
                     if !typeSize.isAccessibilitySize {
                         Group {
                             if let cover = draft.cover {
-                                TimelineThumbnailView(asset: cover.asset, sourceTick: cover.tick)
+                                TimelineThumbnailView(asset: cover.asset, sourceTick: cover.tick, purpose: .projectCover)
                             } else {
                                 Image(systemName: draft.clipCount == nil ? "exclamationmark.triangle"
                                       : (draft.clipCount == 0 ? "film.stack" : "waveform"))
@@ -266,8 +299,15 @@ struct ProjectLibrary: View {
                                 if count > 0 { Text(duration(draft.durationTicks)).monospacedDigit() }
                             }.font(.caption.weight(.medium)).foregroundStyle(palette.mint)
                         } else { Text("Recovery required").foregroundStyle(.orange).font(.caption) }
-                        Text(draft.modified.formatted(date: .abbreviated, time: .shortened))
-                            .font(.caption2).foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            Text(draft.modified.formatted(date: .abbreviated, time: .shortened))
+                            if let bytes = storageSizes[draft.id] {
+                                Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                                    .monospacedDigit()
+                            } else if order == .largest || order == .smallest {
+                                Text(measuringSizes ? "Calculating size…" : "Size unavailable")
+                            }
+                        }.font(.caption2).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())

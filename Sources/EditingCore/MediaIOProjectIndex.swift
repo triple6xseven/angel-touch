@@ -77,12 +77,15 @@ public actor MediaIOProjectIndex {
         // arbitrarily large strings in either the summary cache or returned rows.
         // This is a presentation budget, not an on-disk filename validation rule.
         private static let maximumNameBytes=1024
-        init(_ project:Project) {
+        init(_ document:ProjectDocument) {
+            let project=document.activeProject
             if let first=project.assets.first,first.filename.utf8.count<=Self.maximumNameBytes {
                 let name=URL(fileURLWithPath:first.filename).deletingPathExtension().lastPathComponent
                 fallback=name.utf8.count<=Self.maximumNameBytes ? name:nil
             } else {fallback=nil}
-            clips=project.clips.count
+            // Match WorkspaceProjects: all sequence clips, active-sequence
+            // duration/cover, complete shared asset catalog (not duplicated).
+            clips=document.sequences.reduce(0) { $0 + $1.clips.count }
             // Match the host's whole-project asset inventory (including unused
             // and audio assets), but keep cache retention predictable. Do not
             // substitute a prefix or the cover for a complete inventory.
@@ -212,7 +215,7 @@ public actor MediaIOProjectIndex {
             else {
                 do {
                     let data=try Self.read(url,expected:key,limit:maxDocumentBytes);decodes+=1
-                    document = .init(stamp:key,summary:(try? JSONDecoder().decode(Project.self,from:data)).map(Summary.init))
+                    document = .init(stamp:key,summary:(try? JSONDecoder().decode(ProjectDocument.self,from:data)).map(Summary.init))
                 } catch is CancellationError {throw CancellationError()}
                 catch{
                     // A bounded/read-refused document has no summary, but a

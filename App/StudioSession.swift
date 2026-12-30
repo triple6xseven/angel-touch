@@ -384,12 +384,13 @@ final class StudioSession: ObservableObject {
         race.result = nil
         race.close()
         let inference = try await MaskInferenceQualification.run()
+        let statusLayout = try PhotoFloatingStatusQualification.run()
         let receipt = ["marker": "RETOUCH_HISTORY_V1", "undoRedo": "passed",
                        "originalUnchanged": "true", "pngMaxChannelDelta": String(delta),
                        "pngAlphaDelta": String(alpha), "groupUndoCount": "1", "groupRedoCount": "1",
                        "editDeleteStableID": "true", "staleNoOp": "true", "cancelNoOp": "true",
                        "actualBatchAccepted": String(accepted.count), "maskInference": inference,
-                       "undoCancelsSampling": "true", "exportRecipeBound": "true"]
+                       "undoCancelsSampling": "true", "exportRecipeBound": "true", "photoStatusLayout": statusLayout]
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("angel-retouch-history.json")
         try JSONEncoder().encode(receipt).write(to: file, options: .atomic)
     }

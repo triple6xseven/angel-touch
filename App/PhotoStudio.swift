@@ -36,16 +36,14 @@ struct PhotoStudio: View {
     @State private var markup:PickerOwnedFile?
     @State private var showMarkup=false
     @State private var preparingMarkup=false
+    @State private var latestRetouchNotice: String?
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            if let busy = session.busy {
-                EditorTaskBar(title: busy, cancel: session.cancelOperation)
-                    .padding(.horizontal, 12).padding(.bottom, 4)
-            }
             if session.original == nil {
                 welcome.disabled(session.busy != nil)
+                    .modifier(PhotoFloatingStatus { studioStatus })
             } else {
                 GeometryReader { proxy in
                     if focusedPreview {
@@ -93,7 +91,13 @@ struct PhotoStudio: View {
             session.leaveRetouch()
         }
         .onChange(of: tool) { _, _ in updateRevealPreference() }
-        .onChange(of: retouching) { _, _ in updateRevealPreference() }
+        .onChange(of: retouching) { _, active in
+            updateRevealPreference()
+            if !active { latestRetouchNotice = nil }
+        }
+        .onChange(of: session.retouchNotice) { _, value in
+            if let value { latestRetouchNotice = value }
+        }
         .onChange(of: comparing) { _, _ in updateRevealPreference() }
         .onChange(of: session.recipe) { _, _ in
             if comparing && retouching { endComparison() }
@@ -158,10 +162,10 @@ struct PhotoStudio: View {
             Text("Photo studio").font(.headline).lineLimit(1).minimumScaleFactor(0.65)
             Spacer(minLength: 0)
             if session.original != nil {
-                Button { endComparison(); session.undo(redo: false) } label: {
+                Button { latestRetouchNotice = nil; endComparison(); session.undo(redo: false) } label: {
                     Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
                 }.disabled(!session.canUndo).accessibilityLabel("Undo")
-                Button { endComparison(); session.undo(redo: true) } label: {
+                Button { latestRetouchNotice = nil; endComparison(); session.undo(redo: true) } label: {
                     Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
                 }.disabled(!session.canRedo).accessibilityLabel("Redo")
                 Button {
@@ -202,6 +206,14 @@ struct PhotoStudio: View {
         }
     }
 
+    @ViewBuilder private var studioStatus: some View {
+        if let busy = session.busy {
+            EditorTaskBar(title: busy, cancel: session.cancelOperation)
+        } else if retouching, let notice = latestRetouchNotice {
+            PhotoNoticeBubble(message: notice) { latestRetouchNotice = nil }
+        }
+    }
+
     private var stage: some View {
         VStack(spacing: 3) {
             Group {
@@ -215,6 +227,7 @@ struct PhotoStudio: View {
                     PhotoStage(session: session, tool: tool, brush: brush, brushSize: brushSize, comparing: comparing)
                 }
             }.padding(.horizontal, 10)
+                .modifier(PhotoFloatingStatus { studioStatus })
             HStack(spacing: 8) {
                 Button {
                     comparing.toggle()
@@ -222,18 +235,26 @@ struct PhotoStudio: View {
                 } label: {
                     Label(LocalizedStringKey(comparing ? "Show edit" : retouching ? "Before retouch" : "Original"),
                           systemImage: "rectangle.lefthalf.inset.filled")
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                         .frame(minHeight: 44)
                 }.foregroundStyle(comparing ? palette.mint : Color.white)
                     .disabled(retouching && (session.busy != nil || session.rendering || session.previewFailed))
                 Spacer()
-                if session.rendering { ProgressView().controlSize(.small) }
+                ProgressView().controlSize(.small)
+                    .frame(width: 16, height: 16)
+                    .opacity(session.rendering ? 1 : 0)
+                    .accessibilityHidden(!session.rendering)
                 Text(LocalizedStringKey(session.previewFailed ? "RENDER FAILED" : comparing ?
                     (retouching && session.retouchBefore == nil ? "PREPARING BEFORE" : "BEFORE") :
                     retouching ? "RETOUCH" : tool == .crop ? "SOURCE CROP" : (session.pickingSubjects ? (session.subjectPicking == .replace ? "TAP TO REPLACE" : "TAP TO ADD") : "PREVIEW")))
                     .font(.caption2.monospaced().bold()).tracking(1).foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
                     .multilineTextAlignment(.center)
                 Spacer()
                 Button {
+                    latestRetouchNotice = nil
                     endComparison()
                     if retouching { session.leaveRetouch() }
                     session.showAllForPicking(false); session.change { $0 = StudioRecipe() }

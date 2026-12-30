@@ -72,12 +72,26 @@ enum DebugWorkspaceSmoke {
               try pixel(repeated, x: mintX, y: mintY) == marker else {
             throw Failure(detail: "Repeat thumbnail request did not reproduce the same decoded frame.")
         }
+        let cover = await TimelineThumbnails.load(asset: video, sourceTick: sampleTick, purpose: .projectCover)
+        guard case let .image(videoCover) = cover,
+              videoCover.width >= 400, videoCover.width <= 512,
+              abs(Double(videoCover.width) / Double(videoCover.height) - 16.0 / 9) < 0.035 else {
+            throw Failure(detail: "Project video cover did not decode at its independent high-quality profile.")
+        }
+        let coverMarker = try pixel(videoCover, x: 606 * videoCover.width / 640, y: 326 * videoCover.height / 360)
+        guard coverMarker.g > 130, coverMarker.g > coverMarker.r + 35, coverMarker.b > coverMarker.r + 25,
+              case let .image(cachedCover) = await TimelineThumbnails.load(asset: video, sourceTick: sampleTick, purpose: .projectCover),
+              cachedCover.width == videoCover.width, cachedCover.height == videoCover.height,
+              case let .image(stillCheap) = await TimelineThumbnails.load(asset: video, sourceTick: sampleTick),
+              stillCheap.width == videoThumb.width, stillCheap.height == videoThumb.height else {
+            throw Failure(detail: "Independent thumbnail profiles lost a real marker or changed the timeline cache.")
+        }
         let invalid = await TimelineThumbnails.load(asset: video, sourceTick: video.durationTicks)
         guard case .unavailable = invalid else {
             throw Failure(detail: "Thumbnail request at the exclusive source endpoint was accepted.")
         }
 
-        // Raw JPEG pixels are 240x120, red at the left and blue at the right;
+        // Raw JPEG pixels are 1024x512, red at the left and blue at the right;
         // EXIF orientation 6 rotates them clockwise. Native still thumbnail
         // must be portrait and preserve red above blue after the transform.
         let photo = await TimelineThumbnails.load(asset: still, sourceTick: 0)
@@ -92,6 +106,17 @@ enum DebugWorkspaceSmoke {
         guard top.r > 150, top.r > top.g + 70, top.r > top.b + 70,
               bottom.b > 150, bottom.b > bottom.r + 70, bottom.b > bottom.g + 70 else {
             throw Failure(detail: "EXIF thumbnail displayed the portrait in the wrong direction.")
+        }
+        let stillCover = await TimelineThumbnails.load(asset: still, sourceTick: 0, purpose: .projectCover)
+        guard case let .image(portraitCover) = stillCover,
+              portraitCover.width == 256, portraitCover.height == 512 else {
+            throw Failure(detail: "High-resolution EXIF cover did not preserve the oriented aspect.")
+        }
+        let fineLight = try pixel(portraitCover, x: 128, y: 50)
+        let fineDark = try pixel(portraitCover, x: 128, y: 54)
+        guard fineLight.r > 185, fineLight.g > 185, fineLight.b > 185,
+              fineDark.r < 70, fineDark.g < 70, fineDark.b < 70 else {
+            throw Failure(detail: "Project cover lost its fine-detail stripe fixture.")
         }
         let noImage = await TimelineThumbnails.load(asset: audio, sourceTick: 0)
         guard case .unavailable = noImage else {
@@ -150,14 +175,17 @@ enum DebugWorkspaceSmoke {
         // previous thumbnail cannot bypass a fresh source identity check.
         try MediaPipeline.discardUncommittedImport(video)
         let stale = await TimelineThumbnails.load(asset: video, sourceTick: sampleTick)
-        guard case .unavailable = stale else {
+        guard case .unavailable = stale,
+              case .unavailable = await TimelineThumbnails.load(asset: video, sourceTick: sampleTick, purpose: .projectCover) else {
             throw Failure(detail: "Thumbnail cache supplied a decoded image after its source was removed.")
         }
         try Task.checkCancellation()
+        let ruler = try AdjustmentRulerQualification.run()
         return String(format: "Workspace native media: %dx%d landscape video thumbnail (mint position verified, repeat exact, missing/endpoint unavailable), %dx%d EXIF-rotated portrait (red above blue), audio no fake frame; six-second pulse fixture %d observed guide marks at %.2f BPM. Timeline real two-second gap %.2f points, overlapping audio lane, exact inverse mapping, %d visible ruler marks; source bytes unchanged. Video thumbnail %.3f ms. Not a screenshot or device performance claim.",
                       videoThumb.width, videoThumb.height, portrait.width, portrait.height,
                       guide.timelineTicks.count, bpm,
-                      zoom.x(forTick: p.timelineStartTicks) - zoom.x(forTick: endV), marks.count, thumbnailMS)
+                      zoom.x(forTick: p.timelineStartTicks) - zoom.x(forTick: endV), marks.count, thumbnailMS) +
+            " | PROJECT_COVER_V1: actual video cover \(videoCover.width)×\(videoCover.height), EXIF still \(portraitCover.width)×\(portraitCover.height), fine stripe pixels preserved and cheap timeline cache unchanged." + " | " + ruler
     }
 
     private struct RGB: Equatable { let r, g, b: Int }
@@ -179,14 +207,19 @@ enum DebugWorkspaceSmoke {
     }
 
     private static func writeRotatedPhoto(_ output: URL) throws {
-        guard let context = CGContext(data: nil, width: 240, height: 120, bitsPerComponent: 8,
-                bytesPerRow: 240 * 4, space: CGColorSpaceCreateDeviceRGB(),
+        guard let context = CGContext(data: nil, width: 1024, height: 512, bitsPerComponent: 8,
+                bytesPerRow: 1024 * 4, space: CGColorSpaceCreateDeviceRGB(),
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { throw Failure(detail: "Could not construct the portrait verification image.") }
         context.setFillColor(red: 0.9, green: 0.04, blue: 0.04, alpha: 1)
-        context.fill(CGRect(x: 0, y: 0, width: 120, height: 120))
+        context.fill(CGRect(x: 0, y: 0, width: 512, height: 512))
         context.setFillColor(red: 0.04, green: 0.04, blue: 0.9, alpha: 1)
-        context.fill(CGRect(x: 120, y: 0, width: 120, height: 120))
+        context.fill(CGRect(x: 512, y: 0, width: 512, height: 512))
+        for i in 0..<8 {
+            let value: CGFloat = i.isMultiple(of: 2) ? 1 : 0
+            context.setFillColor(red: value, green: value, blue: value, alpha: 1)
+            context.fill(CGRect(x: 96 + 8*i, y: 0, width: 8, height: 512))
+        }
         guard let image = context.makeImage(),
               let destination = CGImageDestinationCreateWithURL(output as CFURL,
                         UTType.jpeg.identifier as CFString, 1, nil)

@@ -98,7 +98,7 @@ struct StudioJPEGSection: View {
                     Spacer()
                     Text(quality / 100, format: .percent).monospacedDigit()
                 }
-                Slider(value: $quality, in: 60...100, step: 1)
+                AdjustmentRuler(value: $quality, range: 60...100, step: 1, label: "Quality")
                     .accessibilityLabel("Quality")
                     .accessibilityValue(Text(quality / 100, format: .percent))
             }
