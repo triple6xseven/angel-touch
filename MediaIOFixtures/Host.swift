@@ -88,11 +88,11 @@ private struct FixtureHost:View {
         try check(try digest(source)==hash,"borrowed original changed")
         return ["bytes":64*1024*1024,"baseline_logical_copies":2,"candidate_logical_copies":1,"baseline_ms":double,"candidate_ms":fast,"scope":"local Simulator, copyItem may clone; no physical I/O or XS Max claim"]
     }
-    private static func pixel(_ image:CGImage,x:Int,y:Int)throws->[UInt8] {
+    private static func pixel(_ image:CGImage,x:Int,y:Int,space:CGColorSpace=CGColorSpaceCreateDeviceRGB())throws->[UInt8] {
         var values=[UInt8](repeating:0,count:4)
         guard image.width>x,image.height>y,let crop=image.cropping(to:CGRect(x:x,y:y,width:1,height:1)) else {throw Failure(message:"invalid pixel")}
         let ok=values.withUnsafeMutableBytes{raw->Bool in
-            guard let c=CGContext(data:raw.baseAddress,width:1,height:1,bitsPerComponent:8,bytesPerRow:4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue|CGBitmapInfo.byteOrder32Big.rawValue) else{return false}
+            guard let c=CGContext(data:raw.baseAddress,width:1,height:1,bitsPerComponent:8,bytesPerRow:4,space:space,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue|CGBitmapInfo.byteOrder32Big.rawValue) else{return false}
             c.draw(crop,in:CGRect(x:0,y:0,width:1,height:1));return true
         };try check(ok,"pixel readback failed");return values
     }
@@ -383,6 +383,7 @@ private struct FixtureHost:View {
                 try check(reader.startReading(),"codec reader start failed")
                 defer{if reader.status == .reading {reader.cancelReading()}}
                 var times:[CMTime]=[]
+                var sequentialRGB:[Int:[[Int]]]=[:]
                 var maximumError=0.0
                 while let sample=output.copyNextSampleBuffer() {
                     try Task.checkCancellation()
@@ -400,9 +401,11 @@ private struct FixtureHost:View {
                         defer{CVPixelBufferUnlockBaseAddress(buffer,.readOnly)}
                         guard let base=CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to:UInt8.self) else{throw Failure(message:"codec decoded base")}
                         let stride=CVPixelBufferGetBytesPerRow(buffer)
-                        try verifyPixels(frame,lane:"sequential",pts:time){x,y in
-                            let i=y*stride+x*4
-                            return [Int(base[i+2]),Int(base[i+1]),Int(base[i])]
+                        func read(_ x:Int,_ y:Int)->[Int] {let i=y*stride+x*4;return [Int(base[i+2]),Int(base[i+1]),Int(base[i])]}
+                        try verifyPixels(frame,lane:"sequential",pts:time,read)
+                        if seekOrder.contains(frame) {
+                            let col=frame%10
+                            sequentialRGB[frame]=[read(80,48),read(14+14*col,16),read(14+14*((col+1)%10),16)]
                         }
                     }
                     times.append(time);sequentialFrames=times.count
@@ -412,20 +415,50 @@ private struct FixtureHost:View {
                 let generator=AVAssetImageGenerator(asset:asset)
                 generator.requestedTimeToleranceBefore = .zero
                 generator.requestedTimeToleranceAfter = .zero
-                var seeks:[[String:Any]]=[]
+                var seeks:[[String:Any]]=[],colorFailures:[[String:Any]]=[]
+                // The independent authored RGB threshold remains unchanged.
+                // For a failing seek only, compare a fresh generator and
+                // the same CGImage rendered to explicit RGB spaces.
+                func colorWitness(_ image:CGImage,frame:Int)->[String:Any] {
+                    let col=frame%10,positions=[(80,48),(14+14*col,16),(14+14*((col+1)%10),16)]
+                    var record:[String:Any]=["image_space":String(describing:image.colorSpace?.name)]
+                    func sample(_ space:CGColorSpace)throws->[[Int]] {
+                        try positions.map{try pixel(image,x:$0.0,y:$0.1,space:space).prefix(3).map{Int($0)}}
+                    }
+                    record["device_rgb"]=(try? sample(CGColorSpaceCreateDeviceRGB())) ?? []
+                    if let space=CGColorSpace(name:CGColorSpace.sRGB) {record["srgb"]=(try? sample(space)) ?? []}
+                    if let space=image.colorSpace,space.model == .rgb {record["native_rgb"]=(try? sample(space)) ?? []}
+                    return record
+                }
                 for frame in seekOrder {
                     try Task.checkCancellation()
                     let requested=times[frame]
                     let image=try await generator.image(at:requested)
                     try check(CMTimeCompare(image.actualTime,requested)==0,"codec seek wanted \(frame) PTS \(requested.value)/\(requested.timescale), got \(image.actualTime.value)/\(image.actualTime.timescale)")
                     try check(image.image.width==160 && image.image.height==96,"codec seek dimensions")
-                    try verifyPixels(frame,lane:"same-session seek",pts:image.actualTime){x,y in try pixel(image.image,x:x,y:y).prefix(3).map{Int($0)}}
-                    seeks.append(["frame":frame,"requested_seconds":requested.seconds,"actual_seconds":image.actualTime.seconds]);seekCount=seeks.count
+                    do {
+                        try verifyPixels(frame,lane:"same-session seek",pts:image.actualTime){x,y in try pixel(image.image,x:x,y:y).prefix(3).map{Int($0)}}
+                        seeks.append(["frame":frame,"requested_seconds":requested.seconds,"actual_seconds":image.actualTime.seconds]);seekCount=seeks.count
+                    } catch {
+                        var failure:[String:Any]=["frame":frame,"error":error.localizedDescription,"sequential_rgb":sequentialRGB[frame] ?? [],
+                             "same_session":colorWitness(image.image,frame:frame)]
+                        let fresh=AVAssetImageGenerator(asset:asset)
+                        fresh.requestedTimeToleranceBefore = .zero;fresh.requestedTimeToleranceAfter = .zero
+                        do {
+                            let reference=try await fresh.image(at:requested)
+                            failure["fresh_exact_pts"]=CMTimeCompare(reference.actualTime,requested)==0
+                            failure["fresh"]=colorWitness(reference.image,frame:frame)
+                        } catch {try Task.checkCancellation();failure["fresh_error"]=error.localizedDescription}
+                        colorFailures.append(failure)
+                    }
                 }
                 try input.stage.discardChecked()
                 try check(Set(try fm.contentsOfDirectory(atPath:root.path))==before,"codec test left files")
                 try check(try digest(source)==hash,"codec original changed")
-                results.append(["file":name,"admission":"accepted","sequential_frames":times.count,"seek_checks":seeks,"max_pts_error_ms":maximumError*1000,"ms":(ProcessInfo.processInfo.systemUptime-started)*1000])
+                if !colorFailures.isEmpty {allPassed=false}
+                results.append(["file":name,"admission":colorFailures.isEmpty ? "accepted" : "accepted_but_unqualified",
+                                "sequential_frames":times.count,"seek_checks":seeks,"seek_color_failures":colorFailures,
+                                "seek_attempted":seeks.count+colorFailures.count,"max_pts_error_ms":maximumError*1000,"ms":(ProcessInfo.processInfo.systemUptime-started)*1000])
             } catch {
                 let original=error
                 do {try input.stage.discardChecked()}
