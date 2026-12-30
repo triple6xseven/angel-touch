@@ -136,14 +136,19 @@ public actor MediaIOProjectIndex {
             else if name.hasPrefix("draft-"),url.pathExtension=="json",UUID(uuidString:String(url.deletingPathExtension().lastPathComponent.dropFirst(6))) != nil{id=String(url.deletingPathExtension().lastPathComponent.dropFirst(6))}
             else{continue}
             guard let key=Self.stamp(url)else{continue}
-            let path=url.standardizedFileURL.path,document:Document
+            let path=url.standardizedFileURL.path,document:Document?
             if let cached=documents[path],cached.stamp==key{document=cached}
             else {
                 do {
                     let data=try Self.read(url,expected:key,limit:maxDocumentBytes);decodes+=1
                     document = .init(stamp:key,summary:(try? JSONDecoder().decode(Project.self,from:data)).map(Summary.init))
                 } catch is CancellationError {throw CancellationError()}
-                catch{rows.append(.init(id:id,title:nil,fallbackTitle:nil,clipCount:nil,modified:key.date,durationTicks:0,coverAsset:nil,coverTick:nil));continue}
+                catch{
+                    // A bounded/read-refused document has no summary, but a
+                    // separately validated title sibling can still identify it.
+                    // Do not cache a transient read failure as a decoded document.
+                    document=nil
+                }
             }
             let titleURL=url.deletingPathExtension().appendingPathExtension("title"),titlePath=titleURL.standardizedFileURL.path
             var title:String?=nil
@@ -155,8 +160,8 @@ public actor MediaIOProjectIndex {
                 }
             }
             guard Self.stamp(url)==key else{continue}
-            if nextDocs.count<capacity{nextDocs[path]=document}
-            let s=document.summary
+            if let document,nextDocs.count<capacity{nextDocs[path]=document}
+            let s=document?.summary
             rows.append(.init(id:id,title:title,fallbackTitle:s?.fallback,clipCount:s?.clips,modified:key.date,durationTicks:s?.duration ?? 0,coverAsset:s?.cover,coverTick:s?.tick))
         }
         try Task.checkCancellation()
