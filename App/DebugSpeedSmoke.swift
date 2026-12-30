@@ -161,6 +161,36 @@ enum DebugSpeedSmoke {
               captions.map(\.durationTicks) == [300, 1200, 150, 2400]
         else { throw Failure(detail: "Caption times did not follow the retimed source.") }
         let prepared = try await MediaPipeline.prepare(reopened)
+        // The shipping graph must route each constant-rate island to its
+        // own native lane, while preserving the original four mappings.
+        let rateTracks = try await prepared.composition.loadTracks(withMediaType: .audio)
+        var actualRateSpans: [CMTimeMapping] = []
+        guard rateTracks.count == 4 else {
+            throw Failure(detail: "Constant speed fixture used \(rateTracks.count) native audio lanes, expected four.")
+        }
+        for native in rateTracks {
+            guard let track = native as? AVCompositionTrack else {
+                throw Failure(detail: "Expected native composition audio lane.")
+            }
+            let spans = track.segments.filter { !$0.isEmpty }
+            guard spans.count == 1, let span = spans.first else {
+                throw Failure(detail: "Constant speed fixture mixed or duplicated native audio spans.")
+            }
+            actualRateSpans.append(span.timeMapping)
+        }
+        actualRateSpans.sort { $0.target.start < $1.target.start }
+        let expectedDurations: [Int64] = [600, 2400, 300, 4800]
+        var expectedStart: Int64 = 0
+        for (span, expectedLength) in zip(actualRateSpans, expectedDurations) {
+            func ticks(_ t: Int64) -> CMTime { CMTime(value: t, timescale: Project.timescale) }
+            guard CMTimeCompare(span.source.start, .zero) == 0,
+                  CMTimeCompare(span.source.duration, ticks(1200)) == 0,
+                  CMTimeCompare(span.target.start, ticks(expectedStart)) == 0,
+                  CMTimeCompare(span.target.duration, ticks(expectedLength)) == 0 else {
+                throw Failure(detail: "Constant speed source/target mapping mismatch.")
+            }
+            expectedStart += expectedLength
+        }
         let movie = root.appendingPathComponent("speed.mp4")
         try await MediaPipeline.export(prepared, to: movie)
         let exported = AVURLAsset(url: movie)

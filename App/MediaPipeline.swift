@@ -315,8 +315,8 @@ enum MediaPipeline {
     // Separate gain and rate routing. Two independently decoded native
     // exports lost the unity-speed tail on a track containing earlier scaled
     // segments (even explicit unity mix events did not fix it). Keep the
-    // ordinary fast path, isolate variable unity and alternate scaled spans.
-    // Bound tracks to four rate slots × two gain classes per logical lane,
+    // ordinary fast path, isolate constant rates, variable unity and alternate scaled spans.
+    // Bound tracks to eight rate slots × two gain classes per logical lane,
     // creating only occupied slots and inserting each source span once.
     private struct AudioLane: Hashable {
         let track: Int
@@ -699,7 +699,7 @@ enum MediaPipeline {
                             if try audioPoints(segment).contains(where: { $0.gain != 1 }) { adjusted = segment }
                         }
                         let key = AudioLane(track: clip.track, adjusted: adjusted != nil,
-                                            rate: VelocityAudioLane.route(piece: span.velocity, index: spanIndex))
+                                            rate: VelocityAudioLane.route(piece: span.velocity, index: spanIndex, speed: clip.playbackSpeed))
                         let dest = try lane(key, type, in: &audioLanes)
                         try append(portion, of: src, to: dest, at: position, outputDuration: outputDuration)
                         if let adjusted {
