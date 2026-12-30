@@ -138,4 +138,53 @@ final class PitchPreservingPCMTests: XCTestCase {
         XCTAssertEqual(Array(actual.suffix(200)),expected)
     }
 
+    func testNativeWitnessExactGappedFixtureAndTerminalMarker() throws {
+        // Match the exact quantized DebugAudioMixSmoke source, including the
+        // internal quiet interval and independent 660/990 Hz tail marker.
+        let source: (Range<Int64>) -> [Float] = { range in
+            range.map { i in
+                let t = Double(i)/16_000
+                let gain = (1.45..<1.60).contains(t) ? 0.0 : (i < 16_000 ? 0.1 : 0.32)
+                let hz = t >= 1.88 ? 990.0 : (t >= 1.65 ? 660.0 : 440.0)
+                return Float(Int16((sin(t*2*Double.pi*hz)*gain*Double(Int16.max)).rounded()))/32768
+            }
+        }
+        let a = try XCTUnwrap(DeterministicPCMSpan(source:0..<32_000,sourceSupport:0..<32_000,
+            timeline:0..<96_000,sampleRate:16_000,channels:1))
+        let b = try XCTUnwrap(DeterministicPCMSpan(source:0..<16_000,sourceSupport:0..<16_000,
+            timeline:0..<48_000,sampleRate:16_000,channels:1))
+        let ia = try XCTUnwrap(PitchPCMIsland(assetID:sourceID,source:0..<96_000,timeline:19_200..<67_200))
+        let ib = try XCTUnwrap(PitchPCMIsland(assetID:sourceID,source:0..<48_000,timeline:96_000..<192_000))
+        let canonical = [DeterministicPCMRenderer(span:a),DeterministicPCMRenderer(span:b)]
+        let islands = [ia,ib]
+        var streams = try islands.map { try PitchPreservingPCMStream(island:$0) }
+        var mixed = [Float](repeating:0,count:480_000), maxRead = 0
+        for cursor in stride(from:0,to:240_000,by:4096) {
+            for index in islands.indices {
+                let lo = max(Int64(cursor),islands[index].timeline.lowerBound)
+                let hi = min(Int64(cursor+4096),islands[index].timeline.upperBound)
+                guard hi > lo else { continue }
+                XCTAssertEqual(streams[index].emittedFrames,lo-islands[index].timeline.lowerBound)
+                let out = try streams[index].renderNext(maxFrames:Int(hi-lo)) { r in
+                    try canonical[index].render(r) { native in
+                        maxRead = max(maxRead,native.count)
+                        return source(native)
+                    }
+                }
+                mixed.replaceSubrange(Int(lo)*2..<Int(hi)*2,with:out)
+            }
+        }
+        XCTAssertTrue(streams.allSatisfy(\.isComplete))
+        XCTAssertLessThanOrEqual(maxRead,1100)
+        for span in [28_800..<48_000,115_200..<134_400,187_200..<191_760] {
+            XCTAssertGreaterThan(power(mixed,frequency:440,range:span),
+                100*max(1,power(mixed,frequency:220,range:span),power(mixed,frequency:880,range:span)))
+        }
+        XCTAssertGreaterThan(power(mixed,frequency:990,range:65_280..<66_960),
+            10*max(1,power(mixed,frequency:660,range:65_280..<66_960)))
+        for span in [0..<19_200,67_200..<96_000,192_000..<240_000] {
+            XCTAssertTrue(mixed[span.lowerBound*2..<span.upperBound*2].allSatisfy { $0 == 0 })
+        }
+    }
+
 }

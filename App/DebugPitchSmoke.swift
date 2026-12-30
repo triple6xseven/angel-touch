@@ -120,7 +120,8 @@ enum DebugPitchSmoke {
     /// time-stretch reader. Read the original WAV on its physical frame clock,
     /// stream portable varispeed PCM into a disposable WAV, then use Apple's
     /// ordinary AAC encoder. This witness cannot affect shipping exports.
-    private static func qualifyDeterministicGap(source: URL, root: URL) async throws -> String {
+    private static func qualifyDeterministicGap(source: URL, root: URL, preservePitch: Bool = false) async throws -> String {
+        let sourceBytes = try Data(contentsOf: source)
         let file = try AVAudioFile(forReading: source, commonFormat: .pcmFormatFloat32, interleaved: false)
         let native = file.processingFormat
         guard file.length == 32_000, native.channelCount == 1, native.sampleRate == 16_000,
@@ -130,8 +131,23 @@ enum DebugPitchSmoke {
                   timeline: 96_000..<192_000, sampleRate: 16_000, channels: 1)
         else { throw Failure(detail: "Deterministic source format.") }
         let lanes = [DeterministicPCMRenderer(span:a), DeterministicPCMRenderer(span:b)]
-        let wave = root.appendingPathComponent("deterministic-gap.wav")
-        let movie = root.appendingPathComponent("deterministic-gap.m4a")
+        // Preserve-pitch islands use the same source clock at unity rate,
+        // followed by bounded waveform-similarity overlap/add. The two
+        // independent source ranges deliberately do not share filter support.
+        guard let ca = DeterministicPCMSpan(source:a.source, sourceSupport:a.sourceSupport,
+                  timeline:0..<96_000,sampleRate:16_000,channels:1),
+              let cb = DeterministicPCMSpan(source:b.source, sourceSupport:b.sourceSupport,
+                  timeline:0..<48_000,sampleRate:16_000,channels:1),
+              let ia = PitchPCMIsland(assetID:UUID(),source:0..<96_000,timeline:a.timeline),
+              let ib = PitchPCMIsland(assetID:ia.assetID,source:0..<48_000,timeline:b.timeline)
+        else { throw Failure(detail: "Canonical pitch fixture.") }
+        let canonical = [DeterministicPCMRenderer(span:ca),DeterministicPCMRenderer(span:cb)]
+        let islands = [ia,ib]
+        var streams = try islands.map { try PitchPreservingPCMStream(island:$0) }
+        let stem = preservePitch ? "deterministic-preserve" : "deterministic-gap"
+        let schema = preservePitch ? "DETERMINISTIC_PCM_PRESERVE_V1" : "DETERMINISTIC_PCM_GAP_V1"
+        let wave = root.appendingPathComponent(stem + ".wav")
+        let movie = root.appendingPathComponent(stem + ".m4a")
         var cursor: Int64 = 0, chunks = 0, maximumRead = 0
         let expected: Int64 = 240_000
         // Keep the writer's file lifetime in this scope so the RIFF header is
@@ -149,7 +165,7 @@ enum DebugPitchSmoke {
             while cursor < expected {
                 try Task.checkCancellation()
                 let end = min(expected, cursor + 4096)
-                let pcm = try DeterministicPCMMix.render(cursor..<end, lanes: lanes) { _,r in
+                func readNative(_ r: Range<Int64>) throws -> [Float] {
                     maximumRead = max(maximumRead, r.count)
                     guard let block = AVAudioPCMBuffer(pcmFormat: native, frameCapacity: AVAudioFrameCount(r.count)) else {
                         throw Failure(detail: "Deterministic native read buffer.")
@@ -161,6 +177,25 @@ enum DebugPitchSmoke {
                     return Array(UnsafeBufferPointer(start: plane, count: r.count))
                 }
                 let count = Int(end - cursor)
+                let pcm: [Float]
+                if preservePitch {
+                    var mixed = [Float](repeating:0,count:count*2)
+                    for index in islands.indices {
+                        let lo = max(cursor,islands[index].timeline.lowerBound)
+                        let hi = min(end,islands[index].timeline.upperBound)
+                        guard hi > lo else { continue }
+                        guard streams[index].emittedFrames == lo-islands[index].timeline.lowerBound
+                        else { throw Failure(detail: "Preserve-pitch stream clock mismatch.") }
+                        let samples = try streams[index].renderNext(maxFrames:Int(hi-lo)) { r in
+                            try canonical[index].render(r,read:readNative)
+                        }
+                        guard samples.count == Int(hi-lo)*2 else { throw Failure(detail: "Preserve-pitch output extent.") }
+                        for i in samples.indices { mixed[Int(lo-cursor)*2+i] += samples[i] }
+                    }
+                    pcm = mixed
+                } else {
+                    pcm = try DeterministicPCMMix.render(cursor..<end,lanes:lanes) { _,r in try readNative(r) }
+                }
                 guard let block = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)),
                       let left = block.floatChannelData?[0], let right = block.floatChannelData?[1],
                       pcm.count == count * 2 else { throw Failure(detail: "Deterministic stereo output buffer.") }
@@ -169,7 +204,7 @@ enum DebugPitchSmoke {
                 try writer.write(from: block)
                 cursor = end; chunks += 1
             }
-            guard writer.length == expected else { throw Failure(detail: "Deterministic WAV extent mismatch.") }
+            guard writer.length == expected, !preservePitch || streams.allSatisfy(\.isComplete) else { throw Failure(detail: "Deterministic WAV extent mismatch.") }
         }
         let readback = try AVAudioFile(forReading: wave)
         guard readback.length == expected, readback.fileFormat.sampleRate == 48_000 else {
@@ -184,6 +219,14 @@ enum DebugPitchSmoke {
         guard abs(try await encoded.load(.duration).seconds - 5) < 0.065 else {
             throw Failure(detail: "Deterministic AAC duration mismatch.")
         }
+        // Preserve actual synthetic bytes even if an independent probe fails.
+        let fm = FileManager.default
+        let prefix = preservePitch ? "Angel-deterministic-preserve" : "Angel-deterministic-gap"
+        for (url,ext) in [(wave,".wav"),(movie,".m4a")] {
+            let proof = fm.temporaryDirectory.appendingPathComponent(prefix+ext)
+            if fm.fileExists(atPath:proof.path) { try fm.removeItem(at:proof) }
+            try fm.copyItem(at:url,to:proof)
+        }
         var observations: [[String: Any]] = []
         for (name,asset) in [("wav",waveAsset),("aac",encoded)] {
             let early = try await probe(asset:asset,start:0.6)
@@ -192,25 +235,36 @@ enum DebugPitchSmoke {
             let leading = try await probe(asset:asset,start:0.05,window:0.20,allowSilence:true)
             let middle = try await probe(asset:asset,start:1.55,window:0.25,allowSilence:true)
             let trailing = try await probe(asset:asset,start:4.60,window:0.25,allowSilence:true)
-            guard abs(early.frequency-880)<=15, abs(late.frequency-220)<=15,
-                  abs(tail.frequency-220)<=15, tail.count==4560, tail.rms>0.01,
+            let expectedFast = preservePitch ? 440 : 880
+            let expectedSlow = preservePitch ? 440 : 220
+            guard abs(early.frequency-expectedFast)<=15, abs(late.frequency-expectedSlow)<=15,
+                  abs(tail.frequency-expectedSlow)<=15, tail.count==4560, tail.rms>0.01,
                   max(leading.rms,middle.rms,trailing.rms)<0.01 else {
                 throw Failure(detail:"Deterministic \(name) gap/frequency/tail mismatch: \(early.frequency)/\(late.frequency)/\(tail.frequency), \(tail.count).")
             }
-            observations.append(["format":name,"fastHz":early.frequency,"slowHz":late.frequency,
+            var row: [String:Any] = ["format":name,"fastHz":early.frequency,"slowHz":late.frequency,
                 "tailHz":tail.frequency,"tailFrames":tail.count,"tailRMS":tail.rms,
-                "gapRMS":[leading.rms,middle.rms,trailing.rms]])
+                "gapRMS":[leading.rms,middle.rms,trailing.rms]]
+            if preservePitch {
+                // In the fast island the final grain is source-anchored. This
+                // distinct 990-Hz source marker must not be lost or shifted
+                // to the varispeed harmonic. No exact transient claim.
+                let marker = try await probe(asset:asset,start:1.36,window:0.035)
+                guard abs(marker.frequency-990)<=15,marker.count==1680,marker.rms>0.01 else {
+                    throw Failure(detail:"Preserve-pitch \(name) final marker \(marker.frequency) Hz, \(marker.count) frames.")
+                }
+                row["fastTerminalMarkerHz"] = marker.frequency
+                row["fastTerminalMarkerFrames"] = marker.count
+            }
+            observations.append(row)
         }
-        let fm = FileManager.default
-        for (url,name) in [(wave,"Angel-deterministic-gap.wav"),(movie,"Angel-deterministic-gap.m4a")] {
-            let proof = fm.temporaryDirectory.appendingPathComponent(name)
-            if fm.fileExists(atPath:proof.path) { try fm.removeItem(at:proof) }
-            try fm.copyItem(at:url,to:proof)
-        }
-        let data = try JSONSerialization.data(withJSONObject:["schema":"DETERMINISTIC_PCM_GAP_V1","ok":true,
-            "frames":expected,"chunks":chunks,"maximumNativeRead":maximumRead,"observations":observations],options:[.prettyPrinted,.sortedKeys])
-        try data.write(to:fm.temporaryDirectory.appendingPathComponent("Angel-deterministic-pcm-receipt.json"),options:.atomic)
-        return "DETERMINISTIC_PCM_GAP_V1: exact 240,000-frame local WAV, native AAC, 4,560-frame active tail and explicit gaps, original sample clock."
+        guard try Data(contentsOf:source) == sourceBytes else { throw Failure(detail:"Original source changed.") }
+        let data = try JSONSerialization.data(withJSONObject:["schema":schema,"ok":true,
+            "frames":expected,"chunks":chunks,"maximumNativeRead":maximumRead,"observations":observations,
+            "originalUnchanged":true],options:[.prettyPrinted,.sortedKeys])
+        let receipt = preservePitch ? "Angel-deterministic-preserve-receipt.json" : "Angel-deterministic-pcm-receipt.json"
+        try data.write(to:fm.temporaryDirectory.appendingPathComponent(receipt),options:.atomic)
+        return schema + ": exact 240,000-frame local WAV, native AAC, 4,560-frame active tail and explicit gaps, original sample clock."
     }
 
     private static func checkCaptionFrames(_ asset: AVAsset, terminalMarker: Bool = false) async throws {
@@ -295,6 +349,13 @@ enum DebugPitchSmoke {
         catch {
             let path = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-deterministic-pcm-receipt.json")
             try JSONSerialization.data(withJSONObject: ["schema":"DETERMINISTIC_PCM_GAP_V1","ok":false,
+                "error":error.localizedDescription]).write(to:path,options:.atomic)
+        }
+        do { _ = try await qualifyDeterministicGap(source:source,root:root,preservePitch:true) }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            let path = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-deterministic-preserve-receipt.json")
+            try JSONSerialization.data(withJSONObject:["schema":"DETERMINISTIC_PCM_PRESERVE_V1","ok":false,
                 "error":error.localizedDescription]).write(to:path,options:.atomic)
         }
         // Preserve the alternative source-clock experiment; qualification
