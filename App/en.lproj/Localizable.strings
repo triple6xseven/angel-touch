@@ -787,3 +787,6 @@
 "Calculating size…" = "Calculating size…";
 "Size unavailable" = "Size unavailable";
 "Dismiss" = "Dismiss";
+
+"Split clips longer than 5 minutes to track." = "Split clips longer than 5 minutes to track.";
+"Tracking: up to 5 minutes" = "Tracking: up to 5 minutes";

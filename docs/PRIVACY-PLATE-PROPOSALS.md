@@ -4,7 +4,7 @@ The Privacy Mask panel can inspect the currently displayed raw source frame
 using a single bounded local Vision OCR request, up to 1024 pixels per side.
 The existing generic 512-pixel tracking and Clean Plate paths retain their
 prior bounds. The user can choose among at most five suggestions, adjust the
-region manually, and explicitly Apply or track it from the first source frame.
+region manually, and explicitly Apply or track it from any reviewed source frame.
 No OCR result changes the project by itself.
 
 The portable geometry policy accepts only reliable, mixed ASCII alphanumeric
@@ -32,7 +32,7 @@ physical-device speed is claimed.
 ## Track from a reviewed frame
 
 Select a visible plate or another region at any source position in a
-clip up to 30 seconds. Tracking starts from the actual displayed raw
+clip up to five minutes. Tracking starts from the actual displayed raw
 frame timestamp, then independently scans backward and forward at
 100-tick steps. Both directions must cover the entire selected clip;
 missing or regressing observations reject the result. A repeated
@@ -40,6 +40,13 @@ presentation frame can extend only the immediate terminal boundary.
 Scrubbing away, changing the region, cancelling, or an unrelated anchor
 timestamp rejects the result rather than applying a stale path. Review
 the entire export; sampled tracking is not an anonymity guarantee.
+Longer tracks keep the same six-observations-per-second cadence; the
+bounded path holds at most 1,803 lightweight regions, not decoded video
+frames. The panel reports progress and supports cancellation without
+committing a partial path. Longer than five minutes requires splitting
+the clip. LONG_PRIVACY_TRACK_V1 requires a native 32-second fixture,
+middle-anchor tracking, full-path serialization and actual exported
+cover pixels past the former 30-second limit.
 
 BIDIRECTIONAL_PRIVACY_V1 uses a disposable moving target, a middle-frame
 selection, actual native tracker results and decoded cover pixels on

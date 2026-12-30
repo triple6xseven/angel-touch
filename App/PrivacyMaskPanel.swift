@@ -17,7 +17,7 @@ enum PrivacyTracker {
         var errorDescription: String? {
             switch self {
             case .noFrame: return "A suitable raw source frame could not be decoded."
-            case .tooLong: return "Tracking supports up to 30 seconds. Split the video into shorter clips."
+            case .tooLong: return "Tracking supports clips from 0.2 seconds to 5 minutes. Split longer clips."
             case .lost: return "Tracking lost the selected object. No partial track was applied. Split the clip or use a fixed cover."
             case .noFace: return "No face was detected in this frame. Choose the region manually."
             }
@@ -110,7 +110,8 @@ enum PrivacyTracker {
     /// Track in both directions from the reviewed raw source frame. No
     /// partial path may be admitted if a direction loses the object.
     @MainActor static func track(_ request: PrivacyMaskRequest, initial: UnitRegion,
-                                 anchorOffset: Int64 = 0, reviewedTime: CMTime? = nil) async throws -> [PrivacyMask.Sample] {
+                                 anchorOffset: Int64 = 0, reviewedTime: CMTime? = nil,
+                                 progress: (@MainActor @Sendable (Double) -> Void)? = nil) async throws -> [PrivacyMask.Sample] {
         guard request.asset.kind == .video,
               let plan=PrivacyTrackingPlan(sourceStart:request.clip.sourceStartTicks,
                                           duration:request.clip.sourceDurationTicks,anchorOffset:anchorOffset)
@@ -142,7 +143,8 @@ enum PrivacyTracker {
                 anchorFrame=decoded.0;anchorActual=decoded.1
             }
             try Task.checkCancellation()
-            func direction(_ ticks:[Int64],backwards:Bool) async throws -> [PrivacyMask.Sample] {
+            let total=plan.backward.count+plan.forward.count
+            func direction(_ ticks:[Int64],backwards:Bool,completedBefore:Int) async throws -> [PrivacyMask.Sample] {
                 guard !ticks.isEmpty else {return []}
                 let handler=VNSequenceRequestHandler()
                 let tracker=VNTrackObjectRequest(detectedObjectObservation:VNDetectedObjectObservation(boundingBox:visionRect(initial)))
@@ -154,26 +156,30 @@ enum PrivacyTracker {
                 var previous=anchorActual
                 var priorRegion=initial
                 var observations:[PrivacyMask.Sample]=[]
-                for tick in ticks {
+                observations.reserveCapacity(ticks.count)
+                for (index,tick) in ticks.enumerated() {
+                    let completed=completedBefore+index+1
                     let (frame,actual)=try await decode(g,tick:tick,start:plan.start,end:plan.end)
                     if actual==previous {
                         guard plan.permitsRepeatedFrame(at:tick,backwards:backwards) else {throw Issue.lost}
                         observations.append(.init(tick:tick,region:priorRegion))
+                        if completed.isMultiple(of:6) || completed==total { await progress?(Double(completed)/Double(total)) }
                         continue
                     }
                     guard backwards ? actual<previous : actual>previous else {throw Issue.lost}
-                    try handler.perform([tracker],on:frame,orientation:.up)
+                    try autoreleasepool { try handler.perform([tracker],on:frame,orientation:.up) }
                     guard let result=tracker.results?.first as? VNDetectedObjectObservation,
                           result.confidence>=0.6,let region=padded(result.boundingBox,margin:0.2),
                           region.width>=0.01,region.height>=0.01 else {throw Issue.lost}
                     tracker.inputObservation=result;previous=actual;priorRegion=region
                     observations.append(.init(tick:tick,region:region))
+                    if completed.isMultiple(of:6) || completed==total { await progress?(Double(completed)/Double(total)) }
                 }
                 return observations
             }
-            let before=try await direction(plan.backward,backwards:true)
+            let before=try await direction(plan.backward,backwards:true,completedBefore:0)
             try Task.checkCancellation()
-            let after=try await direction(plan.forward,backwards:false)
+            let after=try await direction(plan.forward,backwards:false,completedBefore:plan.backward.count)
             var observations=Array(before.reversed())+[PrivacyMask.Sample(tick:plan.anchor,region:initial)]+after
             guard let last=observations.last,observations.first?.tick==plan.start,last.tick==plan.end-1 else {throw Issue.lost}
             observations.append(.init(tick:plan.end,region:last.region))
@@ -210,7 +216,8 @@ struct PrivacyMaskPanel: View {
     @State private var y: Double
     @State private var width: Double
     @State private var height: Double
-    @State private var samples: [PrivacyMask.Sample]
+    @State private var trackedPath: PrivacyMask?
+    @State private var trackingProgress: Double?
     @State private var offset: Double = 0
     @State private var raw: CGImage?
     @State private var masked: CGImage?
@@ -233,7 +240,7 @@ struct PrivacyMaskPanel: View {
         _style = State(initialValue: mask?.style ?? .blur)
         _x = State(initialValue: region.x); _y = State(initialValue: region.y)
         _width = State(initialValue: region.width); _height = State(initialValue: region.height)
-        _samples = State(initialValue: mask?.samples ?? [])
+        _trackedPath = State(initialValue: mask?.isTracked == true ? mask : nil)
     }
 
     private var tick: Int64 {
@@ -247,7 +254,10 @@ struct PrivacyMaskPanel: View {
     private var region: UnitRegion {
         UnitRegion(x: min(x, 1 - width), y: min(y, 1 - height), width: width, height: height) ?? .full
     }
-    private var mask: PrivacyMask? { PrivacyMask(style: style, region: region, samples: samples) }
+    private var samples: [PrivacyMask.Sample] { trackedPath?.samples ?? [] }
+    private var mask: PrivacyMask? {
+        trackedPath?.restyled(style) ?? PrivacyMask(style: style, region: region)
+    }
     private var previewKey: PreviewKey {
         PreviewKey(offset: tick, region: mask?.region(at: Double(request.clip.sourceStartTicks) + Double(tick)) ?? region, style: style,frameToken:frameToken)
     }
@@ -286,7 +296,7 @@ struct PrivacyMaskPanel: View {
                     } else {
                         Label("Tracked region — review every frame", systemImage: "checkmark.circle")
                             .font(.subheadline).foregroundStyle(palette.mint)
-                        Button("Use a fixed region instead") { samples = []; offset = 0 }
+                        Button("Use a fixed region instead") { trackedPath = nil; offset = 0 }
                             .buttonStyle(.bordered)
                     }
                     VStack(alignment:.leading,spacing:8) {
@@ -298,7 +308,7 @@ struct PrivacyMaskPanel: View {
                         }
                         if request.asset.kind == .video {
                             Button("Track from this frame", systemImage: "viewfinder") { track() }
-                                .disabled(work != nil || !samples.isEmpty || drawingRegion || frameTick != tick || displayedActual == nil || request.clip.sourceDurationTicks < 120 || request.clip.sourceDurationTicks > PrivacyTrackingPlan.maximumDuration)
+                                .disabled(work != nil || !samples.isEmpty || drawingRegion || frameTick != tick || displayedActual == nil || request.clip.sourceDurationTicks < PrivacyTrackingPlan.minimumDuration || request.clip.sourceDurationTicks > PrivacyTrackingPlan.maximumDuration)
                         }
                     }.buttonStyle(.bordered)
                     if !plateProposals.isEmpty && frameTick==tick && samples.isEmpty && !drawingRegion {
@@ -315,8 +325,22 @@ struct PrivacyMaskPanel: View {
                             }
                         }.disabled(work != nil)
                     }
-                    if work != nil {
-                        HStack { ProgressView(); Text("Analyzing locally"); Spacer(); Button("Cancel") { work?.cancel() } }
+                    if request.asset.kind == .video || work != nil {
+                        HStack(spacing:8) {
+                            if let trackingProgress {
+                                ProgressView(value:trackingProgress)
+                                Text(trackingProgress,format:.percent.precision(.fractionLength(0))).monospacedDigit()
+                            } else if work != nil {
+                                ProgressView(); Text("Analyzing locally")
+                            } else {
+                                Text(LocalizedStringKey(request.clip.sourceDurationTicks > PrivacyTrackingPlan.maximumDuration
+                                     ? "Split clips longer than 5 minutes to track."
+                                     : "Tracking: up to 5 minutes"))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength:4)
+                            if work != nil { Button("Cancel") { work?.cancel() } }
+                        }.font(.caption).frame(minHeight:44)
                     }
                     if let issue { Text(issue).font(.footnote).foregroundStyle(.orange) }
                     Text("Tracking is sampled and may miss motion or occlusion. Review the entire exported video. Blur and pixelation are not guaranteed anonymity; opaque cover is strongest. Original source-frame tools intentionally remain unmasked.")
@@ -347,7 +371,13 @@ struct PrivacyMaskPanel: View {
             } catch is CancellationError {} catch { if frameToken==token && tick==expected {issue=error.localizedDescription} }
         }
         .task(id: previewKey) { await renderPreview() }
-        .onChange(of:region) { _,_ in regionRevision=UUID() }
+        .onChange(of:region) { _,_ in
+            regionRevision=UUID()
+            if trackingProgress != nil {work?.cancel()}
+        }
+        .onChange(of:tick) { _,_ in
+            if trackingProgress != nil {work?.cancel()}
+        }
         .onChange(of: frameTick) { _, _ in
             Task { await renderPreview() }
         }
@@ -458,14 +488,19 @@ struct PrivacyMaskPanel: View {
     private func track() {
         guard work==nil,samples.isEmpty,frameTick==tick,let actual=displayedActual else{return}
         let seed=region,anchor=tick,token=frameToken,revision=regionRevision
-        plateProposals=[]
+        plateProposals=[];trackingProgress=0;issue=nil
         work = Task {
-            defer { work = nil }
+            defer { work = nil; trackingProgress=nil }
             do {
-                let result=try await PrivacyTracker.track(request,initial:seed,anchorOffset:anchor,reviewedTime:actual)
+                let result=try await PrivacyTracker.track(request,initial:seed,anchorOffset:anchor,reviewedTime:actual,
+                    progress: { fraction in
+                        guard token==frameToken,regionRevision==revision,!Task.isCancelled else{return}
+                        trackingProgress=fraction
+                    })
                 try Task.checkCancellation()
                 guard region==seed,regionRevision==revision,token==frameToken,tick==anchor,frameTick==anchor,samples.isEmpty else{return}
-                samples=result;issue=nil
+                guard let admitted=PrivacyMask(style:style,region:seed,samples:result) else {throw PrivacyTracker.Issue.lost}
+                trackedPath=admitted;issue=nil
             } catch is CancellationError {} catch {
                 if token==frameToken,tick==anchor,region==seed,regionRevision==revision {issue=error.localizedDescription}
             }
