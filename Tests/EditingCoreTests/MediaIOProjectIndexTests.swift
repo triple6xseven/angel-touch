@@ -34,6 +34,36 @@ final class MediaIOProjectIndexTests:XCTestCase {
         let removed=try await index.refresh(root:root,generation:UUID())
         XCTAssertEqual(removed.rows.count,99);XCTAssertEqual(removed.documentDecodes,0)
     }
+    func testOverBudgetDocumentKeepsIndependentUserTitleAndCanRecover() async throws {
+        let fm=FileManager.default,root=fm.temporaryDirectory.appendingPathComponent("angel-index-overbudget-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:root,withIntermediateDirectories:false);defer{try? fm.removeItem(at:root)}
+        let id=UUID().uuidString,document=root.appendingPathComponent("draft-"+id+".json")
+        let title=document.deletingPathExtension().appendingPathExtension("title")
+        // Sparse 64 MiB + 1 byte: the document must not be allocated or decoded.
+        // Its independently valid, user-entered title is still safe to display.
+        XCTAssertTrue(fm.createFile(atPath:document.path,contents:nil))
+        let writer=try FileHandle(forWritingTo:document)
+        try writer.truncate(atOffset:64*1024*1024+1);try writer.close()
+        try Data("Keep my edit".utf8).write(to:title,options:.atomic)
+        let index=MediaIOProjectIndex(),cold=try await index.refresh(root:root,generation:UUID())
+        let row=try XCTUnwrap(cold.rows.first{$0.id==id})
+        XCTAssertEqual(cold.documentDecodes,0);XCTAssertEqual(cold.titleReads,1)
+        XCTAssertEqual(row.title,"Keep my edit");XCTAssertNil(row.clipCount);XCTAssertNil(row.coverAsset)
+        XCTAssertEqual(try document.resourceValues(forKeys:[.fileSizeKey]).fileSize,64*1024*1024+1)
+        let warm=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(warm.documentDecodes,0);XCTAssertEqual(warm.titleReads,0);XCTAssertEqual(warm.rows,cold.rows)
+        try Data("Updated title".utf8).write(to:title,options:.atomic)
+        let renamed=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(renamed.documentDecodes,0);XCTAssertEqual(renamed.titleReads,1)
+        XCTAssertEqual(renamed.rows.first{$0.id==id}?.title,"Updated title")
+        // Recovery is never blocked by a negative cache of the failed read.
+        try JSONEncoder().encode(Project()).write(to:document,options:.atomic)
+        let recovered=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(recovered.documentDecodes,1);XCTAssertEqual(recovered.titleReads,0)
+        XCTAssertEqual(recovered.rows.first{$0.id==id}?.title,"Updated title")
+        XCTAssertEqual(recovered.rows.first{$0.id==id}?.clipCount,0)
+    }
+
     func testSummaryNamesHaveByteBudgetWithoutChangingCanonicalProject() async throws {
         let fm=FileManager.default,root=fm.temporaryDirectory.appendingPathComponent("angel-index-budget-"+UUID().uuidString,isDirectory:true)
         try fm.createDirectory(at:root,withIntermediateDirectories:false);defer{try? fm.removeItem(at:root)}
