@@ -36,6 +36,18 @@ public struct AdjustmentRulerScale: Equatable, Sendable {
         return max(range.lowerBound, min(range.upperBound,
                    range.lowerBound + ((clamped - range.lowerBound) / step).rounded() * step))
     }
+    /// At recognition time a slow or interrupted pan may have zero
+    /// instantaneous velocity. Accumulated movement is the reliable axis
+    /// witness; velocity is a fallback only before translation is measurable.
+    public static func acceptsHorizontalPan(translationX: Double, translationY: Double,
+                                            velocityX: Double, velocityY: Double) -> Bool {
+        guard translationX.isFinite, translationY.isFinite else { return false }
+        let x = abs(translationX), y = abs(translationY)
+        if max(x, y) >= 2 { return x > y * 1.15 }
+        guard velocityX.isFinite, velocityY.isFinite else { return false }
+        return abs(velocityX) > abs(velocityY) * 1.15
+    }
+
     /// Drag the strip left to increase. A full travel covers the range
     /// regardless of visual tick count or device orientation.
     public func dragged(from start: Double, translation: Double, travel: Double) -> Double {

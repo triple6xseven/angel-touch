@@ -130,12 +130,40 @@ screenshot() {
   [[ "$size" -le 16000000 ]] || { echo 'Screenshot exceeds the 16 MB limit' >&2; rm -f "$path"; return 1; }
 }
 
+run_mounted_gestures() {
+  # Exercise real XCUIAutomation gestures on the same disposable simulator;
+  # retain the native test result and fail rather than treating a screen capture
+  # or a pure model call as evidence of touch arbitration.
+  UI_DERIVED_DATA=$(cd "$(dirname "$APP")/../../.." && pwd) || return 1
+  xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouchGestures \
+    -configuration Debug -destination "id=$DEVICE" \
+    -derivedDataPath "$UI_DERIVED_DATA" \
+    -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
+    -resultBundlePath "$OUT/Angel-native-gesture-tests.xcresult" \
+    CODE_SIGNING_ALLOWED=NO test 2>&1 | tee "$OUT/Angel-native-gesture-tests.log" || return 1
+  # A zero-test scheme is not proof. Require the exact named test to have run.
+  grep -Ei 'testNativePinchTrimMoveAndUndo.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  grep -Ei 'testNativeAdjustmentDragAcrossThemes.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  printf '%s\n' 'ADJUSTMENT_GESTURE_UI_V1: actual XCTest verifies four theme/ruler combinations, real exposure change and single Undo/Redo.' > "$OUT/Angel-native-ruler-gesture-tests.txt" || return 1
+  printf '%s\n' 'NATIVE_GESTURE_UI_V1: actual XCTest pinch, pan, reset, close, direct trim, hold/drag across lanes, and Undo passed.' > "$OUT/Angel-native-gesture-tests.txt" || return 1
+}
+
 launch
 DATA=$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE_ID" data)
-wait_file "$DATA/tmp/zxc-empty-ready" 60
+# Build264 first launch took about 85s after the simulator system-app boot stall.
+# Continue to require actual readiness; allow a bounded cold-start window.
+wait_file "$DATA/tmp/zxc-empty-ready" 180
 sleep 2
 screenshot "$OUT/01-empty.png"
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+# Run mounted interaction independently before the long render suite on this
+# same runner. Preserve failure evidence, then reset only the disposable app.
+MOUNTED_GESTURES_STATUS=0
+run_mounted_gestures || MOUNTED_GESTURES_STATUS=$?
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" >/dev/null 2>&1 || true
+xcrun simctl uninstall "$DEVICE" "$BUNDLE_ID"
+xcrun simctl install "$DEVICE" "$APP"
+DATA=$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE_ID" data)
 launch --zxc-demo --zxc-smoke --zxc-highlight-smoke
 # Import readiness is written atomically by the DEBUG editor, after its real
 # media pipeline succeeds and a clip exists. A mere launch isn't sufficient.
@@ -433,7 +461,7 @@ launch --angel-speed-smoke
 speed="$DATA/tmp/angel-speed-receipt.json"
 wait_file "$speed" 420
 cp "$speed" "$OUT/Angel-speed-receipt.json"
-for fixture in Angel-silent-split.mp4 Angel-silent-split-native-control.mp4 Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4; do
+for fixture in Angel-retimed-extent-retry.txt Angel-silent-split.mp4 Angel-silent-split-native-control.mp4 Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4; do
   if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
 done
 python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
@@ -442,6 +470,8 @@ with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native speed smoke did not pass; see Angel-speed-receipt.json")
+if not any("RETIMED_AUDIO_EXTENT_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Retimed native terminal audio extent witness missing")
 if not any("SILENT_SPLIT_GRID_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Silent split picture grid witness missing")
 if not any("VELOCITY_V1" in observation for observation in receipt.get("observations", [])):
@@ -654,17 +684,5 @@ sleep 2
 screenshot "$OUT/31-independent-sequences.png"
 cp "$DATA/tmp/angel-sequence-ready" "$OUT/Angel-sequence-ready.txt"
 
-
-# Exercise real XCUIAutomation gestures on the same disposable simulator;
-# retain the native test result and fail rather than treating a screen capture
-# or a pure model call as evidence of touch arbitration.
-UI_DERIVED_DATA=$(cd "$(dirname "$APP")/../../.." && pwd)
-xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouchGestures \
-  -configuration Debug -destination "id=$DEVICE" \
-  -derivedDataPath "$UI_DERIVED_DATA" \
-  -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
-  -resultBundlePath "$OUT/Angel-native-gesture-tests.xcresult" \
-  CODE_SIGNING_ALLOWED=NO test 2>&1 | tee "$OUT/Angel-native-gesture-tests.log"
-# A zero-test scheme is not proof. Require the exact named test to have run.
-grep -Ei 'testNativePinchTrimMoveAndUndo.*passed' "$OUT/Angel-native-gesture-tests.log"
-printf '%s\n' 'NATIVE_GESTURE_UI_V1: actual XCTest pinch, pan, reset, close, direct trim, hold/drag across lanes, and Undo passed.' > "$OUT/Angel-native-gesture-tests.txt"
+# Both mounted interaction and independent render receipts must qualify.
+[[ "$MOUNTED_GESTURES_STATUS" -eq 0 ]] || { echo 'Mounted gesture qualification failed; inspect retained XCTest result' >&2; exit 1; }
