@@ -191,6 +191,14 @@ enum DebugPitchSmoke {
         let fastAudio = Clip(assetID: audio.id, sourceDurationTicks: 1200, track: 1, playbackSpeed: .double)
         let slowAudio = Clip(assetID: audio.id, sourceDurationTicks: 1200, timelineStartTicks: 600, track: 2, playbackSpeed: .half)
         var project = Project(assets: [video,audio], clips: [fast,slow,fastAudio,slowAudio], canvasWidth: 320,canvasHeight: 180)
+        // Preserve the alternative source-clock experiment; qualification
+        // below must still pass independently on the unmodified graph.
+        do { try await DebugScaledPCMProbe.run(project: project, audio: audio, source: source, original: original, root: root) }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            let path = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-scaled-pcm-probe-error.json")
+            try JSONSerialization.data(withJSONObject: ["error": error.localizedDescription]).write(to: path, options: .atomic)
+        }
         var details: [String] = []
         var failures: [String] = []
         for mode in TimelineAudioPitch.allCases {

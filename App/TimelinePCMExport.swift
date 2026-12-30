@@ -152,6 +152,25 @@ enum TimelinePCMExport {
             throw TimingError(detail: "Cannot isolate missing audio \(start)..<\(end).")
         }
         let map = segment.timeMapping
+        #if DEBUG
+        // Actual failed export read, not a reconstruction from the probe.
+        // Synthetic fixture only; no file names, URLs or operator media.
+        if ProcessInfo.processInfo.arguments.contains("--angel-speed-smoke") {
+            let path = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-scaled-recovery-attempts.json")
+            var rows = ((try? Data(contentsOf: path)).flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]]
+            }) ?? []
+            if rows.count < 64 {
+                func clock(_ t: CMTime) -> [String: Int64] { ["value": t.value, "timescale": Int64(t.timescale)] }
+                rows.append(["start48": start, "end48": end, "sourceStart": clock(map.source.start),
+                             "sourceDuration": clock(map.source.duration), "targetStart": clock(map.target.start),
+                             "targetDuration": clock(map.target.duration), "track": Int(lane.trackID)])
+                if let data = try? JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys]) {
+                    try? data.write(to: path, options: .atomic)
+                }
+            }
+        }
+        #endif
         guard CMTimeCompare(map.source.duration,map.target.duration) == 0,
               CMTimeCompare(map.target.start,CMTime(value:try index(map.target.start),timescale:rate)) == 0,
               CMTimeCompare(map.source.start,CMTime(value:try index(map.source.start),timescale:rate)) == 0 else {
