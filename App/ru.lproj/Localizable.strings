@@ -767,3 +767,13 @@
 "Draw region" = "Нарисовать область";
 "Cancel drawing" = "Отменить выделение";
 "Drag a rectangle around what you want to cover." = "Проведите рамку вокруг области, которую нужно закрыть.";
+
+/* First media import */
+"Adding media to timeline" = "Добавление медиа на таймлайн";
+"Add to timeline · %lld" = "На таймлайн · %lld";
+"Discard import" = "Отменить импорт";
+"Your media is ready" = "Медиа готовы";
+"Open your selected media on the timeline." = "Откройте выбранные файлы на таймлайне.";
+"Open video" = "Открыть видео";
+"Add to timeline" = "Добавить на таймлайн";
+"Opening media…" = "Открываем медиа…";

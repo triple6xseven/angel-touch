@@ -356,6 +356,8 @@ if not any("BACKGROUND_MOVIE_SNAPSHOT_V1" in observation for observation in rece
     sys.exit("Background movie snapshot native fixture missing")
 if not any("BACKGROUND_IMPORT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background import qualification is missing")
+if not any("FIRST_VIDEO_IMPORT_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("First video import qualification missing")
 print("Nonmodal scan, crop, import and snapshot export smoke passed")
 PYSCANUI
 assert_alive
