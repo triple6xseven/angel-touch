@@ -44,6 +44,9 @@ private struct FixtureHost:View {
                 do {
                     let result=try await run(workspace)
                     details[name]=result
+                    if name=="vfr_remux",result["ok"] as? Bool != true {
+                        errors.append("VFR remux diagnostic failed; see stage and actual source witness.")
+                    }
                     if name=="codec_seek",result["all_passed"] as? Bool != true {
                         errors.append("Codec diagnostic failed; see per-format results.")
                     }
@@ -57,6 +60,7 @@ private struct FixtureHost:View {
                     errors.append("\(name): \(error.localizedDescription)")
                 }
             }
+            try await lane("vfr_remux"){try await vfrRemuxChecks($0)}
             try await lane("photo_orientation"){try await photoOrientationChecks($0)}
             try await lane("codec_seek"){try await codecSeekChecks($0)}
             try await lane("interrupted_video"){try await interruptedVideoChecks($0)}
@@ -165,6 +169,113 @@ private struct FixtureHost:View {
         try check(try digest(source)==before,"image original changed")
         return ["PNG_alpha":true,"JPEG_explicit_matte":true,"opaque_rgba_to_jpeg":true,"one_translucent_pixel_refused":true,"content_detection":true,"formats_reported":MediaIOConverter.imageFormats().map(\.rawValue),"optional_formats":optional,"png_ms":png.seconds*1000,"jpeg_ms":jpg.seconds*1000]
     }
+    /// Source-only conversion must preserve real VFR presentation times,
+    /// display rotation and shifted stereo. No editor/timeline renderer.
+    private static func vfrRemuxChecks(_ root:URL) async throws->[String:Any] {
+        let corpus=try FileManager.default.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:false)
+            .appendingPathComponent("CodecCorpus",isDirectory:true)
+        let src=corpus.appendingPathComponent("vfr-rotated-offset.mp4")
+        let hash="303a4d8340df06c2683073790ec5f0106f30733d0363a68d648a15de13fabe46"
+        try check(try digest(src)==hash,"VFR source hash")
+        // Authored subset of the existing 30 fps test corpus; not a new
+        // guessed evenly-spaced time grid. These are stored source indices.
+        let indices=[0,1,3,7,10,12,17,20,24,29,30,34,40,41,49,50,59,60,67,70,78,80,89]
+        let colors=[[230,12,12],[12,230,12],[12,12,230],[230,230,12],[230,12,230],[12,230,230],[230,120,12],[120,12,230],[12,120,230]]
+        func inspect(_ url:URL) async throws -> (witness:[String:Any],transform:CGAffineTransform,audioStart:Double,audioDuration:Double,levels:[Double]) {
+            let asset=AVURLAsset(url:url,options:[AVURLAssetPreferPreciseDurationAndTimingKey:true,
+                AVURLAssetReferenceRestrictionsKey:AVAssetReferenceRestrictions.forbidAll.rawValue])
+            let videos=try await asset.loadTracks(withMediaType:.video),audios=try await asset.loadTracks(withMediaType:.audio)
+            guard videos.count==1,audios.count==1,let video=videos.first,let audio=audios.first else{throw Failure(message:"VFR track shape")}
+            let transform=try await video.load(.preferredTransform),size=try await video.load(.naturalSize)
+            let displayed=CGRect(origin:.zero,size:size).applying(transform).standardized.size
+            try check(displayed.width==96 && displayed.height==160 && size.width==160 && size.height==96,"VFR portrait transform")
+            let duration=try await asset.load(.duration).seconds
+            try check(abs(duration-3)<=0.001,"VFR duration")
+            let reader=try AVAssetReader(asset:asset)
+            let output=AVAssetReaderTrackOutput(track:video,outputSettings:[kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA])
+            output.alwaysCopiesSampleData=false
+            try check(reader.canAdd(output),"VFR reader")
+            reader.add(output)
+            try check(reader.startReading(),"VFR reader start")
+            defer{if reader.status == .reading {reader.cancelReading()}}
+            var times:[Double]=[],maxError=0.0
+            while let sample=output.copyNextSampleBuffer() {
+                try Task.checkCancellation()
+                let n=times.count
+                guard n<indices.count,let buffer=CMSampleBufferGetImageBuffer(sample),
+                      CVPixelBufferGetWidth(buffer)==160,CVPixelBufferGetHeight(buffer)==96,
+                      CVPixelBufferGetPixelFormatType(buffer)==kCVPixelFormatType_32BGRA,
+                      CVPixelBufferLockBaseAddress(buffer,.readOnly)==kCVReturnSuccess else{throw Failure(message:"VFR frame shape/count")}
+                defer{CVPixelBufferUnlockBaseAddress(buffer,.readOnly)}
+                guard let base=CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to:UInt8.self) else{throw Failure(message:"VFR raster")}
+                let stride=CVPixelBufferGetBytesPerRow(buffer)
+                func rgb(_ x:Int,_ y:Int)->[Int] {
+                    let i=y*stride+x*4;return [Int(base[i+2]),Int(base[i+1]),Int(base[i])]
+                }
+                let index=indices[n],expected=colors[index/10],col=index%10
+                let t=CMSampleBufferGetPresentationTimeStamp(sample).seconds,error=abs(t-Double(index)/30)
+                try check(t.isFinite && error<=0.001,"VFR PTS mismatch at source frame \(index): \(t)")
+                let center=rgb(80,48),patch=rgb(14+14*col,16),neighbor=rgb(14+14*((col+1)%10),16)
+                try check(zip(center,expected).allSatisfy{abs($0.0-$0.1)<=32} && patch.allSatisfy{$0>=200}
+                    && zip(neighbor,expected).allSatisfy{abs($0.0-$0.1)<=32},"VFR marker mismatch at source frame \(index)")
+                maxError=max(maxError,error);times.append(t)
+            }
+            try check(reader.status == .completed && times.count==indices.count,"VFR sample coverage")
+            let range=try await audio.load(.timeRange)
+            let formats=try await audio.load(.formatDescriptions)
+            try check(!formats.isEmpty && formats.allSatisfy{ desc in
+                guard let asbd=CMAudioFormatDescriptionGetStreamBasicDescription(desc) else{return false}
+                return asbd.pointee.mSampleRate==48_000 && asbd.pointee.mChannelsPerFrame==2
+            },"VFR expected AAC source clock")
+            let levels=try await stereoLevels(asset:asset,track:audio,windows:[0.46..<0.59,0.96..<1.09])
+            let quiet=try await stereoLevels(asset:asset,track:audio,windows:[0.32..<0.40,0.81..<0.89])
+            try check(levels[0]>0.05 && levels[1]<0.025 && levels[2]<0.025 && levels[3]>0.05
+                && quiet.allSatisfy{$0<0.025},"VFR shifted stereo witness: \(levels), quiet \(quiet)")
+            try check(range.start.seconds.isFinite && range.duration.seconds.isFinite && range.duration.seconds>0,"VFR audio range")
+            return (["frames":times.count,"source_indices":indices,"pts":times,"max_pts_error_ms":maxError*1000,
+                "duration":duration,"display_width":Int(displayed.width),"display_height":Int(displayed.height),
+                "audio_start":range.start.seconds,"audio_duration":range.duration.seconds,
+                "active_LR_LR":levels,"quiet_LR_LR":quiet],transform,range.start.seconds,range.duration.seconds,levels)
+        }
+        let base=try await inspect(src)
+        let fm=FileManager.default,before=Set(try fm.contentsOfDirectory(atPath:root.path))
+        let input:MediaIOInput
+        do {input=try await MediaIOConverter.open(src,in:root)}
+        catch {
+            if error is CancellationError || error is MediaIOStageRetirementFailure {throw error}
+            let e=error as NSError
+            try check(try digest(src)==hash && Set(try fm.contentsOfDirectory(atPath:root.path))==before,"VFR admission leaked/changed source")
+            return ["ok":false,"source":base.witness,"stage":"open","domain":e.domain,"code":e.code,"detail":e.localizedDescription]
+        }
+        try check(input.probe.width==96 && input.probe.height==160,"VFR admission displayed geometry")
+        let out:MediaIOReceipt
+        let admitted=Set(try fm.contentsOfDirectory(atPath:root.path))
+        do {out=try await MediaIOConverter.convertVideo(input,container:.mov,mode:.remux,in:root)}
+        catch {
+            if error is CancellationError || error is MediaIOStageRetirementFailure {throw error}
+            let e=error as NSError
+            try check(Set(try fm.contentsOfDirectory(atPath:root.path))==admitted,"VFR remux failure leaked output")
+            try input.stage.discardChecked()
+            try check(try digest(src)==hash && Set(try fm.contentsOfDirectory(atPath:root.path))==before,"VFR remux leaked/changed source")
+            return ["ok":false,"source":base.witness,"stage":"remux","domain":e.domain,"code":e.code,"detail":e.localizedDescription]
+        }
+        let actual=try await inspect(out.url)
+        try check(base.transform==actual.transform,"VFR changed transform")
+        // A separate reference remux retained decoded PCM exactly while the
+        // container's AAC end metadata moved by 5.334 ms. Permit at most one
+        // 1024-sample AAC packet at the known 48 kHz rate, never a shifted
+        // start; active/quiet witnesses independently anchor the pulses.
+        let audioDurationDelta=abs(base.audioDuration-actual.audioDuration)
+        try check(abs(base.audioStart-actual.audioStart)<=0.001 && audioDurationDelta<=1024.0/48_000+0.001,"VFR remux changed audio range")
+        try check(zip(base.levels,actual.levels).allSatisfy{abs($0.0-$0.1)<=0.005},"VFR remux changed audio energy")
+        try check(out.pendingRetirement==nil,"VFR pending retirement")
+        try check(try out.output.release() == .removed,"VFR output release")
+        try input.stage.discardChecked()
+        try check(try digest(src)==hash && Set(try fm.contentsOfDirectory(atPath:root.path))==before,"VFR original/stage changed")
+        return ["ok":true,"source":base.witness,"mov":actual.witness,"audio_duration_delta_ms":audioDurationDelta*1000,"original_unchanged":true,
+                "scope":"Exact authored variable-frame source-to-MOV passthrough PTS, rotated geometry and shifted stereo; no reencode or general VFR claim."]
+    }
+
     private static func photoOrientationChecks(_ root:URL) async throws->[String:Any] {
         // Distinct corner colors generated on-device, with independently known
         // EXIF permutations. Read the stored (untransformed) raster first;
@@ -331,7 +442,8 @@ private struct FixtureHost:View {
         try check(result[0]>0.05 && result[1]<0.025 && result[2]<0.025 && result[3]>0.05,"stereo identity/timing lost: \(result)")
         return result
     }
-    private static func stereoLevels(asset video:AVURLAsset,track:AVAssetTrack) async throws->[Double] {
+    private static func stereoLevels(asset video:AVURLAsset,track:AVAssetTrack,windows:[Range<Double>]=[0.16..<0.29,0.66..<0.79]) async throws->[Double] {
+        try check(windows.count==2,"stereo fixture windows")
         let reader=try AVAssetReader(asset:video)
         let output=AVAssetReaderTrackOutput(track:track,outputSettings:[AVFormatIDKey:kAudioFormatLinearPCM,AVLinearPCMBitDepthKey:32,AVLinearPCMIsFloatKey:true,AVLinearPCMIsBigEndianKey:false,AVLinearPCMIsNonInterleaved:false])
         guard reader.canAdd(output)else{throw Failure(message:"stereo reader")};reader.add(output)
@@ -355,7 +467,7 @@ private struct FixtureHost:View {
             try check(result==0,"stereo sample copy")
             for i in 0..<n {
                 let t=pts+Double(i)/rate
-                let window=(0.16..<0.29).contains(t) ? 0 : (0.66..<0.79).contains(t) ? 1 : -1
+                let window=windows[0].contains(t) ? 0 : windows[1].contains(t) ? 1 : -1
                 guard window>=0 else{continue}
                 let l=Double(floats[2*i]),r=Double(floats[2*i+1]);guard l.isFinite,r.isFinite else{throw Failure(message:"nonfinite stereo samples")}
                 energy[window*2]+=l*l;energy[window*2+1]+=r*r;counts[window]+=1
