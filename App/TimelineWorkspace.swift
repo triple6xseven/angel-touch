@@ -15,6 +15,14 @@ struct TimelineWorkspace: View {
     let choose: (Clip) -> Void
     let seek: (Int64) -> Void
     var compact: Bool = false
+    var editsLocked: Bool = false
+    var trimEdge: (DirectTrimPlan, Int64) -> Void = { _, _ in }
+    var clipAction: (Clip, TimelineClipAction) -> Void = { _, _ in }
+    var moveClip: (DirectMovePlan, DirectMovePlan.Placement) -> Void = { _, _ in }
+    @AppStorage("angel.timeline.magnet.v1") private var trimMagnet = true
+    @State private var trimmingEdge = false
+    @State private var movingTrack: Int?
+    @State private var contextClipID: UUID?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -42,6 +50,18 @@ struct TimelineWorkspace: View {
         VStack(alignment: .leading, spacing: compact ? 3 : 9) {
             if duration > 0, !tracks.isEmpty {
                 controls
+                if let entry = selectedEntry,
+                   let viewport = TimelineViewport(durationTicks: duration, viewportWidth: measuredWidth, zoom: zoom),
+                   viewport.x(forTick: entry.range.upperBound) - viewport.x(forTick: entry.range.lowerBound) < 88,
+                   let leading = DirectTrimPlan(project: project, clipID: entry.id, edge: .leading),
+                   let trailing = DirectTrimPlan(project: project, clipID: entry.id, edge: .trailing) {
+                    HStack(spacing: 4) {
+                        directHandle(leading, viewport: viewport, rail: true)
+                        Text("Drag to trim").font(.caption2.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                        directHandle(trailing, viewport: viewport, rail: true)
+                    }.background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
+                }
                 GeometryReader { proxy in
                     let width = max(1, Double(proxy.size.width - labelWidth))
                     if let viewport = TimelineViewport(durationTicks: duration, viewportWidth: width, zoom: zoom) {
@@ -65,7 +85,7 @@ struct TimelineWorkspace: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(palette.hairline) }
                 if !compact {
-                    Text("Pinch to zoom. Tap the ruler to seek or choose a clip or gap from the list.")
+                    Text("Pinch to zoom. Tap a clip to select, hold and drag to move; tap it again for actions.")
                         .font(.caption2).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -117,6 +137,9 @@ struct TimelineWorkspace: View {
                             setZoom(TimelineNavigationPlan.focus(range, duration: duration),
                                     pin: (range.lowerBound, 0))
                         }
+                    }
+                    tool(trimMagnet ? "magnet.fill" : "magnet", "Magnetic trim", "trimMagnet") {
+                        trimMagnet.toggle()
                     }
                     Divider().frame(height: 22)
                     Group {
@@ -310,6 +333,7 @@ struct TimelineWorkspace: View {
         MagnifyGesture()
             .updating($pinching) { _, state, _ in state = true }
             .onChanged { value in
+                guard !trimmingEdge else { return }
                 if pinchOrigin == nil { pinchOrigin = (zoom, anchor(width: measuredWidth)) }
                 guard let origin = pinchOrigin else { return }
                 setZoom(origin.0 * value.magnification, pin: origin.1, animated: false)
@@ -381,6 +405,10 @@ struct TimelineWorkspace: View {
                 ForEach(tracks) { lane in
                     laneRow(lane, viewport: viewport, lower: lower, upper: upper, range: range,
                             thumbnailIDs: thumbnailIDs, byID: byID)
+                        // The drag preview is drawn by the originating clip.
+                        // Keep that lane above neighboring opaque rows while
+                        // moving so its ghost remains visible at the drop.
+                        .zIndex(movingTrack == lane.track ? 1 : 0)
                 }
             }
             .frame(width: CGFloat(viewport.contentWidth), height: height, alignment: .topLeading)
@@ -390,6 +418,7 @@ struct TimelineWorkspace: View {
             }
         }
         .scrollPosition($scrollPosition)
+        .scrollDisabled(trimmingEdge)
         .simultaneousGesture(pinch)
         .scrollIndicators(.visible)
         .onScrollGeometryChange(for: TimelineVisibleWindow.self) { geometry in
@@ -478,23 +507,50 @@ struct TimelineWorkspace: View {
                 let x = viewport.x(forTick: entry.range.lowerBound)
                 let end = viewport.x(forTick: entry.range.upperBound)
                 if end > lower && x < upper && end > x {
-                    clipBlock(clip, asset: byID[clip.assetID], width: CGFloat(end - x), thumbnail: thumbnailIDs.contains(clip.id))
+                    clipBlock(clip, asset: byID[clip.assetID], width: CGFloat(end - x), thumbnail: thumbnailIDs.contains(clip.id), viewport: viewport)
                         .frame(width: CGFloat(end - x), height: laneHeight)
                         .offset(x: CGFloat(x))
+                }
+            }
+            if let entry = selectedEntry, entry.clip.track == lane.track {
+                let left = viewport.x(forTick: entry.range.lowerBound)
+                let right = viewport.x(forTick: entry.range.upperBound)
+                if right - left >= 88 {
+                    if left >= lower - 44, left <= upper,
+                       let plan = DirectTrimPlan(project: project, clipID: entry.id, edge: .leading) {
+                        directHandle(plan, viewport: viewport, rail: false)
+                            .frame(width: 44, height: laneHeight).offset(x: CGFloat(left))
+                    }
+                    if right >= lower, right <= upper + 44,
+                       let plan = DirectTrimPlan(project: project, clipID: entry.id, edge: .trailing) {
+                        directHandle(plan, viewport: viewport, rail: false)
+                            .frame(width: 44, height: laneHeight).offset(x: CGFloat(right - 44))
+                    }
                 }
             }
         }
         .frame(width: CGFloat(viewport.contentWidth), height: laneHeight)
     }
 
+    private func directHandle(_ plan: DirectTrimPlan, viewport: TimelineViewport, rail: Bool) -> some View {
+        DirectTrimHandle(plan: plan,
+                         pointsPerTick: viewport.contentWidth / Double(max(1, viewport.durationTicks)),
+                         magnet: trimMagnet, disabled: editsLocked || seekPending, rail: rail,
+                         active: { trimmingEdge = $0 }, commit: trimEdge)
+            .id(plan.clip.id.uuidString + plan.edge.rawValue)
+    }
+
     @ViewBuilder
-    private func clipBlock(_ clip: Clip, asset: MediaAsset?, width: CGFloat, thumbnail: Bool) -> some View {
+    private func clipBlock(_ clip: Clip, asset: MediaAsset?, width: CGFloat, thumbnail: Bool, viewport: TimelineViewport) -> some View {
         let selected = clip.id == selectedID
         let accent = asset?.kind == .audio ? palette.lavender : palette.mint
         let block = TimelineClipBlock(clip: clip, asset: asset, selected: selected, accent: accent,
                                       width: width, height: laneHeight, thumbnail: thumbnail)
         if width >= 44 {
-            Button { select(clip) } label: { block }
+            Button {
+                if selected { contextClipID = clip.id }
+                else { select(clip) }
+            } label: { block }
                 .buttonStyle(.plain)
                 .disabled(seekPending)
                 .accessibilityLabel("\(asset?.filename ?? "Clip"), track \(clip.track), start \(workspaceTime(clip.timelineStartTicks)), duration \(workspaceTime(clip.timelineDurationTicks, details: true))")
@@ -502,14 +558,49 @@ struct TimelineWorkspace: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityHint("Select clip and move playhead to its start")
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: selected)
+                .modifier(DirectMoveInteraction(project: project, clipID: clip.id,
+                    pointsPerTick: viewport.contentWidth / Double(max(1, viewport.durationTicks)),
+                    laneStride: laneHeight + rowSpacing, magnet: trimMagnet, disabled: editsLocked || seekPending,
+                    active: { movingTrack = $0 ? clip.track : nil; trimmingEdge = $0 }, commit: moveClip))
+                .popover(isPresented: Binding(get: { contextClipID == clip.id }, set: {
+                    if !$0 && contextClipID == clip.id { contextClipID = nil }
+                }), attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+                    VStack(alignment: .leading, spacing: 2) { clipCommands(clip) }
+                        .buttonStyle(.bordered).padding(8)
+                        .presentationCompactAdaptation(.popover)
+                }
         } else {
             // Exact narrow interval is also tappable. Do not inflate into
             // neighboring clips; the list remains a 44pt accessibility fallback.
             block.contentShape(Rectangle()).onTapGesture {
                 if !seekPending { select(clip) }
-            }.accessibilityHidden(true)
+            }.modifier(DirectMoveInteraction(project: project, clipID: clip.id,
+                pointsPerTick: viewport.contentWidth / Double(max(1, viewport.durationTicks)),
+                laneStride: laneHeight + rowSpacing, magnet: trimMagnet, disabled: editsLocked || seekPending,
+                active: { movingTrack = $0 ? clip.track : nil; trimmingEdge = $0 }, commit: moveClip))
+                .accessibilityHidden(true)
         }
     }
+
+    @ViewBuilder private func clipCommands(_ clip: Clip) -> some View {
+        Button("Duplicate", systemImage: "plus.square.on.square") {
+            contextClipID = nil; clipAction(clip, .duplicate)
+        }.disabled(editsLocked)
+        Button("Split at playhead", systemImage: "scissors") {
+            contextClipID = nil; clipAction(clip, .split(playhead))
+        }.disabled(editsLocked || seekPending || playhead <= clip.timelineStartTicks ||
+                   playhead >= clip.timelineStartTicks + clip.timelineDurationTicks)
+        Button("Trim", systemImage: "arrow.left.and.right") {
+            contextClipID = nil; clipAction(clip, .trim)
+        }.disabled(editsLocked)
+        Button(role: .destructive) {
+            contextClipID = nil; clipAction(clip, .delete)
+        } label: { Label("Delete", systemImage: "trash") }.disabled(editsLocked)
+    }
+}
+
+enum TimelineClipAction {
+    case duplicate, delete, split(Int64), trim
 }
 
 private struct TimelineVisibleWindow: Equatable {

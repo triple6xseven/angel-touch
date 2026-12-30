@@ -41,6 +41,7 @@ struct VisionInspector<ExtraTools: View>: View {
                              .background(selected==tab ? VisionChrome.raised : .clear,in: RoundedRectangle(cornerRadius:7))
                         }.buttonStyle(.plain)
                          .accessibilityAddTraits(selected==tab ? .isSelected : [])
+                         .accessibilityIdentifier("vision.inspector."+tab.rawValue)
                     }
                 }
             }
@@ -51,7 +52,7 @@ struct VisionInspector<ExtraTools: View>: View {
                     Button(action:action) {
                         HStack {Label("Crop and framing",systemImage:"crop");Spacer();Image(systemName:"chevron.right")}
                             .frame(minHeight:44)
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.plain).accessibilityIdentifier("vision.inspector.crop")
                 }
                 field("Source X",percent(crop.x))
                 field("Source Y",percent(crop.y))
@@ -69,7 +70,7 @@ struct VisionInspector<ExtraTools: View>: View {
                     Label("Open "+selected.title,systemImage:selected.icon)
                         .frame(maxWidth:.infinity,minHeight:44)
                         .background(VisionChrome.raised,in:RoundedRectangle(cornerRadius:8))
-                }.buttonStyle(.plain)
+                }.buttonStyle(.plain).accessibilityIdentifier("vision.inspector.open."+selected.rawValue)
             } else {
                 Text("Not available for this clip").font(.caption).foregroundStyle(.secondary)
             }

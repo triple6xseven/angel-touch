@@ -29,6 +29,8 @@ struct VisionCropSample: View {
                     }
                 }.aspectRatio(9.0/16.0,contentMode:.fit)
                     .background(.black).clipShape(RoundedRectangle(cornerRadius:8))
+                    .accessibilityLabel("Decoded reframed sample")
+                    .accessibilityIdentifier("vision.reframe.decodedSample")
             } else {
                 ContentUnavailableView("Sample unavailable",systemImage:"crop")
             }

@@ -16,7 +16,7 @@ layout, not a replacement of the user's existing OG presentation.
   controls are preferred to squeezing panels. On narrow or accessibility
   widths, preserve the same regions in a vertical scrolling layout.
 - `Qualification/VisionInterface/host-integration-review.patch` is a review
-  proposal against main `40db263`. It must be applied by the shared host
+  proposal against main `8a6bc7d` (includes ProjectDocument and native gesture target). It must be applied by the shared host
   integrator after checking their current diff. The branch does **not** commit
   any changes to EditorView, ZXCApp, EditorTheme, RegionEditor, CaptionReview,
   ColorGradePanel, project.yml, the renderer or shared CI. XcodeGen already
@@ -73,3 +73,19 @@ overlap, safe-area bounds and opt-in mode fallback/independence from project
 encoding. Native source and review patch require separate compilation and
 qualification; portable suite passing alone does not prove a switch is mounted
 or six native screenshots match.
+
+## Rebased native review preparation
+
+The new main's multi-sequence document/history and native gesture test target
+are preserved. The alternate editor's real timeline retains the existing
+sequence rail, direct trim and move callbacks and zoomable player. The native
+review script in `Qualification/VisionInterface/run-native-review.sh` applies
+the review patch only in a clean disposable checkout, copies the independent
+UI tests into the existing test target, compiles Release, and runs two XCTest
+cases on a newly created simulator, retaining actual XCResult attachments for
+all six routes. It is not scheduled or enabled by the portable workflow.
+The authored caption fixture is a DEBUG-only cue, not speech recognition.
+The review candidate still shows manual framing until Smart Reframe is
+integrated, and legacy cue review until Dynamic Captions is integrated.
+Actual screenshot parity, gestures, UI type checking and native result
+must be verified before an integration claim.

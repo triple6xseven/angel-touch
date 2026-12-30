@@ -18,12 +18,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          swiftc -frontend -parse App/Vision/*.swift
+          swiftc -frontend -parse App/Vision/*.swift Qualification/VisionInterface/VisionInterfaceTests.swift
           patch=Qualification/VisionInterface/host-integration-review.patch
           files=(App/ZXCApp.swift App/EditorTheme.swift App/EditorView.swift App/ColorGradePanel.swift App/CaptionReview.swift App/RegionEditor.swift)
           restore() { git -c safe.directory="$GITHUB_WORKSPACE" restore -- "${files[@]}"; }
           trap restore EXIT
           git -c safe.directory="$GITHUB_WORKSPACE" apply --check "$patch"
           git -c safe.directory="$GITHUB_WORKSPACE" apply "$patch"
-          swiftc -frontend -parse App/Vision/*.swift "${files[@]}"
+          swiftc -frontend -parse App/Vision/*.swift "${files[@]}" Qualification/VisionInterface/VisionInterfaceTests.swift
       - run: git -c safe.directory="$GITHUB_WORKSPACE" diff --exit-code

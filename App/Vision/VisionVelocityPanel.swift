@@ -159,6 +159,7 @@ struct VisionVelocityPanel: View {
                 } else if f>=1 { cursor=draft.sourceDuration }
             })
             .accessibilityLabel("Exact velocity section graph")
+            .accessibilityIdentifier("vision.velocity.graph")
             .accessibilityValue(seconds(cursor)+" source time")
             .accessibilityAdjustableAction { direction in
                 switch direction {

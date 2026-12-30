@@ -82,4 +82,37 @@ final class VisionWorkspaceLayoutTests: XCTestCase {
         XCTAssertEqual(first.string(forKey:"angel.appearance.v1"),"cuteAngel")
     }
 
+    func testModePreferenceDoesNotModifyMultiSequenceDocumentOrHistory() throws {
+        let suite="VisionWorkspaceLayoutTests.document."+UUID().uuidString
+        let preferences=try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer { preferences.removePersistentDomain(forName:suite) }
+        let asset=MediaAsset(filename:"owned.mov",kind:.video,durationTicks:1200)
+        let project=Project(assets:[asset],clips:[Clip(assetID:asset.id,sourceDurationTicks:600)])
+        var document=try ProjectDocument(legacy:project)
+        let original=document.activeSequenceID
+        let alternative=try document.duplicate(original,title:"Alternative")
+        var history=try ProjectDocumentHistory(document)
+        try history.edit { value in
+            var edit=value.activeProject
+            try edit.delete(clipID:edit.clips[0].id)
+            try value.commitActive(edit,expectedSequenceID:alternative)
+        }
+        try history.select(original)
+        let encoder=JSONEncoder();encoder.outputFormatting = .sortedKeys
+        let snapshot=try encoder.encode(history.current)
+        let impact=history.undoImpact
+        for mode in [VisionInterfaceMode.og,.vision,.og] {
+            preferences.set(mode.rawValue,forKey:VisionInterfaceMode.storageKey)
+            XCTAssertEqual(VisionInterfaceMode.read(preferences.string(forKey:VisionInterfaceMode.storageKey)),mode)
+            XCTAssertEqual(try encoder.encode(history.current),snapshot)
+            XCTAssertEqual(history.current.activeSequenceID,original)
+            XCTAssertEqual(history.undoImpact,impact)
+        }
+        history.undo()
+        XCTAssertEqual(history.current.activeSequenceID,original)
+        XCTAssertEqual(try history.current.project(sequenceID:alternative).clips.count,1)
+        history.redo()
+        XCTAssertEqual(try encoder.encode(history.current),snapshot)
+    }
+
 }

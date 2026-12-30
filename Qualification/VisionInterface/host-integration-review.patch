@@ -1,14 +1,21 @@
 --- a/App/ZXCApp.swift
 +++ b/App/ZXCApp.swift
-@@ -4,6 +4,7 @@
+@@ -4,8 +4,14 @@
  @main
  struct ZXCApp: App {
      @AppStorage(EditorTheme.storageKey) private var appearance = EditorTheme.classic.rawValue
 +    @AppStorage(VisionInterfaceMode.storageKey) private var interfaceMode = VisionInterfaceMode.og.rawValue
      init() {
  #if DEBUG
++        if ProcessInfo.processInfo.arguments.contains("--angel-vision-ui-reset") {
++            UserDefaults.standard.set(VisionInterfaceMode.og.rawValue,forKey:VisionInterfaceMode.storageKey)
++        } else if ProcessInfo.processInfo.arguments.contains("--angel-vision-ui-start") {
++            UserDefaults.standard.set(VisionInterfaceMode.vision.rawValue,forKey:VisionInterfaceMode.storageKey)
++        }
          if ProcessInfo.processInfo.arguments.contains("--angel-precision-rulers") {
-@@ -20,13 +21,16 @@
+             UserDefaults.standard.set(true, forKey: AdjustmentRulerPreference.storageKey)
+         } else if ProcessInfo.processInfo.arguments.contains("--angel-theme-demo") {
+@@ -20,13 +26,16 @@
      }
 
      private var theme: EditorTheme { EditorTheme(rawValue: appearance) ?? .classic }
@@ -55,7 +62,7 @@
      @Published private(set) var workspaceEpoch = UUID()
      @Published private(set) var drafts: [WorkspaceDraft] = []
      @Published private(set) var backupReceipt: URL?
-@@ -2016,6 +2017,9 @@
+@@ -2322,6 +2323,9 @@
 
  struct EditorView: View {
      @Environment(\.editorPalette) private var palette
@@ -65,7 +72,7 @@
      @StateObject private var desk = CutDesk()
      @StateObject private var fastCrop = FastCropController()
      @StateObject private var backgroundMovie = BackgroundMovieQueue()
-@@ -2109,11 +2113,14 @@
+@@ -2422,11 +2426,14 @@
                  if showHomeWhenClosed {
                      startHome
                  } else {
@@ -73,7 +80,7 @@
 +                    if visionActive && !visionManageProjects { visionProjectsHome }
 +                    else { projectsHome }
                  }
-             } else if count == 0 && !desk.canUndo && !desk.canRedo && desk.scanStatus == nil &&
+             } else if count == 0 && desk.sequences.count <= 1 && !desk.canUndo && !desk.canRedo && desk.scanStatus == nil &&
                          desk.pendingImport == nil && desk.scanNotice == nil {
                  startHome
 +            } else if visionActive {
@@ -81,16 +88,32 @@
              } else {
              VStack(spacing: 0) {
                  if !phoneLandscape { header }
-@@ -2494,7 +2501,7 @@
+@@ -2514,6 +2521,15 @@
+                 do { try await desk.debugInstallGestureFixture() }
+                 catch { desk.note = "Gesture fixture failed: " + error.localizedDescription }
+             }
++            // Only a disposable UI-test fixture. No ASR claim or project mutation.
++            if ProcessInfo.processInfo.arguments.contains("--angel-gesture-ui-test"),
++               ProcessInfo.processInfo.arguments.contains("--angel-vision-caption-fixture"),
++               let clip=desk.selection,let asset=desk.asset(clip),asset.kind != .image,
++               clip.sourceDurationTicks>=600 {
++                let start=clip.sourceStartTicks
++                let cue=CaptionCue(startTicks:start,durationTicks:600,text:"Authored fixture cue")
++                desk.captionReview=CaptionReviewRequest(original:clip,asset:asset,cues:[cue],localeIdentifier:"en")
++            }
+             if ProcessInfo.processInfo.arguments.contains("--angel-fullscreen-demo") {
+                 let path = FileManager.default.temporaryDirectory.appendingPathComponent("angel-fullscreen-ready")
+                 let ok = desk.player.currentItem != nil && !desk.project.clips.isEmpty && PlayerViewportZoom.qualify()
+@@ -2829,7 +2845,7 @@
              action?()
          }) { taskPanel }
          .sheet(isPresented: $showSettings) {
 -            EditorSettings()
 +            EditorSettings(visionSwitchLocked: inlineVelocity != nil || inlineAudioMix != nil || inlineDurationPhoto != nil)
          }
-         .fullScreenCover(item: $studio) { request in
-             PhotoStudio(request: request, addToTimeline: studioAppender)
-@@ -2544,15 +2551,21 @@
+         .fullScreenCover(isPresented: $showFullscreenPreview) {
+             FullScreenEditorPlayer(player: desk.player, aspect: previewAspect, duration: desk.length,
+@@ -2942,15 +2958,21 @@
          .sheet(item: $sheetVelocity) { clip in
              let epoch = desk.workspaceEpoch
              if let plan = velocityPlan(for: clip) {
@@ -121,7 +144,7 @@
              }
          }
          .sheet(item: $audioMixRequest) { request in
-@@ -3002,8 +3015,9 @@
+@@ -3400,8 +3422,9 @@
          switch item {
          case .trimDuration:
              desk.player.pause()
@@ -133,7 +156,7 @@
          case .split:
              guard !desk.seekPending else { return }
              Task { await desk.split() }
-@@ -3019,6 +3033,7 @@
+@@ -3417,6 +3440,7 @@
              if asset.kind == .image || !desk.seekPending { studio = desk.studioRequest(for: clip) }
          case .audioMix:
              desk.player.pause()
@@ -141,7 +164,7 @@
              inlineDurationPhoto = nil
              inlineVelocity = nil
              inlineAudioMix = AudioMixRequest(clip: clip, asset: asset)
-@@ -3047,7 +3062,7 @@
+@@ -3445,7 +3469,7 @@
      private func openVelocity(_ clip: Clip, inline: Bool) {
          guard desk.selection == clip, velocityPlan(for: clip) != nil else { return }
          desk.player.pause()
@@ -150,7 +173,7 @@
              inlineDurationPhoto = nil; inlineAudioMix = nil
              inlineVelocity = clip
              landscapeInspectorTab = "timeline"; floatingTools = false; toolsDockedBesideTimeline = false
-@@ -3361,14 +3376,96 @@
+@@ -3759,14 +3783,99 @@
 
      private func openProjects() {
          showHomeWhenClosed = false
@@ -179,6 +202,9 @@
 +                        VisionWingMark()
 +                        Text("Angel Touch").font(.headline)
 +                        Text(desk.visionProjectTitle).font(.subheadline).foregroundStyle(.secondary)
++                        if let sequence=desk.sequences.first(where:{ $0.id == desk.activeSequenceID }) {
++                            Text(sequence.title).font(.caption).foregroundStyle(.secondary)
++                        }
 +                        Spacer(minLength:12)
 +                        historyButtons
 +                        workspaceImportButton

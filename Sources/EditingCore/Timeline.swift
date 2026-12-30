@@ -182,6 +182,12 @@ public struct Project: Codable, Equatable, Sendable {
     }
 
     public init(from decoder: Decoder) throws {
+        try self.init(from: decoder, sharedAssets: nil)
+    }
+
+    /// Sequence documents reuse the exact existing version and validation
+    /// rules while keeping their asset catalog outside every timeline.
+    init(from decoder: Decoder, sharedAssets: [MediaAsset]?) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let version = try c.decode(Int.self, forKey: .version)
         guard [Self.formatVersion, Self.transitionFormatVersion, Self.extendedPhotoFormatVersion,
@@ -196,8 +202,23 @@ public struct Project: Codable, Equatable, Sendable {
             guard !c.contains(.transitions) else { throw TimelineError.unsupportedFormat }
             transitions = []
         }
-        assets = try c.decode([MediaAsset].self, forKey: .assets)
-        clips = try c.decode([Clip].self, forKey: .clips)
+        if let sharedAssets {
+            guard !c.contains(.assets) else { throw TimelineError.unsupportedFormat }
+            assets = sharedAssets
+            var values = try c.nestedUnkeyedContainer(forKey: .clips)
+            if let count = values.count, count > ProjectDocument.maximumClips {
+                throw SequenceDocumentError.capacity
+            }
+            var bounded: [Clip] = []
+            while !values.isAtEnd {
+                guard bounded.count < ProjectDocument.maximumClips else { throw SequenceDocumentError.capacity }
+                bounded.append(try values.decode(Clip.self))
+            }
+            clips = bounded
+        } else {
+            assets = try c.decode([MediaAsset].self, forKey: .assets)
+            clips = try c.decode([Clip].self, forKey: .clips)
+        }
         guard clips.contains(where: { $0.pictureEffectStack != nil }) == (version == Self.pictureEffectStackFormatVersion),
               version > Self.pictureEffectFormatVersion || clips.contains(where: { $0.pictureEffect != nil }) == (version == Self.pictureEffectFormatVersion),
               version > Self.velocityFormatVersion || clips.contains(where: { $0.velocityPlan != nil }) == (version == Self.velocityFormatVersion),
@@ -218,6 +239,10 @@ public struct Project: Codable, Equatable, Sendable {
     }
 
     public func encode(to encoder: Encoder) throws {
+        try encode(to: encoder, includeAssets: true)
+    }
+
+    func encode(to encoder: Encoder, includeAssets: Bool) throws {
         try validate()
         var c = encoder.container(keyedBy: CodingKeys.self)
         let version: Int
@@ -232,7 +257,7 @@ public struct Project: Codable, Equatable, Sendable {
         else { version = transitions.isEmpty ? Self.formatVersion : Self.transitionFormatVersion }
         try c.encode(version, forKey: .version)
         try c.encode(Self.timescale, forKey: .timescale)
-        try c.encode(assets, forKey: .assets)
+        if includeAssets { try c.encode(assets, forKey: .assets) }
         try c.encode(clips, forKey: .clips)
         try c.encode(canvasWidth, forKey: .canvasWidth)
         try c.encode(canvasHeight, forKey: .canvasHeight)
