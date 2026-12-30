@@ -427,6 +427,46 @@ enum DebugSpeedSmoke {
         let reopened = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
         guard project == reopened else { throw Failure(detail: "Silent split reopen changed graph.") }
         let prepared = try await MediaPipeline.prepare(reopened)
+        // Same graph through the previous clean MP4 preset. An SDK can
+        // sometimes produce all frames; report rather than require failure.
+        // The shipping output must independently pass the exact frame gate.
+        var rawControl = "unavailable"
+        let oldMovie = root.appendingPathComponent("silent-split-native-control.mp4")
+        let player = prepared.makePlayerItem()
+        if let legacy = AVAssetExportSession(asset: player.asset, presetName: AVAssetExportPresetHighestQuality) {
+            do {
+                legacy.videoComposition = player.videoComposition
+                legacy.audioMix = player.audioMix
+                legacy.timeRange = CMTimeRange(start: .zero, duration: CMTime(value: 1500, timescale: 600))
+                legacy.shouldOptimizeForNetworkUse = true
+                try await legacy.export(to: oldMovie, as: .mp4)
+                let oldAsset = AVURLAsset(url: oldMovie)
+                guard let track = try await oldAsset.loadTracks(withMediaType: .video).first else {
+                    throw Failure(detail: "Native control video track missing.")
+                }
+                let reader = try AVAssetReader(asset: oldAsset)
+                let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+                ])
+                guard reader.canAdd(output) else { throw Failure(detail: "Native control reader unavailable.") }
+                reader.add(output)
+                guard reader.startReading() else { throw Failure(detail: "Native control reader failed.") }
+                defer { if reader.status == .reading { reader.cancelReading() } }
+                var count = 0, last = CMTime.invalid
+                while let sample = autoreleasepool(invoking: { output.copyNextSampleBuffer() }) {
+                    try Task.checkCancellation()
+                    guard count < 90 else { throw Failure(detail: "Native control exceeded fixture bound.") }
+                    count += 1
+                    last = CMSampleBufferGetPresentationTimeStamp(sample)
+                }
+                guard reader.status == .completed else { throw Failure(detail: "Native control incomplete read.") }
+                rawControl = "\(count)/75 frames, last PTS \(last.value)/\(last.timescale)"
+                let proof = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-silent-split-native-control.mp4")
+                if FileManager.default.fileExists(atPath: proof.path) { try FileManager.default.removeItem(at: proof) }
+                try FileManager.default.copyItem(at: oldMovie, to: proof)
+            } catch is CancellationError { throw CancellationError() }
+            catch { rawControl = "failed: \(error.localizedDescription)" }
+        }
         let movie = root.appendingPathComponent("silent-split.mp4")
         try await MediaPipeline.export(prepared, to: movie)
         let proof = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-silent-split.mp4")
@@ -474,7 +514,7 @@ enum DebugSpeedSmoke {
               try Data(contentsOf: original) == bytes else {
             throw Failure(detail: "Silent split decoded \(sequence.acceptedCount)/75 frames, terminal colors \(terminalColors).")
         }
-        return " | SILENT_SPLIT_GRID_V1: actual 60-frame silent two-rate source split at 300 ticks, 75 sequential portrait output frames and distinct final marker at both final ticks, source unchanged."
+        return " | SILENT_SPLIT_GRID_V1: actual 60-frame silent two-rate source split at 300 ticks, 75 sequential portrait output frames and distinct final marker at both final ticks, source unchanged. Native preset control: \(rawControl)."
     }
 
     private static func terminalRMS(_ buffers:[CMSampleBuffer],expected:Int) throws -> Double {

@@ -393,8 +393,9 @@ enum CaptionBurnExport {
                         throw reader.error ?? CaptionStreamIssue.cannotRead
                     }
                     pictureReaderEnded = true
-                    if let tick = cursor.terminalRecoveryTick {
-                        // Build 198 yielded a valid 401/405 prefix; the
+                    if (audioTracks.isEmpty || input.timePitch != nil), let tick = cursor.terminalRecoveryTick {
+                        // Build 244 proved the silent repair; scaled audio/picture
+                        // qualification remains separate in this draft. The
                         // native intermediate can omit several terminal
                         // ticks, not just 149/150. Recover only the bounded
                         // suffix from the ORIGINAL graph. Every actualTime

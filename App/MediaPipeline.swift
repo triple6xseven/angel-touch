@@ -1077,8 +1077,8 @@ enum MediaPipeline {
             // audio (4.966687s of a 5s composition) and one video frame.
             // Route this bounded class through the same independent picture
             // clock and full-graph PCM writer as captioned export. The clean
-            // overlay is empty: no captions, no source changes, no audio
-            // re-encode. Silent retimed picture graphs also lost the final
+            // overlay has no caption textures; source files are unchanged.
+            // Silent retimed picture graphs also lost the final
             // tick (74/75) even without a reframe; route that bounded class
             // here independently of audio pitch. Ordinary stills and
             // unscaled movies retain the original one-encode path.
