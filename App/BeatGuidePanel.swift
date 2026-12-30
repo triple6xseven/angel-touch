@@ -10,6 +10,9 @@ struct BeatGuidePanel: View {
     let sourceName: String
     let selected: Clip?
     let waitingForSeek: Bool
+    let canNavigate: Bool
+    let canEdit: Bool
+    let canClear: Bool
     let previous: () -> Void
     let next: () -> Void
     let split: () -> Void
@@ -32,6 +35,7 @@ struct BeatGuidePanel: View {
                 Button("Clear", action: clear).font(.caption.weight(.medium))
                     .frame(minHeight: 44)
                     .accessibilityLabel("Clear beat guide")
+                    .disabled(!canClear)
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("\(guide.timelineTicks.count) markers").font(.caption.monospacedDigit().weight(.semibold))
@@ -50,14 +54,14 @@ struct BeatGuidePanel: View {
             HStack(spacing: 8) {
                 guideButton("Previous", icon: "backward.end", action: previous)
                 guideButton("Next", icon: "forward.end", action: next)
-            }.disabled(waitingForSeek)
+            }.disabled(waitingForSeek || !canNavigate)
             Button(action: split) {
                 Label("Split on beat", systemImage: "scissors")
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 44)
             }.buttonStyle(.borderedProminent).tint(palette.mint)
                 .foregroundStyle(.black)
-                .disabled(selected == nil || waitingForSeek)
+                .disabled(selected == nil || waitingForSeek || !canEdit)
                 .accessibilityHint("Split the selected clip only at a marker within 200 milliseconds.")
             if waitingForSeek {
                 Label("Seeking to timeline position…", systemImage: "clock")

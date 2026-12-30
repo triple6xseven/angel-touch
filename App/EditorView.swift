@@ -731,7 +731,7 @@ private final class CutDesk: ObservableObject {
     }
 
     func clearBeatGuide() {
-        guard busy == nil else { return }
+        guard busy == nil, scanOperation == nil else { return }
         beatResult = nil
         beatNotice = nil
     }
@@ -782,6 +782,7 @@ private final class CutDesk: ObservableObject {
     }
 
     func splitOnBeat() async {
+        guard !backgroundRenderActive else { return }
         guard !seekPending else { note = DeskError.seekInProgress.localizedDescription; return }
         await run("Splitting on beat") { [self] in
             refreshBeatGuide()
@@ -4301,7 +4302,7 @@ struct EditorView: View {
                             .accessibilityAddTraits(sequence.id == desk.activeSequenceID ? .isSelected : [])
                             .accessibilityIdentifier("sequence." + sequence.id.uuidString)
                     }
-                }
+                }.disabled(!desk.canSwitchSequence)
             }
             if desk.beatGuide != nil {beatGuideAccess(iconOnly:true)}
             Button {
@@ -4309,7 +4310,7 @@ struct EditorView: View {
             } label: {
                 Image(systemName: "plus").frame(width: 44, height: 44)
             }.buttonStyle(.plain).accessibilityLabel("New sequence")
-                .disabled(desk.sequences.count >= ProjectDocument.maximumSequences)
+                .disabled(!desk.canSwitchSequence || desk.sequences.count >= ProjectDocument.maximumSequences)
             if let active = desk.sequences.first(where: { $0.id == desk.activeSequenceID }) {
                 Menu {
                     Button("Rename sequence", systemImage: "pencil") { showSequenceDialog(.rename(active.id), title: active.title) }
@@ -4321,8 +4322,9 @@ struct EditorView: View {
                     }.disabled(desk.sequences.count <= 1)
                 } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
                     .buttonStyle(.plain).accessibilityLabel("Sequence actions")
+                    .disabled(!desk.canSwitchSequence)
             }
-        }.disabled(!desk.canSwitchSequence)
+        }
     }
 
     private var timelineCard: some View { timelineCard(compact: false) }
@@ -4432,6 +4434,8 @@ struct EditorView: View {
                 BeatGuidePanel(guide:guide,observationCount:desk.beatResult?.observationCount ?? 0,
                     sourceName:desk.asset(guide.sourceClip)?.filename ?? "Source clip",
                     selected:desk.selection,waitingForSeek:desk.seekPending,
+                    canNavigate:desk.busy==nil,canEdit:desk.busy==nil && !desk.backgroundRenderActive,
+                    canClear:desk.busy==nil && desk.scanStatus==nil,
                     previous:{desk.navigateBeat(forward:false)},next:{desk.navigateBeat(forward:true)},
                     split:{Task{await desk.splitOnBeat()}},clear:{desk.clearBeatGuide()})
                 if let notice=desk.beatNotice {

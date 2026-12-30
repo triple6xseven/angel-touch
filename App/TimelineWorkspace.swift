@@ -86,6 +86,7 @@ struct TimelineWorkspace: View {
             }
         }
         .onChange(of: selectedID) { _, id in
+            contextClipID = nil; selectedActionsOpen = false; adjustmentsOpen = false
             if let id, let entry = index[id] { reveal(entry) }
         }
         .onChange(of: duration) { _, newLength in
@@ -104,7 +105,7 @@ struct TimelineWorkspace: View {
         HStack(spacing: 2) {
             ScrollView(.horizontal) {
                 HStack(spacing: 2) {
-                    tool("list.bullet.rectangle", "Clips and gaps", "list", disabled: seekPending) {
+                    tool("list.bullet.rectangle", "Clips and gaps", "list") {
                         showGaps = false
                         showList = true
                     }
@@ -115,12 +116,10 @@ struct TimelineWorkspace: View {
                     }.buttonStyle(.plain)
                         .accessibilityLabel("Selected clip actions")
                         .accessibilityIdentifier("timeline.selected.actions")
-                        .disabled(selectedEntry==nil || seekPending)
+                        .disabled(selectedEntry==nil)
                         .popover(isPresented:$selectedActionsOpen) {
                             if let entry=selectedEntry {
-                                VStack(alignment:.leading,spacing:2){clipCommands(entry.clip)}
-                                    .buttonStyle(.bordered).padding(8)
-                                    .presentationCompactAdaptation(.popover)
+                                clipActionsPanel(entry.clip)
                             }
                         }
                     if let entry=selectedEntry,
@@ -652,9 +651,7 @@ struct TimelineWorkspace: View {
                 .popover(isPresented: Binding(get: { contextClipID == clip.id }, set: {
                     if !$0 && contextClipID == clip.id { contextClipID = nil }
                 }), attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
-                    VStack(alignment: .leading, spacing: 2) { clipCommands(clip) }
-                        .buttonStyle(.bordered).padding(8)
-                        .presentationCompactAdaptation(.popover)
+                    clipActionsPanel(clip)
                 }
         } else {
             // Exact narrow interval is also tappable. Do not inflate into
@@ -666,29 +663,57 @@ struct TimelineWorkspace: View {
                 laneStride: laneHeight + rowSpacing, magnet: trimMagnet, disabled: editsLocked || seekPending,
                 active: { movingTrack = $0 ? clip.track : nil; trimmingEdge = $0 }, commit: moveClip))
                 .popover(isPresented:Binding(get:{contextClipID==clip.id},set:{if !$0 && contextClipID==clip.id{contextClipID=nil}})) {
-                    VStack(alignment:.leading,spacing:2){clipCommands(clip)}
-                        .buttonStyle(.bordered).padding(8)
-                        .presentationCompactAdaptation(.popover)
+                    clipActionsPanel(clip)
                 }
                 .accessibilityHidden(true)
         }
     }
 
+    /// Keep a deliberate escape visible even when all mutations are locked.
+    /// Use the same panel for wide/narrow blocks and the selected-clip rail.
+    private func clipActionsPanel(_ clip: Clip) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) { clipCommands(clip) }
+                    .buttonStyle(.bordered)
+            }.frame(maxHeight: 224)
+            Divider()
+            Button("Done") { contextClipID = nil; selectedActionsOpen = false }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .accessibilityIdentifier("timeline.actions.done")
+        }.padding(8).frame(width: 220)
+            .presentationCompactAdaptation(.popover)
+    }
+
+    private func actionLabel(_ title: LocalizedStringKey, icon: String) -> some View {
+        Label(title, systemImage: icon)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+    }
+
     @ViewBuilder private func clipCommands(_ clip: Clip) -> some View {
-        Button("Duplicate", systemImage: "plus.square.on.square") {
-            contextClipID = nil; selectedActionsOpen=false; clipAction(clip, .duplicate)
-        }.disabled(editsLocked)
-        Button("Split at playhead", systemImage: "scissors") {
-            contextClipID = nil; selectedActionsOpen=false; clipAction(clip, .split(playhead))
-        }.disabled(editsLocked || seekPending || playhead <= clip.timelineStartTicks ||
-                   playhead >= clip.timelineStartTicks + clip.timelineDurationTicks)
-        Button(LocalizedStringKey(index.assets[clip.assetID]?.kind == .image ? "Duration" : "Trim"),
-               systemImage:index.assets[clip.assetID]?.kind == .image ? "timer" : "arrow.left.and.right") {
-            contextClipID = nil; selectedActionsOpen=false; clipAction(clip, .trim)
-        }.disabled(editsLocked)
+        Button {
+            contextClipID = nil; selectedActionsOpen = false; clipAction(clip, .duplicate)
+        } label: { actionLabel("Duplicate", icon: "plus.square.on.square") }
+            .disabled(editsLocked || seekPending)
+        Button {
+            contextClipID = nil; selectedActionsOpen = false; clipAction(clip, .split(playhead))
+        } label: { actionLabel("Split at playhead", icon: "scissors") }
+            .disabled(editsLocked || seekPending || playhead <= clip.timelineStartTicks ||
+                      playhead >= clip.timelineStartTicks + clip.timelineDurationTicks)
+        Button {
+            contextClipID = nil; selectedActionsOpen = false; clipAction(clip, .trim)
+        } label: {
+            if index.assets[clip.assetID]?.kind == .image {
+                actionLabel("Duration", icon: "timer")
+            } else {
+                actionLabel("Trim", icon: "arrow.left.and.right")
+            }
+        }.disabled(editsLocked || seekPending)
         Button(role: .destructive) {
-            contextClipID = nil; selectedActionsOpen=false; clipAction(clip, .delete)
-        } label: { Label("Delete", systemImage: "trash") }.disabled(editsLocked)
+            contextClipID = nil; selectedActionsOpen = false; clipAction(clip, .delete)
+        } label: { actionLabel("Delete", icon: "trash") }
+            .disabled(editsLocked || seekPending)
     }
 }
 
