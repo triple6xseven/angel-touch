@@ -197,6 +197,7 @@ private final class CutDesk: ObservableObject {
     private var operation: Task<Void, Never>?
     private var scanOperation: Task<Void, Never>?
     private var scanToken: UUID?
+    fileprivate var activityScanID: UUID? { scanToken }
     @Published private(set) var scanStatus: MediaScanProgress?
     @Published private(set) var scanNotice: String?
     @Published private(set) var pendingHighlights: HighlightReviewRequest?
@@ -459,6 +460,7 @@ private final class CutDesk: ObservableObject {
     }
 
     struct CropReview {
+        let activityID = UUID()
         let source: ScanSource
         let layout: ClipVisualLayout
     }
@@ -2530,6 +2532,7 @@ struct EditorView: View {
     @StateObject private var backgroundMovie = BackgroundMovieQueue()
     @State private var showBackgroundMovies = false
     @State private var showWorkspaceTasks = false
+    @AppStorage("angel.workspace.activityDock.v1") private var showActivityDock = false
     @State private var afterTaskPanel: (() -> Void)?
 
     @State private var showFastCrop = false
@@ -2678,6 +2681,9 @@ struct EditorView: View {
             }
         }
         .background(palette.ground.ignoresSafeArea())
+        .activityDock(items: showActivityDock ? activityItems : [], scope: desk.workspaceEpoch,
+                      blocked: desk.busy != nil || showWorkspaceTasks || showFullscreenPreview,
+                      shortcut: nil)
         .overlay {
             if let busy = desk.busy, desk.isProjectOpen { busyOverlay(busy) }
         }
@@ -2719,9 +2725,14 @@ struct EditorView: View {
 
             await desk.loadDemoIfRequested()
             desk.markEmptyLaunchIfNeeded()
-            if ProcessInfo.processInfo.arguments.contains("--angel-gesture-ui-test") {
+            if ProcessInfo.processInfo.arguments.contains("--angel-gesture-ui-test") ||
+                ProcessInfo.processInfo.arguments.contains("--angel-activity-dock-ui-test") {
                 do { try await desk.debugInstallGestureFixture() }
                 catch { desk.note = "Gesture fixture failed: " + error.localizedDescription }
+            }
+            if startupTest.contains("--angel-activity-dock-ui-test") {
+                showActivityDock = false
+                if desk.isProjectOpen, !desk.project.clips.isEmpty { desk.note = "Workspace update" }
             }
             if ProcessInfo.processInfo.arguments.contains("--angel-fullscreen-demo") {
                 let path = FileManager.default.temporaryDirectory.appendingPathComponent("angel-fullscreen-ready")
@@ -3766,6 +3777,130 @@ struct EditorView: View {
         .background(palette.ground)
     }
 
+    // A view-only projection of existing task owners; the regular task tray
+    // remains available even when the optional floating widget is hidden.
+    // Activities are derived from the live window. Only operation identities,
+    // never rendered results or player instances, are held by confirmations.
+    @MainActor private var activityItems: [ActivityDockItem] {
+        let epoch = desk.workspaceEpoch
+        func current() -> Bool {
+            desk.workspaceEpoch == epoch && desk.busy == nil && scenePhase == .active && !showWorkspaceTasks && !showFullscreenPreview
+        }
+        func projectReady() -> Bool {
+            current() && desk.isProjectOpen
+        }
+
+        var result = ActivityDockItem.jobs(
+            exports: backgroundMovie, crops: fastCrop,
+            openExports: {
+                guard current(), !showFastCrop else { return }
+                showBackgroundMovies = true
+            },
+            openCrops: {
+                guard current(), !showBackgroundMovies else { return }
+                showFastCrop = true
+            }
+        )
+
+        if desk.isProjectOpen, let progress = desk.scanStatus, let id = desk.activityScanID {
+            result.append(.init(
+                slot: .scan, token: id.uuidString, phase: .working,
+                title: NSLocalizedString(progress.title, comment: ""),
+                completed: progress.completed, total: progress.total,
+                primary: .init(actText("Cancel scan"), "xmark.circle", confirm: true) {
+                    guard projectReady(), desk.activityScanID == id, desk.scanStatus != nil else { return }
+                    desk.cancelScan()
+                }
+            ))
+        }
+
+        if desk.isProjectOpen, let batch = desk.pendingImport, batch.epoch == epoch, !batch.assets.isEmpty {
+            let id = batch.id
+            let ids = batch.assets.map(\.id)
+            func stillPrepared() -> Bool {
+                guard projectReady(), let pending = desk.pendingImport else { return false }
+                return pending.id == id && pending.epoch == epoch && pending.assets.map(\.id) == ids
+            }
+            result.append(.init(
+                slot: .prepared, token: id.uuidString, phase: .ready,
+                title: actFormat("%lld prepared items", Int64(ids.count)),
+                primary: .init(actText("Add to timeline"), "plus.circle") {
+                    Task { @MainActor in
+                        guard stillPrepared() else { return }
+                        await desk.applyPreparedImport(expectedID: id)
+                    }
+                },
+                secondary: .init(actText("Discard"), "trash", confirm: true) {
+                    guard stillPrepared() else { return }
+                    desk.discardPreparedImport()
+                }
+            ))
+        }
+
+        if desk.isProjectOpen, let request = desk.pendingHighlights {
+            let id = request.id
+            result.append(.init(
+                slot: .moments, token: id.uuidString, phase: .ready,
+                title: actText("Moments ready"), detail: request.asset.filename,
+                primary: .init(actText("Review"), "sparkles") {
+                    guard projectReady(), desk.pendingHighlights?.id == id else { return }
+                    desk.reviewHighlights()
+                }
+            ))
+        }
+
+        if desk.isProjectOpen, let request = desk.pendingCaptions {
+            let id = request.id
+            result.append(.init(
+                slot: .captions, token: id.uuidString, phase: .ready,
+                title: actText("Captions ready"), detail: request.asset.filename,
+                primary: .init(actText("Review"), "captions.bubble") {
+                    guard projectReady(), desk.pendingCaptions?.id == id else { return }
+                    desk.reviewCaptions()
+                }
+            ))
+        }
+
+        if desk.isProjectOpen, let crop = desk.pendingCrop, crop.source.epoch == epoch {
+            let id = crop.activityID
+            result.append(.init(
+                slot: .border, token: id.uuidString, phase: .ready,
+                title: actText("Border crop ready"), detail: crop.source.asset.filename,
+                primary: .init(actText("Review"), "crop") {
+                    guard projectReady(), desk.pendingCrop?.activityID == id else { return }
+                    openCropReview()
+                },
+                secondary: .init(actText("Discard"), "trash", confirm: true) {
+                    guard projectReady(), desk.pendingCrop?.activityID == id else { return }
+                    desk.clearCropReview()
+                }
+            ))
+        }
+
+        if desk.isProjectOpen, let message = desk.scanNotice {
+            result.append(.init(
+                slot: .scanNotice, token: message, phase: .warning,
+                title: actText("Scan update"), detail: NSLocalizedString(message, comment: ""),
+                primary: .init(actText("Dismiss"), "xmark") {
+                    guard projectReady(), desk.scanNotice == message else { return }
+                    desk.clearScanNotice()
+                }
+            ))
+        }
+
+        if let message = desk.note {
+            result.append(.init(
+                slot: .notice, token: message, phase: .info,
+                title: actText("Workspace update"), detail: NSLocalizedString(message, comment: ""),
+                primary: .init(actText("Dismiss"), "xmark") {
+                    guard current(), desk.note == message else { return }
+                    desk.note = nil
+                }
+            ))
+        }
+        return result
+    }
+
     private var scanResultCount: Int {
         (desk.pendingHighlights == nil ? 0 : 1) + (desk.pendingCaptions == nil ? 0 : 1) +
         (desk.scanNotice == nil ? 0 : 1) + (desk.pendingCrop == nil ? 0 : 1) +
@@ -3832,6 +3967,9 @@ struct EditorView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
+                    Toggle(isOn: $showActivityDock) {
+                        Label(actText("Floating task widget"), systemImage: "pip")
+                    }.accessibilityIdentifier("workspace.activity.toggle")
                     if let progress = desk.scanStatus {
                         EditorTaskBar(title: progress.title, completed: progress.completed, total: progress.total,
                                       cancel: desk.cancelScan)
@@ -4210,7 +4348,7 @@ struct EditorView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.hairline).allowsHitTesting(false) }
                 .overlay(alignment: .topTrailing) {
-                    if let note = desk.note, desk.busy == nil, count > 0 {
+                    if let note = desk.note, desk.busy == nil, count > 0, !showActivityDock {
                         Button {
                             showWorkspaceTasks = true
                         } label: {

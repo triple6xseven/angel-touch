@@ -1,0 +1,56 @@
+import XCTest
+
+final class ActivityDockTests: XCTestCase {
+    func testNativeOptionalTaskDockKeepsEditorGeometryAndNotice() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--angel-activity-dock-ui-test", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        defer { app.terminate() }
+        let tray = app.buttons["workspace.tasks"]
+        let add = app.buttons["workspace.add.persistent"]
+        XCTAssertTrue(tray.waitForExistence(timeout: 30))
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        let original = add.frame
+        XCTAssertFalse(app.buttons["activity.open"].exists)
+        tray.tap()
+        let toggle = app.switches["workspace.activity.toggle"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        XCTAssertEqual(toggle.value as? String, "0")
+        toggle.tap()
+        XCTAssertEqual(toggle.value as? String, "1")
+        app.buttons["Done"].tap()
+        let mini = app.buttons["activity.open"]
+        let restore = app.buttons["activity.restore"]
+        if restore.waitForExistence(timeout: 2) {
+            restore.tap()
+        } else {
+            XCTAssertTrue(mini.waitForExistence(timeout: 8))
+            XCTAssertEqual(add.frame, original)
+            mini.tap()
+        }
+        let hide = app.buttons["activity.hide"]
+        XCTAssertTrue(hide.waitForExistence(timeout: 8))
+        let dismiss = app.buttons["activity.primary.notice"]
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 8))
+        hide.tap()
+        XCTAssertTrue(restore.waitForExistence(timeout: 8))
+        XCTAssertEqual(add.frame, original)
+        // Hiding a window cannot consume an unread update.
+        restore.tap()
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 8))
+        dismiss.tap()
+        let gone = NSPredicate(format: "exists == false")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: restore)], timeout: 8), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: mini)], timeout: 8), .completed)
+        XCTAssertEqual(add.frame, original)
+        XCTAssertTrue(add.isHittable)
+        tray.tap()
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        toggle.tap()
+        XCTAssertEqual(toggle.value as? String, "0")
+        app.buttons["Done"].tap()
+        XCTAssertFalse(mini.exists)
+    }
+}

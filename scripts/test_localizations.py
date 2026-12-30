@@ -72,6 +72,12 @@ class LocalizationTests(unittest.TestCase):
                     if re.fullmatch(r"[a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)+", key):
                         self.assertNotEqual(en[key], key)
 
+    def test_activity_widget_resources(self):
+        en, ru = self.bilingual("StudioActivity")
+        for key in ("Floating task widget", "Show all tasks", "Hide widget", "Dismiss"):
+            self.assertIn(key, en)
+            self.assertNotEqual(en[key], ru[key])
+
     def test_privacy_manifest(self):
         manifest = plistlib.loads((APP / "PrivacyInfo.xcprivacy").read_bytes())
         self.assertIs(manifest["NSPrivacyTracking"], False)
