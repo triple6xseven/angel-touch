@@ -838,3 +838,16 @@
 "Redo updated several sequences." = "Повтор изменил несколько последовательностей.";
 "Undo updated project media." = "Отмена изменила медиа проекта.";
 "Redo updated project media." = "Повтор изменил медиа проекта.";
+
+"Subject cutout" = "Вырезать объект";
+"Tap the subject in the first source frame. Its silhouette will stay editable as a separate video matte." = "Коснитесь объекта в первом кадре. Его силуэт сохранится отдельной редактируемой видеомаской.";
+"Tap a subject on the first source frame" = "Коснитесь объекта в первом кадре";
+"Choose another subject" = "Выбрать другой объект";
+"Existing lower track" = "Нижняя дорожка";
+"Choose a photo or sufficiently long video from project media. The video background is muted; original sound remains." = "Выберите фото или достаточно длинное видео из проекта. Фон без звука; оригинальный звук сохраняется.";
+"Full matte ready" = "Маска готова";
+"Up to 30 seconds · analysis stays on this device" = "До 30 секунд · анализ на устройстве";
+"Remove subject cutout" = "Удалить маску объекта";
+"Tracking can lose an object during a cut, occlusion or merged subjects. The whole operation is refused if the match is ambiguous. Review the exported result." = "При смене сцены, перекрытии или слиянии объектов отслеживание может потерять цель. При неоднозначном результате маска не применяется. Проверьте экспорт.";
+"The source changed or the matte could not be applied. The project is unchanged." = "Исходник изменился или маску не удалось применить. Проект не изменён.";
+"Select a foreground subject and replace its background with project media" = "Выберите объект и замените фон медиафайлом проекта";

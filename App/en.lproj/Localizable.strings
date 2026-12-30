@@ -838,3 +838,16 @@
 "Redo updated several sequences." = "Redo updated several sequences.";
 "Undo updated project media." = "Undo updated project media.";
 "Redo updated project media." = "Redo updated project media.";
+
+"Subject cutout" = "Subject cutout";
+"Tap the subject in the first source frame. Its silhouette will stay editable as a separate video matte." = "Tap the subject in the first source frame. Its silhouette will stay editable as a separate video matte.";
+"Tap a subject on the first source frame" = "Tap a subject on the first source frame";
+"Choose another subject" = "Choose another subject";
+"Existing lower track" = "Existing lower track";
+"Choose a photo or sufficiently long video from project media. The video background is muted; original sound remains." = "Choose a photo or sufficiently long video from project media. The video background is muted; original sound remains.";
+"Full matte ready" = "Full matte ready";
+"Up to 30 seconds · analysis stays on this device" = "Up to 30 seconds · analysis stays on this device";
+"Remove subject cutout" = "Remove subject cutout";
+"Tracking can lose an object during a cut, occlusion or merged subjects. The whole operation is refused if the match is ambiguous. Review the exported result." = "Tracking can lose an object during a cut, occlusion or merged subjects. The whole operation is refused if the match is ambiguous. Review the exported result.";
+"The source changed or the matte could not be applied. The project is unchanged." = "The source changed or the matte could not be applied. The project is unchanged.";
+"Select a foreground subject and replace its background with project media" = "Select a foreground subject and replace its background with project media";

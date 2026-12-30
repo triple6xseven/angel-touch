@@ -1291,6 +1291,34 @@ private final class CutDesk: ObservableObject {
         }
     }
 
+    func applySubjectCutout(_ request:VideoSubjectRequest,url:URL?,backgroundID:UUID?,epoch:UUID) async->Bool {
+        var applied=false
+        await run("Applying subject cutout") { [self] in
+            guard workspaceEpoch==epoch,selection==request.clip,asset(request.clip)==request.asset
+            else{throw DeskError.selectionChanged}
+            let original=project
+            var value=original
+            if let url {
+                var imported=try await MediaPipeline.importFile(url)
+                var retained=false
+                defer {if !retained {try? MediaPipeline.discardUncommittedImport(imported)}}
+                guard imported.kind == .video,imported.durationTicks==request.clip.sourceDurationTicks,
+                      workspaceEpoch==epoch,project==original,selection==request.clip,
+                      let matte=SubjectMatte(assetID:imported.id,sourceStartTicks:request.clip.sourceStartTicks,
+                                             sourceDurationTicks:request.clip.sourceDurationTicks) else{throw DeskError.selectionChanged}
+                imported.kind = .subjectMatte
+                try value.setSubjectMatte(clipID:request.clip.id,matte:matte,asset:imported,backgroundID:backgroundID)
+                try await commit(value,selecting:request.clip.id,preservingPlayhead:playheadTick())
+                retained=true
+            } else {
+                try value.setSubjectMatte(clipID:request.clip.id,matte:nil)
+                try await commit(value,selecting:request.clip.id,preservingPlayhead:playheadTick())
+            }
+            applied=true
+        }
+        return applied
+    }
+
     func applyCleanPlate(_ request: PrivacyMaskRequest, plate: CleanPlate?) async {
         await run("Applying background repair") { [self] in
             guard selection == request.clip, asset(request.clip) == request.asset,
@@ -2359,6 +2387,7 @@ struct EditorView: View {
     @State private var timedEffectRequest: ColorGradeRequest?
     @State private var greenScreenRequest: GreenScreenRequest?
     @State private var privacyMaskRequest: PrivacyMaskRequest?
+    @State private var subjectRequest: VideoSubjectRequest?
     @State private var cleanPlateRequest: PrivacyMaskRequest?
     @State private var highlightTask: Task<Void, Never>?
     @State private var captionTask: Task<Void, Never>?
@@ -2730,7 +2759,7 @@ struct EditorView: View {
             if ProcessInfo.processInfo.arguments.contains("--zxc-key-smoke") {
                 let receiptPath = FileManager.default.temporaryDirectory.appendingPathComponent("zxc-green-screen-receipt.json")
                 let receipt: DebugHighlightSmoke.Receipt
-                do { receipt = .init(ok: true, observations: [try await DebugGreenScreenSmoke.run()]) }
+                do { receipt = .init(ok: true, observations: [try await DebugGreenScreenSmoke.run(),try await DebugSubjectMatteSmoke.run()]) }
                 catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
                 if let bytes = try? JSONEncoder().encode(receipt) {
                     try? bytes.write(to: receiptPath, options: .atomic)
@@ -2778,7 +2807,7 @@ struct EditorView: View {
         .onChange(of: desk.isProjectOpen) { _, open in
             if !open {
                 pickingFiles = false; pickingPhotos = false; pickerEpoch = nil; firstImportIntent = nil
-                photosItems = []; trimming = nil; durationPhoto = nil; inlineDurationPhoto = nil; inlineAudioMix = nil; inlineVelocity = nil; sheetVelocity = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; timedEffectRequest = nil; greenScreenRequest = nil; privacyMaskRequest = nil; cleanPlateRequest = nil
+                photosItems = []; trimming = nil; durationPhoto = nil; inlineDurationPhoto = nil; inlineAudioMix = nil; inlineVelocity = nil; sheetVelocity = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; timedEffectRequest = nil; greenScreenRequest = nil; privacyMaskRequest = nil; subjectRequest=nil; cleanPlateRequest = nil
                 highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel(); cropTask?.cancel()
             }
         }
@@ -2844,7 +2873,7 @@ struct EditorView: View {
         .sheet(isPresented: $showProjectMedia) {
             NavigationStack {
                 List {
-                    ForEach(desk.project.assets.filter { mediaQuery.isEmpty || $0.filename.localizedStandardContains(mediaQuery) }) { asset in
+                    ForEach(desk.project.assets.filter { $0.kind != .subjectMatte && (mediaQuery.isEmpty || $0.filename.localizedStandardContains(mediaQuery)) }) { asset in
                         Button {
                             let epoch = desk.workspaceEpoch
                             showProjectMedia = false
@@ -2967,6 +2996,12 @@ struct EditorView: View {
         .sheet(item: $privacyMaskRequest) { request in
             PrivacyMaskPanel(request: request) { mask in
                 Task { await desk.applyPrivacyMask(request, mask: mask) }
+            }.preferredColorScheme(.dark)
+        }
+        .sheet(item:$subjectRequest) { request in
+            let epoch=desk.workspaceEpoch
+            VideoSubjectPanel(request:request,backgrounds:desk.project.assets) { url,background in
+                await desk.applySubjectCutout(request,url:url,backgroundID:background,epoch:epoch)
             }.preferredColorScheme(.dark)
         }
         .sheet(item: $cleanPlateRequest) { request in
@@ -3387,10 +3422,10 @@ struct EditorView: View {
         if asset.kind != .audio {
             result.formUnion([.smartCrop, .framing])
             if !clip.reversed { result.formUnion([.colorGrade, .photoStudio, .privacyMask]) }
-            if !clip.reversed && clip.chromaKey == nil { result.insert(.videoEffects) }
+            if !clip.reversed && clip.chromaKey == nil && clip.subjectMatte==nil { result.insert(.videoEffects) }
         }
         if !clip.reversed && asset.kind != .image { result.formUnion([.audioMix, .beats]) }
-        if !clip.reversed && asset.kind == .video { result.formUnion([.highlights, .gameEvents]) }
+        if !clip.reversed && asset.kind == .video { result.formUnion([.highlights, .gameEvents,.subjectCutout]) }
         return result
     }
 
@@ -3425,6 +3460,8 @@ struct EditorView: View {
         case .beats: startBeatScan()
         case .highlights: startAnalysis(.highlights)
         case .gameEvents: startAnalysis(.gameEvents)
+        case .subjectCutout:
+            desk.player.pause();subjectRequest=VideoSubjectRequest(clip:clip,asset:asset)
         case .privacyMask:
             desk.player.pause(); privacyMaskRequest = PrivacyMaskRequest(clip: clip, asset: asset)
         }
@@ -4627,12 +4664,17 @@ struct EditorView: View {
             tool("Smart crop", icon: "crop", accent: palette.mint) { startSmartCrop() }
             if !clip.reversed {
                 if desk.asset(clip)?.kind == .video {
+                    tool("Subject cutout",icon:"person.crop.rectangle.badge.plus",accent:clip.subjectMatte == nil ? palette.lavender : palette.mint) {
+                        if let asset=desk.asset(clip) {
+                            desk.player.pause();subjectRequest=VideoSubjectRequest(clip:clip,asset:asset)
+                        }
+                    }.accessibilityHint("Select a foreground subject and replace its background with project media")
                     tool("Background repair", icon: "eraser", accent: clip.cleanPlate == nil ? palette.lavender : palette.mint) {
                         if let asset = desk.asset(clip) {
                             desk.player.pause()
                             cleanPlateRequest = PrivacyMaskRequest(clip: clip, asset: asset)
                         }
-                    }.accessibilityHint("Replace a static background region from a real clean source frame")
+                    }.disabled(clip.subjectMatte != nil).accessibilityHint("Replace a static background region from a real clean source frame")
                 }
                 tool("Privacy mask", icon: "eye.slash", accent: clip.privacyMask == nil ? palette.lavender : palette.mint) {
                     if let asset = desk.asset(clip), asset.kind != .audio {
@@ -4645,7 +4687,7 @@ struct EditorView: View {
                         desk.player.pause()
                         greenScreenRequest = GreenScreenRequest(clip: clip, asset: asset)
                     }
-                }.disabled(clip.hasPictureEffects)
+                }.disabled(clip.hasPictureEffects || clip.subjectMatte != nil)
                     .accessibilityHint(clip.hasPictureEffects ? "Remove video effect before applying green screen" : "Preview and remove a green backdrop with adjustable edge softness")
                 tool("Overlay at playhead", icon: "square.on.square") {
                     Task { await desk.moveToOverlay() }
@@ -4678,6 +4720,11 @@ struct EditorView: View {
                 }
             }
         case .ai:
+            if let asset=desk.asset(clip),asset.kind == .video,!clip.reversed {
+                tool("Subject cutout",icon:"person.crop.rectangle.badge.plus",accent:palette.mint) {
+                    desk.player.pause();subjectRequest=VideoSubjectRequest(clip:clip,asset:asset)
+                }
+            }
             tool("Motion picks", icon: "film.stack", accent: palette.mint) {
                 startAnalysis(.motionPicks)
             }.accessibilityHint("Find active shots without requiring sound; create a reviewable fifteen second draft")

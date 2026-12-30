@@ -269,7 +269,7 @@ assert_alive
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 launch --zxc-key-smoke
 key="$DATA/tmp/zxc-green-screen-receipt.json"
-wait_file "$key" 180
+wait_file "$key" 300
 cp "$key" "$OUT/ZXC-green-screen-receipt.json"
 python3 - "$OUT/ZXC-green-screen-receipt.json" <<'PYKEY'
 import json, sys
@@ -277,9 +277,11 @@ with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native green screen smoke did not pass; see ZXC-green-screen-receipt.json")
+if not any("SUBJECT_MATTE_COMPOSITOR_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Moving subject matte native background proof missing")
 print("Native green screen smoke receipt passed")
 PYKEY
-for name in ZXC-key-before.png ZXC-key-after.png; do
+for name in ZXC-key-before.png ZXC-key-after.png Angel-subject-photo-background.png Angel-subject-video-background.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   image_size=$(stat -f '%z' "$actual")

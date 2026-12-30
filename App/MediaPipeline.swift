@@ -255,6 +255,7 @@ enum MediaPipeline {
         var chromaKey: ChromaKeySettings?
         var privacyMask: PrivacyMask?
         var cleanPlatePatch: CleanPlatePatch?
+        var subjectMatte:GradeSubjectMatteSource?
         var pictureEffects: [TimedPictureEffect]
         let timeMap: ClipTimeMap
         var supportsGradeGeometry: Bool
@@ -540,9 +541,9 @@ enum MediaPipeline {
         }
         guard let resolution = CanvasResolution(width: project.canvasWidth, height: project.canvasHeight)
         else { throw PipelineIssue.unsupported("Use even dimensions within the 7680 × 4320 UHD 8K pixel budget.") }
-        let hasGradeCandidate = project.clips.contains { ($0.colorGrade.map { !$0.isNeutral } ?? false) || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlate != nil || $0.hasPictureEffects }
+        let hasGradeCandidate = project.clips.contains { ($0.colorGrade.map { !$0.isNeutral } ?? false) || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlate != nil || $0.subjectMatte != nil || $0.hasPictureEffects }
         if hasGradeCandidate, resolution.exceedsUHD {
-            throw PipelineIssue.unsupported("Color grade, green screen, privacy masks and background repair currently support up to 4K. Choose a smaller canvas; effects are never silently removed.")
+            throw PipelineIssue.unsupported("Color grade, green screen, privacy masks, subject cutout and background repair currently support up to 4K. Choose a smaller canvas; effects are never silently removed.")
         }
         let preflight = fullResolutionStills && resolution.exceedsUHD
         if preflight { try await requireHighResolutionEncoder(resolution) }
@@ -552,6 +553,7 @@ enum MediaPipeline {
         var opened: [UUID: AVURLAsset] = [:]
         var temporaryFiles: RenderTemporaryFiles?
         var videoLanes: [PictureLane: AVMutableCompositionTrack] = [:]
+        var matteLanes:[Int:AVMutableCompositionTrack]=[:]
         var audioLanes: [AudioLane: AVMutableCompositionTrack] = [:]
         var hasScaledPicture = false
         let evaluateAudioEnvelopes = project.clips.contains { clip in
@@ -667,8 +669,32 @@ enum MediaPipeline {
             // Track start times need not match asset start: preserve delayed audio
             // and trim offsets instead of moving a soundtrack ahead of its picture.
             for type in [AVMediaType.video, AVMediaType.audio] {
-                guard let src = try await av.loadTracks(withMediaType: type).first else { continue }
+                guard let src = try await av.loadTracks(withMediaType: type).first else {
+                    if type == .video,clip.subjectMatte != nil {throw PipelineIssue.malformed}
+                    continue
+                }
                 let actual = try await src.load(.timeRange)
+                var sourceMatte:(AVAssetTrack,CMTimeRange,CGSize)?
+                if type == .video,let matte=clip.subjectMatte {
+                    guard let matteAsset=assets[matte.assetID],matteAsset.kind == .subjectMatte,
+                          CMTimeRangeEqual(CMTimeRangeGetIntersection(actual,source),source) else{throw PipelineIssue.malformed}
+                    let avMatte:AVURLAsset
+                    if let cached=opened[matteAsset.id] {avMatte=cached}
+                    else {
+                        avMatte=AVURLAsset(url:try mediaURL(for:matteAsset),options:[AVURLAssetPreferPreciseDurationAndTimingKey:true])
+                        opened[matteAsset.id]=avMatte
+                    }
+                    let tracks=try await avMatte.loadTracks(withMediaType:.video)
+                    guard tracks.count==1,let matteTrack=tracks.first,
+                          try await avMatte.loadTracks(withMediaType:.audio).isEmpty else{throw PipelineIssue.malformed}
+                    let range=try await matteTrack.load(.timeRange)
+                    let size=try await matteTrack.load(.naturalSize)
+                    let orientation=try await matteTrack.load(.preferredTransform)
+                    guard range.start == .zero,range.duration==tick(matte.sourceDurationTicks),
+                          orientation == .identity,let w=Int(exactly:size.width),let h=Int(exactly:size.height),
+                          (1...512).contains(w),(1...512).contains(h) else{throw PipelineIssue.malformed}
+                    sourceMatte=(matteTrack,range,size)
+                }
                 let still = asset.kind == .image && type == .video
                 // Native source geometry is invariant across all rate pieces.
                 // Cache it lazily: a track with no intersection must not load
@@ -750,6 +776,15 @@ enum MediaPipeline {
                         visual = (info, geometry, patch)
                     }
                     guard let (info, geometry, patch) = visual else { throw PipelineIssue.malformed }
+                    let admittedMatte:GradeSubjectMatteSource?
+                    if let matte=clip.subjectMatte {
+                        guard let (matteTrack,range,maskSize)=sourceMatte else{throw PipelineIssue.malformed}
+                        let maskRange=CMTimeRange(start:portion.start-tick(matte.sourceStartTicks),duration:portion.duration)
+                        guard CMTimeRangeEqual(CMTimeRangeGetIntersection(range,maskRange),maskRange) else{throw PipelineIssue.malformed}
+                        let dest=try lane(clip.track,.video,in:&matteLanes)
+                        try append(maskRange,of:matteTrack,to:dest,at:position,outputDuration:outputDuration)
+                        admittedMatte=GradeSubjectMatteSource(trackID:dest.trackID,size:maskSize)
+                    } else {admittedMatte=nil}
                     let grade: ClipColorGrade? = clip.colorGrade.flatMap { $0.isNeutral ? nil : $0 }
                     // Both views use exactly the same source interval and grade;
                     // splitting the visual never advances, repeats or doubles sound.
@@ -763,14 +798,14 @@ enum MediaPipeline {
                             order: clip.track, picture: index, track: dest,
                             sourceCrop: picture.sourceCrop, transform: picture.transform,
                             sourceSize: info.naturalSize, grade: grade, chromaKey: clip.chromaKey,
-                            privacyMask: clip.privacyMask, cleanPlatePatch: patch, pictureEffects: clip.pictureEffects, timeMap: timeMap,
+                            privacyMask: clip.privacyMask, cleanPlatePatch: patch, subjectMatte:admittedMatte,pictureEffects: clip.pictureEffects, timeMap: timeMap,
                             supportsGradeGeometry: info.supportsGradeGeometry,
                             motion: motionPath, fittedSize: bounds.applying(picture.transform).size))
                     }
                 }
             }
         }
-        let useGradeCompositor = layers.contains { $0.grade != nil || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlatePatch != nil || !$0.pictureEffects.isEmpty }
+        let useGradeCompositor = layers.contains { $0.grade != nil || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlatePatch != nil || $0.subjectMatte != nil || !$0.pictureEffects.isEmpty }
         if useGradeCompositor, !layers.allSatisfy({ $0.supportsGradeGeometry }) {
             // Every currently visible source (graded or not) will use the
             // custom compositor. Reject ambiguous source coordinates instead
@@ -828,7 +863,7 @@ enum MediaPipeline {
                                                  grade: layer.grade, chromaKey: layer.chromaKey,
                                                  endTransform: try layer.placement(at: until, canvas: canvas),
                                                  privacyMask: layer.privacyMask, cleanPlatePatch: layer.cleanPlatePatch,
-                                                 timeMap: layer.timeMap, pictureEffects: layer.pictureEffects)
+                                                 timeMap: layer.timeMap, pictureEffects: layer.pictureEffects,subjectMatte:layer.subjectMatte)
                 }
                 if stack.isEmpty {
                     stack.append(GradeCompositionLayer(trackID: plate.trackID,

@@ -42,7 +42,7 @@ public struct ProjectDocumentHistory: Sendable {
         }
         if !changedAssets.isEmpty {
             for sequence in source.sequences + destination.sequences where
-                sequence.clips.contains(where: { changedAssets.contains($0.assetID) }) {
+                sequence.clips.contains(where: { changedAssets.contains($0.assetID) || ($0.subjectMatte.map {changedAssets.contains($0.assetID)} ?? false) }) {
                 changed.insert(sequence.id)
             }
         }

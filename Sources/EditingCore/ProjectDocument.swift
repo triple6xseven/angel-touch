@@ -185,6 +185,10 @@ public struct ProjectDocument: Codable, Equatable, Sendable {
             for i in snapshot.clips.indices {
                 guard let fresh = mapping[snapshot.clips[i].assetID] else { throw SequenceDocumentError.assetIdentityChanged }
                 snapshot.clips[i].assetID = fresh
+                if let matte=snapshot.clips[i].subjectMatte {
+                    guard let freshMatte=mapping[matte.assetID] else{throw SequenceDocumentError.assetIdentityChanged}
+                    snapshot.clips[i].subjectMatte=matte.remapped(freshMatte)
+                }
             }
             return TimelineSequence(id: sequence.id, title: sequence.title, snapshot: snapshot)
         }
