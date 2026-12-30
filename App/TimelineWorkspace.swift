@@ -36,6 +36,7 @@ struct TimelineWorkspace: View {
 
     @State private var showList = false
     @State private var showGaps = false
+    @State private var contextGap: String?
     @State private var pinchOrigin: (Double, (Int64, Double))?
     @GestureState private var pinching = false
     @StateObject private var cache = TimelineIndexCache()
@@ -86,7 +87,7 @@ struct TimelineWorkspace: View {
             }
         }
         .onChange(of: selectedID) { _, id in
-            contextClipID = nil; selectedActionsOpen = false; adjustmentsOpen = false
+            contextClipID = nil; contextGap = nil; selectedActionsOpen = false; adjustmentsOpen = false
             if let id, let entry = index[id] { reveal(entry) }
         }
         .onChange(of: duration) { _, newLength in
@@ -265,7 +266,8 @@ struct TimelineWorkspace: View {
     }
 
     private var browser: some View {
-        NavigationStack {
+        let movePlan = selectedID.flatMap { DirectMovePlan(project: project, clipID: $0) }
+        return NavigationStack {
             List {
                 Picker("Navigate", selection: $showGaps) {
                     Text("Clips").tag(false)
@@ -279,14 +281,11 @@ struct TimelineWorkspace: View {
                         Section("Track \(lane.track)") {
                             if showGaps {
                                 ForEach(lane.gaps) { gap in
-                                    Button {
-                                        showList = false
-                                        jump(gap.range.lowerBound)
-                                    } label: {
+                                    VStack(alignment:.leading,spacing:4) {
                                         Label(intervalLabel(gap.range), systemImage: "rectangle.dashed")
-                                            .frame(minHeight: 44)
-                                    }
-                                    .accessibilityIdentifier("timeline.gap.\(lane.track).\(gap.id)")
+                                            .font(.subheadline.monospacedDigit())
+                                        gapCommands(gap.range,track:lane.track,plan:movePlan)
+                                    }.buttonStyle(.borderless).accessibilityIdentifier("timeline.gap.\(lane.track).\(gap.id)")
                                 }
                             } else {
                                 ForEach(lane.entries) { entry in
@@ -303,6 +302,28 @@ struct TimelineWorkspace: View {
             .toolbar { Button("Done") { showList = false } }
         }
         .presentationDetents([.large])
+    }
+
+    @ViewBuilder private func gapCommands(_ gap:Range<Int64>,track:Int,plan:DirectMovePlan?) -> some View {
+        let placement=plan?.placement(inGap:gap,track:track)
+        if let plan,let placement {
+            Button {
+                contextGap=nil;showList=false
+                moveClip(plan,placement)
+            } label:{
+                Label("Move selected clip here",systemImage:"arrow.down.to.line")
+                    .frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+            }.disabled(editsLocked || seekPending)
+        } else {
+            Text(LocalizedStringKey(plan == nil ? "Select a clip first." : "Selected clip does not fit this gap."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        Button {
+            contextGap=nil;showList=false
+            jump(gap.lowerBound)
+        } label:{
+            Label("Go to gap start",systemImage:"location").frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+        }.disabled(seekPending)
     }
 
     private func pickButton(_ entry: TimelinePresentationIndex.Entry) -> some View {
@@ -582,7 +603,20 @@ struct TimelineWorkspace: View {
                         }
                     }
                     .frame(width: CGFloat(right - left), height: laneHeight - 8)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard right-left >= 44 else { return }
+                        contextGap = "\(lane.track):\(gap.id)"
+                    }
+                    .popover(isPresented:Binding(get:{contextGap == "\(lane.track):\(gap.id)"},set:{if !$0{contextGap=nil}})) {
+                        VStack(alignment:.leading,spacing:4) {
+                            Text(intervalLabel(gap.range)).font(.caption.monospacedDigit())
+                            gapCommands(gap.range,track:lane.track,plan:selectedID.flatMap { DirectMovePlan(project:project,clipID:$0) })
+                            Button("Done"){contextGap=nil}.frame(maxWidth:.infinity,minHeight:44)
+                        }.padding(10).frame(width:240).presentationCompactAdaptation(.popover)
+                    }
                     .offset(x: CGFloat(left), y: 4)
+                    .allowsHitTesting(right-left>=44)
                     .accessibilityHidden(true)
                 }
             }

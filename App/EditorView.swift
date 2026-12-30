@@ -802,6 +802,21 @@ private final class CutDesk: ObservableObject {
                 (beatResult == nil ? " The source guide was cleared because its clip changed." : "")
         }
     }
+    func splitOnMeasuredBeat(_ marker: Int64, target: Clip, guide: BeatGuide, epoch: UUID) async {
+        guard !backgroundRenderActive else { return }
+        await run("Splitting on beat") { [self] in
+            refreshBeatGuide()
+            guard workspaceEpoch == epoch, beatGuide == guide, project.clips.contains(target),
+                  let kind=asset(target)?.kind,kind == .video || kind == .image,
+                  guide.permitsCut(at:marker,inside:target)
+            else { throw DeskError.staleBeatGuide }
+            var value = project
+            let right = try value.split(clipID: target.id, atTimelineTick: marker)
+            try await commit(value, selecting: right)
+            beatNotice = String(localized:"Picture split on the chosen beat. Undo is available.")
+        }
+    }
+
     private func append<Source>(_ sources: [Source],
                                 importing: @MainActor (Source) async throws -> MediaAsset) async throws {
         var next = project
@@ -2410,6 +2425,7 @@ struct EditorView: View {
     @State private var inlineAudioMix: AudioMixRequest?
     @State private var inlineVelocity: Clip?
     @State private var sheetVelocity: Clip?
+    @State private var showBeatWorkshop = false
     @AppStorage("angel.workspace.quickPocket.v1") private var quickPocketStored = "__default__"
     @State private var framing: FramingSheet?
     @State private var audioMixRequest: AudioMixRequest?
@@ -2887,6 +2903,13 @@ struct EditorView: View {
             afterTaskPanel = nil
             action?()
         }) { taskPanel }
+        .sheet(isPresented: $showBeatWorkshop) {
+            NavigationStack {
+                ScrollView { beatWorkshopContent.padding(12) }
+                    .navigationTitle("Cut to beats").navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { showBeatWorkshop = false } } }
+            }.presentationDetents([.medium,.large])
+        }
         .sheet(isPresented: $showSettings) {
             EditorSettings()
         }
@@ -2898,7 +2921,7 @@ struct EditorView: View {
                                    zoom: $previewZoom)
         }
         .onChange(of: desk.workspaceEpoch) { _, _ in
-            showFullscreenPreview = false; previewZoom = .init()
+            showFullscreenPreview = false; showBeatWorkshop = false; previewZoom = .init()
         }
         .sheet(isPresented: $showProjectMedia) {
             NavigationStack {
@@ -3455,6 +3478,7 @@ struct EditorView: View {
             if !clip.reversed && clip.chromaKey == nil && clip.subjectMatte==nil { result.insert(.videoEffects) }
         }
         if !clip.reversed && asset.kind != .image { result.formUnion([.audioMix, .beats]) }
+        if desk.beatGuide != nil { result.insert(.beats) }
         if !clip.reversed && asset.kind == .video { result.formUnion([.highlights, .gameEvents,.subjectCutout]) }
         return result
     }
@@ -3487,7 +3511,7 @@ struct EditorView: View {
             inlineAudioMix = AudioMixRequest(clip: clip, asset: asset)
             landscapeInspectorTab = "timeline"
             floatingTools = false; toolsDockedBesideTimeline = false
-        case .beats: startBeatScan()
+        case .beats: showBeatWorkshop = true
         case .highlights: startAnalysis(.highlights)
         case .gameEvents: startAnalysis(.gameEvents)
         case .subjectCutout:
@@ -4416,34 +4440,74 @@ struct EditorView: View {
     }
 
     private func beatGuideAccess(iconOnly:Bool)->some View {
-        let hasGuide=desk.beatGuide != nil
-        let canScan=desk.busy==nil && desk.scanStatus==nil && !desk.backgroundRenderActive &&
-            (desk.selection.map { clip in !clip.reversed && desk.asset(clip).map{$0.kind == .video || $0.kind == .audio} == true } ?? false)
-        return BeatGuideAccess(hasGuide:hasGuide,canScan:canScan,scan:{startBeatScan()},label:{
+        BeatGuideAccess(label:{
             if iconOnly {
                 Image(systemName:"metronome")
                     .foregroundStyle(palette.mint)
                     .frame(width:44,height:44)
                     .contentShape(Rectangle())
-                    .accessibilityLabel("Beat guide")
+                    .accessibilityLabel("Cut to beats")
             } else {
-                ShelfTile(title:hasGuide ? "Beat guide" : "Find beats",icon:"metronome",accent:hasGuide ? palette.mint : palette.lavender)
+                ShelfTile(title:"Cut to beats",icon:"metronome",accent:desk.beatGuide != nil ? palette.mint : palette.lavender)
             }
-        },panel:{
+        },panel:{beatWorkshopContent})
+            .accessibilityIdentifier(iconOnly ? "beat.guide.timeline" : "beat.guide.shelf")
+            .accessibilityHint("Detect beats in audio and cut a picture at a measured marker")
+    }
+
+    private var beatWorkshopContent: some View {
+        let canScan=desk.busy==nil && desk.scanStatus==nil && !desk.backgroundRenderActive
+        let sources=desk.ordered.filter { clip in
+            !clip.reversed && desk.asset(clip).map { $0.kind == .video || $0.kind == .audio } == true
+        }
+        return VStack(alignment:.leading,spacing:9) {
+            Label("Cut to beats",systemImage:"metronome").font(.headline)
+            Text("Make a video change on a drum hit or other clear sound. Detect beats first, then choose a picture and a cut point.")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("1 · Choose music or a video with sound").font(.caption.weight(.semibold))
+            if desk.scanningBeats {
+                HStack { ProgressView(); Text("Detecting beats…") }.font(.caption)
+                Text("You can close this panel while the scan runs.").font(.caption2).foregroundStyle(.secondary)
+            } else if sources.isEmpty {
+                Text("Add a video or audio clip to find its rhythm.").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Menu {
+                    ForEach(sources,id:\.id) { clip in
+                        Button {
+                            desk.choose(clip)
+                            startBeatScan()
+                        } label: { Label(desk.asset(clip)?.filename ?? "Source clip",systemImage:"waveform") }
+                    }
+                } label: {
+                    Label(LocalizedStringKey(desk.beatGuide == nil ? "Detect beats" : "Scan another source"),systemImage:"waveform.path")
+                        .frame(maxWidth:.infinity,minHeight:44)
+                }.buttonStyle(.bordered).disabled(!canScan)
+                Text("Analysis creates markers only; it does not change the video.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
             if let guide=desk.beatGuide {
+                let targets=desk.ordered.compactMap { clip -> BeatCutTarget? in
+                    guard let asset=desk.asset(clip),asset.kind == .video || asset.kind == .image,
+                          !guide.markers(inside:clip).isEmpty else{return nil}
+                    return BeatCutTarget(clip:clip,name:asset.filename+" · "+String(localized:"Lane")+" "+String(clip.track))
+                }
                 BeatGuidePanel(guide:guide,observationCount:desk.beatResult?.observationCount ?? 0,
                     sourceName:desk.asset(guide.sourceClip)?.filename ?? "Source clip",
-                    selected:desk.selection,waitingForSeek:desk.seekPending,
+                    selected:desk.selection,pictureTargets:targets,splitAtMarker:{tick,clip,expected in
+                        let epoch=desk.workspaceEpoch
+                        Task { await desk.splitOnMeasuredBeat(tick,target:clip,guide:expected,epoch:epoch) }
+                    },waitingForSeek:desk.seekPending,
                     canNavigate:desk.busy==nil,canEdit:desk.busy==nil && !desk.backgroundRenderActive,
                     canClear:desk.busy==nil && desk.scanStatus==nil,
                     previous:{desk.navigateBeat(forward:false)},next:{desk.navigateBeat(forward:true)},
                     split:{Task{await desk.splitOnBeat()}},clear:{desk.clearBeatGuide()})
-                if let notice=desk.beatNotice {
-                    Text(notice).font(.caption).foregroundStyle(.secondary)
-                }
             }
-        }).accessibilityIdentifier(iconOnly ? "beat.guide.timeline" : "beat.guide.shelf")
-            .accessibilityHint(hasGuide ? "Open measured beat markers and timeline actions" : "Create a non-destructive local beat guide from the selected video or audio")
+            if let notice=desk.beatNotice {
+                Text(notice).font(.caption).foregroundStyle(.secondary)
+            } else if let notice=desk.scanNotice {
+                Text(notice).font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func startBeatScan() {

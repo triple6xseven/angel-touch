@@ -12,7 +12,7 @@ extension QuickTool {
         case .colorGrade: return "Color grade"
         case .photoStudio: return "Photo studio"
         case .audioMix: return "Audio mix"
-        case .beats: return "Find beats"
+        case .beats: return "Cut to beats"
         case .highlights: return "Highlights"
         case .gameEvents: return "Game events"
         case .privacyMask: return "Privacy mask"

@@ -704,3 +704,12 @@ test. Back up important drafts before applying newer effects.
   sliders with decorative ruler ticks. Remove orphan landscape divider.
   Native proof uses synthetic media; actual finger targets and dwell must be
   verified on a real device.
+
+### Feedback closure checklist (2026-12-30)
+
+- Adjustment controls: restore input ownership (no parent decoration gesture), preserve final drag displacement and slow horizontal intent. Require mounted gesture evidence in both themes and ruler modes, rather than a callback-only check.
+- Photo/Framing crop: independently track up to four corners; one-finger interior move, source-grid bounds, one commit at final lift. Distinguish deterministic four-contact geometry tests from Simulator gesture tests.
+- Rhythm: explain analysis before scanning, show the result in the originating panel, pick a picture and an actual eligible cut marker. No invented beat grid or automatic changes. Existing Director soundtrack work is separate.
+- GAP: select a clip, tap a gap or use Clips and gaps, then move exactly into the indicated interval without moving neighbors. One Undo.
+- Local sound library and player: implementation is in the creator-tools workstream (PR #75), not part of the current published build. Native qualification and actual sequence-aware “Add to timeline” admission, persistent playlists and background playback remain to be verified/implemented. Do not duplicate its storage/player or merge an unsuccessful native run.
+- Next open usability work: preserve analysis if the user explicitly minimizes Privacy/Subject panels (not the same as iOS background execution); direct trimming for constant-speed clips, including exact source timing; individually dockable quick-tool widgets rather than a single floating inspector; more than two source regions in MultiZone with preview/export agreement. Keep these separate from current, qualified functionality.
