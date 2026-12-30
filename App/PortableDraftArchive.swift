@@ -68,14 +68,16 @@ enum PortableDraftArchive {
         return folder
     }
 
-    private static func writeArchive(project: Project, title: String, urls: [URL], root: URL) throws -> URL {
+    private static func writeArchive(project: Project, document: ProjectDocument? = nil, title: String, urls: [URL], root: URL) throws -> URL {
         try project.validate()
         guard project.assets.count == urls.count, urls.count <= PortableDraftManifest.maximumOriginals
         else { throw Issue.invalid }
         let originals = try zip(project.assets, urls).map { asset, url in
             PortableDraftManifest.Original(id: asset.id, byteCount: try regularSize(url))
         }
-        let manifest = try PortableDraftManifest(title: title, project: project, originals: originals)
+        let manifest: PortableDraftManifest
+        if let document { manifest = try PortableDraftManifest(title: title, document: document, originals: originals) }
+        else { manifest = try PortableDraftManifest(title: title, project: project, originals: originals) }
         let bytes = try manifest.encoded()
         let folder = try makeFolder(in: root, prefix: "Angel-Backup-")
         let path = folder.appendingPathComponent("Angel-Project.angeltouch")
@@ -176,6 +178,15 @@ enum PortableDraftArchive {
         return try await worker { try writeArchive(project: project, title: title, urls: urls, root: root) }
     }
 
+    @MainActor static func create(document: ProjectDocument, title: String,
+                                  root: URL = FileManager.default.temporaryDirectory) async throws -> URL {
+        try document.validate()
+        let urls = try document.assets.map { try MediaPipeline.mediaURL(for: $0) }
+        return try await worker {
+            try writeArchive(project: document.activeProject, document: document, title: title, urls: urls, root: root)
+        }
+    }
+
     /// Hash all bytes before importing. New originals use the existing
     /// importer (real media probing and still proxy generation). Only publish
     /// a fresh draft after all sources and the prepared native graph succeed.
@@ -201,10 +212,22 @@ enum PortableDraftArchive {
             mapping[expected.id] = observed.id
             try fm.removeItem(at: path)
         }
-        let project = try unpacked.manifest.remappingAssets(mapping)
-        if !project.clips.isEmpty { _ = try await MediaPipeline.prepare(project) }
-        try Task.checkCancellation()
-        let id = try WorkspaceProjects.publishImported(project, title: unpacked.manifest.title, root: draftRoot)
+        let id: String
+        if unpacked.manifest.document != nil {
+            let document = try unpacked.manifest.remappingDocument(mapping)
+            for sequence in document.sequences {
+                try Task.checkCancellation()
+                let project = try document.project(sequenceID: sequence.id)
+                if !project.clips.isEmpty { _ = try await MediaPipeline.prepare(project) }
+            }
+            try Task.checkCancellation()
+            id = try WorkspaceProjects.publishImported(document, title: unpacked.manifest.title, root: draftRoot)
+        } else {
+            let project = try unpacked.manifest.remappingAssets(mapping)
+            if !project.clips.isEmpty { _ = try await MediaPipeline.prepare(project) }
+            try Task.checkCancellation()
+            id = try WorkspaceProjects.publishImported(project, title: unpacked.manifest.title, root: draftRoot)
+        }
         published = true
         return id
     }

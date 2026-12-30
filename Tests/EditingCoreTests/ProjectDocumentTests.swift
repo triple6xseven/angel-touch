@@ -106,3 +106,53 @@ final class ProjectDocumentTests: XCTestCase {
         XCTAssertEqual(document.assets.count, 2)
     }
 }
+
+extension ProjectDocumentTests {
+    func testDocumentHistoryRestoresBothSequencesAndKeepsCurrentView() throws {
+        let original = try fixture()
+        var document = try ProjectDocument(legacy: original)
+        let first = document.activeSequenceID
+        let second = try document.duplicate(first, title: "Alt")
+        var history = try ProjectDocumentHistory(document)
+        try history.edit { value in
+            var edit = value.activeProject
+            try edit.delete(clipID: edit.clips[0].id)
+            try value.commitActive(edit, expectedSequenceID: second)
+        }
+        try history.select(first)
+        XCTAssertEqual(history.current.activeProject, original)
+        history.undo()
+        XCTAssertEqual(history.current.activeSequenceID, first)
+        XCTAssertEqual(try history.current.project(sequenceID: second).clips.count, 2)
+        history.redo()
+        XCTAssertEqual(history.current.activeSequenceID, first)
+        XCTAssertEqual(try history.current.project(sequenceID: second).clips.count, 1)
+    }
+
+    func testPortableDocumentRemapPreservesEverySequenceAndLegacyIsStillReadable() throws {
+        let original = try fixture()
+        var document = try ProjectDocument(legacy: original)
+        let first = document.activeSequenceID
+        let second = try document.duplicate(first, title: "Alt")
+        let oldID = original.assets[0].id, newID = UUID()
+        let manifest = try PortableDraftManifest(title: "Whole project", document: document,
+                                                 originals: [.init(id: oldID, byteCount: 123)])
+        let bytes = try manifest.encoded()
+        XCTAssertEqual(try PortableDraftManifest.decode(bytes), manifest)
+        XCTAssertThrowsError(try manifest.remappingAssets([oldID: newID]))
+        let restored = try manifest.remappingDocument([oldID: newID])
+        XCTAssertEqual(restored.activeSequenceID, second)
+        XCTAssertEqual(restored.assets.count, 1)
+        XCTAssertEqual(restored.assets[0].id, newID)
+        for id in [first, second] {
+            let edit = try restored.project(sequenceID: id)
+            XCTAssertTrue(edit.clips.allSatisfy { $0.assetID == newID })
+            XCTAssertEqual(edit.transitions, try document.project(sequenceID: id).transitions)
+        }
+        let legacy = try PortableDraftManifest(title: "Old project", project: original,
+                                               originals: [.init(id: oldID, byteCount: 123)])
+        let legacyRestored = try legacy.remappingDocument([oldID: newID])
+        XCTAssertEqual(legacyRestored.sequences.count, 1)
+        XCTAssertEqual(legacyRestored.assets[0].id, newID)
+    }
+}

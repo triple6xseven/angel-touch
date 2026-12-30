@@ -52,12 +52,43 @@ enum WorkspaceProjects {
         return try (root ?? folder()).appendingPathComponent(name)
     }
 
+    static func readDocument(_ id: String, root: URL? = nil) throws -> ProjectDocument {
+        try JSONDecoder().decode(ProjectDocument.self, from: Data(contentsOf: existingDocument(id, root: root)))
+    }
+
     static func read(_ id: String, root: URL? = nil) throws -> Project {
-        try JSONDecoder().decode(Project.self, from: Data(contentsOf: url(for: id, root: root)))
+        try readDocument(id, root: root).activeProject
     }
 
     static func save(_ project: Project, id: String, root: URL? = nil) throws {
-        try JSONEncoder().encode(project).write(to: url(for: id, root: root), options: .atomic)
+        let path = try url(for: id, root: root)
+        // The flat snapshot writer is legacy-only. Never overwrite an
+        // envelope (or a damaged/unreadable file) with its active timeline.
+        if FileManager.default.fileExists(atPath: path.path) ||
+            (try? FileManager.default.destinationOfSymbolicLink(atPath: path.path)) != nil {
+            _ = try JSONDecoder().decode(Project.self, from: Data(contentsOf: existingDocument(id, root: root)))
+        }
+        try JSONEncoder().encode(project).write(to: path, options: .atomic)
+    }
+
+    /// The caller owns an exact prior document, not only a selected sequence.
+    /// The first explicit edit migrates legacy bytes atomically; opening or
+    /// listing a legacy document never rewrites it.
+    static func saveDocument(_ document: ProjectDocument, id: String, expected: ProjectDocument?,
+                             root: URL? = nil) throws {
+        let path = try url(for: id, root: root)
+        if let expected {
+            guard try readDocument(id, root: root) == expected else { throw SequenceDocumentError.staleSequence }
+            try JSONEncoder().encode(document).write(to: path, options: .atomic)
+        } else {
+            guard (try? FileManager.default.destinationOfSymbolicLink(atPath: path.path)) == nil else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            let pending = path.appendingPathExtension("pending-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: pending) }
+            try JSONEncoder().encode(document).write(to: pending, options: .withoutOverwriting)
+            try FileManager.default.moveItem(at: pending, to: path)
+        }
     }
 
     // User-entered text is only ever file content. The sibling filename
@@ -143,7 +174,7 @@ enum WorkspaceProjects {
         guard let value = validTitle(title) else { throw CocoaError(.fileWriteInvalidFileName) }
         let source = try existingDocument(id, root: root)
         let bytes = try Data(contentsOf: source)
-        _ = try JSONDecoder().decode(Project.self, from: bytes)
+        _ = try JSONDecoder().decode(ProjectDocument.self, from: bytes)
         let newID = UUID().uuidString
         let destination = try url(for: newID, root: root)
         let name = titleURL(destination)
@@ -163,8 +194,15 @@ enum WorkspaceProjects {
 
     /// Publish an imported draft last, never replacing an existing document.
     static func publishImported(_ project: Project, title: String, root: URL? = nil) throws -> String {
+        try publishImportedBytes(JSONEncoder().encode(project), title: title, root: root)
+    }
+
+    static func publishImported(_ document: ProjectDocument, title: String, root: URL? = nil) throws -> String {
+        try publishImportedBytes(JSONEncoder().encode(document), title: title, root: root)
+    }
+
+    private static func publishImportedBytes(_ bytes: Data, title: String, root: URL?) throws -> String {
         guard let value = validTitle(title) else { throw CocoaError(.fileWriteInvalidFileName) }
-        let bytes = try JSONEncoder().encode(project)
         let id = UUID().uuidString
         let destination = try url(for: id, root: root)
         let name = titleURL(destination)
@@ -191,12 +229,14 @@ enum WorkspaceProjects {
             } else { return nil }
             guard let resources = try? url.resourceValues(forKeys: keys),
                   resources.isRegularFile == true, resources.isSymbolicLink != true else { return nil }
-            let project = try? read(id, root: root)
+            let document = try? readDocument(id, root: root)
+            let project = document?.activeProject
             let fallback = project?.assets.first.map {
                 URL(fileURLWithPath: $0.filename).deletingPathExtension().lastPathComponent
             } ?? (project == nil ? String(localized: "Unreadable draft") : String(localized: "Untitled project"))
             let ticks = project?.clips.map { $0.timelineStartTicks + $0.timelineDurationTicks }.max() ?? 0
-            return WorkspaceDraft(id: id, title: title(for: url) ?? fallback, clipCount: project?.clips.count,
+            return WorkspaceDraft(id: id, title: title(for: url) ?? fallback,
+                                  clipCount: document?.sequences.reduce(0) { $0 + $1.clips.count },
                                   modified: resources.contentModificationDate ?? .distantPast,
                                   durationTicks: ticks, cover: project.flatMap { WorkspaceDraft.cover(for: $0) })
         }.sorted { $0.modified == $1.modified ? $0.id < $1.id : $0.modified > $1.modified }

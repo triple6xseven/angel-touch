@@ -363,6 +363,56 @@ enum DebugRenderSmoke {
         }
         observations.append("Portable backup: exact original photo/audio bytes, independent IDs, grade/key/motion/extended duration/caption/audio envelope survived reopen; 7s real MP4 picture/audio matched; damaged digest rejected without a new draft.")
 
+        // Adopt a legacy snapshot without rewriting its bytes; then migrate
+        // a separate draft, preserve its inactive sequence and back up both.
+        let legacyDoc = try WorkspaceProjects.readDocument(WorkspaceProjects.legacyID, root: drafts)
+        guard legacyDoc.activeProject == stillProject, try Data(contentsOf: legacy) == bytes else {
+            throw Failure(message: "Reading a legacy sequence document rewrote its source.")
+        }
+        let docID = UUID().uuidString
+        try WorkspaceProjects.save(portable, id: docID, root: drafts)
+        let baselineDoc = try WorkspaceProjects.readDocument(docID, root: drafts)
+        var document = baselineDoc
+        let first = document.activeSequenceID
+        let alt = try document.duplicate(first, title: "Alternative edit")
+        var altEdit = document.activeProject
+        altEdit.canvasWidth = 640; altEdit.canvasHeight = 360
+        try document.commitActive(altEdit, expectedSequenceID: alt)
+        try WorkspaceProjects.saveDocument(document, id: docID, expected: baselineDoc, root: drafts)
+        guard try WorkspaceProjects.readDocument(docID, root: drafts) == document,
+              try WorkspaceProjects.read(docID, root: drafts) == altEdit else {
+            throw Failure(message: "Two-sequence project did not reopen with its active edit.")
+        }
+        do {
+            try WorkspaceProjects.save(altEdit, id: docID, root: drafts)
+            throw Failure(message: "Flat writer was allowed to discard inactive sequences.")
+        } catch TimelineError.unsupportedFormat { }
+          catch DecodingError.keyNotFound(_, _) { }
+        do {
+            try WorkspaceProjects.saveDocument(document, id: docID, expected: baselineDoc, root: drafts)
+            throw Failure(message: "Stale document rewrite was accepted.")
+        } catch SequenceDocumentError.staleSequence { }
+        let whole = try await PortableDraftArchive.create(document: document, title: "All sequences", root: root)
+        let wholeID = try await PortableDraftArchive.restore(whole, draftRoot: drafts, tempRoot: root)
+        let restoredDocument = try WorkspaceProjects.readDocument(wholeID, root: drafts)
+        defer { for asset in restoredDocument.assets { try? MediaPipeline.discardUncommittedImport(asset) } }
+        let remap = Dictionary(uniqueKeysWithValues: zip(document.assets, restoredDocument.assets).map { ($0.id, $1.id) })
+        guard restoredDocument == (try document.remappingAssets(remap)),
+              restoredDocument.sequences.count == 2, restoredDocument.activeProject.canvasWidth == 640,
+              try restoredDocument.project(sequenceID: first).canvasWidth == portable.canvasWidth,
+              try WorkspaceProjects.readDocument(docID, root: drafts) == document,
+              try Data(contentsOf: legacy) == bytes else {
+            throw Failure(message: "Restored archive lost inactive sequences or overwrote the source.")
+        }
+        for (original, copy) in zip(document.assets, restoredDocument.assets) {
+            guard try Data(contentsOf: MediaPipeline.mediaURL(for: original)) ==
+                      Data(contentsOf: MediaPipeline.mediaURL(for: copy)) else {
+                throw Failure(message: "Sequence restore changed shared original bytes.")
+            }
+        }
+        observations.append("SEQUENCE_BACKUP_V1: actual shared photo/audio bytes once per archive, two sequence timelines and canvas sizes preserved, flat overwrite and stale migration refused, legacy source unchanged.")
+
+
     }
 
     static func fixture(to url: URL) throws {

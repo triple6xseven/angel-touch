@@ -168,6 +168,31 @@ public struct ProjectDocument: Codable, Equatable, Sendable {
         try next.validate(); self = next
     }
 
+    /// Portable backup restore remaps every source reference in every
+    /// sequence together. Clip/sequence IDs stay scoped to the new draft.
+    public func remappingAssets(_ mapping: [UUID: UUID]) throws -> ProjectDocument {
+        try validate()
+        let old = Set(assets.map(\.id))
+        guard Set(mapping.keys) == old, Set(mapping.values).count == old.count,
+              old.isDisjoint(with: mapping.values) else { throw SequenceDocumentError.assetIdentityChanged }
+        var catalog = assets
+        for i in catalog.indices {
+            guard let fresh = mapping[catalog[i].id] else { throw SequenceDocumentError.assetIdentityChanged }
+            catalog[i].id = fresh
+        }
+        let timelines = try sequences.map { sequence in
+            var snapshot = sequence.snapshot(assets: catalog)
+            for i in snapshot.clips.indices {
+                guard let fresh = mapping[snapshot.clips[i].assetID] else { throw SequenceDocumentError.assetIdentityChanged }
+                snapshot.clips[i].assetID = fresh
+            }
+            return TimelineSequence(id: sequence.id, title: sequence.title, snapshot: snapshot)
+        }
+        let copy = ProjectDocument(catalog: catalog, sequences: timelines, active: activeSequenceID)
+        try copy.validate()
+        return copy
+    }
+
     private enum CodingKeys: String, CodingKey { case documentVersion, assets, sequences, activeSequenceID }
     private enum SequenceKeys: String, CodingKey { case id, title, timeline }
 
