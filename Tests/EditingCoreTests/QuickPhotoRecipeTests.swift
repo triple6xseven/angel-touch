@@ -232,3 +232,35 @@ extension QuickPhotoRecipeTests {
         XCTAssertNil(batch.accepted(index:3))
     }
 }
+
+extension QuickPhotoRecipeTests {
+    func testCompareOriginalIsReadOnlyAndBoundToTheCurrentSource() throws {
+        let first = UUID(), second = UUID()
+        var edited = MarkupDocument()
+        edited.setCrop(try XCTUnwrap(UnitRegion(x:0.1,y:0.2,width:0.7,height:0.6)))
+        edited.rotate(by:1)
+        edited.setCutout(.stickerMedium,subject:.point(try XCTUnwrap(MarkupPoint(x:0.3,y:0.6))))
+        let stroke = try XCTUnwrap(MarkupStroke(kind:.line,
+            points:[try XCTUnwrap(MarkupPoint(x:0.2,y:0.3)),try XCTUnwrap(MarkupPoint(x:0.4,y:0.5))],
+            color:.white,width:0.02))
+        XCTAssertTrue(edited.add(stroke))
+        let pinned = edited
+        var comparison = QuickPhotoComparison()
+        XCTAssertTrue(comparison.toggle(source:first,hasEdits:edited.hasEdits))
+        let unedited = try XCTUnwrap(comparison.originalRecipe(for:first))
+        XCTAssertFalse(unedited.hasEdits)
+        XCTAssertFalse(unedited.canUndo)
+        XCTAssertEqual(edited,pinned)
+        XCTAssertNil(comparison.originalRecipe(for:second))
+        XCTAssertEqual(QuickPhotoReviewStatus.read(document:edited,saved:nil,editedOriginal:false),.pending)
+        XCTAssertFalse(comparison.toggle(source:first,hasEdits:true))
+        XCTAssertNil(comparison.originalRecipe(for:first))
+        XCTAssertTrue(comparison.toggle(source:first,hasEdits:true))
+        comparison.end()
+        XCTAssertNil(comparison.originalRecipe(for:first))
+        XCTAssertFalse(comparison.toggle(source:second,hasEdits:false))
+        XCTAssertEqual(edited,pinned)
+        edited.undo()
+        XCTAssertTrue(edited.strokes.isEmpty)
+    }
+}

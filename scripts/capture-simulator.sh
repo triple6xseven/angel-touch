@@ -602,3 +602,19 @@ wait_file "$DATA/tmp/angel-markup-ready" 60
 sleep 2
 screenshot "$OUT/25-fast-markup.png"
 assert_alive
+
+# Read-only original comparison: same seeded photo and exact same edit recipe.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-markup-ready"
+launch --angel-markup-demo --angel-markup-compare
+wait_file "$DATA/tmp/angel-markup-ready" 60
+[[ "$(cat "$DATA/tmp/angel-markup-ready")" == original-read-only ]]
+screenshot "$OUT/26-fast-photo-original.png"
+assert_alive
+python3 - "$OUT/25-fast-markup.png" "$OUT/26-fast-photo-original.png" <<'PYCOMPARE'
+import hashlib, struct, sys
+images = [open(path, "rb").read() for path in sys.argv[1:]]
+assert all(image.startswith(b"\x89PNG\r\n\x1a\n") for image in images)
+assert struct.unpack(">II", images[0][16:24]) == struct.unpack(">II", images[1][16:24])
+assert hashlib.sha256(images[0]).digest() != hashlib.sha256(images[1]).digest(), "Original and edited comparison must produce distinct native screens"
+PYCOMPARE

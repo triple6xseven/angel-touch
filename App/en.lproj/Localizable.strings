@@ -739,6 +739,10 @@
 "Copy save stopped summary" = "Stopped after %d of %d copies. Originals unchanged.";
 "Copy save completed summary" = "Saved %d of %d copies. Originals unchanged.";
 
+"Original preview only. Your changes are preserved." = "Original preview only. Your changes are preserved.";
+"Back to edits" = "Back to edits";
+"Compare original" = "Compare original";
+
 "Find plates" = "Find plates";
 "Possible plate regions. Choose one and verify the whole plate is covered." = "Possible plate regions. Choose one and verify the whole plate is covered.";
 "Region %lld" = "Region %lld";

@@ -91,3 +91,14 @@ Qualification:
   real-phone performance and the durable large-batch cutout handoff still
   require native/device qualification. The deterministic matte is not
   evidence of segmentation accuracy.
+
+### Compare the untouched input
+
+The eye next to the view controls opens the full original image, without
+the current crop, rotation, markup or cutout. The review viewport is
+independent: pan, pinch or rotate it without moving the edited photo.
+Back to edits restores the existing edit recipe and viewport. Save and the
+batch output actions are disabled while the original is on screen; moving
+to another photo or retrying a source ends comparison. This never changes
+the original asset, undo history, or any copy already admitted to the
+background queue.
