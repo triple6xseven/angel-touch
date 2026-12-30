@@ -70,7 +70,7 @@ struct ColorGradePanel: View {
         makePreset("Warm", 0, 105, 108, 24),
         makePreset("Cool", 0, 106, 95, -24),
         makePreset("Fade", 1, 80, 80, 6)
-    ].compactMap { $0 }
+    ].compactMap { $0 } + CinematicLook.allCases.map { Preset(title: $0.rawValue, grade: $0.grade) }
 
     private static func makePreset(_ title: String, _ exposure: Int, _ contrast: Int,
                                    _ saturation: Int, _ warmth: Int) -> Preset? {
@@ -257,7 +257,7 @@ struct ColorGradePanel: View {
                 ForEach(Self.presets) { preset in
                     let active = draft == preset.grade
                     Button { setDraft(preset.grade) } label: {
-                        Text(preset.title).font(.subheadline.weight(.medium))
+                        Text(LocalizedStringKey(preset.title)).font(.subheadline.weight(.medium))
                             .foregroundStyle(active ? palette.mint : .primary)
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .background(active ? palette.mint.opacity(0.14) : palette.raised,
@@ -291,11 +291,12 @@ struct ColorGradePanel: View {
                 Text(valueLabel).font(.caption.monospacedDigit().weight(.semibold))
                     .foregroundStyle(palette.mint)
             }
-            Slider(value: Binding(get: { Double(value.wrappedValue) }, set: { v in
+            AdjustmentRuler(value: Binding(get: { Double(value.wrappedValue) }, set: { v in
                 guard v.isFinite else { return }
                 let clamped = max(Double(range.lowerBound), min(Double(range.upperBound), v))
                 value.wrappedValue = Int(clamped.rounded())
-            }), in: Double(range.lowerBound)...Double(range.upperBound), step: 1)
+            }), range: Double(range.lowerBound)...Double(range.upperBound), step: 1,
+                             neutral: title == "Exposure" || title == "Warmth" ? 0 : 100, label: title)
                 .frame(minHeight: 44)
                 .accessibilityLabel(title)
                 .accessibilityValue(valueLabel)

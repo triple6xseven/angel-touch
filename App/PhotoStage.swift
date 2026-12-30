@@ -2,11 +2,12 @@ import SwiftUI
 import EditingCore
 
 enum StudioTool: String, CaseIterable {
-    case cutout = "Cutout", looks = "Looks", adjust = "Adjust", crop = "Crop"
+    case cutout = "Cutout", markup = "Markup", looks = "Looks", adjust = "Adjust", crop = "Crop"
 
     var icon: String {
         switch self {
         case .cutout: "person.crop.rectangle"
+        case .markup: "pencil.and.outline"
         case .looks: "camera.filters"
         case .adjust: "slider.horizontal.3"
         case .crop: "crop.rotate"
@@ -15,7 +16,8 @@ enum StudioTool: String, CaseIterable {
 }
 
 enum StudioBrush: String, CaseIterable {
-    case select = "Magnet", erase = "Erase", restore = "Restore"
+    case select = "Magnet", erase = "Erase", restore = "Restore", background = "Background"
+    var isMaskBrush: Bool { self == .erase || self == .restore }
 }
 
 struct TransparencyGrid: View {
@@ -50,10 +52,11 @@ struct PhotoStage: View {
                 let scale = min(space.size.width / w, space.size.height / h)
                 let size = CGSize(width: w * scale, height: h * scale)
                 ZStack {
-                    TransparencyGrid()
+                    // Transparent pixels reveal the same stage as every
+                    // other tool, without a new opaque rectangular backing.
                     Image(decorative: image, scale: 1).resizable().interpolation(.high)
                     if !comparing {
-                        if tool == .cutout, brush != .select { paintedTrail(size) }
+                        if tool == .cutout, brush.isMaskBrush { paintedTrail(size) }
                         if tool == .cutout, let frame = session.maskReveal {
                             MaskRevealOverlay(frame: frame, finished: session.finishReveal)
                         }
@@ -62,7 +65,7 @@ struct PhotoStage: View {
                 .frame(width: size.width, height: size.height)
                 .clipped()
                 .overlay {
-                    if let tip = trail.last, brush != .select, tool == .cutout, !comparing {
+                    if let tip = trail.last, brush.isMaskBrush, tool == .cutout, !comparing {
                         loupe(image, size: size, tip: tip)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
@@ -70,7 +73,7 @@ struct PhotoStage: View {
                 }
                 .contentShape(Rectangle())
                 .gesture(interaction(size, original: original), isEnabled: !comparing &&
-                         (tool == .cutout && session.busy == nil && !session.rendering && !session.previewFailed))
+                         (tool == .cutout && brush != .background && session.busy == nil && !session.rendering && !session.previewFailed))
                 .position(x: space.size.width / 2, y: space.size.height / 2)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(LocalizedStringKey(comparing ? "Original photo" : "Photo preview")))
@@ -120,7 +123,7 @@ struct PhotoStage: View {
         DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .onChanged { value in
                 guard size.width > 0, size.height > 0 else { return }
-                if brush != .select {
+                if brush.isMaskBrush {
                     if let p = trail.last, hypot(value.location.x - p.x, value.location.y - p.y) < 1 { return }
                     if trail.count < 4096 { trail.append(value.location) }
                 }
@@ -138,7 +141,7 @@ struct PhotoStage: View {
                 if brush == .select {
                     if hypot(value.translation.width, value.translation.height) < 12,
                        let point = source(value.startLocation) { session.select(point) }
-                } else if let rect = edit.cropRect(width: width, height: height) {
+                } else if brush.isMaskBrush, let rect = edit.cropRect(width: width, height: height) {
                     let fraction = Double(min(rect.width, rect.height)) / Double(min(width, height))
                     let points = (trail + [value.location]).compactMap(source)
                     guard !points.isEmpty else { return }

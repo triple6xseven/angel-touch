@@ -117,7 +117,7 @@ struct CameraPathEditor: View {
                          change: @escaping (Double) -> Void) -> some View {
         HStack {
             Text(title).font(.caption).frame(width: 48, alignment: .leading)
-            Slider(value: Binding(get: { value }, set: change), in: range, step: 1)
+            AdjustmentRuler(value: Binding(get: { value }, set: change), range: range, step: 1, label: title)
                 .disabled(disabled).accessibilityLabel(title)
             Text(title == "Time" || title.hasPrefix("Pan") ? "\(value/10, specifier: "%.1f")%" : "\(Int(value))%")
                 .font(.caption.monospacedDigit()).frame(width: 58, alignment: .trailing)

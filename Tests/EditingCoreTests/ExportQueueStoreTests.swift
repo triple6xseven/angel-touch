@@ -152,6 +152,27 @@ final class ExportQueueStoreTests: XCTestCase {
         XCTAssertEqual(queue.beginNext()?.snapshot, initial)
     }
 
+    func testSequenceIdentitySurvivesJournalAndDeduplicatesOnlyExactRetry() throws {
+        let legacy = try snapshot()
+        let a = UUID(), b = UUID()
+        let initial = try BackgroundExportSnapshot(projectKey: legacy.projectKey, project: legacy.project, sequenceID: a)
+        let repeated = try BackgroundExportSnapshot(projectKey: legacy.projectKey, project: legacy.project, sequenceID: a)
+        let other = try BackgroundExportSnapshot(projectKey: legacy.projectKey, project: legacy.project, sequenceID: b)
+        XCTAssertEqual(try JSONDecoder().decode(BackgroundExportSnapshot.self, from: JSONEncoder().encode(initial)), initial)
+        XCTAssertNil(try JSONDecoder().decode(BackgroundExportSnapshot.self, from: JSONEncoder().encode(legacy)).sequenceID)
+        var queue = ExportQueueStore()
+        try queue.enqueue(initial, title: "Test", sourceIdentity: sourceID, presets: [.original], availableBytes: .max)
+        let job = try XCTUnwrap(queue.beginNext())
+        try queue.stop(job.id, cancelled: true, reason: nil)
+        try queue.retry(job.id, availableBytes: .max)
+        let retry = try XCTUnwrap(queue.jobs.first)
+        try queue.submit(repeated, title: "Test", sourceIdentity: sourceID, presets: [.original], availableBytes: .max)
+        XCTAssertEqual(queue.jobs, [retry])
+        try queue.submit(other, title: "Test", sourceIdentity: sourceID, presets: [.original], availableBytes: .max)
+        XCTAssertEqual(queue.jobs.count, 2)
+        XCTAssertEqual(queue.jobs.last?.snapshot.sequenceID, b)
+    }
+
     func testOnlyTheMatchingRetryCoversOneRequestedFormat() throws {
         var queue = try batch()
         let job = try XCTUnwrap(queue.beginNext())

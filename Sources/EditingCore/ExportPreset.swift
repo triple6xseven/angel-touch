@@ -55,7 +55,7 @@ public struct ExportPreset: Codable, Hashable, Sendable {
         if copy != snapshot.project {
             // Validate caption geometry and the full project again before admission.
             _ = try BackgroundExportSnapshot(projectKey: snapshot.projectKey, project: copy,
-                                             captionStyle: snapshot.captionStyle)
+                                             captionStyle: snapshot.captionStyle, sequenceID: snapshot.sequenceID)
         }
         return copy
     }

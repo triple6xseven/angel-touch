@@ -7,6 +7,7 @@ public struct BackgroundExportSnapshot: Identifiable, Equatable, Sendable, Codab
     public static let maxPixels=1920*1080
     public let id:UUID
     public let projectKey:String
+    public let sequenceID:UUID?
     public let project:Project
     public let captionStyle:CaptionBurnStyle?
 
@@ -23,11 +24,11 @@ public struct BackgroundExportSnapshot: Identifiable, Equatable, Sendable, Codab
         }
     }
 
-    public init(projectKey:String, project:Project,captionStyle:CaptionBurnStyle?=nil)throws {
-        try self.init(id:UUID(), projectKey:projectKey, project:project, captionStyle:captionStyle)
+    public init(projectKey:String,project:Project,captionStyle:CaptionBurnStyle?=nil,sequenceID:UUID?=nil)throws {
+        try self.init(id:UUID(), projectKey:projectKey, project:project, captionStyle:captionStyle,sequenceID:sequenceID)
     }
 
-    private init(id:UUID, projectKey:String, project:Project, captionStyle:CaptionBurnStyle?)throws {
+    private init(id:UUID, projectKey:String, project:Project, captionStyle:CaptionBurnStyle?,sequenceID:UUID?)throws {
         try project.validate()
         guard !project.clips.isEmpty,!projectKey.isEmpty else { throw Issue.empty }
         let w=project.canvasWidth,h=project.canvasHeight
@@ -35,10 +36,10 @@ public struct BackgroundExportSnapshot: Identifiable, Equatable, Sendable, Codab
         else { throw Issue.tooLarge }
         guard !project.clips.contains(where:{$0.reversed}) else { throw Issue.reversed }
         if let style=captionStyle,try CaptionBurnPlan.make(project:project,style:style)==nil { throw Issue.noCaptions }
-        self.id=id;self.projectKey=projectKey;self.project=project;self.captionStyle=captionStyle
+        self.id=id;self.projectKey=projectKey;self.sequenceID=sequenceID;self.project=project;self.captionStyle=captionStyle
     }
 
-    private enum CodingKeys: CodingKey { case id, projectKey, project, captionStyle }
+    private enum CodingKeys: CodingKey { case id, projectKey, project, captionStyle, sequenceID }
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -48,7 +49,8 @@ public struct BackgroundExportSnapshot: Identifiable, Equatable, Sendable, Codab
         }
         try self.init(id: fields.decode(UUID.self, forKey: .id),
                       projectKey: fields.decode(String.self, forKey: .projectKey),
-                      project: fields.decode(Project.self, forKey: .project), captionStyle: style)
+                      project: fields.decode(Project.self, forKey: .project), captionStyle: style,
+                      sequenceID: fields.decodeIfPresent(UUID.self,forKey:.sequenceID))
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -56,10 +58,11 @@ public struct BackgroundExportSnapshot: Identifiable, Equatable, Sendable, Codab
         try fields.encode(id, forKey: .id)
         try fields.encode(projectKey, forKey: .projectKey)
         try fields.encode(project, forKey: .project)
+        try fields.encodeIfPresent(sequenceID,forKey:.sequenceID)
         try fields.encodeIfPresent(captionStyle?.rawValue, forKey: .captionStyle)
     }
 
-    public func matches(projectKey:String,project:Project)->Bool {
-        self.projectKey==projectKey && self.project==project
+    public func matches(projectKey:String,project:Project,sequenceID:UUID?=nil)->Bool {
+        self.projectKey==projectKey && self.sequenceID==sequenceID && self.project==project
     }
 }

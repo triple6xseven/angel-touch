@@ -22,25 +22,6 @@ private enum HighlightScanIssue: LocalizedError {
     }
 }
 
-/// Deliberately separate memory-only cache: a visual-only scan must never
-/// be mistaken for a full audio/motion tape by Highlights or Quiet Gaps.
-private actor MotionReviewCache {
-    static let shared = MotionReviewCache()
-    private var entries: [(EvidenceCache.Key, EvidenceTape)] = []
-    func read(_ key: EvidenceCache.Key) -> EvidenceTape? {
-        guard let i = entries.firstIndex(where: { $0.0 == key }) else { return nil }
-        let entry = entries.remove(at: i); entries.insert(entry, at: 0)
-        return entry.1
-    }
-    func write(_ tape: EvidenceTape, key: EvidenceCache.Key) {
-        guard !Task.isCancelled else { return }
-        entries.removeAll(where: { $0.0 == key })
-        entries.insert((key, tape), at: 0)
-        if entries.count > 3 { entries.removeLast() }
-    }
-    func remove(_ key: EvidenceCache.Key) { entries.removeAll { $0.0 == key } }
-}
-
 /// Local, opt-in analysis of a selected source interval. One reusable tape
 /// of native sound and motion observations feeds separate editing policies.
 /// Game Events adds a fresh, separate on-device text scan only on request.
@@ -126,10 +107,11 @@ enum HighlightScan {
             guard currentKey() == key else { throw HighlightScanIssue.sourceChanged }
         }
 
+        let admitted=await EvidenceCache.shared.scanAdmission()
         progress?(MediaScanProgress(title: "Checking source and local evidence"))
         try await validateSource(url: url, requestedEnd: requestedEnd)
         try verifyUnchanged()
-        let cached = await EvidenceCache.shared.load(key)
+        let cached = await EvidenceCache.shared.load(key,admitted:admitted)
         try verifyUnchanged()
         if profile == .motionPicks {
             // Use an already observed motion channel if it belongs to this
@@ -140,7 +122,7 @@ enum HighlightScan {
                 try verifyUnchanged()
                 return makeResult(from: tape, observations: motion, profile: profile, cacheHit: true)
             }
-            if let tape = await MotionReviewCache.shared.read(key), tape.duration == seconds {
+            if let tape = await EvidenceCache.shared.loadMotion(key,admitted:admitted), tape.duration == seconds {
                 try verifyUnchanged()
                 return makeResult(from: tape, observations: tape.samples, profile: profile, cacheHit: true)
             }
@@ -150,10 +132,10 @@ enum HighlightScan {
             guard let tape = EvidenceTape(duration: seconds, samples: motion) else {
                 throw HighlightScanIssue.invalidEvidence
             }
-            await MotionReviewCache.shared.write(tape, key: key)
+            await EvidenceCache.shared.storeMotion(tape,for:key,admitted:admitted)
             do { try verifyUnchanged() }
             catch {
-                if currentKey() != key { await MotionReviewCache.shared.remove(key) }
+                if currentKey() != key { await EvidenceCache.shared.removeMotion(key,admitted:admitted) }
                 throw error
             }
             return makeResult(from: tape, observations: motion, profile: profile, cacheHit: false)
@@ -210,12 +192,12 @@ enum HighlightScan {
         // also runs immediately before its atomic publication.
         try verifyUnchanged()
         if !cacheHit {
-            await EvidenceCache.shared.store(baseTape, for: key)
+            await EvidenceCache.shared.store(baseTape,for:key,admitted:admitted)
             do { try verifyUnchanged() }
             catch {
                 // A source replacement racing the atomic cache write must
                 // never leave a newly published stale entry intentionally.
-                if currentKey() != key { await EvidenceCache.shared.remove(key) }
+                if currentKey() != key { await EvidenceCache.shared.remove(key,admitted:admitted) }
                 throw error
             }
         }

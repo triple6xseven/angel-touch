@@ -23,6 +23,19 @@ struct StudioRecipe: Equatable, Sendable {
     var subjects: [CGPoint]? // nil = no AI, empty = all instances
     var strokes: [MaskStroke] = []
     var retouches: [RetouchSpot] = []
+    var markup: [MarkupStroke] = []
+
+    /// Display the underlying alpha mask, not the chosen fill. This
+    /// transient copy never enters history or the exported recipe.
+    func maskEditingPreview() -> Self {
+        var preview = self
+        preview.background = nil
+        preview.edit.backdrop = .clear
+        preview.edit.outline = 0
+        preview.edit.edge = 0
+        preview.markup = []
+        return preview
+    }
     var hasMask: Bool { subjects != nil || !strokes.isEmpty }
 }
 
@@ -198,7 +211,7 @@ actor StudioLab {
             return try background(source, export: export)
         }
         let rendered = try renderer.render(image, edit: recipe.edit, mask: mask,
-                                           backgroundImage: replacement, retouches: recipe.retouches)
+                                           backgroundImage: replacement, retouches: recipe.retouches, markup: recipe.markup)
         // Optional decoration must never cause a successful edit to fail.
         // Use the real selection before manual corrections, never output alpha.
         let frame: MaskRevealFrame? = reveal && !export ? realSelection.flatMap {

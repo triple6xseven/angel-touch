@@ -46,7 +46,7 @@ public struct ExportQueueStore: Sendable {
         var remaining = presets
         for job in jobs where job.status == .retrying && job.sourceIdentity == sourceIdentity &&
             job.snapshot.captionStyle == snapshot.captionStyle &&
-            job.snapshot.matches(projectKey: snapshot.projectKey, project: snapshot.project) {
+            job.snapshot.matches(projectKey: snapshot.projectKey, project: snapshot.project, sequenceID: snapshot.sequenceID) {
             if let index = remaining.firstIndex(of: job.preset) { remaining.remove(at: index) }
         }
         if remaining.isEmpty {

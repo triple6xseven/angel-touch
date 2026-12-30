@@ -43,7 +43,7 @@ enum MediaAnalysis {
             case .video:
                 return try await analyzeVideo(url, start: clip.sourceStartTicks, duration: clip.sourceDurationTicks,
                                               progress: progress)
-            case .audio:
+            case .audio, .subjectMatte:
                 return nil
             }
         }
@@ -229,7 +229,7 @@ enum MediaAnalysis {
         return normalized(SmartCrop.consensus(detections), extraPixels: resized ? 2 : 0)
     }
 
-    private nonisolated static func detect(_ image: CGImage) throws -> SmartCropResult {
+    nonisolated static func detect(_ image: CGImage, allowColoredBorders: Bool = false) throws -> SmartCropResult {
         let w = image.width, h = image.height
         guard w > 0, h > 0, w <= maximumDimension, h <= maximumDimension else {
             throw MediaAnalysisIssue.cannotRasterize
@@ -256,7 +256,7 @@ enum MediaAnalysis {
             context.setBlendMode(.copy)
             context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         }
-        return SmartCrop.detect(rgba: pixels, width: w, height: h, bytesPerRow: rowLength)
+        return SmartCrop.detect(rgba: pixels, width: w, height: h, bytesPerRow: rowLength, allowColoredBorders: allowColoredBorders)
     }
 
     private nonisolated static func normalized(_ result: SmartCropResult, extraPixels: Int) -> UnitRegion? {

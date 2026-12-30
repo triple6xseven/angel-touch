@@ -160,12 +160,12 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native render smoke test did not pass; see ZXC-smoke-receipt.json")
 if not any("FAST_CROP_BATCH_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Fast crop real pixel/journal fixture missing")
-for marker in ("MARKUP_PNG_V1", "CAMERA_PATH_V1", "BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1"):
+for marker in ("CINEMATIC_LOOKS_V1", "MARKUP_PNG_V1", "MARKUP_CROP_V2", "PIXELSNAP_NESTED_V2", "QUICK_PHOTO_V1", "QUICK_PHOTO_TARGET_V1", "QUICK_PHOTO_COPY_QUEUE_V1", "CAMERA_PATH_V1", "BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1", "PROJECT_SIZE_V1", "SEQUENCE_BACKUP_V1"):
     if not any(marker in observation for observation in receipt.get("observations", [])):
         sys.exit("Missing required photo integration proof: " + marker)
 print("Native render, retouch, background blur, Photo Studio crop and fast crop batch smoke receipts passed")
 PY
-for name in ZXC-camera-path-red.png ZXC-camera-path-green.png Angel-markup-source.png Angel-markup-result.png; do
+for name in ZXC-camera-path-red.png ZXC-camera-path-green.png Angel-markup-source.png Angel-markup-result.png Angel-quick-photo-cutout.png Angel-quick-photo-sticker.png Angel-quick-photo-rotated.png Angel-quick-photo-left.png Angel-quick-photo-right.png Angel-quick-photo-queued.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   file -b "$actual" | grep -q '^PNG image data,'
@@ -185,6 +185,12 @@ with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native highlight smoke test did not pass; see ZXC-highlight-receipt.json")
+if not any("ANALYSIS_CACHE_CLEAR_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native analysis cache clearing proof missing")
+if not any("ADJUSTMENT_RULER_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native adjustment ruler lifecycle proof missing")
+if not any("PROJECT_COVER_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native high-resolution project cover proof missing")
 print("Native highlight smoke receipt passed")
 PYTEST
 # This PNG is a decoded frame of the real captioned MP4, not a UI
@@ -263,7 +269,7 @@ assert_alive
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 launch --zxc-key-smoke
 key="$DATA/tmp/zxc-green-screen-receipt.json"
-wait_file "$key" 180
+wait_file "$key" 300
 cp "$key" "$OUT/ZXC-green-screen-receipt.json"
 python3 - "$OUT/ZXC-green-screen-receipt.json" <<'PYKEY'
 import json, sys
@@ -271,9 +277,11 @@ with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native green screen smoke did not pass; see ZXC-green-screen-receipt.json")
+if not any("SUBJECT_MATTE_COMPOSITOR_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Moving subject matte native background proof missing")
 print("Native green screen smoke receipt passed")
 PYKEY
-for name in ZXC-key-before.png ZXC-key-after.png; do
+for name in ZXC-key-before.png ZXC-key-after.png Angel-subject-photo-background.png Angel-subject-video-background.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   image_size=$(stat -f '%z' "$actual")
@@ -290,7 +298,7 @@ xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 for lang in en ru; do
   plutil -lint "$APP/$lang.lproj/Localizable.strings" "$APP/$lang.lproj/InfoPlist.strings"
 done
-launch --angel-photo-demo -AppleLanguages "(ru)" -AppleLocale ru_RU
+launch --angel-photo-demo --angel-glass-demo --angel-precision-rulers -AppleLanguages "(ru)" -AppleLocale ru_RU
 wait_file "$DATA/tmp/angel-photo-ready" 75
 # Dot B's photo-ready marker follows the actor history checks. Preserve their
 # actual independently produced receipt and fail if any required witness is absent.
@@ -308,6 +316,9 @@ assert all(history.get(key) == value for key, value in expected.items()), histor
 assert 0 <= int(history["pngMaxChannelDelta"]) <= 1, history
 assert 1 <= int(history["actualBatchAccepted"]) <= 2, history
 assert "MASK_INFERENCE_V1" in history["maskInference"], history
+assert "PHOTO_WORKSPACE_V1" in history["photoWorkflow"], history
+assert "PHOTO_STATUS_OVERLAY_V1" in history["photoStatusLayout"], history
+assert "PHOTO_SWITCH_FRAME_V1" in history["photoWorkflow"], history
 assert smoke.get("ok") is True, smoke
 observations = " ".join(smoke.get("observations", []))
 for marker in ("RETOUCH_V1", "LIGHT_MATCH_V1", "RETOUCH_SCALE_V1", "RETOUCH_DETAIL_V1",
@@ -350,12 +361,29 @@ if receipt.get("ok") is not True:
     sys.exit("Nonmodal scan smoke failed: " + repr(receipt))
 if not any("SMART_CROP_BACKGROUND_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background crop qualification is missing")
+if not any("FRAMING_ADMISSION_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Framing conflict admission and Undo proof missing")
 if not any("BACKGROUND_MOVIE_SNAPSHOT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background movie snapshot native fixture missing")
+if not any("DIRECT_TIMELINE_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native direct timeline trim and move proof missing")
+if not any("SEQUENCE_WORKSPACE_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native multi-sequence workspace proof missing")
+if not any("CROSS_SEQUENCE_HISTORY_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native cross-sequence history target proof missing")
 if not any("BACKGROUND_IMPORT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background import qualification is missing")
+if not any("FIRST_VIDEO_IMPORT_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("First video import qualification missing")
 print("Nonmodal scan, crop, import and snapshot export smoke passed")
 PYSCANUI
+assert_alive
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-framing-ready"
+launch --angel-framing-demo
+wait_file "$DATA/tmp/angel-framing-ready" 60
+sleep 2
+screenshot "$OUT/32-framing-preview.png"
 assert_alive
 
 
@@ -365,7 +393,7 @@ assert_alive
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 launch --angel-privacy-smoke
 privacy="$DATA/tmp/angel-privacy-receipt.json"
-wait_file "$privacy" 240
+wait_file "$privacy" 480
 cp "$privacy" "$OUT/Angel-privacy-receipt.json"
 python3 - "$OUT/Angel-privacy-receipt.json" <<'PYPRIVACY'
 import json, sys
@@ -373,9 +401,17 @@ with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native privacy smoke did not pass; see Angel-privacy-receipt.json")
+if not any("PLATE_OCR_PROPOSALS_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Local plate OCR proposal qualification missing")
+if not any("BIDIRECTIONAL_PRIVACY_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Middle-frame tracking proof missing")
+if not any("PRIVACY_DRAW_REGION_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Direct raw privacy geometry proof missing")
+if not any("LONG_PRIVACY_TRACK_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Long privacy tracking proof missing")
 print("Native privacy smoke receipt passed")
 PYPRIVACY
-for name in Angel-privacy-before.png Angel-privacy-blur.png Angel-privacy-tracked-cover.png; do
+for name in Angel-privacy-before.png Angel-privacy-blur.png Angel-privacy-tracked-cover.png Angel-privacy-plate-source.png Angel-privacy-plate-cover.png Angel-privacy-anchor-before.png Angel-privacy-anchor-after.png Angel-privacy-drawn-cover.png Angel-privacy-long-tail.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   file -b "$actual" | grep -q '^PNG image data,'
@@ -410,9 +446,9 @@ assert_alive
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 launch --angel-speed-smoke
 speed="$DATA/tmp/angel-speed-receipt.json"
-wait_file "$speed" 300
+wait_file "$speed" 420
 cp "$speed" "$OUT/Angel-speed-receipt.json"
-for fixture in Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4; do
+for fixture in Angel-silent-split.mp4 Angel-silent-split-native-control.mp4 Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4; do
   if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
 done
 python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
@@ -421,6 +457,8 @@ with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native speed smoke did not pass; see Angel-speed-receipt.json")
+if not any("SILENT_SPLIT_GRID_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Silent split picture grid witness missing")
 if not any("VELOCITY_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Variable-rate native smoke marker missing")
 if not any("VELOCITY_SMOOTH_JOIN_V1" in observation for observation in receipt.get("observations", [])):
@@ -596,3 +634,60 @@ wait_file "$DATA/tmp/angel-markup-ready" 60
 sleep 2
 screenshot "$OUT/25-fast-markup.png"
 assert_alive
+
+# Read-only original comparison: same seeded photo and exact same edit recipe.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-markup-ready"
+launch --angel-markup-demo --angel-markup-compare
+wait_file "$DATA/tmp/angel-markup-ready" 60
+[[ "$(cat "$DATA/tmp/angel-markup-ready")" == original-read-only ]]
+screenshot "$OUT/26-fast-photo-original.png"
+assert_alive
+python3 - "$OUT/25-fast-markup.png" "$OUT/26-fast-photo-original.png" <<'PYCOMPARE'
+import hashlib, struct, sys
+images = [open(path, "rb").read() for path in sys.argv[1:]]
+assert all(image.startswith(b"\x89PNG\r\n\x1a\n") for image in images)
+assert struct.unpack(">II", images[0][16:24]) == struct.unpack(">II", images[1][16:24])
+assert hashlib.sha256(images[0]).digest() != hashlib.sha256(images[1]).digest(), "Original and edited comparison must produce distinct native screens"
+PYCOMPARE
+
+# Actual full-screen player uses the current project. Its readiness also
+# requires normalized viewport focus/rotation checks, not a mock bitmap.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-fullscreen-demo
+wait_file "$DATA/tmp/angel-fullscreen-ready" 90
+[[ "$(cat "$DATA/tmp/angel-fullscreen-ready")" == ready ]]
+sleep 2
+screenshot "$OUT/30-full-screen-preview.png"
+cp "$DATA/tmp/angel-fullscreen-ready" "$OUT/Angel-fullscreen-ready.txt"
+# Actual mounted sequence tab rail after a native duplicate operation.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-sequence-demo
+wait_file "$DATA/tmp/angel-sequence-ready" 100
+[[ "$(cat "$DATA/tmp/angel-sequence-ready")" == ready ]]
+sleep 2
+screenshot "$OUT/31-independent-sequences.png"
+cp "$DATA/tmp/angel-sequence-ready" "$OUT/Angel-sequence-ready.txt"
+
+
+# Exercise real XCUIAutomation gestures on the same disposable simulator;
+# retain the native test result and fail rather than treating a screen capture
+# or a pure model call as evidence of touch arbitration.
+UI_DERIVED_DATA=$(cd "$(dirname "$APP")/../../.." && pwd)
+xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouchGestures \
+  -configuration Debug -destination "id=$DEVICE" \
+  -derivedDataPath "$UI_DERIVED_DATA" \
+  -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
+  -resultBundlePath "$OUT/Angel-native-gesture-tests.xcresult" \
+  CODE_SIGNING_ALLOWED=NO test 2>&1 | tee "$OUT/Angel-native-gesture-tests.log"
+# A zero-test scheme is not proof. Require the exact named test to have run.
+grep -Ei 'testNativePinchTrimMoveAndUndo.*passed' "$OUT/Angel-native-gesture-tests.log"
+grep -Ei 'testNativeClipAdjustmentDetails.*passed' "$OUT/Angel-native-gesture-tests.log"
+printf '%s\n' 'CLIP_ADJUSTMENT_UI_V1: actual XCTest opens exact edit count and details, closes without moving controls, and reaches clip actions.' > "$OUT/Angel-native-adjustment-tests.txt"
+grep -Ei 'testNativeTransparentPhotoToolSwitches.*passed' "$OUT/Angel-native-gesture-tests.log"
+grep -Ei 'testNativeAdjustmentDragAcrossThemes.*passed' "$OUT/Angel-native-gesture-tests.log"
+grep -Ei 'testNativeCropCornerAndUndo.*passed' "$OUT/Angel-native-gesture-tests.log"
+printf '%s\n' 'ADJUSTMENT_GESTURE_UI_V1: actual XCTest verifies four theme/ruler combinations, real exposure change and single Undo/Redo.' > "$OUT/Angel-native-ruler-gesture-tests.txt"
+printf '%s\n' 'CROP_TOUCH_UI_V1: actual XCTest drags one mounted corner and undoes exactly; four-contact geometry is separately tested in EditingCore.' > "$OUT/Angel-native-crop-touch-tests.txt"
+printf '%s\n' 'PHOTO_TOOL_SWITCH_UI_V1: actual XCTest selects Cutout, Retouch, Markup, Looks, Adjust, Crop and returns; settled stage frame and transparent patch pixel comparisons passed.' > "$OUT/Angel-native-photo-switch-tests.txt"
+printf '%s\n' 'NATIVE_GESTURE_UI_V1: actual XCTest pinch, pan, reset, close, direct trim, hold/drag across lanes, and Undo passed.' > "$OUT/Angel-native-gesture-tests.txt"

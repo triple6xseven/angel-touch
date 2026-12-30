@@ -36,6 +36,12 @@ struct CaptionFrameOverlay: @unchecked Sendable {
     fileprivate let intervals: [Interval]
     fileprivate let textures: [CIImage]
 
+    /// Reuse the qualified frame writer for clean, silent retimed movies.
+    /// No text textures or overlays are allocated in this mode.
+    static func clean(width: Int, height: Int, durationTicks: Int64) -> Self {
+        Self(width: width, height: height, durationTicks: durationTicks, intervals: [], textures: [])
+    }
+
     /// The frame clock is in absolute project ticks, including leading and
     /// interior picture gaps. The interval boundaries are half-open.
     func hasCaption(atTick tick: Int64) -> Bool {

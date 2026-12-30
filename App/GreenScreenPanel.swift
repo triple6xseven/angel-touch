@@ -126,7 +126,7 @@ struct GreenScreenPanel: View {
     private func slider(_ label: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack { Text(label); Spacer(); Text("\(Int(value.wrappedValue))%").monospacedDigit().foregroundStyle(.secondary) }
-            Slider(value: value, in: range, step: 1).tint(palette.mint).accessibilityLabel(label)
+            AdjustmentRuler(value: value, range: range, step: 1, label: label).tint(palette.mint).accessibilityLabel(label)
         }.font(.subheadline).padding(.vertical, 4)
     }
 

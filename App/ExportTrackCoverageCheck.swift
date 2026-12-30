@@ -116,7 +116,7 @@ enum ExportTrackCoverageCheck {
             try Task.checkCancellation()
             let consumed = try autoreleasepool { () throws -> Bool in
                 guard let sample = stream.copyNextSampleBuffer() else { return false }
-                try recordPackets(sample, into: &packets)
+                try recordPackets(sample,kind:kind,into:&packets)
                 return true
             }
             if !consumed { break }
@@ -131,10 +131,17 @@ enum ExportTrackCoverageCheck {
         try check(packets)
     }
 
-    private static func recordPackets(_ sample: CMSampleBuffer, into proof: inout ExportTrackCoverage) throws {
-        let count = CMSampleBufferGetNumSamples(sample)
-        guard count > 0, CMSampleBufferDataIsReady(sample), CMSampleBufferGetTotalSampleSize(sample) > 0 else {
-            throw Failure("The export contains an empty or unreadable packet.")
+    private static func recordPackets(_ sample: CMSampleBuffer,kind:Stream,into proof: inout ExportTrackCoverage) throws {
+        let count=CMSampleBufferGetNumSamples(sample)
+        let ready=CMSampleBufferDataIsReady(sample)
+        let bytes=CMSampleBufferGetTotalSampleSize(sample)
+        guard count>0,ready,bytes>0 else {
+            // Preserve strict admission. The previous failure conflated
+            // three possible causes and did not reveal which track failed.
+            let pts=CMSampleBufferGetOutputPresentationTimeStamp(sample)
+            let duration=CMSampleBufferGetOutputDuration(sample)
+            let marker="track=\(kind.rawValue) samples=\(count) ready=\(ready) bytes=\(bytes) pts=\(pts.value)/\(pts.timescale) duration=\(duration.value)/\(duration.timescale)"
+            throw Failure("The export contains an empty or unreadable packet. "+marker)
         }
         if count > 1 {
             var entries = 0
