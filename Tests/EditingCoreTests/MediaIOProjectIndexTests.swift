@@ -332,6 +332,62 @@ final class MediaIOProjectIndexTests:XCTestCase {
         // discard stale results; this does not assert that the host does so.
     }
 
+    func testRecentPageRepresentativeMetadataTiming() async throws {
+        let fm=FileManager.default,root=fm.temporaryDirectory.appendingPathComponent("angel-index-measured-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:root,withIntermediateDirectories:false);defer{try? fm.removeItem(at:root)}
+        let count=160,limit=24,clipsPerProject=120,assetsPerProject=4,cuesPerAsset=80
+        let encoder=JSONEncoder()
+        var bytes=0
+        for p in 0..<count {
+            let assets=(0..<assetsPerProject).map { a in
+                MediaAsset(filename:"source-\(p)-\(a).mov",kind:.video,durationTicks:60_000,
+                    captionCues:(0..<cuesPerAsset).map { c in
+                        CaptionCue(startTicks:Int64(c)*600,durationTicks:480,text:"Authored diagnostic caption \(p)-\(a)-\(c)")
+                    })
+            }
+            let clips=(0..<clipsPerProject).map { c in
+                Clip(assetID:assets[c%assets.count].id,sourceStartTicks:Int64(c%60)*600,
+                     sourceDurationTicks:600,timelineStartTicks:Int64(c)*600)
+            }
+            let project=Project(assets:assets,clips:clips)
+            try project.validate()
+            let data=try encoder.encode(project)
+            let id=String(format:"00000000-0000-0000-0000-%012d",p)
+            let url=root.appendingPathComponent("draft-"+id+".json")
+            try data.write(to:url,options:.atomic);bytes+=data.count
+            try fm.setAttributes([.modificationDate:Date(timeIntervalSince1970:Double(10000+p))],ofItemAtPath:url.path)
+        }
+        // Alternate order across fresh actor caches on the same documents.
+        // Filesystem caches stay uncontrolled: "cold" means index cache only.
+        // Report timings instead of treating noisy runner speed as a gate.
+        var recentMS:[Double]=[],fullMS:[Double]=[],warmMS:[Double]=[]
+        for trial in 0..<5 {
+            var page:MediaIORecentProjectPage?,all:MediaIOProjectSnapshot?
+            for firstPage in trial.isMultiple(of:2) ? [true,false]:[false,true] {
+                let index=MediaIOProjectIndex(),start=ProcessInfo.processInfo.systemUptime
+                if firstPage {
+                    let result=try await index.recent(root:root,generation:UUID(),limit:limit)
+                    recentMS.append((ProcessInfo.processInfo.systemUptime-start)*1000)
+                    XCTAssertEqual(result.admittedCount,count);XCTAssertFalse(result.isComplete)
+                    XCTAssertEqual(result.snapshot.documentDecodes,limit);page=result
+                    let warmStart=ProcessInfo.processInfo.systemUptime
+                    let warm=try await index.recent(root:root,generation:UUID(),limit:limit)
+                    warmMS.append((ProcessInfo.processInfo.systemUptime-warmStart)*1000)
+                    XCTAssertEqual(warm.snapshot.documentDecodes,0);XCTAssertEqual(warm.snapshot.rows,result.snapshot.rows)
+                } else {
+                    let result=try await index.refresh(root:root,generation:UUID())
+                    fullMS.append((ProcessInfo.processInfo.systemUptime-start)*1000)
+                    XCTAssertEqual(result.documentDecodes,count);all=result
+                }
+            }
+            let recent=try XCTUnwrap(page),full=try XCTUnwrap(all)
+            XCTAssertEqual(full.rows.count,count)
+            XCTAssertEqual(recent.snapshot.rows,Array(full.rows.prefix(limit)))
+            XCTAssertTrue(full.rows.allSatisfy{$0.clipCount==clipsPerProject && $0.coverAsset?.captionCues==nil})
+        }
+        print("MEDIA_INDEX_FIRST_PAGE_TIMING_V1 documents=\(count) bytes=\(bytes) clips_per_document=\(clipsPerProject) captions_per_document=\(assetsPerProject*cuesPerAsset) cold_recent_ms=\(recentMS) cold_full_ms=\(fullMS) warm_recent_ms=\(warmMS) index_cache_only=true")
+    }
+
     func testCorruptAndSymlinksDoNotBecomeValidRows() async throws {
         let fm=FileManager.default,root=fm.temporaryDirectory.appendingPathComponent("angel-index-"+UUID().uuidString,isDirectory:true)
         try fm.createDirectory(at:root,withIntermediateDirectories:false);defer{try? fm.removeItem(at:root)}
