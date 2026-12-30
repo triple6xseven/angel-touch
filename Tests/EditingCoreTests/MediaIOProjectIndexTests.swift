@@ -465,4 +465,61 @@ final class MediaIOProjectIndexTests:XCTestCase {
         let replaced=try await index.refresh(root:root,generation:UUID())
         XCTAssertEqual(replaced.documentDecodes,1);XCTAssertEqual(replaced.rows.first?.clipCount,0)
     }
+    func testMultiSequenceDocumentIndexMatchesHostAndInvalidatesActiveSequence() async throws {
+        let fm=FileManager.default,root=fm.temporaryDirectory.appendingPathComponent("angel-index-sequences-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:root,withIntermediateDirectories:false);defer{try? fm.removeItem(at:root)}
+        let first=MediaAsset(filename:"First.mov",kind:.video,durationTicks:2400)
+        let second=MediaAsset(filename:"Second.mov",kind:.video,durationTicks:2400)
+        let initial=Project(assets:[first,second],clips:[
+            Clip(assetID:first.id,sourceStartTicks:120,sourceDurationTicks:600,timelineStartTicks:0),
+            Clip(assetID:first.id,sourceStartTicks:900,sourceDurationTicks:300,timelineStartTicks:600)])
+        var document=try ProjectDocument(legacy:initial)
+        let original=document.activeSequenceID
+        let alternate=try document.create(title:"Alt",canvasWidth:1920,canvasHeight:1080)
+        var active=document.activeProject
+        active.clips=[Clip(assetID:second.id,sourceStartTicks:300,sourceDurationTicks:600,timelineStartTicks:120)]
+        try document.commitActive(active,expectedSequenceID:alternate)
+        let id=UUID().uuidString,url=root.appendingPathComponent("draft-"+id+".json")
+        let bytes=try JSONEncoder().encode(document)
+        // This is a new document envelope, not a legacy Project encoded twice.
+        XCTAssertThrowsError(try JSONDecoder().decode(Project.self,from:bytes))
+        try bytes.write(to:url,options:.atomic)
+        let index=MediaIOProjectIndex()
+        let cold=try await index.recent(root:root,generation:UUID(),limit:24)
+        XCTAssertEqual(cold.snapshot.documentDecodes,1)
+        let row=try XCTUnwrap(cold.snapshot.rows.first)
+        XCTAssertEqual(row.id,id)
+        XCTAssertEqual(row.clipCount,3,"BASELINE_SEQUENCE_DOCUMENT_UNREADABLE")
+        XCTAssertEqual(row.durationTicks,720)
+        XCTAssertEqual(row.coverAsset?.id,second.id)
+        XCTAssertEqual(row.coverTick,300)
+        XCTAssertEqual(row.fallbackTitle,"First")
+        XCTAssertEqual(row.footprintInputs?.documentBytes,Int64(bytes.count))
+        XCTAssertEqual(row.footprintInputs?.mediaReferences.map(\.id),[first.id,second.id])
+        XCTAssertEqual(try Data(contentsOf:url),bytes)
+        let warm=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(warm.documentDecodes,0)
+        XCTAssertEqual(warm.rows,cold.snapshot.rows)
+        try document.select(original)
+        let switchedBytes=try JSONEncoder().encode(document)
+        try switchedBytes.write(to:url,options:.atomic)
+        let switched=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(switched.documentDecodes,1)
+        let switchedRow=try XCTUnwrap(switched.rows.first)
+        XCTAssertEqual(switchedRow.clipCount,3)
+        XCTAssertEqual(switchedRow.durationTicks,900)
+        XCTAssertEqual(switchedRow.coverAsset?.id,first.id)
+        XCTAssertEqual(switchedRow.coverTick,120)
+        XCTAssertEqual(switchedRow.footprintInputs?.mediaReferences.map(\.id),[first.id,second.id])
+        XCTAssertEqual(try Data(contentsOf:url),switchedBytes)
+        var bad=try XCTUnwrap(JSONSerialization.jsonObject(with:switchedBytes) as? [String:Any])
+        bad["documentVersion"]=999
+        try JSONSerialization.data(withJSONObject:bad).write(to:url,options:.atomic)
+        let invalid=try await index.refresh(root:root,generation:UUID())
+        let invalidRow=try XCTUnwrap(invalid.rows.first)
+        XCTAssertNil(invalidRow.clipCount)
+        XCTAssertNil(invalidRow.coverAsset)
+        XCTAssertNil(invalidRow.footprintInputs)
+    }
+
 }
