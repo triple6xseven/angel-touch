@@ -130,12 +130,48 @@ screenshot() {
   [[ "$size" -le 16000000 ]] || { echo 'Screenshot exceeds the 16 MB limit' >&2; rm -f "$path"; return 1; }
 }
 
+run_mounted_gestures() {
+  # Exercise real XCUIAutomation gestures on the same disposable simulator;
+  # retain the native test result and fail rather than treating a screen capture
+  # or a pure model call as evidence of touch arbitration.
+  UI_DERIVED_DATA=$(cd "$(dirname "$APP")/../../.." && pwd) || return 1
+  xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouchGestures \
+    -configuration Debug -destination "id=$DEVICE" \
+    -derivedDataPath "$UI_DERIVED_DATA" \
+    -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
+    -resultBundlePath "$OUT/Angel-native-gesture-tests.xcresult" \
+    CODE_SIGNING_ALLOWED=NO test 2>&1 | tee "$OUT/Angel-native-gesture-tests.log" || return 1
+  # A zero-test scheme is not proof. Require the exact named test to have run.
+  grep -Ei 'testNativePinchTrimMoveAndUndo.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  grep -Ei 'testNativeOptionalTaskDockKeepsEditorGeometryAndNotice.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  printf '%s\n' 'ACTIVITY_DOCK_UI_V1: actual XCTest opts in, checks stable add control geometry, hides and restores the unread notice, dismisses it, and opts out.' > "$OUT/Angel-native-activity-dock-tests.txt" || return 1
+  grep -Ei 'testNativeClipAdjustmentDetails.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  printf '%s\n' 'CLIP_ADJUSTMENT_UI_V1: actual XCTest opens exact edit count and details, closes without moving controls, and reaches clip actions.' > "$OUT/Angel-native-adjustment-tests.txt" || return 1
+  grep -Ei 'testNativeTransparentPhotoToolSwitches.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  grep -Ei 'testNativeAdjustmentDragAcrossThemes.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  grep -Ei 'testNativeCropCornerAndUndo.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  printf '%s\n' 'ADJUSTMENT_GESTURE_UI_V1: actual XCTest verifies four theme/ruler combinations, real exposure change and single Undo/Redo.' > "$OUT/Angel-native-ruler-gesture-tests.txt" || return 1
+  printf '%s\n' 'CROP_TOUCH_UI_V1: actual XCTest drags one mounted corner and undoes exactly; four-contact geometry is separately tested in EditingCore.' > "$OUT/Angel-native-crop-touch-tests.txt" || return 1
+  printf '%s\n' 'PHOTO_TOOL_SWITCH_UI_V1: actual XCTest selects Cutout, Retouch, Markup, Looks, Adjust, Crop and returns; settled stage frame and transparent patch pixel comparisons passed.' > "$OUT/Angel-native-photo-switch-tests.txt" || return 1
+  printf '%s\n' 'NATIVE_GESTURE_UI_V1: actual XCTest pinch, pan, reset, close, direct trim, hold/drag across lanes, and Undo passed.' > "$OUT/Angel-native-gesture-tests.txt" || return 1
+}
+
 launch
 DATA=$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE_ID" data)
-wait_file "$DATA/tmp/zxc-empty-ready" 60
+# Build264 first launch took about 85s after the simulator system-app boot stall.
+# Continue to require actual readiness; allow a bounded cold-start window.
+wait_file "$DATA/tmp/zxc-empty-ready" 180
 sleep 2
 screenshot "$OUT/01-empty.png"
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+# Run mounted interaction independently before the long render suite on this
+# same runner. Preserve failure evidence, then reset only the disposable app.
+MOUNTED_GESTURES_STATUS=0
+run_mounted_gestures || MOUNTED_GESTURES_STATUS=$?
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" >/dev/null 2>&1 || true
+xcrun simctl uninstall "$DEVICE" "$BUNDLE_ID"
+xcrun simctl install "$DEVICE" "$APP"
+DATA=$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE_ID" data)
 launch --zxc-demo --zxc-smoke --zxc-highlight-smoke
 # Import readiness is written atomically by the DEBUG editor, after its real
 # media pipeline succeeds and a clip exists. A mere launch isn't sufficient.
@@ -694,26 +730,5 @@ if receipt.get("ok") is not True or not any("EXPORT_STUDIO_V1" in item for item 
 PYEXPORT
 assert_alive
 
-# Exercise real XCUIAutomation gestures on the same disposable simulator;
-# retain the native test result and fail rather than treating a screen capture
-# or a pure model call as evidence of touch arbitration.
-UI_DERIVED_DATA=$(cd "$(dirname "$APP")/../../.." && pwd)
-xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouchGestures \
-  -configuration Debug -destination "id=$DEVICE" \
-  -derivedDataPath "$UI_DERIVED_DATA" \
-  -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
-  -resultBundlePath "$OUT/Angel-native-gesture-tests.xcresult" \
-  CODE_SIGNING_ALLOWED=NO test 2>&1 | tee "$OUT/Angel-native-gesture-tests.log"
-# A zero-test scheme is not proof. Require the exact named test to have run.
-grep -Ei 'testNativePinchTrimMoveAndUndo.*passed' "$OUT/Angel-native-gesture-tests.log"
-grep -Ei 'testNativeOptionalTaskDockKeepsEditorGeometryAndNotice.*passed' "$OUT/Angel-native-gesture-tests.log"
-printf '%s\n' 'ACTIVITY_DOCK_UI_V1: actual XCTest opts in, checks stable add control geometry, hides and restores the unread notice, dismisses it, and opts out.' > "$OUT/Angel-native-activity-dock-tests.txt"
-grep -Ei 'testNativeClipAdjustmentDetails.*passed' "$OUT/Angel-native-gesture-tests.log"
-printf '%s\n' 'CLIP_ADJUSTMENT_UI_V1: actual XCTest opens exact edit count and details, closes without moving controls, and reaches clip actions.' > "$OUT/Angel-native-adjustment-tests.txt"
-grep -Ei 'testNativeTransparentPhotoToolSwitches.*passed' "$OUT/Angel-native-gesture-tests.log"
-grep -Ei 'testNativeAdjustmentDragAcrossThemes.*passed' "$OUT/Angel-native-gesture-tests.log"
-grep -Ei 'testNativeCropCornerAndUndo.*passed' "$OUT/Angel-native-gesture-tests.log"
-printf '%s\n' 'ADJUSTMENT_GESTURE_UI_V1: actual XCTest verifies four theme/ruler combinations, real exposure change and single Undo/Redo.' > "$OUT/Angel-native-ruler-gesture-tests.txt"
-printf '%s\n' 'CROP_TOUCH_UI_V1: actual XCTest drags one mounted corner and undoes exactly; four-contact geometry is separately tested in EditingCore.' > "$OUT/Angel-native-crop-touch-tests.txt"
-printf '%s\n' 'PHOTO_TOOL_SWITCH_UI_V1: actual XCTest selects Cutout, Retouch, Markup, Looks, Adjust, Crop and returns; settled stage frame and transparent patch pixel comparisons passed.' > "$OUT/Angel-native-photo-switch-tests.txt"
-printf '%s\n' 'NATIVE_GESTURE_UI_V1: actual XCTest pinch, pan, reset, close, direct trim, hold/drag across lanes, and Undo passed.' > "$OUT/Angel-native-gesture-tests.txt"
+# Both mounted interaction and independent render receipts must qualify.
+[[ "$MOUNTED_GESTURES_STATUS" -eq 0 ]] || { echo 'Mounted gesture qualification failed; inspect retained XCTest result' >&2; exit 1; }
