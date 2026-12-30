@@ -250,3 +250,23 @@ public struct ProjectDocument: Codable, Equatable, Sendable {
         }
     }
 }
+
+
+public extension Project {
+    /// Add another instance of an immutable original already in the media bin;
+    /// no file copy or duplicate asset ID. Existing lane placement is stable.
+    @discardableResult
+    mutating func appendExistingAsset(_ id: UUID, clipID: UUID = UUID()) throws -> UUID {
+        try validate()
+        guard let source = assets.first(where: { $0.id == id }) else { throw TimelineError.missingAsset }
+        guard !clips.contains(where: { $0.id == clipID }) else { throw TimelineError.duplicateClipID }
+        let track = source.kind == .audio ? 1 : 0
+        let start = clips.filter { $0.track == track }.map { $0.timelineStartTicks + $0.timelineDurationTicks }.max() ?? 0
+        let duration = source.kind == .image ? min(source.durationTicks, Int64(Self.timescale) * 3) : source.durationTicks
+        var next = self
+        next.clips.append(Clip(id: clipID, assetID: source.id, sourceDurationTicks: duration,
+                               timelineStartTicks: start, track: track))
+        try next.validate(); self = next
+        return clipID
+    }
+}

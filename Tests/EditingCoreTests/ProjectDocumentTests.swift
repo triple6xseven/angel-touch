@@ -156,3 +156,23 @@ extension ProjectDocumentTests {
         XCTAssertEqual(legacyRestored.assets[0].id, newID)
     }
 }
+
+extension ProjectDocumentTests {
+    func testReuseCatalogSourceWithOneMoreClipAndNoFileIdentityChange() throws {
+        let original = try fixture()
+        var document = try ProjectDocument(legacy: original)
+        let first = document.activeSequenceID
+        let second = try document.create(title: "Reuse", canvasWidth: 320, canvasHeight: 180)
+        var edit = document.activeProject
+        let sourceID = original.assets[0].id
+        let clipID = try edit.appendExistingAsset(sourceID)
+        XCTAssertEqual(edit.assets, original.assets)
+        XCTAssertEqual(edit.clips.first?.id, clipID)
+        try document.commitActive(edit, expectedSequenceID: second)
+        XCTAssertEqual(try document.project(sequenceID: first), original)
+        XCTAssertEqual(document.assets.count, 1)
+        let a = try BackgroundExportSnapshot(projectKey: "same-project", project: edit, sequenceID: second)
+        XCTAssertTrue(a.matches(projectKey: "same-project", project: edit, sequenceID: second))
+        XCTAssertFalse(a.matches(projectKey: "same-project", project: edit, sequenceID: first))
+    }
+}

@@ -767,3 +767,20 @@
 "Draw region" = "Draw region";
 "Cancel drawing" = "Cancel drawing";
 "Drag a rectangle around what you want to cover." = "Drag a rectangle around what you want to cover.";
+
+"New sequence" = "New sequence";
+"Rename sequence" = "Rename sequence";
+"Duplicate sequence" = "Duplicate sequence";
+"Remove sequence" = "Remove sequence";
+"Sequence actions" = "Sequence actions";
+"Sequence name" = "Sequence name";
+"Remove sequence?" = "Remove sequence?";
+"Other sequences and original media will remain." = "Other sequences and original media will remain.";
+"Project media" = "Project media";
+"Opening sequence" = "Opening sequence";
+"Creating sequence" = "Creating sequence";
+"Duplicating sequence" = "Duplicating sequence";
+"Renaming sequence" = "Renaming sequence";
+"Removing sequence" = "Removing sequence";
+"Adding project media" = "Adding project media";
+"Finish or dismiss the active media task before switching sequences." = "Finish or dismiss the active media task before switching sequences.";

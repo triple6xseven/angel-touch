@@ -91,6 +91,34 @@ enum WorkspaceProjects {
         }
     }
 
+    /// Keep a legacy-format, single default sequence readable by older
+    /// releases until the user actually creates/renames a sequence. Once a
+    /// document has been promoted, never silently downgrade its envelope.
+    static func saveEditingDocument(_ document: ProjectDocument, id: String,
+                                    expected: ProjectDocument?, root: URL? = nil) throws {
+        let path = try url(for: id, root: root)
+        let defaultOnly = document.sequences.count == 1 &&
+            document.activeSequenceID == ProjectDocument.legacySequenceID &&
+            document.sequences.first?.title == "Sequence 1"
+        var legacy = expected == nil
+        if let expected {
+            guard try readDocument(id, root: root) == expected else { throw SequenceDocumentError.staleSequence }
+            legacy = (try? JSONDecoder().decode(Project.self, from: Data(contentsOf: path))) != nil
+        }
+        guard defaultOnly, legacy else {
+            try saveDocument(document, id: id, expected: expected, root: root)
+            return
+        }
+        if expected != nil {
+            try save(document.activeProject, id: id, root: root)
+        } else {
+            let pending = path.appendingPathExtension("pending-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: pending) }
+            try JSONEncoder().encode(document.activeProject).write(to: pending, options: .withoutOverwriting)
+            try FileManager.default.moveItem(at: pending, to: path)
+        }
+    }
+
     // User-entered text is only ever file content. The sibling filename
     // comes from the same validated UUID or legacy ID as the project.
     private static func titleURL(_ document: URL) -> URL {

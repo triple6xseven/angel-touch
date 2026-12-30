@@ -767,3 +767,20 @@
 "Draw region" = "Нарисовать область";
 "Cancel drawing" = "Отменить выделение";
 "Drag a rectangle around what you want to cover." = "Проведите рамку вокруг области, которую нужно закрыть.";
+
+"New sequence" = "Новая последовательность";
+"Rename sequence" = "Переименовать последовательность";
+"Duplicate sequence" = "Дублировать последовательность";
+"Remove sequence" = "Удалить последовательность";
+"Sequence actions" = "Действия последовательности";
+"Sequence name" = "Имя последовательности";
+"Remove sequence?" = "Удалить последовательность?";
+"Other sequences and original media will remain." = "Другие последовательности и оригиналы медиа останутся.";
+"Project media" = "Медиа проекта";
+"Opening sequence" = "Открытие последовательности";
+"Creating sequence" = "Создание последовательности";
+"Duplicating sequence" = "Дублирование последовательности";
+"Renaming sequence" = "Переименование последовательности";
+"Removing sequence" = "Удаление последовательности";
+"Adding project media" = "Добавление медиа проекта";
+"Finish or dismiss the active media task before switching sequences." = "Завершите или отмените активную задачу перед сменой последовательности.";

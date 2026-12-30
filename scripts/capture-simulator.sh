@@ -354,6 +354,8 @@ if not any("SMART_CROP_BACKGROUND_V1" in observation for observation in receipt.
     sys.exit("Background crop qualification is missing")
 if not any("BACKGROUND_MOVIE_SNAPSHOT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background movie snapshot native fixture missing")
+if not any("SEQUENCE_WORKSPACE_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native multi-sequence workspace proof missing")
 if not any("BACKGROUND_IMPORT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background import qualification is missing")
 print("Nonmodal scan, crop, import and snapshot export smoke passed")
@@ -622,3 +624,12 @@ assert all(image.startswith(b"\x89PNG\r\n\x1a\n") for image in images)
 assert struct.unpack(">II", images[0][16:24]) == struct.unpack(">II", images[1][16:24])
 assert hashlib.sha256(images[0]).digest() != hashlib.sha256(images[1]).digest(), "Original and edited comparison must produce distinct native screens"
 PYCOMPARE
+
+# Actual mounted sequence tab rail after a native duplicate operation.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-sequence-demo
+wait_file "$DATA/tmp/angel-sequence-ready" 100
+[[ "$(cat "$DATA/tmp/angel-sequence-ready")" == ready ]]
+sleep 2
+screenshot "$OUT/31-independent-sequences.png"
+cp "$DATA/tmp/angel-sequence-ready" "$OUT/Angel-sequence-ready.txt"

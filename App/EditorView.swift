@@ -212,11 +212,11 @@ private final class CutDesk: ObservableObject {
         guard operation==nil,scanOperation==nil,!backgroundRenderActive else {
             throw BackgroundExportSnapshot.Issue.busy
         }
-        return try BackgroundExportSnapshot(projectKey:projectID,project:project,captionStyle:style)
+        return try BackgroundExportSnapshot(projectKey:projectID,project:project,captionStyle:style, sequenceID:activeSequenceID)
     }
 
     func matchesBackgroundMovie(_ snapshot:BackgroundExportSnapshot)->Bool {
-        isProjectOpen && snapshot.matches(projectKey:projectID,project:project)
+        isProjectOpen && snapshot.matches(projectKey:projectID,project:project,sequenceID:activeSequenceID)
     }
 
     @Published private(set) var selectedID: UUID?
@@ -243,7 +243,16 @@ private final class CutDesk: ObservableObject {
     private var seekToken = UUID()
     let player = AVPlayer()
     private var prepared: PreparedMedia?
-    private var history: ProjectHistory?
+    private var history: ProjectDocumentHistory?
+    private var persistedDocument: ProjectDocument?
+    @Published private(set) var sequenceDocument: ProjectDocument?
+    var sequences: [TimelineSequence] { sequenceDocument?.sequences ?? [] }
+    var activeSequenceID: UUID? { sequenceDocument?.activeSequenceID }
+    var canSwitchSequence: Bool {
+        isProjectOpen && operation == nil && scanOperation == nil && pendingImport == nil &&
+        pendingCrop == nil && pendingHighlights == nil && pendingCaptions == nil &&
+        highlightReview == nil && captionReview == nil && !backgroundRenderActive
+    }
     private var restored = false
 #if DEBUG
     private var demoAttempted = false
@@ -271,7 +280,7 @@ private final class CutDesk: ObservableObject {
         prepared = nil
         project = Project()
         selectedID = nil
-        history = nil
+        history = nil; persistedDocument = nil; sequenceDocument = nil
         canUndo = false; canRedo = false
         highlightReview = nil; captionReview = nil
         pendingHighlights = nil; pendingCaptions = nil; pendingCrop = nil; scanNotice = nil; scanStatus = nil
@@ -298,8 +307,14 @@ private final class CutDesk: ObservableObject {
     func createBackup(_ draft: WorkspaceDraft) async {
         guard !isProjectOpen else { return }
         await run("Preparing project backup", allowClosed: true) { [self] in
-            let snapshot = try WorkspaceProjects.read(draft.id)
-            let url = try await PortableDraftArchive.create(project: snapshot, title: draft.title)
+            let snapshot = try WorkspaceProjects.readDocument(draft.id)
+            let url: URL
+            if snapshot.sequences.count == 1, snapshot.activeSequenceID == ProjectDocument.legacySequenceID,
+               snapshot.sequences.first?.title == "Sequence 1" {
+                url = try await PortableDraftArchive.create(project: snapshot.activeProject, title: draft.title)
+            } else {
+                url = try await PortableDraftArchive.create(document: snapshot, title: draft.title)
+            }
             backupReceipt = url
         }
     }
@@ -316,11 +331,12 @@ private final class CutDesk: ObservableObject {
     func openProject(_ id: String) async {
         guard !isProjectOpen, operation == nil else { return }
         await run("Opening project", allowClosed: true) { [self] in
-            let next = try WorkspaceProjects.read(id)
-            try await replace(next, selecting: nil, persist: false)
+            let next = try WorkspaceProjects.readDocument(id)
+            try await replace(next.activeProject, selecting: nil, persist: false)
             projectID = id
+            persistedDocument = next
             rememberCurrentProject()
-            setHistory(try ProjectHistory(next, capacity: 30))
+            setHistory(try ProjectDocumentHistory(next, capacity: 30))
             workspaceEpoch = UUID()
             isProjectOpen = true
         }
@@ -341,11 +357,13 @@ private final class CutDesk: ObservableObject {
             let id = UUID().uuidString
             let value = Project()
             try Task.checkCancellation()
+            let document = try ProjectDocument(legacy: value)
             if persistEmpty { try WorkspaceProjects.save(value, id: id) }
             try await replace(value, selecting: nil, persist: false)
             projectID = id
+            persistedDocument = persistEmpty ? document : nil
             if persistEmpty { rememberCurrentProject() }
-            setHistory(try ProjectHistory(value, capacity: 30))
+            setHistory(try ProjectDocumentHistory(document, capacity: 30))
             workspaceEpoch = UUID()
             isProjectOpen = true
         }
@@ -476,7 +494,7 @@ private final class CutDesk: ObservableObject {
     }
 
     private func replace(_ value: Project, selecting id: UUID?, persist: Bool = true,
-                         preservingPlayhead: Int64? = nil) async throws {
+                         preservingPlayhead: Int64? = nil, document: ProjectDocument? = nil) async throws {
         try value.validate()
         let nextCaptions = try CaptionTimeline.projected(project: value)
         // Caption metadata does not alter the native preview composition or
@@ -495,7 +513,10 @@ private final class CutDesk: ObservableObject {
         } else { next = prepared }
         try Task.checkCancellation()
         if persist {
-            try WorkspaceProjects.save(value, id: projectID)
+            let target = try document ?? ProjectDocument(legacy: value)
+            guard target.activeProject == value else { throw SequenceDocumentError.staleSequence }
+            try WorkspaceProjects.saveEditingDocument(target, id: projectID, expected: persistedDocument)
+            persistedDocument = target
             rememberCurrentProject()
         }
         let captionMetadataChanged = value.assets.count != project.assets.count ||
@@ -528,15 +549,80 @@ private final class CutDesk: ObservableObject {
     }
     private func commit(_ value: Project, selecting id: UUID?, preservingPlayhead: Int64? = nil) async throws {
         guard value != project else { return }
-        var next = try history ?? ProjectHistory(project, capacity: 30)
-        try next.edit { $0 = value }
-        try await replace(value, selecting: id, preservingPlayhead: preservingPlayhead)
+        var next = try history ?? ProjectDocumentHistory(ProjectDocument(legacy: project), capacity: 30)
+        let active = next.current.activeSequenceID
+        try next.edit { try $0.commitActive(value, expectedSequenceID: active) }
+        try await replace(next.current.activeProject, selecting: id,
+                          preservingPlayhead: preservingPlayhead, document: next.current)
         setHistory(next)
     }
-    private func setHistory(_ value: ProjectHistory) {
+    private func setHistory(_ value: ProjectDocumentHistory) {
         history = value
+        sequenceDocument = value.current
         canUndo = value.canUndo
         canRedo = value.canRedo
+    }
+
+    /// The active sequence is an explicit editing session. Do not admit an
+    /// old import/review/seek into another timeline after a switch.
+    private func changeSequence(_ label: String,
+                                _ change: @escaping (inout ProjectDocumentHistory) throws -> Void) async {
+        guard canSwitchSequence else {
+            note = "Finish or dismiss the active media task before switching sequences."
+            return
+        }
+        await run(label) { [self] in
+            guard var next = history, scanOperation == nil, !backgroundRenderActive else {
+                throw SequenceDocumentError.staleSequence
+            }
+            let old = next.current
+            try change(&next)
+            guard next.current != old else { return }
+            let switching = old.activeSequenceID != next.current.activeSequenceID
+            let unchangedPlayhead = switching ? nil : playheadTick()
+            try await replace(next.current.activeProject, selecting: switching ? nil : selectedID,
+                              preservingPlayhead: unchangedPlayhead, document: next.current)
+            if switching {
+                workspaceEpoch = UUID()
+                beatResult = nil; beatNotice = nil; scanNotice = nil
+                movieExports.removeAll(); quickExports.removeAll(); exportedSRT = nil
+            }
+            setHistory(next)
+        }
+    }
+
+    func addExistingAsset(_ assetID: UUID, epoch: UUID) async {
+        await run("Adding project media") { [self] in
+            guard workspaceEpoch == epoch else { throw SequenceDocumentError.staleSequence }
+            var value = project
+            let clipID = try value.appendExistingAsset(assetID)
+            try await commit(value, selecting: clipID)
+        }
+    }
+
+    func selectSequence(_ id: UUID) async {
+        await changeSequence("Opening sequence") { try $0.select(id) }
+    }
+    func createSequence(title: String) async {
+        await changeSequence("Creating sequence") { history in
+            let source = history.current.activeProject
+            try history.edit { _ = try $0.create(title: title, canvasWidth: source.canvasWidth, canvasHeight: source.canvasHeight) }
+        }
+    }
+    func duplicateSequence(_ id: UUID, title: String) async {
+        await changeSequence("Duplicating sequence") { history in
+            try history.edit { _ = try $0.duplicate(id, title: title) }
+        }
+    }
+    func renameSequence(_ id: UUID, title: String) async {
+        await changeSequence("Renaming sequence") { history in
+            try history.edit { try $0.rename(id, title: title) }
+        }
+    }
+    func removeSequence(_ id: UUID) async {
+        await changeSequence("Removing sequence") { history in
+            try history.edit { try $0.remove(id) }
+        }
     }
 
     func restore() async {
@@ -551,6 +637,9 @@ private final class CutDesk: ObservableObject {
                 await openProject(WorkspaceProjects.legacyID)
             } else if ProcessInfo.processInfo.arguments.contains("--zxc-demo") {
                 projectID = WorkspaceProjects.legacyID
+                if let initial = try? ProjectDocument(legacy: project),
+                   let records = try? ProjectDocumentHistory(initial) { setHistory(records) }
+                persistedDocument = nil
                 isProjectOpen = true
             }
             return
@@ -572,8 +661,19 @@ private final class CutDesk: ObservableObject {
     func undo(_ forwards: Bool) async {
         guard var next = history, forwards ? next.canRedo : next.canUndo else { return }
         await run(forwards ? "Redoing edit" : "Undoing edit") { [self] in
+            let priorSequence = activeSequenceID
             if forwards { next.redo() } else { next.undo() }
-            try await replace(next.current, selecting: selectedID)
+            let switching = next.current.activeSequenceID != priorSequence
+            if switching, scanOperation != nil || pendingImport != nil || pendingCrop != nil ||
+                pendingHighlights != nil || pendingCaptions != nil || highlightReview != nil || captionReview != nil || backgroundRenderActive {
+                throw SequenceDocumentError.staleSequence
+            }
+            try await replace(next.current.activeProject, selecting: switching ? nil : selectedID, document: next.current)
+            if switching {
+                workspaceEpoch = UUID()
+                beatResult = nil; beatNotice = nil; scanNotice = nil
+                movieExports.removeAll(); quickExports.removeAll(); exportedSRT = nil
+            }
             setHistory(next)
         }
     }
@@ -1400,6 +1500,59 @@ private final class CutDesk: ObservableObject {
         }
     }
 #if DEBUG
+    func debugSequenceWorkspace() async throws -> String {
+        let test = CutDesk(recordsLastProject: false)
+        await test.newProject(persistEmpty: false)
+        guard test.isProjectOpen else { throw DeskError.empty }
+        let id = test.projectID
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("angel-sequence-" + UUID().uuidString + ".png")
+        var owned: [MediaAsset] = []
+        defer {
+            test.closeProject()
+            try? WorkspaceProjects.remove(id)
+            for asset in owned { try? MediaPipeline.discardUncommittedImport(asset) }
+            try? FileManager.default.removeItem(at: fixture)
+        }
+        try DebugRenderSmoke.fixture(to: fixture)
+        await test.importFiles([fixture])
+        await test.setCanvas(width: 320, height: 180)
+        owned = test.project.assets
+        guard let source = owned.first, let first = test.activeSequenceID,
+              test.project.clips.count == 1, test.player.currentItem != nil else { throw DeskError.empty }
+        let baseline = test.project
+        let original = try Data(contentsOf: MediaPipeline.mediaURL(for: source))
+        let epoch = test.workspaceEpoch
+        let firstSnapshot = try test.captureBackgroundMovie()
+        await test.createSequence(title: "Wide edit")
+        guard let second = test.activeSequenceID, second != first, test.sequences.count == 2,
+              test.project.clips.isEmpty, test.project.assets == owned, test.workspaceEpoch != epoch,
+              !test.matchesBackgroundMovie(firstSnapshot) else { throw DeskError.selectionChanged }
+        // Old async media picker callbacks cannot add to a newly selected timeline.
+        await test.addExistingAsset(source.id, epoch: epoch)
+        guard test.project.clips.isEmpty else { throw DeskError.selectionChanged }
+        await test.addExistingAsset(source.id, epoch: test.workspaceEpoch)
+        await test.setCanvas(width: 640, height: 360)
+        let wide = test.project
+        guard wide.clips.count == 1, wide.assets == owned, wide.canvasWidth == 640,
+              test.player.currentItem != nil else { throw DeskError.selectionChanged }
+        let secondSnapshot = try test.captureBackgroundMovie()
+        await test.selectSequence(first)
+        guard test.project == baseline, test.matchesBackgroundMovie(firstSnapshot),
+              !test.matchesBackgroundMovie(secondSnapshot) else { throw DeskError.selectionChanged }
+        await test.selectSequence(second)
+        guard test.project == wide else { throw DeskError.selectionChanged }
+        await test.undo(false)
+        guard test.project.canvasWidth == baseline.canvasWidth, test.project.clips.count == 1 else { throw DeskError.selectionChanged }
+        await test.undo(true)
+        guard test.project == wide else { throw DeskError.selectionChanged }
+        let doc = try WorkspaceProjects.readDocument(id)
+        test.closeProject()
+        await test.openProject(id)
+        guard test.sequenceDocument == doc, test.activeSequenceID == second, test.project == wide,
+              try Data(contentsOf: MediaPipeline.mediaURL(for: source)) == original else { throw DeskError.selectionChanged }
+        return "SEQUENCE_WORKSPACE_V1: actual imported photo shared by two independent canvases, stale epoch ignored, native player rebuilt, sequence-specific export snapshots, history and persisted reopen intact."
+    }
+
     func debugBackgroundScan() async throws -> String {
         guard let a = project.clips.first(where: { asset($0)?.kind == .video }),
               let b = project.clips.first(where: { $0.id != a.id }),
@@ -1923,6 +2076,11 @@ struct EditorView: View {
     @State private var studio: StudioRequest?
     @State private var showHomeWhenClosed = true
     @State private var showSettings = false
+    @State private var sequenceTitle = ""
+    @State private var showProjectMedia = false
+    @State private var mediaQuery = ""
+    @State private var sequenceDialog: SequenceDialog?
+    @State private var pendingSequenceRemoval: TimelineSequence?
     @State private var pickingFiles = false
     @State private var pickingPhotos = false
     @State private var pickerEpoch: UUID?
@@ -2005,7 +2163,7 @@ struct EditorView: View {
                 } else {
                     projectsHome
                 }
-            } else if count == 0 && !desk.canUndo && !desk.canRedo && desk.scanStatus == nil &&
+            } else if count == 0 && desk.sequences.count <= 1 && !desk.canUndo && !desk.canRedo && desk.scanStatus == nil &&
                         desk.pendingImport == nil && desk.scanNotice == nil {
                 startHome
             } else {
@@ -2133,6 +2291,12 @@ struct EditorView: View {
 
             await desk.loadDemoIfRequested()
             desk.markEmptyLaunchIfNeeded()
+            if ProcessInfo.processInfo.arguments.contains("--angel-sequence-demo"), let id = desk.activeSequenceID {
+                let ready = FileManager.default.temporaryDirectory.appendingPathComponent("angel-sequence-ready")
+                if desk.sequences.count == 1 { await desk.duplicateSequence(id, title: "Alternative cut") }
+                let ok = desk.sequences.count == 2 && desk.activeSequenceID != id && !desk.project.clips.isEmpty
+                try? Data((ok ? "ready" : "failed").utf8).write(to: ready, options: .atomic)
+            }
             if ProcessInfo.processInfo.arguments.contains("--angel-projects-demo") {
                 openProjects()
                 let marker = FileManager.default.temporaryDirectory.appendingPathComponent("angel-projects-ready")
@@ -2259,7 +2423,8 @@ struct EditorView: View {
                     let crop = try await desk.debugBackgroundCrop()
                     let imported = try await desk.debugBackgroundImport()
                     let movie = try await desk.debugBackgroundMovieExport()
-                    receipt = .init(ok: true, observations: [motion, crop, imported, movie])
+                    let sequences = try await desk.debugSequenceWorkspace()
+                    receipt = .init(ok: true, observations: [motion, crop, imported, movie, sequences])
                 } catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
                 if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
             }
@@ -2425,6 +2590,59 @@ struct EditorView: View {
         .sheet(isPresented: $showSettings) {
             EditorSettings()
         }
+        .sheet(isPresented: $showProjectMedia) {
+            NavigationStack {
+                List {
+                    ForEach(desk.project.assets.filter { mediaQuery.isEmpty || $0.filename.localizedStandardContains(mediaQuery) }) { asset in
+                        Button {
+                            let epoch = desk.workspaceEpoch
+                            showProjectMedia = false
+                            Task { await desk.addExistingAsset(asset.id, epoch: epoch) }
+                        } label: {
+                            Label(asset.filename, systemImage: asset.kind == .audio ? "waveform" : asset.kind == .image ? "photo" : "film")
+                                .frame(minHeight: 44)
+                        }.disabled(desk.busy != nil)
+                    }
+                }
+                .searchable(text: $mediaQuery)
+                .navigationTitle("Project media")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showProjectMedia = false } } }
+            }.presentationDetents([.medium, .large])
+        }
+        .sheet(item: $sequenceDialog) { dialog in
+            NavigationStack {
+                Form { TextField("Sequence name", text: $sequenceTitle) }
+                    .navigationTitle(dialog.title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { sequenceDialog = nil } }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Save") {
+                                let title = sequenceTitle
+                                sequenceDialog = nil
+                                Task {
+                                    switch dialog {
+                                    case .create: await desk.createSequence(title: title)
+                                    case .rename(let id): await desk.renameSequence(id, title: title)
+                                    case .duplicate(let id): await desk.duplicateSequence(id, title: title)
+                                    }
+                                }
+                            }.disabled(sequenceTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+            }.presentationDetents([.medium])
+        }
+        .confirmationDialog("Remove sequence?", isPresented: Binding(get: { pendingSequenceRemoval != nil },
+            set: { if !$0 { pendingSequenceRemoval = nil } }), titleVisibility: .visible) {
+                if let sequence = pendingSequenceRemoval {
+                    Button("Remove sequence", role: .destructive) {
+                        pendingSequenceRemoval = nil
+                        Task { await desk.removeSequence(sequence.id) }
+                    }
+                }
+                Button("Cancel", role: .cancel) { pendingSequenceRemoval = nil }
+            } message: { Text("Other sequences and original media will remain.") }
         .fullScreenCover(item: $studio) { request in
             PhotoStudio(request: request, addToTimeline: studioAppender)
         }
@@ -3535,6 +3753,9 @@ struct EditorView: View {
     @ViewBuilder private var importOptions: some View {
         Button("Photos & video", systemImage: "photo.on.rectangle") { openPhotos() }
         Button("Files", systemImage: "folder") { openFiles() }
+        if !desk.project.assets.isEmpty {
+            Button("Project media", systemImage: "film.stack") { mediaQuery = ""; showProjectMedia = true }
+        }
         Button("Photo studio", systemImage: "camera.filters") {
             desk.player.pause()
             studio = StudioRequest()
@@ -3625,6 +3846,62 @@ struct EditorView: View {
         desk.seek(to: ticks)
     }
 
+    private enum SequenceDialog: Identifiable {
+        case create, rename(UUID), duplicate(UUID)
+        var id: String {
+            switch self { case .create: "create"; case .rename(let id): "rename-" + id.uuidString
+            case .duplicate(let id): "duplicate-" + id.uuidString }
+        }
+        var title: LocalizedStringKey {
+            switch self { case .create: "New sequence"; case .rename: "Rename sequence"; case .duplicate: "Duplicate sequence" }
+        }
+    }
+
+    private func showSequenceDialog(_ dialog: SequenceDialog, title: String) {
+        sequenceTitle = title; sequenceDialog = dialog
+    }
+
+    private var sequenceRail: some View {
+        HStack(spacing: 4) {
+            ScrollView(.horizontal, showsIndicators: true) {
+                HStack(spacing: 5) {
+                    ForEach(desk.sequences) { sequence in
+                        Button {
+                            Task { await desk.selectSequence(sequence.id) }
+                        } label: {
+                            Label(sequence.title, systemImage: sequence.id == desk.activeSequenceID ? "film.stack.fill" : "film.stack")
+                                .font(.caption.weight(.semibold)).lineLimit(1)
+                                .frame(minHeight: 44).padding(.horizontal, 10)
+                                .foregroundStyle(sequence.id == desk.activeSequenceID ? palette.mint : Color.secondary)
+                                .background(sequence.id == desk.activeSequenceID ? palette.mint.opacity(0.13) : palette.raised,
+                                            in: RoundedRectangle(cornerRadius: 9))
+                        }.buttonStyle(.plain)
+                            .accessibilityAddTraits(sequence.id == desk.activeSequenceID ? .isSelected : [])
+                            .accessibilityIdentifier("sequence." + sequence.id.uuidString)
+                    }
+                }
+            }
+            Button {
+                showSequenceDialog(.create, title: "Sequence \(desk.sequences.count + 1)")
+            } label: {
+                Image(systemName: "plus").frame(width: 44, height: 44)
+            }.buttonStyle(.plain).accessibilityLabel("New sequence")
+                .disabled(desk.sequences.count >= ProjectDocument.maximumSequences)
+            if let active = desk.sequences.first(where: { $0.id == desk.activeSequenceID }) {
+                Menu {
+                    Button("Rename sequence", systemImage: "pencil") { showSequenceDialog(.rename(active.id), title: active.title) }
+                    Button("Duplicate sequence", systemImage: "plus.square.on.square") {
+                        showSequenceDialog(.duplicate(active.id), title: active.title + " Copy")
+                    }.disabled(desk.sequences.count >= ProjectDocument.maximumSequences)
+                    Button(role: .destructive) { pendingSequenceRemoval = active } label: {
+                        Label("Remove sequence", systemImage: "trash")
+                    }.disabled(desk.sequences.count <= 1)
+                } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
+                    .buttonStyle(.plain).accessibilityLabel("Sequence actions")
+            }
+        }.disabled(!desk.canSwitchSequence)
+    }
+
     private var timelineCard: some View { timelineCard(compact: false) }
 
     private func timelineCard(compact: Bool) -> some View {
@@ -3635,8 +3912,24 @@ struct EditorView: View {
                     Spacer(minLength: 4)
                     (Text("Clips · \(count)") + Text(" · " + timeLabel(Double(desk.length) / scale)))
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    if desk.sequences.count <= 1 {
+                        Menu {
+                            Button("New sequence", systemImage: "plus") {
+                                showSequenceDialog(.create, title: "Sequence 2")
+                            }
+                            if let first = desk.sequences.first {
+                                Button("Rename sequence", systemImage: "pencil") { showSequenceDialog(.rename(first.id), title: first.title) }
+                                Button("Duplicate sequence", systemImage: "plus.square.on.square") {
+                                    showSequenceDialog(.duplicate(first.id), title: first.title + " Copy")
+                                }
+                            }
+                        } label: { Image(systemName: "film.stack").frame(width: 44, height: 44) }
+                            .buttonStyle(.plain).accessibilityLabel("Sequence actions")
+                            .disabled(!desk.canSwitchSequence)
+                    }
                 }
             }
+            if compact || desk.sequences.count > 1 { sequenceRail }
             if count > 0 {
                 TimelineWorkspace(project: desk.project, selectedID: desk.selectedID,
                                   player: desk.player, seekPending: desk.seekPending,
