@@ -58,7 +58,7 @@ jobs:
           (cd "$RUNNER_TEMP/ipa" && zip -qry Angel-Touch-unsigned.ipa Payload)
           unzip -t "$RUNNER_TEMP/ipa/Angel-Touch-unsigned.ipa"
           python3 -c 'import plistlib,sys,zipfile; archive=zipfile.ZipFile(sys.argv[1]); expected=plistlib.load(open("App/PrivacyInfo.xcprivacy", "rb")); actual=plistlib.loads(archive.read("Payload/AngelTouch.app/PrivacyInfo.xcprivacy")); assert actual == expected, "Packaged privacy manifest differs from source"' "$RUNNER_TEMP/ipa/Angel-Touch-unsigned.ipa"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Angel-Touch-unsigned-iOS
           path: ${{ runner.temp }}/ipa/Angel-Touch-unsigned.ipa
@@ -82,7 +82,7 @@ jobs:
           bash scripts/capture-simulator.sh \
             "$RUNNER_TEMP/zxc-simulator-build/Build/Products/Debug-iphonesimulator/AngelTouch.app" \
             "$RUNNER_TEMP/zxc-simulator-artifacts"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: Angel-Touch-iOS-Simulator
