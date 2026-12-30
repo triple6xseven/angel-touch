@@ -1,4 +1,6 @@
 import SwiftUI
+import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import EditingCore
 
 /// The crop viewport always displays the *uncropped* oriented original.
@@ -7,21 +9,29 @@ import EditingCore
 struct PhotoCropCanvas: View {
     @ObservedObject var session: StudioSession
     let original: CGImage
-    @State private var draft: PhotoEdit?
-    @State private var base: PhotoEdit?
-    @State private var handle: PhotoEdit.CropHandle?
-    @State private var dragSize: CGSize?
-    @State private var invalidatedDrag = false
+    var body: some View {
+        PhotoCropFrameCanvas(edit: session.edit, original: original) { value in
+            session.change { $0.edit = value }
+        }
+    }
+}
 
+/// Shared free-crop surface. The caller owns the editable document and can
+/// stage corrections without committing a Photo Studio effect history.
+struct PhotoCropFrameCanvas: View {
+    let edit: PhotoEdit
+    let original: CGImage
+    var sourceSize: EditingSize? = nil
+    let onCommit: (PhotoEdit) -> Void
+    @State private var draft: PhotoEdit?
     private let corners: [PhotoEdit.CropHandle] = [.topLeft, .topRight, .bottomLeft, .bottomRight]
 
     var body: some View {
         GeometryReader { proxy in
-            viewport(edit: draft ?? session.edit, available: proxy.size)
+            viewport(edit: draft ?? edit, available: proxy.size)
         }
-        .onChange(of: session.edit) { _, value in
-            if let base, value != base { draft = nil; self.base = nil; handle = nil; invalidatedDrag = true }
-        }
+        .onChange(of: edit) { _, _ in draft = nil }
+        .onChange(of: ObjectIdentifier(original)) { _, _ in draft = nil }
     }
 
     @ViewBuilder
@@ -34,7 +44,7 @@ struct PhotoCropCanvas: View {
         let frame = CGRect(x: (available.width - size.width) / 2,
                            y: (available.height - size.height) / 2,
                            width: size.width, height: size.height)
-        if let region = edit.cropRegion(width: original.width, height: original.height) {
+        if let region = edit.cropRegion(width: sourceSize?.width ?? original.width, height: sourceSize?.height ?? original.height) {
             let box = CGRect(x: frame.minX + CGFloat(region.x) * size.width,
                              y: frame.minY + CGFloat(region.y) * size.height,
                              width: CGFloat(region.width) * size.width,
@@ -60,48 +70,22 @@ struct PhotoCropCanvas: View {
     private func surface(edit: PhotoEdit, available: CGSize, size: CGSize, frame: CGRect,
                          box: CGRect, rotated: Bool) -> some View {
         ZStack {
-            TransparencyGrid()
-                .frame(width: size.width, height: size.height)
-                .position(x: frame.midX, y: frame.midY)
             photo(edit: edit, size: size, frame: frame, rotated: rotated)
             Canvas { context, _ in
                 drawGuides(context: context, frame: frame, box: box)
             }.allowsHitTesting(false)
         }
         .frame(width: available.width, height: available.height)
-        .contentShape(Rectangle())
-        .gesture(cropDrag(size: size, box: box))
-    }
-
-    private func cropDrag(size: CGSize, box: CGRect) -> some Gesture {
-        DragGesture(minimumDistance: 1, coordinateSpace: .local)
-            .onChanged { value in updateDrag(value, size: size, box: box) }
-            .onEnded { _ in finishDrag() }
-    }
-
-    private func updateDrag(_ value: DragGesture.Value, size: CGSize, box: CGRect) {
-        guard !invalidatedDrag else { return }
-        if base == nil {
-            base = session.edit
-            dragSize = size
-            handle = hit(value.startLocation, box: box)
+        .overlay {
+            CropTouchLayer(edit: self.edit, source: ObjectIdentifier(original), frame: frame,
+                           sourceWidth: sourceSize?.width ?? original.width,
+                           sourceHeight: sourceSize?.height ?? original.height,
+                           preview: { draft = $0 }, commit: { value in
+                               draft = nil
+                               if value != self.edit { onCommit(value) }
+                           })
+                .accessibilityHidden(true)
         }
-        // A task bar appearing/disappearing or a device rotation
-        // must not change the ruler beneath a held thumb.
-        guard let dragSize, dragSize == size else {
-            draft = nil; base = nil; handle = nil; invalidatedDrag = true; return
-        }
-        guard var edit = base, let handle else { return }
-        let dx = Double(value.translation.width / dragSize.width)
-        let dy = Double(value.translation.height / dragSize.height)
-        edit.adjustCrop(handle, dx: dx, dy: dy, width: original.width, height: original.height)
-        draft = edit
-    }
-
-    private func finishDrag() {
-        defer { draft = nil; base = nil; handle = nil; dragSize = nil; invalidatedDrag = false }
-        guard let base, let draft, session.edit == base else { return }
-        session.change { $0.edit = draft }
     }
 
     private struct Nudge {
@@ -138,13 +122,21 @@ struct PhotoCropCanvas: View {
         surface(edit: edit, available: available, size: size, frame: frame, box: box, rotated: rotated)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Editable crop frame")
-            .accessibilityHint("Drag a corner to resize freely; drag inside to move the frame.")
+            .accessibilityIdentifier("photo.crop.frame")
+            .accessibilityValue(Text(cropDescription(edit)))
+            .accessibilityHint("Drag one or several corners together. Drag inside with one finger to move the frame.")
             .accessibilityActions {
                 ForEach(Self.nudges.indices, id: \.self) { index in
                     let action = Self.nudges[index]
                     Button(action.title) { nudge(action.handle, action.x, action.y) }
                 }
             }
+    }
+
+    private func cropDescription(_ edit: PhotoEdit) -> String {
+        guard let rect = edit.cropRect(width: sourceSize?.width ?? original.width,
+                                      height: sourceSize?.height ?? original.height) else { return "" }
+        return "\(rect.x),\(rect.y),\(rect.width),\(rect.height)"
     }
 
     // Keep the immediate-mode drawing outside the SwiftUI result-builder.
@@ -188,7 +180,9 @@ struct PhotoCropCanvas: View {
     }
 
     private func nudge(_ handle: PhotoEdit.CropHandle, _ x: Double, _ y: Double) {
-        session.change { $0.edit.adjustCrop(handle, dx: x, dy: y, width: original.width, height: original.height) }
+        var next = edit
+        next.adjustCrop(handle, dx: x, dy: y, width: sourceSize?.width ?? original.width, height: sourceSize?.height ?? original.height)
+        onCommit(next)
     }
 
     private func location(_ handle: PhotoEdit.CropHandle, box: CGRect) -> CGPoint {
@@ -201,13 +195,220 @@ struct PhotoCropCanvas: View {
         }
     }
 
-    private func hit(_ p: CGPoint, box: CGRect) -> PhotoEdit.CropHandle? {
-        let nearby = corners.compactMap { corner -> (PhotoEdit.CropHandle, CGFloat)? in
-            let point = location(corner, box: box)
-            let dx = abs(p.x - point.x), dy = abs(p.y - point.y)
-            return dx <= 22 && dy <= 22 ? (corner, hypot(dx, dy)) : nil
+}
+
+/// This transparent native surface claims only the crop rectangle and corner
+/// hit areas. The enclosing inspector remains scrollable outside them.
+private struct CropTouchLayer: UIViewRepresentable {
+    let edit: PhotoEdit
+    let source: ObjectIdentifier
+    let frame: CGRect
+    let sourceWidth: Int
+    let sourceHeight: Int
+    let preview: (PhotoEdit?) -> Void
+    let commit: (PhotoEdit) -> Void
+
+    func makeUIView(context: Context) -> CropTouchView { CropTouchView(frame: .zero) }
+    func updateUIView(_ uiView: CropTouchView, context: Context) {
+        uiView.configure(edit: edit, source: source, frame: frame, width: sourceWidth,
+                         height: sourceHeight, preview: preview, commit: commit)
+    }
+    static func dismantleUIView(_ uiView: CropTouchView, coordinator: ()) {
+        uiView.cancelSilently()
+    }
+}
+
+private final class CropTouchView: UIView {
+    struct Geometry: Equatable {
+        let source: ObjectIdentifier
+        let frame: CGRect
+        let width: Int
+        let height: Int
+    }
+    private var geometry: Geometry?
+    private var committed = PhotoEdit()
+    private var pending: PhotoEdit?
+    private var preview: (PhotoEdit?) -> Void = { _ in }
+    private var commit: (PhotoEdit) -> Void = { _ in }
+    private lazy var interaction = CropContactRecognizer(surface: self)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isMultipleTouchEnabled = true
+        isAccessibilityElement = false
+        addGestureRecognizer(interaction)
+    }
+    required init?(coder: NSCoder) { return nil }
+
+    func configure(edit: PhotoEdit, source: ObjectIdentifier, frame: CGRect, width: Int, height: Int,
+                   preview: @escaping (PhotoEdit?) -> Void, commit: @escaping (PhotoEdit) -> Void) {
+        let next = Geometry(source: source, frame: frame, width: width, height: height)
+        let invalid = geometry != next || committed != edit
+        if invalid {
+            let hadDraft = pending != nil
+            cancelSilently()
+            if hadDraft {
+                // A geometry change may arrive inside updateUIView. Clear
+                // SwiftUI state after that update, never re-enter it.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.geometry == next, self.committed == edit, self.pending == nil else { return }
+                    self.preview(nil)
+                }
+            }
         }
-        if let nearest = nearby.min(by: { $0.1 < $1.1 }) { return nearest.0 }
-        return box.contains(p) ? .move : nil
+        geometry = next; committed = edit
+        self.preview = preview; self.commit = commit
+    }
+
+    var current: PhotoEdit { pending ?? committed }
+    var dimensions: (Int, Int)? { geometry.map { ($0.width, $0.height) } }
+    var displayFrame: CGRect { geometry?.frame ?? .zero }
+
+    func box(for edit: PhotoEdit) -> CGRect? {
+        guard let geometry, geometry.frame.width > 0, geometry.frame.height > 0,
+              let r = edit.cropRegion(width: geometry.width, height: geometry.height) else { return nil }
+        return CGRect(x: geometry.frame.minX + CGFloat(r.x) * geometry.frame.width,
+                      y: geometry.frame.minY + CGFloat(r.y) * geometry.frame.height,
+                      width: CGFloat(r.width) * geometry.frame.width,
+                      height: CGFloat(r.height) * geometry.frame.height)
+    }
+
+    func corner(at point: CGPoint, excluding: [PhotoEdit.CropHandle]) -> PhotoEdit.CropHandle? {
+        guard let box = box(for: current) else { return nil }
+        let corners: [(PhotoEdit.CropHandle, CGPoint)] = [
+            (.topLeft, CGPoint(x: box.minX, y: box.minY)),
+            (.topRight, CGPoint(x: box.maxX, y: box.minY)),
+            (.bottomLeft, CGPoint(x: box.minX, y: box.maxY)),
+            (.bottomRight, CGPoint(x: box.maxX, y: box.maxY))
+        ]
+        return corners.compactMap { handle, position -> (PhotoEdit.CropHandle, CGFloat)? in
+            guard !excluding.contains(handle), abs(point.x-position.x) <= 22,
+                  abs(point.y-position.y) <= 22 else { return nil }
+            return (handle, hypot(point.x-position.x, point.y-position.y))
+        }.min { $0.1 < $1.1 }?.0
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard bounds.contains(point), let box = box(for: current) else { return false }
+        return box.contains(point) || corner(at: point, excluding: []) != nil
+    }
+
+    func update(_ value: PhotoEdit) {
+        guard value != current else { return }
+        pending = value
+        preview(value)
+    }
+
+    func finish() {
+        let result = pending
+        pending = nil
+        if let result, result != committed { commit(result) }
+        else { preview(nil) }
+    }
+    func cancel() { pending = nil; preview(nil) }
+    func cancelSilently() {
+        pending = nil
+        interaction.invalidate()
+    }
+}
+
+/// A crop-owned direct gesture admits up to four distinct corner contacts.
+/// It rebases on contact joins/leaves, and commits only at the final lift.
+private final class CropContactRecognizer: UIGestureRecognizer {
+    private struct Contact {
+        let handle: PhotoEdit.CropHandle
+        var start: CGPoint
+        var current: CGPoint
+    }
+    private weak var surface: CropTouchView?
+    private var contacts: [ObjectIdentifier: Contact] = [:]
+    private var baseline: PhotoEdit?
+
+    init(surface: CropTouchView) {
+        self.surface = surface
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = true
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+    private func rebase() {
+        baseline = surface?.current
+        for key in Array(contacts.keys) {
+            if var contact = contacts[key] {
+                contact.start = contact.current
+                contacts[key] = contact
+            }
+        }
+    }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let surface else { state = .failed; return }
+        if contacts.count >= 4 || contacts.values.contains(where: { $0.handle == .move }) { return }
+        let candidates = touches.map { ($0, $0.location(in: surface)) }.sorted {
+            if $0.1.y == $1.1.y { return $0.1.x < $1.1.x }
+            return $0.1.y < $1.1.y
+        }
+        var accepted = false
+        // Corners take priority if several fingers land together.
+        for (touch, point) in candidates where contacts.count < 4 {
+            guard let handle = surface.corner(at: point, excluding: contacts.values.map(\.handle)) else { continue }
+            if !accepted { rebase() }
+            contacts[ObjectIdentifier(touch)] = Contact(handle: handle, start: point, current: point)
+            accepted = true
+        }
+        if contacts.isEmpty, let (touch, point) = candidates.first(where: { surface.box(for: surface.current)?.contains($0.1) == true }) {
+            rebase()
+            contacts[ObjectIdentifier(touch)] = Contact(handle: .move, start: point, current: point)
+            accepted = true
+        }
+        if accepted && state == .possible { state = .began }
+        else if !accepted && contacts.isEmpty { state = .failed }
+    }
+    private func applyPositions(_ touches: Set<UITouch>) {
+        guard let surface, let baseline, let (w,h) = surface.dimensions,
+              surface.displayFrame.width > 0, surface.displayFrame.height > 0 else { return }
+        for touch in touches {
+            let key = ObjectIdentifier(touch)
+            if var contact = contacts[key] {
+                contact.current = touch.location(in: surface)
+                contacts[key] = contact
+            }
+        }
+        let deltas = contacts.values.map { contact in
+            PhotoEdit.CropContactDelta(handle: contact.handle,
+                dx: Double((contact.current.x-contact.start.x)/surface.displayFrame.width),
+                dy: Double((contact.current.y-contact.start.y)/surface.displayFrame.height))
+        }
+        var next = baseline
+        next.adjustCrop(contacts: deltas, width: w, height: h)
+        surface.update(next)
+    }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard !contacts.isEmpty else { return }
+        applyPositions(touches)
+        state = .changed
+    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard !contacts.isEmpty else { return }
+        applyPositions(touches)
+        for touch in touches { contacts.removeValue(forKey: ObjectIdentifier(touch)) }
+        if contacts.isEmpty {
+            surface?.finish()
+            state = .ended
+        } else { rebase(); state = .changed }
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        surface?.cancel()
+        contacts.removeAll(); baseline = nil
+        state = .cancelled
+    }
+    func invalidate() {
+        contacts.removeAll(); baseline = nil
+        if state == .began || state == .changed { state = .cancelled }
+    }
+    override func reset() {
+        if !contacts.isEmpty { surface?.cancel() }
+        super.reset(); contacts.removeAll(); baseline = nil
     }
 }

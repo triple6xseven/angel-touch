@@ -3,6 +3,79 @@ import XCTest
 
 final class BackupInteractions: XCTestCase {
     @MainActor
+    func testUnavailableOriginalsAndUnusedFilesInRussian() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["--originals", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launch()
+
+        let open = app.buttons["backup.originals.open"]
+        XCTAssertTrue(open.waitForExistence(timeout: 12))
+        open.tap()
+        let all = app.descendants(matching: .any)
+        let missing = all.matching(identifier: "backup.originals.row.1").firstMatch
+        let largest = all.matching(identifier: "backup.originals.row.2").firstMatch
+        let unused = all.matching(identifier: "backup.originals.row.3").firstMatch
+        let unknown = all.matching(identifier: "backup.originals.row.4").firstMatch
+        XCTAssertTrue(missing.waitForExistence(timeout: 6))
+        XCTAssertEqual(missing.label, "offline-hero.mov")
+        XCTAssertTrue((missing.value as? String)?.contains("Файл не найден") == true)
+        XCTAssertTrue((missing.value as? String)?.contains("Клипов 2") == true)
+        XCTAssertTrue(unknown.waitForExistence(timeout: 5))
+        XCTAssertTrue((unknown.value as? String)?.contains("Размер недоступен") == true)
+        XCTAssertFalse(largest.exists)
+        XCTAssertFalse(app.buttons["backup.preflight.continue"].exists)
+        try app.performAccessibilityAudit(for: .sufficientElementDescription)
+        let proof = XCTAttachment(screenshot: app.screenshot())
+        proof.name = "Unavailable originals in Russian"
+        proof.lifetime = .keepAlways
+        add(proof)
+
+        app.buttons["backup.originals.filter.unused"].tap()
+        XCTAssertTrue(unused.waitForExistence(timeout: 5))
+        XCTAssertEqual(unused.label, "outtake.mov")
+        XCTAssertTrue((unused.value as? String)?.contains("Клипов 0") == true)
+        XCTAssertTrue(missing.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(unknown.exists)
+        app.buttons["backup.originals.filter.all"].tap()
+        XCTAssertTrue(largest.waitForExistence(timeout: 5))
+        XCTAssertTrue((largest.value as? String)?.contains("8 МиБ") == true)
+        XCTAssertLessThan(largest.frame.minY, unused.frame.minY)
+
+        let done = app.buttons["backup.originals.done"]
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        open.tap()
+        XCTAssertTrue(missing.waitForExistence(timeout: 5))
+        XCTAssertFalse(largest.exists)
+    }
+
+    @MainActor
+    func testOriginalsSearchByByteCount() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["--originals", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let open = app.buttons["backup.originals.open"]
+        XCTAssertTrue(open.waitForExistence(timeout: 12))
+        open.tap()
+        let all = app.buttons["backup.originals.filter.all"]
+        XCTAssertTrue(all.waitForExistence(timeout: 5))
+        all.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("2097152")
+        let elements = app.descendants(matching: .any)
+        let result = elements.matching(identifier: "backup.originals.row.3").firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 6))
+        XCTAssertEqual(result.label, "outtake.mov")
+        XCTAssertTrue((result.value as? String)?.contains("2,097,152 B") == true)
+        XCTAssertTrue(elements.matching(identifier: "backup.originals.row.2").firstMatch.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
     func testBackupBoundariesAndSingleConfirmation() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -6,19 +6,28 @@ import EditingCore
 /// to the current draft ID and revision, then revalidate before writing.
 struct BackupPreflightPanel: View {
     let project: Project
+    let document: ProjectDocument?
     let title: String
     let continueBackup: ((BackupPreflight) -> Void)?
     private let inspect: @Sendable (Project, String) async throws -> BackupPreflight
 
     init(project: Project, title: String, continueBackup: ((BackupPreflight) -> Void)? = nil) {
         self.project = project
+        self.document = nil
         self.title = title
         self.continueBackup = continueBackup
         inspect = { try await BackupPreflight.inspect(project: $0, title: $1) }
     }
 
+    init(document:ProjectDocument,title:String,continueBackup:((BackupPreflight)->Void)?=nil) {
+        self.document=document;self.project=document.activeProject;self.title=title
+        self.continueBackup=continueBackup
+        inspect={try await BackupPreflight.inspect(project:$0,title:$1)}
+    }
+
     private struct Input: Equatable {
         let project: Project
+        let document: ProjectDocument?
         let title: String
         let attempt: UUID
     }
@@ -28,7 +37,7 @@ struct BackupPreflightPanel: View {
     @State private var report: BackupPreflight?
 
     var body: some View {
-        let request = Input(project: project, title: title, attempt: attempt)
+        let request = Input(project: project, document: document, title: title, attempt: attempt)
         Form {
             if completed == request {
                 if let report {
@@ -58,7 +67,9 @@ struct BackupPreflightPanel: View {
             forwardedAttempt = nil
             report = nil
             do {
-                let value = try await inspect(request.project, request.title)
+                let value:BackupPreflight
+                if let document=request.document {value=try await BackupPreflight.inspect(document:document,title:request.title)}
+                else{value=try await inspect(request.project,request.title)}
                 try Task.checkCancellation()
                 report = value
             } catch is CancellationError {
@@ -92,7 +103,7 @@ private struct BackupPreflightSummary: View {
             LabeledContent("Manifest · 8 MiB limit", value: bytes(report.manifestBytes.map { UInt64($0) }))
             LabeledContent("Archive with checksums", value: bytes(report.archiveBytes))
         } footer: {
-            Text("All imported originals count, including unused ones. These checks leave the editable project and its files intact.")
+            Text("All imported originals count across every sequence, including unused ones. These checks leave the editable project and its files intact.")
         }
         if report.fitsFormat {
             Section {
@@ -134,6 +145,7 @@ private struct BackupPreflightSummary: View {
 extension BackupPreflightPanel {
     fileprivate init(sample: BackupSample, onAccepted: @escaping () -> Void) {
         project = Project()
+        document = nil
         title = sample.rawValue
         continueBackup = { _ in onAccepted() }
         inspect = { _, _ in

@@ -356,6 +356,55 @@ enum DebugHighlightSmoke {
         notes.append("Shift by one source tick: cache miss, exact repeat hit, original file byte-identical and clip ranges unchanged.")
         try await qualifyCaptions(asset: asset, clip: trimmed, root: root,
                                   originalURL: originalURL, originalBytes: originalBytes, notes: &notes)
+        try await qualifyCacheClear(asset:asset,clip:clip,originalURL:originalURL,originalBytes:originalBytes,
+                                    silent:silent,silentClip:silentClip,silentURL:silentURL,silentBytes:silentBytes,
+                                    expectedFull:full.suggestions,expectedMotion:freshMotion.suggestions,notes:&notes)
+    }
+
+    private static func qualifyCacheClear(asset:MediaAsset,clip:Clip,originalURL:URL,originalBytes:Data,
+                                          silent:MediaAsset,silentClip:Clip,silentURL:URL,silentBytes:Data,
+                                          expectedFull:[HighlightSuggestion],expectedMotion:[HighlightSuggestion],
+                                          notes:inout [String]) async throws {
+        let cache=EvidenceCache.shared
+        try await cache.clear()
+        let motion=try await HighlightScan.suggest(asset:silent,clip:silentClip,profile:.motionPicks)
+        let motionRepeat=try await HighlightScan.suggest(asset:silent,clip:silentClip,profile:.motionPicks)
+        let motionOnlyUsage=try await cache.storageUsage()
+        guard !motion.cacheHit,motionRepeat.cacheHit,motion.suggestions==expectedMotion,
+              motionOnlyUsage.diskBytes==0,motionOnlyUsage.canClear,motionOnlyUsage.sessionEntries==1
+        else{throw Failure(detail:"Motion-only cache must be clearable without reporting disk bytes.")}
+        let full=try await HighlightScan.suggest(asset:asset,clip:clip,profile:.highlights)
+        let fullRepeat=try await HighlightScan.suggest(asset:asset,clip:clip,profile:.highlights)
+        let admitted=await cache.scanAdmission()
+        let combinedUsage=try await cache.storageUsage()
+        guard !full.cacheHit,fullRepeat.cacheHit,full.suggestions==expectedFull,
+              combinedUsage.diskBytes>0,combinedUsage.sessionEntries==2,
+              let motionKey=EvidenceCache.key(for:silentURL,assetID:silent.id,startTicks:silentClip.sourceStartTicks,durationTicks:silentClip.sourceDurationTicks),
+              let fullKey=EvidenceCache.key(for:originalURL,assetID:asset.id,startTicks:clip.sourceStartTicks,durationTicks:clip.sourceDurationTicks),
+              let motionTape=await cache.loadMotion(motionKey,admitted:admitted),
+              let fullTape=await cache.load(fullKey,admitted:admitted)
+        else{throw Failure(detail:"Real full and motion-only evidence must remain distinct and reusable.")}
+        try await cache.clear()
+        let newAdmission=await cache.scanAdmission()
+        guard newAdmission != admitted else{throw Failure(detail:"Clear did not retire the scan admission.")}
+        // Recreate the publication ordering of an already admitted decoder
+        // returning after Clear. The attempts use real previously decoded
+        // tapes and the same production actor entry points as HighlightScan.
+        await cache.store(fullTape,for:fullKey,admitted:admitted)
+        await cache.storeMotion(motionTape,for:motionKey,admitted:admitted)
+        let after=try await cache.storageUsage()
+        let staleFull=await cache.load(fullKey,admitted:newAdmission)
+        let staleMotion=await cache.loadMotion(motionKey,admitted:newAdmission)
+        guard !after.canClear,after.sessionEntries==0,after.diskBytes==0,staleFull==nil,staleMotion==nil
+        else{throw Failure(detail:"Clear left or resurrected cached evidence.")}
+        let freshAgain=try await HighlightScan.suggest(asset:asset,clip:clip,profile:.highlights)
+        let motionAgain=try await HighlightScan.suggest(asset:silent,clip:silentClip,profile:.motionPicks)
+        guard !freshAgain.cacheHit,!motionAgain.cacheHit,
+              freshAgain.suggestions==expectedFull,motionAgain.suggestions==expectedMotion,
+              try Data(contentsOf:originalURL)==originalBytes,try Data(contentsOf:silentURL)==silentBytes
+        else{throw Failure(detail:"Post-clear scan failed freshness, suggestions, or original bytes.")}
+        try await cache.clear()
+        notes.append("ANALYSIS_CACHE_CLEAR_V1: actual video-only and sound/motion scans, repeat hits, zero disk bytes for motion-only with clearable session entry, both caches empty after Clear including stale admission writes, both fresh rescans identical results, source bytes intact.")
     }
 
     private static func qualifyCaptions(asset: MediaAsset, clip: Clip, root: URL,

@@ -98,9 +98,7 @@ struct RetouchStage: View {
                 let radiusInView = CGFloat(radius) * min(dimensions.width, dimensions.height) *
                     viewport.area.width / CGFloat(image.width)
                 ZStack(alignment: .topLeading) {
-                    Color.black.opacity(0.30)
                     ZStack {
-                        TransparencyGrid()
                         Image(decorative: image, scale: 1).resizable().interpolation(.high)
                     }
                     .frame(width: viewport.area.width, height: viewport.area.height)
@@ -336,10 +334,6 @@ struct RetouchControls: View {
                      : "Tap each blemish to replace it with sampled texture. Choose Sample again to change texture."))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            }
-            if let notice = session.retouchNotice {
-                Text(notice).font(.caption).foregroundStyle(.secondary)
-                    .accessibilityLabel(notice)
             }
             Text("Samples always use the original photo, not replacement backgrounds or prior retouch spots.")
                 .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

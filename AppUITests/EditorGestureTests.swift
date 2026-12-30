@@ -1,0 +1,146 @@
+import XCTest
+
+/// Native XCUITest sends real touch gestures to the mounted editor on the
+/// disposable CI simulator. Model-level fixtures remain separate.
+final class EditorGestureTests: XCTestCase {
+    private let firstID = "timeline.clip.80000000-0000-0000-0000-000000000001"
+    private let thirdID = "timeline.clip.80000000-0000-0000-0000-000000000003"
+
+    private func wait(_ message: String, timeout: TimeInterval = 30,
+                      _ condition: @escaping () -> Bool) -> Bool {
+        let predicate = NSPredicate { _, _ in condition() }
+        let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: nil)], timeout: timeout)
+        XCTAssertEqual(result, .completed, message)
+        return result == .completed
+    }
+
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
+        for _ in 0..<4 {
+            if element.exists && element.isHittable { return true }
+            app.swipeUp()
+        }
+        return element.exists && element.isHittable
+    }
+
+    private func readZoom(_ element: XCUIElement) -> [Double]? {
+        guard let value = element.value as? String else { return nil }
+        let values = value.split(separator: ";").compactMap { Double($0) }
+        return values.count == 3 ? values : nil
+    }
+
+    private func readTick(_ element: XCUIElement) -> Double? {
+        guard let value = element.value as? String, let first = value.split(separator: " ").first else { return nil }
+        return Double(first)
+    }
+
+    func testNativePinchTrimMoveAndUndo() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--angel-gesture-ui-test", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+
+        let fullscreen = app.buttons["preview.fullscreen"]
+        guard wait("Real editor and video fixture did not appear", timeout: 100, { fullscreen.exists && fullscreen.isHittable && fullscreen.value as? String == "gesture-fixture" }) else { return }
+        fullscreen.tap()
+        let close = app.buttons["preview.fullscreen.close"]
+        guard wait("Full-screen close control not independently addressable", { close.exists && close.isHittable }) else {
+            let hierarchy = XCTAttachment(string: app.debugDescription)
+            hierarchy.name = "Full-screen accessibility hierarchy"
+            hierarchy.lifetime = .keepAlways; add(hierarchy)
+            return
+        }
+
+        let preview = app.descendants(matching: .any)["preview.zoom.surface"]
+        guard wait("Zoomable native surface missing", { preview.exists && preview.isHittable && self.readZoom(preview)?.first == 1 }) else { return }
+        preview.pinch(withScale: 2, velocity: 1)
+        guard wait("Two-finger pinch never changed the mounted viewport", { (self.readZoom(preview)?.first ?? 1) > 1.25 }) else { return }
+        guard let beforePan = readZoom(preview) else { XCTFail("Missing mounted zoom state"); return }
+        // From the visible center, move horizontally where a landscape
+        // source has spare content at 2x. Keep the gesture away from toolbar.
+        preview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.08, thenDragTo: preview.coordinate(withNormalizedOffset: CGVector(dx: 0.68, dy: 0.5)))
+        guard wait("Zoomed view did not pan", {
+            guard let changed = self.readZoom(preview) else { return false }
+            return abs(changed[1] - beforePan[1]) > 0.01 && abs(changed[0] - beforePan[0]) < 0.02
+        }) else { return }
+        app.buttons["preview.fullscreen.reset"].tap()
+        guard wait("Reset did not restore zoom", { self.readZoom(preview)?.first == 1 }) else { return }
+        close.tap()
+        guard wait("Full-screen close did not return to editor", { !close.exists && fullscreen.exists }) else { return }
+
+        let first = app.buttons[firstID]
+        guard reveal(first, in: app) else { XCTFail("First clip not reachable by scrolling"); return }
+        let edge = app.descendants(matching: .any)["timeline.trim.trailing"]
+        guard reveal(edge, in: app), let initialEnd = readTick(edge) else {
+            XCTFail("Visible trailing handle has no source time"); return
+        }
+        // The handle is either on the selected block or the narrow-clip rail.
+        // Drag left far enough to pass one tick, never rely on a model call.
+        let start = edge.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: -24, dy: 0)))
+        guard wait("Direct edge drag did not commit a shorter clip", {
+            guard let end = self.readTick(edge) else { return false }
+            return end < initialEnd - 0.001
+        }) else { return }
+
+        let undo = app.buttons["workspace.undo"]
+        guard reveal(undo, in: app) else { XCTFail("Undo not visible"); return }
+        undo.tap()
+        guard wait("Undo did not restore exact trailing source position", {
+            guard let end = self.readTick(edge) else { return false }
+            return abs(end - initialEnd) < 0.001
+        }) else { return }
+
+        // Fit and reveal both lanes on the disposable portrait timeline.
+        let otherLane = app.buttons[thirdID]
+        if !otherLane.isHittable { app.swipeUp() }
+        guard first.exists, first.isHittable, otherLane.exists, otherLane.isHittable else {
+            XCTFail("Both lane targets must be mounted simultaneously"); return
+        }
+        let oldLabel = first.label
+        let from = first.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let dx = first.frame.width * 1.5
+        let target = from.withOffset(CGVector(dx: dx, dy: otherLane.frame.midY - first.frame.midY))
+        from.press(forDuration: 0.4, thenDragTo: target)
+        guard wait("Hold-and-drag did not move the clip into the other lane", {
+            first.exists && first.label.contains("track 2") && first.label != oldLabel
+        }) else { return }
+        undo.tap()
+        guard wait("Undo did not restore the original lane and time", { first.label == oldLabel }) else { return }
+    }
+    func testNativeClipAdjustmentDetails() {
+        continueAfterFailure=false
+        XCUIDevice.shared.orientation = .portrait
+        let app=XCUIApplication()
+        app.launchArguments=["--angel-gesture-ui-test","--angel-adjustment-demo","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch()
+        let fullscreen=app.buttons["preview.fullscreen"]
+        guard wait("Adjustment fixture not mounted",timeout:100,{fullscreen.exists && fullscreen.value as? String=="gesture-fixture"}) else{return}
+        let badge=app.buttons["timeline.adjustments"]
+        guard reveal(badge,in:app),wait("Trim and grade must count as two edits",{badge.value as? String=="2"}) else{return}
+        let before=badge.frame
+        badge.tap()
+        let done=app.buttons["Done"]
+        guard wait("Adjustment details did not open",{done.exists && app.staticTexts["Color grade"].exists && app.staticTexts["Trim"].exists}) else{return}
+        let attachment=XCTAttachment(screenshot:app.screenshot());attachment.name="Actual clip adjustment details";attachment.lifetime = .keepAlways;add(attachment)
+        done.tap()
+        guard wait("Adjustment details did not dismiss",{!done.exists && badge.exists && badge.isHittable}) else{return}
+        XCTAssertEqual(badge.frame.minY,before.minY,accuracy:1)
+        let actions=app.buttons["timeline.selected.actions"]
+        guard actions.exists && actions.isHittable else{XCTFail("Selected clip actions unavailable");return}
+        actions.tap()
+        guard wait("Selected clip action menu did not open",{app.buttons["Duplicate"].exists && app.buttons["Trim"].exists}) else{return}
+        XCTAssertGreaterThanOrEqual(app.buttons["Duplicate"].frame.height,44)
+        XCTAssertGreaterThanOrEqual(app.buttons["Trim"].frame.height,44)
+        let menuDone=app.buttons["timeline.actions.done"]
+        guard wait("Clip action menu has no explicit escape",{menuDone.exists && menuDone.isHittable}) else{return}
+        menuDone.tap()
+        guard wait("Clip actions did not return to the timeline",{!menuDone.exists && actions.exists && actions.isHittable}) else{return}
+        actions.tap()
+        guard wait("Clip actions cannot reopen after closing",{menuDone.exists && menuDone.isHittable}) else{return}
+        menuDone.tap()
+        guard wait("Second dismissal did not restore the editor",{!menuDone.exists && badge.exists && badge.isHittable}) else{return}
+    }
+
+}
