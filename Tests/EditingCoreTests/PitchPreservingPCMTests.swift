@@ -21,9 +21,9 @@ final class PitchPreservingPCMTests: XCTestCase {
             return [l,r]
         }
     }
-    private func render(_ region: PitchPCMIsland, size: Int,
+    private func render(_ region: PitchPCMIsland, size: Int, maximumInputMagnitude: Float = 1,
                         read: (Range<Int64>) throws -> [Float]) throws -> [Float] {
-        var stream = try PitchPreservingPCMStream(island: region)
+        var stream = try PitchPreservingPCMStream(island: region, maximumInputMagnitude: maximumInputMagnitude)
         var samples: [Float] = []
         while !stream.isComplete {
             let block = try stream.renderNext(maxFrames:size,read:read)
@@ -185,6 +185,45 @@ final class PitchPreservingPCMTests: XCTestCase {
         for span in [0..<19_200,67_200..<96_000,192_000..<240_000] {
             XCTAssertTrue(mixed[span.lowerBound*2..<span.upperBound*2].allSatisfy { $0 == 0 })
         }
+    }
+
+    func testCanonicalResamplerHeadroomDoesNotRejectValidNativePCM() throws {
+        // A legal full-scale bipolar step has Gibbs overshoot after finite
+        // bandlimited reconstruction. It is not corrupt source PCM.
+        let span = try XCTUnwrap(DeterministicPCMSpan(source:0..<16_000,
+            sourceSupport:0..<16_000,timeline:0..<48_000,sampleRate:16_000,channels:1))
+        let canonical = DeterministicPCMRenderer(span:span)
+        let native: (Range<Int64>) -> [Float] = { range in
+            range.map { $0 < 8_000 ? -0.98 : 0.98 }
+        }
+        let edge = try canonical.render(23_900..<24_100,read:native)
+        XCTAssertGreaterThan(edge.map { abs($0) }.max() ?? 0,1.05)
+        let region = try XCTUnwrap(PitchPCMIsland(assetID:sourceID,source:0..<48_000,timeline:0..<96_000))
+        XCTAssertGreaterThan(canonical.maximumOutputMagnitude, 1)
+        XCTAssertLessThanOrEqual(edge.map { abs($0) }.max() ?? 0, canonical.maximumOutputMagnitude)
+        let output = try render(region,size:1024,maximumInputMagnitude:canonical.maximumOutputMagnitude) { range in
+            try canonical.render(range,read:native)
+        }
+        XCTAssertEqual(output.count,192_000)
+        XCTAssertTrue(output.allSatisfy(\.isFinite))
+        let peak = output.map { abs($0) }.max() ?? 0
+        XCTAssertGreaterThan(peak,1.05)
+        XCTAssertLessThanOrEqual(peak,canonical.maximumOutputMagnitude)
+        print("Canonical step peak: \(edge.map { abs($0) }.max() ?? 0), stretched peak: \(peak), derived limit: \(canonical.maximumOutputMagnitude)")
+        // The intermediate is not a lossy limiter; saturate once only when
+        // combining all active lanes into a final encoder-bound sample.
+        var stream = try PitchPreservingPCMStream(island:region,maximumInputMagnitude:canonical.maximumOutputMagnitude)
+        XCTAssertThrowsError(try stream.renderNext(maxFrames:1024) { range in
+            [Float](repeating:.infinity,count:range.count*2)
+        }) { XCTAssertEqual($0 as? PitchPreservingPCMStream.Failure,.invalidSample) }
+        var over = try PitchPreservingPCMStream(island:region,maximumInputMagnitude:canonical.maximumOutputMagnitude)
+        XCTAssertThrowsError(try over.renderNext(maxFrames:1024) { range in
+            [Float](repeating:canonical.maximumOutputMagnitude.nextUp,count:range.count*2)
+        }) { XCTAssertEqual($0 as? PitchPreservingPCMStream.Failure,.invalidSample) }
+        XCTAssertThrowsError(try PitchPreservingPCMStream(island:region,maximumInputMagnitude:9))
+        XCTAssertThrowsError(try canonical.render(0..<8) { range in
+            [Float](repeating:1.01,count:range.count)
+        }) { XCTAssertEqual($0 as? DeterministicPCMRenderer.Failure,.invalidSample) }
     }
 
 }

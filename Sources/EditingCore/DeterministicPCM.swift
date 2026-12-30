@@ -70,15 +70,25 @@ public struct DeterministicPCMRenderer: Sendable {
     private static let phases = 256
     public let span: DeterministicPCMSpan
     private let coefficients: [Double]
+    /// Conservative full-scale output headroom of this *actual* filter.
+    /// Each interpolated phase is a convex combination of two normalized
+    /// coefficient rows, so its absolute sum cannot exceed the largest row.
+    /// No source sample above unity is admitted by the native renderer.
+    public let maximumOutputMagnitude: Float
 
     public init(span: DeterministicPCMSpan) {
         self.span = span
         let ratio = Double(span.source.count) / Double(span.timeline.count)
         // The unity path bypasses all filtering and remains sample-exact.
-        guard ratio != 1 else { coefficients = []; return }
+        guard ratio != 1 else {
+            coefficients = []
+            maximumOutputMagnitude = span.gain
+            return
+        }
         let cutoff = min(1, 1 / ratio) * 0.94
         var table = [Double]()
         table.reserveCapacity((Self.phases + 1) * Self.radius * 2)
+        var absoluteBound = 0.0
         for phase in 0...Self.phases {
             let frac = Double(phase) / Double(Self.phases)
             var row: [Double] = []
@@ -92,9 +102,14 @@ public struct DeterministicPCMRenderer: Sendable {
                 row.append(cutoff * sinc * window)
             }
             let sum = row.reduce(0, +)
-            table.append(contentsOf: row.map { $0 / sum })
+            let normalized = row.map { $0 / sum }
+            absoluteBound = max(absoluteBound, normalized.reduce(0) { $0 + abs($1) })
+            table.append(contentsOf: normalized)
         }
         coefficients = table
+        // Round outward to include the final Float conversion; the source
+        // convolution itself accumulates in Double.
+        maximumOutputMagnitude = Float(absoluteBound * Double(span.gain)).nextUp
     }
 
     /// Returns stereo interleaved PCM; mono is duplicated explicitly.
