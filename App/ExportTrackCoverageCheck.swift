@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: MIT
+@preconcurrency import AVFoundation
+import CoreMedia
+import EditingCore
+import Foundation
+
+/// Checks the pinned MP4 before the queue publishes it. The prepared composition
+/// already contains trim, retiming, lane placement and gaps. Rebuilding those
+/// from project clips would lose short/delayed embedded audio.
+enum ExportTrackCoverageCheck {
+    enum Stream: String { case audio, video }
+
+    struct Gap: LocalizedError {
+        let kind: Stream
+        let interval: Range<Int64>
+
+        var errorDescription: String? {
+            let scale = Double(ExportTrackCoverage.timescale)
+            let key = kind == .audio
+                ? "Audio is incomplete from %.3f to %.3f s. Retry this export."
+                : "Video is incomplete from %.3f to %.3f s. Retry this export."
+            return ExportStudioText.format(key, Double(interval.lowerBound) / scale, Double(interval.upperBound) / scale)
+        }
+    }
+
+    private struct Failure: LocalizedError {
+        let reason: String
+        init(_ reason: String) { self.reason = reason }
+        var errorDescription: String? { ExportStudioText.string(reason) }
+    }
+
+    static func verify(original: AVAsset, output: URL, expectedTicks: Int64) async throws {
+        try Task.checkCancellation()
+        guard output.isFileURL else { throw Failure("Expected a local movie.") }
+        let movie = AVURLAsset(url: output, options: [
+            AVURLAssetPreferPreciseDurationAndTimingKey: true,
+            AVURLAssetReferenceRestrictionsKey: NSNumber(value: AVAssetReferenceRestrictions.forbidAll.rawValue)
+        ])
+        let pictures = try await movie.loadTracks(withMediaType: .video)
+        guard pictures.count == 1, let video = pictures.first else {
+            throw Failure("The export needs one video track.")
+        }
+        let sounds = try await movie.loadTracks(withMediaType: .audio)
+        var audioRequired = try ExportTrackCoverage(expectedTicks: expectedTicks)
+        let sources = try await original.loadTracks(withMediaType: .audio)
+        for source in sources {
+            try await recordEdits(source, into: &audioRequired)
+        }
+        // A zero-gain mix or a silent recording still has real audio packets.
+        // Never gate coverage on amplitude or on the number of input lanes.
+        if !audioRequired.isEmpty {
+            guard sounds.count == 1, let audio = sounds.first,
+                  let format = try await audio.load(.formatDescriptions).first,
+                  let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee else {
+                throw Failure("The export is missing its mixed audio track or its audio format.")
+            }
+            let tolerance = try ExportTrackCoverage.packetTolerance(
+                sampleRate: asbd.mSampleRate, framesPerPacket: asbd.mFramesPerPacket)
+            try await verifyTrack(audio, in: movie, kind: .audio, required: audioRequired,
+                                  expectedTicks: expectedTicks, tolerance: tolerance)
+        } else if !sounds.isEmpty {
+            throw Failure("The export contains unexpected audio.")
+        }
+
+        // MediaPipeline supplies black frames even in gaps and audio-only edits.
+        var videoRequired = try ExportTrackCoverage(expectedTicks: expectedTicks)
+        try videoRequired.record(start: 0, end: videoRequired.end)
+        try await verifyTrack(video, in: movie, kind: .video, required: videoRequired,
+                              expectedTicks: expectedTicks, tolerance: ExportTrackCoverage.frameTolerance)
+        try Task.checkCancellation()
+    }
+
+    private static func recordEdits(_ track: AVAssetTrack, into proof: inout ExportTrackCoverage) async throws {
+        let segments = try await track.load(.segments)
+        if segments.isEmpty {
+            // Some readers expose only the track range. Output still has to
+            // pass an independent compressed-sample check.
+            try record(try await track.load(.timeRange), into: &proof)
+        } else {
+            for segment in segments where !segment.isEmpty {
+                try Task.checkCancellation()
+                try record(segment.timeMapping.target, into: &proof)
+            }
+        }
+    }
+
+    private static func verifyTrack(_ track: AVAssetTrack, in movie: AVAsset, kind: Stream,
+                                    required: ExportTrackCoverage, expectedTicks: Int64,
+                                    tolerance: Int64) async throws {
+        func check(_ actual: ExportTrackCoverage) throws {
+            if let gap = try actual.firstMissing(in: required, tolerance: tolerance) {
+                throw Gap(kind: kind, interval: gap)
+            }
+        }
+
+        var range = try ExportTrackCoverage(expectedTicks: expectedTicks)
+        try record(try await track.load(.timeRange), into: &range)
+        try check(range)
+        var edits = try ExportTrackCoverage(expectedTicks: expectedTicks)
+        try await recordEdits(track, into: &edits)
+        try check(edits)
+
+        // No decoder, pixel buffer or waveform. Read one track at a time,
+        // retaining only the union of presentation intervals, never the movie.
+        try Task.checkCancellation()
+        let reader = try AVAssetReader(asset: movie)
+        let stream = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        stream.alwaysCopiesSampleData = false
+        guard reader.canAdd(stream) else { throw Failure("Cannot inspect the exported media packets.") }
+        reader.add(stream)
+        guard reader.startReading() else { throw reader.error ?? Failure("Cannot start reading the exported tracks.") }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+
+        var packets = try ExportTrackCoverage(expectedTicks: expectedTicks)
+        while true {
+            try Task.checkCancellation()
+            let consumed = try autoreleasepool { () throws -> Bool in
+                guard let sample = stream.copyNextSampleBuffer() else { return false }
+                try recordPackets(sample,kind:kind,into:&packets)
+                return true
+            }
+            if !consumed { break }
+        }
+        // EOF can be delivered before the reader publishes its terminal state.
+        for _ in 0..<200 {
+            if reader.status != .reading { break }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        try Task.checkCancellation()
+        guard reader.status == .completed else { throw reader.error ?? Failure("Exported track read failed.") }
+        try check(packets)
+    }
+
+    private static func recordPackets(_ sample: CMSampleBuffer,kind:Stream,into proof: inout ExportTrackCoverage) throws {
+        let count=CMSampleBufferGetNumSamples(sample)
+        let ready=CMSampleBufferDataIsReady(sample)
+        let bytes=CMSampleBufferGetTotalSampleSize(sample)
+        guard count>0,ready,bytes>0 else {
+            // Preserve strict admission. The previous failure conflated
+            // three possible causes and did not reveal which track failed.
+            let pts=CMSampleBufferGetOutputPresentationTimeStamp(sample)
+            let duration=CMSampleBufferGetOutputDuration(sample)
+            let marker="track=\(kind.rawValue) samples=\(count) ready=\(ready) bytes=\(bytes) pts=\(pts.value)/\(pts.timescale) duration=\(duration.value)/\(duration.timescale)"
+            throw Failure("The export contains an empty or unreadable packet. "+marker)
+        }
+        if count > 1 {
+            var entries = 0
+            guard CMSampleBufferGetOutputSampleTimingInfoArray(sample, entryCount: 0, arrayToFill: nil,
+                                                              entriesNeededOut: &entries) == noErr,
+                  entries == 1 || (entries == count && entries <= 65_536) else {
+                throw Failure("Cannot inspect grouped packet timing.")
+            }
+            if entries > 1 {
+                // Buffer duration is a sum. For nonuniform or reordered packets
+                // it cannot identify gaps between individual presentations.
+                let empty = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .invalid,
+                                               decodeTimeStamp: .invalid)
+                var timings = Array(repeating: empty, count: entries)
+                let status = timings.withUnsafeMutableBufferPointer { buffer in
+                    CMSampleBufferGetOutputSampleTimingInfoArray(sample, entryCount: entries,
+                        arrayToFill: buffer.baseAddress, entriesNeededOut: nil)
+                }
+                guard status == noErr else { throw Failure("Cannot read grouped packet timing.") }
+                for timing in timings where timing.duration != .zero {
+                    try record(CMTimeRange(start: timing.presentationTimeStamp, duration: timing.duration), into: &proof)
+                }
+                return
+            }
+        }
+        // A single timing entry describes contiguous samples. Use the complete
+        // buffer's output timing so AAC priming and trailing trim are excluded.
+        let duration = CMSampleBufferGetOutputDuration(sample)
+        if duration == .zero { return }
+        let start = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+        try record(CMTimeRange(start: start, duration: duration), into: &proof)
+    }
+
+    private static func record(_ range: CMTimeRange, into proof: inout ExportTrackCoverage) throws {
+        guard range.isValid, range.duration.isNumeric, range.duration > .zero,
+              range.start.isNumeric, range.start.epoch == 0 else {
+            throw Failure("Invalid media interval in export coverage.")
+        }
+        let start = CMTimeConvertScale(range.start, timescale: ExportTrackCoverage.timescale,
+                                       method: .roundHalfAwayFromZero)
+        let end = CMTimeConvertScale(CMTimeRangeGetEnd(range), timescale: ExportTrackCoverage.timescale,
+                                     method: .roundHalfAwayFromZero)
+        guard start.isNumeric, end.isNumeric, start < end else {
+            throw Failure("Invalid media timestamps in export coverage.")
+        }
+        try proof.record(start: start.value, end: end.value)
+    }
+}

@@ -48,3 +48,6 @@
 "Keep task" = "Keep task";
 "Hiding the widget keeps this task. Confirm only if you want to stop or discard it." = "Hiding the widget keeps this task. Confirm only if you want to stop or discard it.";
 "Floating task widget" = "Floating task widget";
+"Checking video" = "Checking video";
+"Exports staged" = "Exports staged";
+"Exports waiting · %lld" = "Exports waiting · %lld";

@@ -78,6 +78,15 @@ class LocalizationTests(unittest.TestCase):
             self.assertIn(key, en)
             self.assertNotEqual(en[key], ru[key])
 
+    def test_export_studio_resources(self):
+        en, ru = self.bilingual("ExportStudio")
+        for key in ("Start queued exports", "Start the saved jobs without exporting your open timeline again.", "Finish the current media task and try again."):
+            self.assertIn(key, en)
+            self.assertNotEqual(en[key], ru[key])
+
+    def test_backup_originals_resources(self):
+        self.bilingual("BackupOriginals")
+
     def test_privacy_manifest(self):
         manifest = plistlib.loads((APP / "PrivacyInfo.xcprivacy").read_bytes())
         self.assertIs(manifest["NSPrivacyTracking"], False)
@@ -91,6 +100,7 @@ class LocalizationTests(unittest.TestCase):
             "NSPrivacyAccessedAPICategoryFileTimestamp": {"C617.1", "DDA9.1", "3B52.1"},
             "NSPrivacyAccessedAPICategorySystemBootTime": {"35F9.1"},
             "NSPrivacyAccessedAPICategoryUserDefaults": {"CA92.1"},
+            "NSPrivacyAccessedAPICategoryDiskSpace": {"E174.1"},
         })
 
     def test_permission_resources(self):

@@ -91,17 +91,24 @@ struct ActivityDockItem: Identifiable {
                      openCrops: @escaping @MainActor () -> Void) -> [Self] {
         var items: [Self] = []
         let finished = exports.receipts
-        if exports.running || exports.issue != nil || !finished.isEmpty {
-            let phase: Phase = exports.issue != nil ? .warning : exports.running ? .working : .ready
+        let waiting = exports.jobs.filter { $0.status.queued }
+        if exports.running || exports.issue != nil || !finished.isEmpty || !waiting.isEmpty {
+            let phase: Phase = exports.issue != nil ? .warning : exports.running ? .working : waiting.isEmpty ? .ready : .paused
             let title: String
             if exports.issue != nil { title = actText("Export update") }
             else if exports.running {
-                title = exports.phase == .rendering ? actText("Rendering video") : actText("Preparing video")
-            } else { title = actText("Export complete") }
+                switch exports.phase {
+                case .rendering: title = actText("Rendering video")
+                case .checking: title = actText("Checking video")
+                default: title = actText("Preparing video")
+                }
+            } else if !waiting.isEmpty { title = actText("Exports staged") }
+            else { title = actText("Export complete") }
             var detail: [String] = []
             if let message = exports.issue { detail.append(NSLocalizedString(message, comment: "")) }
             if !finished.isEmpty { detail.append(actFormat("Videos ready · %lld", Int64(finished.count))) }
-            let identity = exports.active?.id.uuidString ?? finished.last?.id.uuidString ?? "export-update"
+            if !waiting.isEmpty { detail.append(actFormat("Exports waiting · %lld",Int64(waiting.count))) }
+            let identity = exports.attempt?.uuidString ?? waiting.first?.id.uuidString ?? finished.last?.id.uuidString ?? "export-update"
             items.append(.init(slot: .exports, token: identity, phase: phase, title: title,
                                detail: detail.joined(separator: "\n"),
                                primary: .init(actText("Open exports"), "arrow.up.right", perform: openExports)))

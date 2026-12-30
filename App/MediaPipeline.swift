@@ -1056,6 +1056,43 @@ enum MediaPipeline {
         return ticks.value
     }
 
+    /// The duration of a muxed file can be correct while one track has
+    /// ended much earlier. Compare each observed extent to the actual
+    /// authored graph, not the last opaque native export callback.
+    private static func hasRetimedCoverage(_ url: URL, prepared: PreparedMedia, durationTicks: Int64) async throws -> Bool {
+        func clock(_ t: CMTime) -> Int64? {
+            guard t.isNumeric, t.epoch == 0 else { return nil }
+            let converted = CMTimeConvertScale(t, timescale:Project.timescale, method:.roundHalfAwayFromZero)
+            return converted.isNumeric ? converted.value : nil
+        }
+        let output = AVURLAsset(url:url,options:[AVURLAssetPreferPreciseDurationAndTimingKey:true])
+        let picture = try await output.loadTracks(withMediaType:.video)
+        let sound = try await output.loadTracks(withMediaType:.audio)
+        guard picture.count == 1, let video = picture.first,
+              let container = clock(try await output.load(.duration)),
+              let videoEnd = clock(CMTimeRangeGetEnd(try await video.load(.timeRange))) else { return false }
+        var expectedAudioEnd: Int64?
+        for track in try await prepared.composition.loadTracks(withMediaType:.audio) {
+            guard let lane = track as? AVCompositionTrack else { return false }
+            for segment in lane.segments where !segment.isEmpty {
+                guard let end = clock(CMTimeRangeGetEnd(segment.timeMapping.target)), end > 0 else { return false }
+                expectedAudioEnd = max(expectedAudioEnd ?? 0,min(durationTicks,end))
+            }
+        }
+        guard prepared.hasAudio == (expectedAudioEnd != nil) else { return false }
+        let audioEnd: Int64?
+        if expectedAudioEnd != nil {
+            guard sound.count == 1, let audio = sound.first,
+                  let end = clock(CMTimeRangeGetEnd(try await audio.load(.timeRange))) else { return false }
+            audioEnd = end
+        } else {
+            guard sound.isEmpty else { return false }
+            audioEnd = nil
+        }
+        return RetimedExportCoverage.accepts(duration:durationTicks,container:container,pictureEnd:videoEnd,
+                                              expectedAudioEnd:expectedAudioEnd,audioEnd:audioEnd)
+    }
+
     static func export(_ prepared: PreparedMedia, to destination: URL,
                        captionPlan: CaptionBurnPlan? = nil) async throws {
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4" else {
@@ -1123,6 +1160,29 @@ enum MediaPipeline {
             session.timeRange = CMTimeRange(start: .zero, duration: prepared.duration)
             session.shouldOptimizeForNetworkUse = true
             try await session.export(to: scratch, as: .mp4)
+            if prepared.hasScaledPicture, prepared.hasAudio, !resolution.exceedsUHD,
+               let durationTicks = exactProjectTicks(prepared.duration),
+               CaptionFrameSequence(durationTicks: durationTicks) != nil,
+               try await hasRetimedCoverage(scratch,prepared:prepared,durationTicks:durationTicks) == false {
+                // Build 263 produced 13.366s of picture and 6.663s of
+                // audio for a 13.5s graph. Discard these private scratch
+                // bytes and use the exact picture/independent audio writer.
+                // Keep the successful one-pass fast path for normal exports.
+                try Task.checkCancellation()
+                try fm.removeItem(at:scratch)
+                let overlay = CaptionFrameOverlay.clean(width:width,height:height,durationTicks:durationTicks)
+                try await CaptionBurnExport.export(composition:prepared.composition,visuals:prepared.visuals,
+                    audioMix:prepared.audioMix,duration:prepared.duration,overlay:overlay,
+                    blackOnly:!prepared.hasPicture,to:scratch)
+                guard try await hasRetimedCoverage(scratch,prepared:prepared,durationTicks:durationTicks)
+                else { throw PipelineIssue.unsupported("The retimed export lost picture or audio coverage. No incomplete file was published.") }
+#if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--angel-speed-smoke") {
+                    let marker = fm.temporaryDirectory.appendingPathComponent("Angel-retimed-extent-retry.txt")
+                    try? Data("RETIMED_EXTENT_RETRY_V1: actual failed native candidate discarded and replacement extent verified".utf8).write(to:marker,options:.atomic)
+                }
+#endif
+            }
         }
         try Task.checkCancellation()
         // Re-open our temporary output; a successful callback alone does not

@@ -363,6 +363,8 @@ if not any("SMART_CROP_BACKGROUND_V1" in observation for observation in receipt.
     sys.exit("Background crop qualification is missing")
 if not any("FRAMING_ADMISSION_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Framing conflict admission and Undo proof missing")
+if not any("EXPORT_RESUME_HOST_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Explicit staged export host proof missing")
 if not any("BACKGROUND_MOVIE_SNAPSHOT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background movie snapshot native fixture missing")
 if not any("DIRECT_TIMELINE_V1" in observation for observation in receipt.get("observations", [])):
@@ -379,7 +381,9 @@ if not any("BACKGROUND_IMPORT_V1" in observation for observation in receipt.get(
     sys.exit("Background import qualification is missing")
 if not any("FIRST_VIDEO_IMPORT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("First video import qualification missing")
-print("Nonmodal scan, crop, import and snapshot export smoke passed")
+if not any("BACKUP_PREFLIGHT_HOST_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Production backup preflight receipt missing")
+print("Nonmodal scan, crop, import, snapshot export and backup check smoke passed")
 PYSCANUI
 assert_alive
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
@@ -452,7 +456,7 @@ launch --angel-speed-smoke
 speed="$DATA/tmp/angel-speed-receipt.json"
 wait_file "$speed" 420
 cp "$speed" "$OUT/Angel-speed-receipt.json"
-for fixture in Angel-silent-split.mp4 Angel-silent-split-native-control.mp4 Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4; do
+for fixture in Angel-retimed-extent-retry.txt Angel-silent-split.mp4 Angel-silent-split-native-control.mp4 Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4; do
   if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
 done
 python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
@@ -461,6 +465,8 @@ with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native speed smoke did not pass; see Angel-speed-receipt.json")
+if not any("RETIMED_AUDIO_EXTENT_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Retimed native terminal audio extent witness missing")
 if not any("SILENT_SPLIT_GRID_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Silent split picture grid witness missing")
 if not any("VELOCITY_V1" in observation for observation in receipt.get("observations", [])):
@@ -673,6 +679,20 @@ sleep 2
 screenshot "$OUT/31-independent-sequences.png"
 cp "$DATA/tmp/angel-sequence-ready" "$OUT/Angel-sequence-ready.txt"
 
+
+# Actual shipping export queue qualification (not a fixture-only app).
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-export-studio-smoke
+export_studio="$DATA/tmp/angel-export-studio-receipt.json"
+wait_file "$export_studio" 600
+cp "$export_studio" "$OUT/Angel-export-studio-receipt.json"
+python3 - "$OUT/Angel-export-studio-receipt.json" <<'PYEXPORT'
+import json,sys
+receipt=json.load(open(sys.argv[1]))
+if receipt.get("ok") is not True or not any("EXPORT_STUDIO_V1" in item for item in receipt.get("observations", [])):
+    sys.exit("Native Export Studio qualification failed: " + repr(receipt))
+PYEXPORT
+assert_alive
 
 # Exercise real XCUIAutomation gestures on the same disposable simulator;
 # retain the native test result and fail rather than treating a screen capture

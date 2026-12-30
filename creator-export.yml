@@ -1,0 +1,44 @@
+name: ExportFixture
+options:
+  bundleIdPrefix: io.github.triple6xseven.fixture
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  ZXCEditing:
+    path: .
+settings:
+  base:
+    GENERATE_INFOPLIST_FILE: YES
+    SWIFT_VERSION: "5.0"
+  configs:
+    Debug:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG"
+targets:
+  ExportFixture:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes: [ZXCApp.swift]
+      - path: CreatorFixtures/Export/Host
+    dependencies:
+      - package: ZXCEditing
+        product: EditingCore
+    settings:
+      base:
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+  ExportInteractions:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [CreatorFixtures/Export/Interactions]
+    dependencies:
+      - target: ExportFixture
+schemes:
+  ExportFixture:
+    build:
+      targets:
+        ExportFixture: all
+    test:
+      targets: [ExportInteractions]

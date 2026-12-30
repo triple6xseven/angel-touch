@@ -215,7 +215,8 @@ enum CaptionBurnExport {
             let pictureTransform = try await pictureTrack.load(.preferredTransform)
             nominalFPS = try await pictureTrack.load(.nominalFrameRate)
             guard (try await pictureAsset.loadTracks(withMediaType: .audio)).isEmpty,
-                  pictureDuration.isNumeric, pictureDuration >= input.duration - tolerance,
+                  pictureDuration.isNumeric,
+                  pictureDuration >= input.duration - CMTimeMultiply(tolerance,multiplier:6),
                   pictureDuration <= input.duration + tolerance,
                   pictureSize == exportVisuals.renderSize, pictureTransform.isIdentity else {
                 throw CaptionStreamIssue.invalidTimeline
@@ -237,7 +238,9 @@ enum CaptionBurnExport {
         let audioReader: AVAssetReader?
         if audioTracks.isEmpty { audioReader = nil } else {
             let original = try AVAssetReader(asset: input.composition)
-            original.timeRange = CMTimeRange(start: .zero, duration: input.duration)
+            if CMTimeCompare(try await input.composition.load(.duration),input.duration) != 0 {
+                original.timeRange = CMTimeRange(start:.zero,duration:input.duration)
+            }
             cancellation.register(original)
             audioReader = original
         }
@@ -379,7 +382,7 @@ enum CaptionBurnExport {
                         throw reader.error ?? CaptionStreamIssue.cannotRead
                     }
                     pictureReaderEnded = true
-                    if audioTracks.isEmpty, let tick = cursor.terminalRecoveryTick {
+                    if let tick = cursor.terminalRecoveryTick {
                         // Build 242 proved a missing 75th silent frame. The
                         // native intermediate can omit several terminal
                         // ticks, not just 149/150. Recover only the bounded

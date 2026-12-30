@@ -78,12 +78,20 @@ private struct SectionLine: View {
     }
 }
 
+private struct BackupCheckRequest: Identifiable {
+    let id = UUID()
+    let draftID: String
+    let document: ProjectDocument
+    let title: String
+    let epoch: UUID
+}
+
 private enum DeskError: LocalizedError {
     case empty, cannotSplit, photosUnavailable, selectionChanged, invalidFraming, motionConflictsWithMultiView, invalidHighlightSource, staleHighlights
     case invalidCaptionSource, staleCaptionReview, noCaptions, captionDestinationExists
     case noBurnCaptions, movieDestinationExists
     case invalidBeatSource, staleBeatGuide, noNearbyBeat, seekInProgress
-    case staleAudioMix, staleColorGrade
+    case staleAudioMix, staleColorGrade, staleBackupCheck
     var errorDescription: String? {
         switch self {
         case .empty: return "Add a video, photo or audio file first."
@@ -106,6 +114,7 @@ private enum DeskError: LocalizedError {
         case .seekInProgress: return "Wait for the current timeline seek to finish before using a beat marker."
         case .staleAudioMix: return "The selected source clip changed. Open Audio mix again."
         case .staleColorGrade: return "The selected source clip changed. Open Color grade again."
+        case .staleBackupCheck: return String(localized: "The draft or backup sizes changed. Check backup limits again.")
         }
     }
 }
@@ -187,6 +196,7 @@ private final class CutDesk: ObservableObject {
     @Published private(set) var workspaceEpoch = UUID()
     @Published private(set) var drafts: [WorkspaceDraft] = []
     @Published private(set) var backupReceipt: URL?
+    @Published var backupCheck: BackupCheckRequest?
     private var projectID = WorkspaceProjects.legacyID
     private let recordsLastProject: Bool
     init(recordsLastProject: Bool = true) { self.recordsLastProject = recordsLastProject }
@@ -208,6 +218,25 @@ private final class CutDesk: ObservableObject {
     var canPrepareImport: Bool { scanOperation == nil && operation == nil && pendingImport == nil && !backgroundRenderActive }
 
     func setBackgroundRenderActive(_ value:Bool) { backgroundRenderActive=value }
+
+    /// Explicitly resume an already staged job without creating a redundant
+    /// export of the currently displayed sequence. The queue retains its own
+    /// immutable input and re-verifies source identity before rendering.
+    @discardableResult
+    func resumeStagedMovies(_ queue: BackgroundMovieQueue, crops: FastCropController,
+                            foreground: Bool) -> Bool {
+        guard foreground, operation == nil, scanOperation == nil, !backgroundRenderActive,
+              !crops.running, !crops.saving, queue.ready, !queue.running, !queue.state.paused,
+              queue.jobs.contains(where: { $0.status.queued }) else { return false }
+        player.pause()
+        let started = queue.resume { [weak self,weak crops] in
+            self?.setBackgroundRenderActive(false)
+            crops?.resumeIfForeground()
+        }
+        if started { setBackgroundRenderActive(true) }
+        return started
+    }
+
 
     func captureBackgroundMovie(style:CaptionBurnStyle?=nil)throws -> BackgroundExportSnapshot {
         guard isProjectOpen else { throw BackgroundExportSnapshot.Issue.empty }
@@ -311,16 +340,38 @@ private final class CutDesk: ObservableObject {
 
     func cancelOperation() { operation?.cancel() }
 
-    func createBackup(_ draft: WorkspaceDraft) async {
+    func requestBackupCheck(_ draft: WorkspaceDraft) async {
         guard !isProjectOpen else { return }
+        await run("Checking backup limits", allowClosed: true) { [self] in
+            let snapshot = try WorkspaceProjects.backupSnapshot(draft.id)
+            try Task.checkCancellation()
+            backupCheck = BackupCheckRequest(draftID: draft.id, document: snapshot.document,
+                                             title: snapshot.title, epoch: workspaceEpoch)
+        }
+    }
+
+    func createBackup(_ request: BackupCheckRequest, report: BackupPreflight) async {
+        guard !isProjectOpen, operation == nil, report.fitsFormat else { return }
         await run("Preparing project backup", allowClosed: true) { [self] in
-            let snapshot = try WorkspaceProjects.readDocument(draft.id)
-            let url: URL
-            if snapshot.sequences.count == 1, snapshot.activeSequenceID == ProjectDocument.legacySequenceID,
-               snapshot.sequences.first?.title == "Sequence 1" {
-                url = try await PortableDraftArchive.create(project: snapshot.activeProject, title: draft.title)
-            } else {
-                url = try await PortableDraftArchive.create(document: snapshot, title: draft.title)
+            guard workspaceEpoch == request.epoch, !isProjectOpen else { throw DeskError.staleBackupCheck }
+            let snapshot = try WorkspaceProjects.backupSnapshot(request.draftID)
+            guard snapshot.document == request.document, snapshot.title == request.title else {
+                throw DeskError.staleBackupCheck
+            }
+            let checked = try await BackupPreflight.inspect(document: snapshot.document, title: snapshot.title)
+            try Task.checkCancellation()
+            let current = try WorkspaceProjects.backupSnapshot(request.draftID)
+            guard workspaceEpoch == request.epoch, !isProjectOpen, checked == report, checked.fitsFormat,
+                  current.document == request.document, current.title == request.title else {
+                throw DeskError.staleBackupCheck
+            }
+            // The archive writer still checks and hashes each actual original;
+            // the advisory preflight is not a permission to skip validation.
+            let url:URL
+            if BackupPreflight.usesLegacyManifest(current.document){
+                url=try await PortableDraftArchive.create(project:current.document.activeProject,title:current.title)
+            }else{
+                url=try await PortableDraftArchive.create(document:current.document,title:current.title)
             }
             backupReceipt = url
         }
@@ -337,6 +388,7 @@ private final class CutDesk: ObservableObject {
 
     func openProject(_ id: String) async {
         guard !isProjectOpen, operation == nil else { return }
+        backupCheck = nil
         await run("Opening project", allowClosed: true) { [self] in
             let next = try WorkspaceProjects.readDocument(id)
             try await replace(next.activeProject, selecting: nil, persist: false)
@@ -360,6 +412,7 @@ private final class CutDesk: ObservableObject {
 
     func newProject(persistEmpty: Bool = true) async {
         guard !isProjectOpen, operation == nil else { return }
+        backupCheck = nil
         await run("Creating project", allowClosed: true) { [self] in
             let id = UUID().uuidString
             let value = Project()
@@ -1951,6 +2004,85 @@ private final class CutDesk: ObservableObject {
         return "Real local motion scan captured source A, selected B while active, decoded A and left the project unchanged; result stayed pending until explicit Review."
     }
 
+    /// Verify the actual Projects admission path on a disposable draft. A
+    /// prior preflight cannot authorize a renamed or changed draft.
+    func debugBackupCheckHost() async throws -> String {
+        let test=CutDesk(recordsLastProject:false)
+        await test.newProject(persistEmpty:false)
+        guard test.isProjectOpen,let first=test.activeSequenceID else{throw DeskError.empty}
+        let id=test.projectID
+        let fixture=FileManager.default.temporaryDirectory.appendingPathComponent("angel-backup-check-"+UUID().uuidString+".png")
+        var assets:[MediaAsset]=[],restoredAssets:[MediaAsset]=[]
+        var restoredID:String?
+        defer {
+            test.closeProject()
+            if (try? WorkspaceProjects.remove(id)) != nil {for asset in assets{try? MediaPipeline.discardUncommittedImport(asset)}}
+            if let restoredID,(try? WorkspaceProjects.remove(restoredID)) != nil{for asset in restoredAssets{try? MediaPipeline.discardUncommittedImport(asset)}}
+            try? FileManager.default.removeItem(at:fixture)
+            if let archive=test.backupReceipt{try? FileManager.default.removeItem(at:archive.deletingLastPathComponent())}
+        }
+        try DebugRenderSmoke.fixture(to:fixture)
+        await test.importFiles([fixture])
+        assets=test.project.assets
+        guard assets.count==1,let original=assets.first else{throw DeskError.empty}
+        let source=try MediaPipeline.mediaURL(for:original),bytes=try Data(contentsOf:source)
+        await test.createSequence(title:"Second sequence")
+        guard let second=test.activeSequenceID,second != first else{throw DeskError.selectionChanged}
+        await test.addExistingAsset(original.id,epoch:test.workspaceEpoch)
+        await test.setCanvas(width:640,height:360)
+        await test.selectSequence(first)
+        guard let before=test.sequenceDocument,before.sequences.count==2 else{throw DeskError.selectionChanged}
+        test.closeProject()
+        guard let draft=test.drafts.first(where:{$0.id==id}) else{throw DeskError.empty}
+        await test.requestBackupCheck(draft)
+        guard let request=test.backupCheck else{throw DeskError.staleBackupCheck}
+        let report=try await BackupPreflight.inspect(document:request.document,title:request.title)
+        guard report.fitsFormat,report.payloadBytes==UInt64(bytes.count),report.items.first?.clipCount==2,
+              test.backupReceipt==nil else{throw DeskError.staleBackupCheck}
+
+        // A non-active sequence changes, with the same project ID, title
+        // and original byte sizes. The old approval must still be rejected.
+        var altered=before
+        try altered.select(second)
+        var edit=altered.activeProject;edit.canvasWidth=800
+        try altered.commitActive(edit,expectedSequenceID:second)
+        try altered.select(first)
+        try WorkspaceProjects.saveEditingDocument(altered,id:id,expected:before)
+        test.backupCheck=nil;await test.createBackup(request,report:report)
+        guard test.backupReceipt==nil else{throw DeskError.staleBackupCheck}
+        test.refreshDrafts()
+        guard let updated=test.drafts.first(where:{$0.id==id}) else{throw DeskError.empty}
+        await test.requestBackupCheck(updated)
+        guard let beforeRename=test.backupCheck else{throw DeskError.staleBackupCheck}
+        let beforeRenameReport=try await BackupPreflight.inspect(document:beforeRename.document,title:beforeRename.title)
+        try WorkspaceProjects.rename(id,title:"Synthetic changed title")
+        test.backupCheck=nil;await test.createBackup(beforeRename,report:beforeRenameReport)
+        guard test.backupReceipt==nil else{throw DeskError.staleBackupCheck}
+        test.refreshDrafts()
+        guard let changed=test.drafts.first(where:{$0.id==id}) else{throw DeskError.empty}
+        await test.requestBackupCheck(changed)
+        guard let fresh=test.backupCheck else{throw DeskError.staleBackupCheck}
+        let freshReport=try await BackupPreflight.inspect(document:fresh.document,title:fresh.title)
+        test.backupCheck=nil
+        guard freshReport.fitsFormat,fresh.title=="Synthetic changed title",fresh.document==altered else{throw DeskError.staleBackupCheck}
+        await test.createBackup(fresh,report:freshReport)
+        guard let archive=test.backupReceipt,let size=try archive.resourceValues(forKeys:[.fileSizeKey]).fileSize,
+              UInt64(size)==freshReport.archiveBytes,try WorkspaceProjects.backupSnapshot(id).document==altered else{throw DeskError.staleBackupCheck}
+        let restored=try await PortableDraftArchive.restore(archive)
+        restoredID=restored
+        let reopened=try WorkspaceProjects.readDocument(restored)
+        restoredAssets=reopened.assets
+        guard reopened.sequences.count==2,reopened.assets.count==1,
+              reopened.assets.first?.id != original.id,
+              try reopened.project(sequenceID:first).clips.count==1,
+              try reopened.project(sequenceID:second).clips.count==1,
+              try reopened.project(sequenceID:second).canvasWidth==800,
+              let copy=restoredAssets.first,
+              try Data(contentsOf:MediaPipeline.mediaURL(for:copy))==bytes,
+              try Data(contentsOf:source)==bytes else{throw DeskError.staleBackupCheck}
+        return "BACKUP_PREFLIGHT_HOST_V1: actual original counted once across two sequences, stale inactive sequence and rename refused, exact measured v2 archive length, both sequences independently restored, original unchanged."
+    }
+
     /// Separate synthetic-only document. Exercise the real read-only lane
     /// and approved commit without touching the displayed demo or its files.
     func debugBackgroundCrop() async throws -> String {
@@ -2080,7 +2212,22 @@ private final class CutDesk: ObservableObject {
         guard let track=tracks.first,let duration=try? await video.load(.duration),duration.seconds>0 else { throw DeskError.empty }
         let size=try await track.load(.naturalSize)
         guard abs(size.width)==320,abs(size.height)==180 else { throw DeskError.selectionChanged }
-        return "BACKGROUND_MOVIE_SNAPSHOT_V1: actual independent 320×180 MP4 rendered while a real editor canvas edit to 360×200 succeeded, earlier snapshot receipt classified correctly, source bytes unchanged. No preview item replaced by export."
+        // Exercise the same explicit resume host offered in the shipping
+        // queue. The earlier capture belongs to the old canvas.
+        let variant = try ExportPreset(name:"Small variant",width:320,height:320)
+        guard queue.enqueue(captured,presets:[variant]), !queue.running,
+              queue.jobs.filter({ $0.status.queued }).count == 1 else { throw DeskError.selectionChanged }
+        let crops = FastCropController()
+        let staged = queue.jobs
+        guard !test.resumeStagedMovies(queue,crops:crops,foreground:false), queue.jobs == staged,
+              test.resumeStagedMovies(queue,crops:crops,foreground:true), test.backgroundRenderActive
+        else { throw DeskError.selectionChanged }
+        await queue.waitForCurrent()
+        guard !queue.running,!test.backgroundRenderActive,queue.issue == nil,
+              queue.receipts.count == 2,queue.receipts.allSatisfy({ $0.snapshot == captured }),
+              test.project.canvasWidth == 360,try Data(contentsOf:url) == bytes
+        else { throw NSError(domain:"Angel.BackgroundMovieSmoke",code:2,userInfo:[NSLocalizedDescriptionKey:queue.issue ?? "Staged export host failed."]) }
+        return "EXPORT_RESUME_HOST_V1: explicit staged job starts once with old sequence snapshot; unavailable foreground rejects without mutation; render lease released. | BACKGROUND_MOVIE_SNAPSHOT_V1: actual independent 320×180 MP4 rendered while a real editor canvas edit to 360×200 succeeded, earlier snapshot receipt classified correctly, source bytes unchanged. No preview item replaced by export."
     }
 
     func debugBackgroundImport() async throws -> String {
@@ -2879,7 +3026,8 @@ struct EditorView: View {
                     let timeline = try await desk.debugDirectTimeline()
                     let sequences = try await desk.debugSequenceWorkspace()
                     let creator = try await desk.debugCreatorShelfHost()
-                    receipt = .init(ok: true, observations: [motion, crop, imported, movie, timeline, sequences, creator])
+                    let backup = try await desk.debugBackupCheckHost()
+                    receipt = .init(ok: true, observations: [motion, crop, imported, movie, timeline, sequences, creator, backup])
                 } catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
                 if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
             }
@@ -2909,6 +3057,13 @@ struct EditorView: View {
             }
             if ProcessInfo.processInfo.arguments.contains("--zxc-smoke") {
                 await DebugRenderSmoke.run()
+            }
+            if ProcessInfo.processInfo.arguments.contains("--angel-export-studio-smoke") {
+                let path = FileManager.default.temporaryDirectory.appendingPathComponent("angel-export-studio-receipt.json")
+                let receipt: DebugHighlightSmoke.Receipt
+                do { receipt = .init(ok:true,observations:[try await DebugExportStudioSmoke.run()]) }
+                catch { receipt = .init(ok:false,observations:[error.localizedDescription]) }
+                if let data = try? JSONEncoder().encode(receipt) { try? data.write(to:path,options:.atomic) }
             }
             if ProcessInfo.processInfo.arguments.contains("--angel-speed-smoke") {
                 let receiptPath = FileManager.default.temporaryDirectory.appendingPathComponent("angel-speed-receipt.json")
@@ -3141,6 +3296,19 @@ struct EditorView: View {
                 }
                 Button("Cancel", role: .cancel) { pendingSequenceRemoval = nil }
             } message: { Text("Other sequences and original media will remain.") }
+        .sheet(item: $desk.backupCheck) { request in
+            NavigationStack {
+                BackupPreflightPanel(document: request.document, title: request.title) { report in
+                    desk.backupCheck = nil
+                    Task { await desk.createBackup(request, report: report) }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { desk.backupCheck = nil }
+                    }
+                }
+            }
+        }
         .fullScreenCover(item: $studio) { request in
             PhotoStudio(request: request, addToTimeline: studioAppender)
         }
@@ -3173,7 +3341,9 @@ struct EditorView: View {
             }.preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showBackgroundMovies) {
-            BackgroundMoviePanel(queue:backgroundMovie,isCurrent:{ desk.matchesBackgroundMovie($0) })
+            BackgroundMoviePanel(queue:backgroundMovie,
+                                 resumeStaged:{ desk.resumeStagedMovies(backgroundMovie,crops:fastCrop,foreground:scenePhase == .active) },
+                                 isCurrent:{ desk.matchesBackgroundMovie($0) })
                 .presentationDetents([.medium,.large])
         }
         .sheet(isPresented: $showFastCrop, onDismiss: {
@@ -3908,7 +4078,8 @@ struct EditorView: View {
     }
 
     private var movieUpdates: Bool {
-        backgroundMovie.running || !backgroundMovie.receipts.isEmpty || backgroundMovie.issue != nil
+        backgroundMovie.running || !backgroundMovie.receipts.isEmpty || backgroundMovie.issue != nil ||
+            backgroundMovie.jobs.contains(where: { $0.status.queued })
     }
     private var cropUpdates: Bool {
         guard let batch = fastCrop.batch else { return false }
@@ -4016,9 +4187,11 @@ struct EditorView: View {
                         Button {
                             closeTasks { showBackgroundMovies = true }
                         } label: {
+                            let waiting = backgroundMovie.jobs.filter { $0.status.queued }.count
                             Label(backgroundMovie.running ? "Rendering in background" :
-                                    backgroundMovie.issue != nil ? "Export notice" : "\(backgroundMovie.receipts.count) exports ready",
-                                  systemImage: "film")
+                                    backgroundMovie.issue != nil ? "Export notice" :
+                                    waiting > 0 ? actFormat("Exports waiting · %lld",Int64(waiting)) :
+                                    "\(backgroundMovie.receipts.count) exports ready", systemImage: "film")
                         }
                     }
                     if cropUpdates, let batch = fastCrop.batch {
@@ -4166,7 +4339,7 @@ struct EditorView: View {
                        open: { id in Task { await desk.openProject(id) } },
                        studio: { studio = StudioRequest() },
                        refresh: { desk.refreshDrafts() },
-                       backup: { draft in Task { await desk.createBackup(draft) } },
+                       backup: { draft in Task { await desk.requestBackupCheck(draft) } },
                        restoreBackup: { url in Task { await desk.restoreBackup(url) } },
                        backupReceipt: desk.backupReceipt,
                        cancelOperation: { desk.cancelOperation() },

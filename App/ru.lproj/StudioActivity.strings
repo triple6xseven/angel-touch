@@ -48,3 +48,6 @@
 "Keep task" = "Оставить задачу";
 "Hiding the widget keeps this task. Confirm only if you want to stop or discard it." = "Если хотите освободить экран, скройте виджет. Подтверждение остановит задачу или удалит результат.";
 "Floating task widget" = "Плавающий виджет задач";
+"Checking video" = "Проверка видео";
+"Exports staged" = "Экспорт в очереди";
+"Exports waiting · %lld" = "Ожидают экспорта · %lld";
