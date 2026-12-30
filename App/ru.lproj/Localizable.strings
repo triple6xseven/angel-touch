@@ -754,3 +754,16 @@
 "privacy.links" = "Сервисы, куда вы отправляете файлы, и GitHub могут использовать интернет. Обсуждения на GitHub публичны. Не прикладывайте личные материалы.";
 "Analysis cache on disk" = "Кэш анализа на диске";
 "Session cache entries" = "Записи кэша в памяти";
+
+"Original preview only. Your changes are preserved." = "Только просмотр оригинала. Изменения сохранены.";
+"Back to edits" = "К изменениям";
+"Compare original" = "Сравнить с оригиналом";
+"Find plates" = "Найти номера";
+"Possible plate regions. Choose one and verify the whole plate is covered." = "Возможные номера. Выберите область и проверьте, что весь номер закрыт.";
+"Region %lld" = "Область %lld";
+"No reliable plate text found. Choose the region manually." = "Надёжно читаемый номер не найден. Выберите область вручную.";
+"Local plate suggestions are unavailable. Choose the region manually." = "Локальный поиск номеров недоступен. Выберите область вручную.";
+"Track from this frame" = "Отслеживать с этого кадра";
+"Draw region" = "Нарисовать область";
+"Cancel drawing" = "Отменить выделение";
+"Drag a rectangle around what you want to cover." = "Проведите рамку вокруг области, которую нужно закрыть.";

@@ -375,9 +375,15 @@ with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native privacy smoke did not pass; see Angel-privacy-receipt.json")
+if not any("PLATE_OCR_PROPOSALS_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Local plate OCR proposal qualification missing")
+if not any("BIDIRECTIONAL_PRIVACY_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Middle-frame tracking proof missing")
+if not any("PRIVACY_DRAW_REGION_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Direct raw privacy geometry proof missing")
 print("Native privacy smoke receipt passed")
 PYPRIVACY
-for name in Angel-privacy-before.png Angel-privacy-blur.png Angel-privacy-tracked-cover.png; do
+for name in Angel-privacy-before.png Angel-privacy-blur.png Angel-privacy-tracked-cover.png Angel-privacy-plate-source.png Angel-privacy-plate-cover.png Angel-privacy-anchor-before.png Angel-privacy-anchor-after.png Angel-privacy-drawn-cover.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   file -b "$actual" | grep -q '^PNG image data,'
@@ -598,3 +604,19 @@ wait_file "$DATA/tmp/angel-markup-ready" 60
 sleep 2
 screenshot "$OUT/25-fast-markup.png"
 assert_alive
+
+# Read-only original comparison: same seeded photo and exact same edit recipe.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-markup-ready"
+launch --angel-markup-demo --angel-markup-compare
+wait_file "$DATA/tmp/angel-markup-ready" 60
+[[ "$(cat "$DATA/tmp/angel-markup-ready")" == original-read-only ]]
+screenshot "$OUT/26-fast-photo-original.png"
+assert_alive
+python3 - "$OUT/25-fast-markup.png" "$OUT/26-fast-photo-original.png" <<'PYCOMPARE'
+import hashlib, struct, sys
+images = [open(path, "rb").read() for path in sys.argv[1:]]
+assert all(image.startswith(b"\x89PNG\r\n\x1a\n") for image in images)
+assert struct.unpack(">II", images[0][16:24]) == struct.unpack(">II", images[1][16:24])
+assert hashlib.sha256(images[0]).digest() != hashlib.sha256(images[1]).digest(), "Original and edited comparison must produce distinct native screens"
+PYCOMPARE

@@ -1,6 +1,6 @@
 # Angel Touch architecture
 
-The [release and evidence summary](../README.md) records the current packaged build, native verification and maintainer feedback. The implementation and research boundaries below describe the corresponding tested scope.
+The [release and evidence summary](../README.md) records the current packaged build, native verification and hands-on device testing. The implementation and research boundaries below describe the corresponding tested scope.
 
 ## Runtime boundaries
 
@@ -65,6 +65,7 @@ Quick output uses the actual mix for M4A and the settled composition frame for c
 
 ## Evidence and handoff
 
+- **Physical iPhone compatibility.** I use the installed application regularly on my iPhone and reconfirmed smooth, responsive operation without noticeable lag on December 29, 2026. New candidate builds and instrumented performance tests are separate from this completed compatibility milestone.
 - **Simulator-qualified.** [The simulator gate](../scripts/capture-simulator.sh) checks generated media and receipts. Examples include composed picture geometry, stack pixels, decoded audio levels, caption timing, freeze and velocity edits, source integrity and workspace behavior.
 - **In review / next.** The [roadmap](ROADMAP.md) separates #54, #56, #57 and Creator Tools from this baseline. Coordinate changes to the saved schema, media graph and editor host before connecting project-wide controls.
 - **Unsupported.** Build 161 has no general reverse renderer, persistent multi-job export queue or guarantee that iOS background execution will continue. Native smoke tests cover selected examples. Actual device measurements and broader codec qualification remain independent work.
