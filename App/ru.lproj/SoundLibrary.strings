@@ -81,3 +81,7 @@
 "Track %lld" = "Дорожка %lld";
 "WAV · 48 kHz · Stereo · %.2f s" = "WAV · 48 кГц · Стерео · %.2f с";
 "Your original file and copies already in projects will stay in place." = "Исходный файл и уже добавленные в проекты копии сохранятся.";
+"Select up to 50 audio files at once." = "Выберите не более 50 аудиофайлов за раз.";
+"Importing %lld of %lld sounds" = "Импорт %lld из %lld";
+"Added %lld · Duplicates %lld · Failed %lld · Not processed %lld" = "Добавлено %lld · Дубликаты %lld · Ошибки %lld · Не обработано %lld";
+"Import up to 50 audio files from Files, drop one recording here, or save a copy from the clip mixer." = "Импортируйте до 50 аудиофайлов из «Файлов», перетащите запись или сохраните копию из микшера клипа.";

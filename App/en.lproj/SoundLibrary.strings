@@ -81,3 +81,7 @@
 "Track %lld" = "Track %lld";
 "WAV · 48 kHz · Stereo · %.2f s" = "WAV · 48 kHz · Stereo · %.2f s";
 "Your original file and copies already in projects will stay in place." = "Your original file and copies already in projects will stay in place.";
+"Select up to 50 audio files at once." = "Select up to 50 audio files at once.";
+"Importing %lld of %lld sounds" = "Importing %lld of %lld sounds";
+"Added %lld · Duplicates %lld · Failed %lld · Not processed %lld" = "Added %lld · Duplicates %lld · Failed %lld · Not processed %lld";
+"Import up to 50 audio files from Files, drop one recording here, or save a copy from the clip mixer." = "Import up to 50 audio files from Files, drop one recording here, or save a copy from the clip mixer.";

@@ -1863,7 +1863,24 @@ private final class CutDesk: ObservableObject {
             try? FileManager.default.removeItem(at:scratch)
             DemoFixture.discardAudio(at:source)
         }
-        let item=try await shelf.add(source)
+        let duplicate=scratch.appendingPathComponent("Same bytes.wav")
+        let invalid=scratch.appendingPathComponent("Not audio.wav")
+        try bytes.write(to:duplicate,options:.withoutOverwriting)
+        try Data("Invalid audio".utf8).write(to:invalid,options:.withoutOverwriting)
+        let batchReceipt=try await shelf.addBatch([source,duplicate,invalid])
+        let libraryItems=try await shelf.list()
+        guard batchReceipt.results == [.added,.duplicate,.failed],
+              batchReceipt.remaining==0,libraryItems.count==1,let item=libraryItems.first,
+              try Data(contentsOf:source)==bytes,try Data(contentsOf:duplicate)==bytes
+        else{throw DeskError.selectionChanged}
+        let cancelShelf=SoundShelfStore(root:scratch.appendingPathComponent("Cancelled library",isDirectory:true))
+        let cancelled=try await cancelShelf.addBatch([source,duplicate]) { progress in
+            if progress.completed==1 { withUnsafeCurrentTask { $0?.cancel() } }
+        }
+        let cancelItems=try await cancelShelf.list()
+        guard cancelled.results == [.added],cancelled.remaining==1,cancelItems.count==1,
+              try Data(contentsOf:try await cancelShelf.url(for:cancelItems[0]))==bytes
+        else{throw DeskError.selectionChanged}
         let verifiedURL=try await shelf.url(for:item)
         await test.createSequence(title:"Second edit")
         guard let second=test.activeSequenceID,second != first,
@@ -1906,7 +1923,7 @@ private final class CutDesk: ObservableObject {
         guard test.project==groupBefore,test.timelineSession.selectedIDs==selection.ids else{throw DeskError.selectionChanged}
         await test.undo(true)
         guard test.project==plan.projectAfter,test.timelineSession.selectedIDs==plan.after.ids else{throw DeskError.selectionChanged}
-        return "SOUND_SHELF_HOST_V1: stale same-document sequence insertion refused, one independent project audio copy, Undo/Redo, reopened after shelf removal. | CREATOR_BATCH_HOST_V1: production duplicate group and exact sequence-scoped selection Undo/Redo."
+        return "SOUND_SHELF_BATCH_IMPORT_V1: three selected local files, one atomic WAV copy, one duplicate, one invalid, zero unprocessed; cancellation retained one committed copy and skipped the next; original bytes unchanged. | SOUND_SHELF_HOST_V1: stale same-document sequence insertion refused, one independent project audio copy, Undo/Redo, reopened after shelf removal. | CREATOR_BATCH_HOST_V1: production duplicate group and exact sequence-scoped selection Undo/Redo."
     }
 
     func debugSequenceWorkspace() async throws -> String {

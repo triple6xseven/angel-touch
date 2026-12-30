@@ -10,7 +10,7 @@ struct SoundShelfView: View {
     private enum Work {
         case refresh
         case play(Item)
-        case add(URL)
+        case add([URL])
         case dropped(SoundShelfDrop)
         case favorite(Item)
         case remove(Item)
@@ -21,7 +21,7 @@ struct SoundShelfView: View {
             return true
         }
     }
-    private enum Outcome: Sendable { case reload, added, played, inserted }
+    private enum Outcome: Sendable { case reload, added, batch(SoundShelfBatch), played, inserted }
     private struct Request {
         let id = UUID()
         let work: Work
@@ -55,6 +55,8 @@ struct SoundShelfView: View {
     @State private var promise: Progress?
     @State private var accepting: UUID?
     @State private var paneWidth: CGFloat = 0
+    @State private var batchProgress: SoundShelfBatch?
+    @State private var batchReceipt: SoundShelfBatch?
 
     private var busy: Bool { job != nil || dropping }
     private var narrowed: Bool { favorites || tag != nil || !query.isEmpty }
@@ -102,8 +104,12 @@ struct SoundShelfView: View {
                             }
                         }
                     } footer: {
-                        Text(summary(results.count)).monospacedDigit()
-                            .accessibilityIdentifier("sound.summary")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(summary(results.count)).monospacedDigit().accessibilityIdentifier("sound.summary")
+                            if let receipt = batchReceipt {
+                                Text(batchSummary(receipt)).accessibilityIdentifier("sound.batch.receipt")
+                            }
+                        }
                     }
                     .listRowBackground(palette.panel)
                 } else if loaded {
@@ -111,7 +117,7 @@ struct SoundShelfView: View {
                         ContentUnavailableView {
                             Label(soundText("Keep sounds for other projects"), systemImage: "waveform")
                         } description: {
-                            Text(soundText("Import audio from Files, drop one recording here, or save a copy from the clip mixer."))
+                            Text(soundText("Import up to 50 audio files from Files, drop one recording here, or save a copy from the clip mixer."))
                         } actions: {
                             Button(soundText("Import audio"), action: openPicker)
                                 .buttonStyle(.borderedProminent).tint(palette.mint)
@@ -121,6 +127,10 @@ struct SoundShelfView: View {
                         .accessibilityIdentifier("sound.empty")
                     }
                     .listRowBackground(palette.panel)
+                }
+                if loaded && catalogue.count == 0, let receipt = batchReceipt {
+                    Section { Text(batchSummary(receipt)).accessibilityIdentifier("sound.batch.receipt") }
+                        .listRowBackground(palette.panel)
                 }
                 if let failure {
                     Section {
@@ -148,11 +158,18 @@ struct SoundShelfView: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
             .onDrop(of: [.audio], isTargeted: $highlighted, perform: accept)
         }
-        .fileImporter(isPresented: $picker, allowedContentTypes: [.audio], allowsMultipleSelection: false) { result in
+        .fileImporter(isPresented: $picker, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
             choosingFile = false
             switch result {
             case .success(let urls):
-                if let url = urls.first { begin(.add(url)) }
+                guard !busy, !urls.isEmpty else { return }
+                guard let batch = SoundShelfBatch(count: urls.count) else {
+                    failure = soundText("Select up to 50 audio files at once.")
+                    return
+                }
+                batchProgress = batch
+                batchReceipt = nil
+                begin(.add(urls))
             case .failure(let error):
                 if (error as NSError).code != NSUserCancelledError { failure = soundIssue(error) }
             }
@@ -257,12 +274,24 @@ struct SoundShelfView: View {
         return soundFormat("%lld of %lld sounds", Int64(found), Int64(catalogue.count)) + " · " + bytes
     }
 
+    private func batchSummary(_ receipt: SoundShelfBatch) -> String {
+        soundFormat("Added %lld · Duplicates %lld · Failed %lld · Not processed %lld",
+                    Int64(receipt.added), Int64(receipt.duplicates), Int64(receipt.failures), Int64(receipt.remaining))
+    }
+
     @ViewBuilder private func transport(_ results: [Item]) -> some View {
         VStack(spacing: 0) {
             if busy {
                 HStack {
-                    ProgressView().controlSize(.small)
-                    Text(soundText("Checking local files")).font(.footnote.weight(.medium))
+                    if let batch = batchProgress {
+                        Text(soundFormat("Importing %lld of %lld sounds", Int64(min(batch.completed + 1, batch.total)), Int64(batch.total)))
+                            .font(.footnote.weight(.medium)).accessibilityIdentifier("sound.batch.progress")
+                        ProgressView(value: Double(batch.completed), total: Double(batch.total))
+                            .frame(maxWidth: 80).accessibilityHidden(true)
+                    } else {
+                        ProgressView().controlSize(.small)
+                        Text(soundText("Checking local files")).font(.footnote.weight(.medium))
+                    }
                     Spacer(minLength: 0)
                     if dropping || activeWork != nil {
                         Button(soundText("Cancel")) {
@@ -350,9 +379,13 @@ struct SoundShelfView: View {
         switch step.work {
         case .refresh:
             return .reload
-        case .add(let url):
-            _ = try await store.add(url)
-            return .added
+        case .add(let urls):
+            let requestID = step.id
+            let receipt = try await store.addBatch(urls) { @MainActor @Sendable progress in
+                guard job?.id == requestID else { return }
+                batchProgress = progress
+            }
+            return .batch(receipt)
         case .dropped(let drop):
             _ = try await store.add(drop.url, title: drop.title)
             withExtendedLifetime(drop) {}
@@ -381,6 +414,7 @@ struct SoundShelfView: View {
         defer {
             if job?.id == step.id {
                 activeWork = nil
+                batchProgress = nil
                 // Reopen with a fresh snapshot after a disappearing sheet.
                 // A cancelled request must never be replayed.
                 job = Task.isCancelled ? Request(.refresh) : nil
@@ -400,6 +434,9 @@ struct SoundShelfView: View {
             switch outcome {
             case .reload: break
             case .added: clearFilters()
+            case .batch(let receipt):
+                batchReceipt = receipt
+                if receipt.added > 0 { clearFilters() }
             case .played: return
             case .inserted: dismiss(); return
             }

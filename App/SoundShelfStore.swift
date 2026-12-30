@@ -23,6 +23,35 @@ actor SoundShelfStore {
         try await run { try await $0.add(url, title: title, validating: current) }
     }
 
+    /// Serialize the whole selection under one library lease. Each source is
+    /// validated and committed independently; a cancellation stops admitting
+    /// subsequent files and returns the truthful partial result.
+    func addBatch(_ urls: [URL], progress: @escaping @MainActor @Sendable (SoundShelfBatch) -> Void = { _ in })
+        async throws -> SoundShelfBatch {
+        guard let initial = SoundShelfBatch(count: urls.count) else { throw SoundShelf.Issue.full }
+        return try await run { storage in
+            var batch = initial
+            for (index, url) in urls.enumerated() {
+                if Task.isCancelled { break }
+                let result: SoundShelfBatch.Result
+                do {
+                    _ = try await storage.add(url, title: nil, validating: nil)
+                    result = .added
+                } catch is CancellationError {
+                    break
+                } catch {
+                    if Task.isCancelled { break }
+                    result = (error as? SoundShelf.Issue) == .duplicate ? .duplicate : .failed
+                }
+                // A successfully returned atomic commit counts even if the
+                // cancellation arrived immediately after its rename.
+                guard batch.record(result, index: index) else { throw SoundShelf.Issue.corrupt }
+                await progress(batch)
+            }
+            return batch
+        }
+    }
+
     func update(_ item: SoundShelf.Item, title: String, tags: [String],
                 favorite: Bool) async throws -> SoundShelf.Item {
         try await run { try $0.update(item, title: title, tags: tags, favorite: favorite) }
