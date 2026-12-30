@@ -23,13 +23,14 @@ enum VideoSubjectMatte {
         let actual:CMTime
     }
     enum Issue:LocalizedError {
-        case unsupported, source, lost(Double), writer
+        case unsupported, source, lost(Double), writer, backgroundTooShort
         var errorDescription:String? {
             switch self {
             case .unsupported: return "Subject cutout supports forward video clips up to 30 seconds with right-angle orientation. Remove chroma key, repair and timed effects first."
             case .source: return "The selected source frames could not be decoded at their exact times."
             case .lost(let seconds): return String(format:"Selected subject was lost or ambiguous at %.2f seconds. No partial cutout was applied. Split the clip at the loss and try again.",seconds)
             case .writer: return "The subject matte could not be saved."
+            case .backgroundTooShort: return String(localized:"Choose a photo or a video at least as long as the edited clip.")
             }
         }
     }

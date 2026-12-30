@@ -7,7 +7,13 @@ analyze the clip, then Apply. The generated grayscale matte is a separate
 catalog asset, not a flattened or modified original. The existing
 compositor reads the matte and original source on synchronized tracks.
 Choose existing lower layers, or insert a photo or sufficiently long video
-from project media directly behind the subject. Background video is muted
+from project media, Photos or Files directly behind the subject. A new
+background is imported together with the matte on Apply, as one undoable
+edit. Invalid, too-short, or cancelled imports leave the project unchanged.
+Reapplying with new background media adds another independent lower clip.
+Remove subject cutout only removes the mask, not the separate timeline media;
+use the normal track controls to replace or remove a background deliberately.
+Background video is muted
 by default; the original clip retains its sound and timeline duration.
 
 The initial bound is a 30-second source interval, at most 1,800 decoded

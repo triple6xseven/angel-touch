@@ -851,3 +851,9 @@
 "Tracking can lose an object during a cut, occlusion or merged subjects. The whole operation is refused if the match is ambiguous. Review the exported result." = "При смене сцены, перекрытии или слиянии объектов отслеживание может потерять цель. При неоднозначном результате маска не применяется. Проверьте экспорт.";
 "The source changed or the matte could not be applied. The project is unchanged." = "Исходник изменился или маску не удалось применить. Проект не изменён.";
 "Select a foreground subject and replace its background with project media" = "Выберите объект и замените фон медиафайлом проекта";
+"Choose project media, Photos or Files. A video background must cover the clip. Its audio is muted; original sound remains." = "Выберите медиа проекта, Фото или Файлы. Видео должно покрывать всю длину клипа. Звук фона выключен, исходный звук остаётся.";
+"Selected from Photos" = "Выбрано из Фото";
+"Choose a photo or a video at least as long as the edited clip." = "Выберите фото или видео не короче редактируемого клипа.";
+"Add a new lower clip, or keep the current lower tracks." = "Добавьте новый клип снизу или сохраните текущие нижние дорожки.";
+"Adding another background creates another lower clip. Removing the subject cutout keeps the separate background tracks." = "Другой фон создаст ещё один нижний клип. Удаление маски объекта сохраняет отдельные фоновые дорожки.";
+"Applying subject cutout" = "Применение маски объекта";

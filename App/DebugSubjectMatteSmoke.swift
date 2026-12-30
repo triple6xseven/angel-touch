@@ -127,8 +127,14 @@ enum DebugSubjectMatteSmoke {
         guard let spec=SubjectMatte(assetID:matte.id,sourceStartTicks:0,sourceDurationTicks:1200),
               matte.durationTicks==1200,fg.durationTicks==1200 else{throw Failure(detail:"Unexpected exact fixture clocks.")}
         for bg in [still,movie] {
-            var project=Project(assets:[fg,bg],clips:[clip],canvasWidth:width,canvasHeight:height)
-            try project.setSubjectMatte(clipID:clip.id,matte:spec,asset:matte,backgroundID:bg.id)
+            var project=Project(assets:[fg],clips:[clip],canvasWidth:width,canvasHeight:height)
+            let before=project
+            // The chosen file was not in the project catalog. Admit it and
+            // the mask in one edit, never via a preliminary timeline import.
+            try project.setSubjectMatte(clipID:clip.id,matte:spec,asset:matte,backgroundID:bg.id,backgroundAsset:bg)
+            guard before.assets.count==1,project.assets.count==3,project.clips.count==2 else {
+                throw Failure(detail:"Fresh background was not admitted atomically.")
+            }
             let reopened=try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(project))
             guard reopened==project else{throw Failure(detail:"Subject matte did not survive reopen.")}
             let prepared=try await MediaPipeline.prepare(reopened)
@@ -157,7 +163,7 @@ enum DebugSubjectMatteSmoke {
             }
         }
         guard try Data(contentsOf:MediaPipeline.mediaURL(for:fg))==original else{throw Failure(detail:"Subject source mutated.")}
-        return "SUBJECT_MATTE_COMPOSITOR_V1: actual H264 source and independently authored moving grayscale mask with a hole, nonzero trim, source over photo and changing video, decoded MP4 and preview at three source times, distractor and hole show replacement, original unchanged. Synthetic mask adapter proof only; not Vision model accuracy."
+        return "SUBJECT_MATTE_COMPOSITOR_V1: actual H264 source and independently authored moving grayscale mask with a hole, nonzero trim, fresh background catalog admission, source over photo and changing video, decoded MP4 and preview at three source times, distractor and hole show replacement, original unchanged. Synthetic mask adapter proof only; not Vision model accuracy."
     }
 }
 #endif

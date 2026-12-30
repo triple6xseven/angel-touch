@@ -3,19 +3,32 @@ import SwiftUI
 import CoreImage
 import CoreGraphics
 import EditingCore
+import PhotosUI
+import UniformTypeIdentifiers
 
 /// Select a subject on the exact first source frame, inspect its local
 /// silhouette, then analyze and explicitly apply the completed matte.
+enum SubjectBackgroundSelection {
+    case lowerTrack
+    case existing(UUID)
+    case photos(PhotosPickerItem)
+    case file(URL)
+}
+
 struct VideoSubjectPanel:View {
     @Environment(\.editorPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     let request:VideoSubjectRequest
     let backgrounds:[MediaAsset]
-    let apply:(URL?,UUID?) async->Bool
+    let apply:(URL?,SubjectBackgroundSelection) async->String?
     @State private var seed:VideoSubjectMatte.Seed?
     @State private var foreground:CGImage?
     @State private var point:CGPoint?
     @State private var selectedBackground:UUID?
+    @State private var importedBackground:SubjectBackgroundSelection?
+    @State private var photoItem:PhotosPickerItem?
+    @State private var filesPresented=false
+    @State private var applying=false
     @State private var task:Task<Void,Never>?
     @State private var completed:URL?
     @State private var progress:Double?
@@ -58,20 +71,47 @@ struct VideoSubjectPanel:View {
                     } else if issue == nil {ProgressView().frame(maxWidth:.infinity,minHeight:140)}
                     VStack(alignment:.leading,spacing:6) {
                         Text("Background").font(.headline)
-                        Picker("Background",selection:$selectedBackground) {
-                            Text("Existing lower track").tag(UUID?.none)
-                            ForEach(usableBackgrounds) { item in
-                                Text(item.filename).tag(Optional(item.id))
-                            }
-                        }.pickerStyle(.menu).disabled(task != nil)
-                        Text("Choose a photo or sufficiently long video from project media. The video background is muted; original sound remains.")
+                        Text("Add a new lower clip, or keep the current lower tracks.")
                             .font(.caption).foregroundStyle(.secondary)
+                        if let importedBackground {
+                            HStack {
+                                Label(backgroundLabel(importedBackground),systemImage:"checkmark.circle.fill")
+                                    .foregroundStyle(palette.mint).lineLimit(1)
+                                Spacer()
+                                Button("Clear"){self.importedBackground=nil}
+                                    .frame(minHeight:44).disabled(task != nil)
+                            }
+                        } else {
+                            Picker("Background",selection:$selectedBackground) {
+                                Text("Existing lower track").tag(UUID?.none)
+                                ForEach(usableBackgrounds) { item in
+                                    Text(item.filename).tag(Optional(item.id))
+                                }
+                            }.pickerStyle(.menu).disabled(task != nil)
+                        }
+                        HStack(spacing:8) {
+                            PhotosPicker(selection:$photoItem,matching:.any(of:[.images,.videos])) {
+                                Label("Photos & video",systemImage:"photo.on.rectangle")
+                                    .frame(maxWidth:.infinity,minHeight:44)
+                            }.buttonStyle(.bordered)
+                            Button {filesPresented=true} label:{
+                                Label("Files",systemImage:"folder")
+                                    .frame(maxWidth:.infinity,minHeight:44)
+                            }.buttonStyle(.bordered)
+                        }.disabled(task != nil)
+                        Text("Choose project media, Photos or Files. A video background must cover the clip. Its audio is muted; original sound remains.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if request.clip.subjectMatte != nil {
+                            Text("Adding another background creates another lower clip. Removing the subject cutout keeps the separate background tracks.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }.padding(12).background(palette.panel,in:RoundedRectangle(cornerRadius:12))
                     HStack {
                         if let progress {
                             ProgressView(value:progress)
                             Text(progress,format:.percent.precision(.fractionLength(0))).monospacedDigit()
-                        } else if task != nil {ProgressView();Text("Analyzing locally")}
+                        } else if applying {ProgressView();Text("Applying subject cutout")}
+                        else if task != nil {ProgressView();Text("Analyzing locally")}
                         else if completed != nil {Label("Full matte ready",systemImage:"checkmark.circle.fill").foregroundStyle(palette.mint)}
                         else {Text("Up to 30 seconds · analysis stays on this device").font(.caption).foregroundStyle(.secondary)}
                         Spacer(minLength:4)
@@ -80,7 +120,12 @@ struct VideoSubjectPanel:View {
                     if let issue {Text(issue).font(.caption).foregroundStyle(.orange)}
                     if request.clip.subjectMatte != nil {
                         Button("Remove subject cutout",role:.destructive) {
-                            task=Task {defer{task=nil};if await apply(nil,nil){dismiss()}}
+                            applying=true
+                            task=Task {
+                                defer{task=nil;applying=false}
+                                if let failure=await apply(nil,.lowerTrack){issue=failure}
+                                else{dismiss()}
+                            }
                         }.disabled(task != nil)
                     }
                     Text("Tracking can lose an object during a cut, occlusion or merged subjects. The whole operation is refused if the match is ambiguous. Review the exported result.")
@@ -89,14 +134,16 @@ struct VideoSubjectPanel:View {
             }
             .navigationTitle("Subject cutout").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement:.cancellationAction){Button("Close"){dismiss()}}
+                ToolbarItem(placement:.cancellationAction){Button("Close"){dismiss()}.disabled(applying)}
                 ToolbarItem(placement:.confirmationAction){
                     if let completed {
                         Button("Apply") {
+                            let background=importedBackground ?? selectedBackground.map(SubjectBackgroundSelection.existing) ?? .lowerTrack
+                            applying=true;issue=nil
                             task=Task {
-                                defer{task=nil}
-                                if await apply(completed,selectedBackground) {dismiss()}
-                                else {issue="The source changed or the matte could not be applied. The project is unchanged."}
+                                defer{task=nil;applying=false}
+                                if let failure=await apply(completed,background){issue=failure}
+                                else{dismiss()}
                             }
                         }.disabled(task != nil)
                     } else {
@@ -105,6 +152,18 @@ struct VideoSubjectPanel:View {
                 }
             }
         }
+        .onChange(of:photoItem) { _,item in
+            guard let item,task==nil else{return}
+            importedBackground = .photos(item);photoItem=nil;issue=nil
+        }
+        .fileImporter(isPresented:$filesPresented,allowedContentTypes:[.image,.movie]) { result in
+            guard task==nil else{return}
+            switch result {
+            case .success(let url):importedBackground = .file(url);issue=nil
+            case .failure(let error):issue=error.localizedDescription
+            }
+        }
+        .interactiveDismissDisabled(applying)
         .task {
             do {seed=try await VideoSubjectMatte.seed(request)}
             catch is CancellationError {} catch{issue=error.localizedDescription}
@@ -114,6 +173,15 @@ struct VideoSubjectPanel:View {
             if let completed {try? FileManager.default.removeItem(at:completed.deletingLastPathComponent())}
         }
         .presentationDetents([.large])
+    }
+
+    private func backgroundLabel(_ selection:SubjectBackgroundSelection)->String {
+        switch selection {
+        case .photos:return String(localized:"Selected from Photos")
+        case .file(let url):return url.lastPathComponent
+        case .lowerTrack:return String(localized:"Existing lower track")
+        case .existing(let id):return backgrounds.first{$0.id==id}?.filename ?? ""
+        }
     }
 
     private func resetChoice() {

@@ -48,7 +48,7 @@ public extension Project {
     /// Atomically admit a completed, imported matte. Unverified or stale
     /// source selection must be refused by the caller before this operation.
     mutating func setSubjectMatte(clipID:UUID,matte:SubjectMatte?,asset:MediaAsset?=nil,
-                                  backgroundID:UUID?=nil)throws {
+                                  backgroundID:UUID?=nil,backgroundAsset:MediaAsset?=nil)throws {
         try validate()
         guard let i=clips.firstIndex(where:{$0.id==clipID}) else{throw TimelineError.missingClip}
         var candidate=self
@@ -58,6 +58,13 @@ public extension Project {
             candidate.assets.append(asset)
         }
         candidate.clips[i].subjectMatte=matte
+        if let backgroundAsset {
+            guard matte != nil, backgroundID==backgroundAsset.id,
+                  backgroundAsset.kind == .image || backgroundAsset.kind == .video,
+                  !candidate.assets.contains(where:{$0.id==backgroundAsset.id})
+            else{throw TimelineError.invalidSubjectMatte}
+            candidate.assets.append(backgroundAsset)
+        }
         if let backgroundID {
             guard matte != nil,
                   let bg=candidate.assets.firstIndex(where:{$0.id==backgroundID}),

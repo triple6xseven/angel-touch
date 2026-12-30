@@ -1291,32 +1291,57 @@ private final class CutDesk: ObservableObject {
         }
     }
 
-    func applySubjectCutout(_ request:VideoSubjectRequest,url:URL?,backgroundID:UUID?,epoch:UUID) async->Bool {
-        var applied=false
+    func applySubjectCutout(_ request:VideoSubjectRequest,url:URL?,background:SubjectBackgroundSelection,epoch:UUID) async->String? {
+        var failure:String?=String(localized:"The source changed or the matte could not be applied. The project is unchanged.")
         await run("Applying subject cutout") { [self] in
-            guard workspaceEpoch==epoch,selection==request.clip,asset(request.clip)==request.asset
-            else{throw DeskError.selectionChanged}
-            let original=project
-            var value=original
-            if let url {
-                var imported=try await MediaPipeline.importFile(url)
-                var retained=false
-                defer {if !retained {try? MediaPipeline.discardUncommittedImport(imported)}}
-                guard imported.kind == .video,imported.durationTicks==request.clip.sourceDurationTicks,
-                      workspaceEpoch==epoch,project==original,selection==request.clip,
-                      let matte=SubjectMatte(assetID:imported.id,sourceStartTicks:request.clip.sourceStartTicks,
-                                             sourceDurationTicks:request.clip.sourceDurationTicks) else{throw DeskError.selectionChanged}
-                imported.kind = .subjectMatte
-                try value.setSubjectMatte(clipID:request.clip.id,matte:matte,asset:imported,backgroundID:backgroundID)
-                try await commit(value,selecting:request.clip.id,preservingPlayhead:playheadTick())
-                retained=true
-            } else {
-                try value.setSubjectMatte(clipID:request.clip.id,matte:nil)
-                try await commit(value,selecting:request.clip.id,preservingPlayhead:playheadTick())
+            var newlyImported:[MediaAsset]=[]
+            var retained=false
+            defer {if !retained {for asset in newlyImported {try? MediaPipeline.discardUncommittedImport(asset)}}}
+            do {
+                guard workspaceEpoch==epoch,selection==request.clip,asset(request.clip)==request.asset
+                else{throw DeskError.selectionChanged}
+                let original=project
+                var value=original
+                if let url {
+                    var imported=try await MediaPipeline.importFile(url)
+                    newlyImported.append(imported)
+                    guard imported.kind == .video,imported.durationTicks==request.clip.sourceDurationTicks,
+                          let matte=SubjectMatte(assetID:imported.id,sourceStartTicks:request.clip.sourceStartTicks,
+                                                 sourceDurationTicks:request.clip.sourceDurationTicks)
+                    else{throw VideoSubjectMatte.Issue.source}
+                    var backgroundID:UUID?
+                    var newBackground:MediaAsset?
+                    switch background {
+                    case .lowerTrack:break
+                    case .existing(let id):backgroundID=id
+                    case .photos(let item):newBackground=try await Self.importPickedPhotoOrMovie(item)
+                    case .file(let file):newBackground=try await MediaPipeline.importFile(file)
+                    }
+                    if let newBackground {
+                        newlyImported.append(newBackground)
+                        backgroundID=newBackground.id
+                        guard newBackground.kind == .image ||
+                            (newBackground.kind == .video && newBackground.durationTicks>=request.clip.timelineDurationTicks)
+                        else{throw VideoSubjectMatte.Issue.backgroundTooShort}
+                    }
+                    try Task.checkCancellation()
+                    guard workspaceEpoch==epoch,project==original,selection==request.clip,
+                          asset(request.clip)==request.asset else{throw DeskError.selectionChanged}
+                    imported.kind = .subjectMatte
+                    try value.setSubjectMatte(clipID:request.clip.id,matte:matte,asset:imported,
+                                              backgroundID:backgroundID,backgroundAsset:newBackground)
+                    try await commit(value,selecting:request.clip.id,preservingPlayhead:playheadTick())
+                } else {
+                    try value.setSubjectMatte(clipID:request.clip.id,matte:nil)
+                    try await commit(value,selecting:request.clip.id,preservingPlayhead:playheadTick())
+                }
+                retained=true;failure=nil
+            } catch {
+                if !(error is CancellationError) {failure=error.localizedDescription}
+                throw error
             }
-            applied=true
         }
-        return applied
+        return failure
     }
 
     func applyCleanPlate(_ request: PrivacyMaskRequest, plate: CleanPlate?) async {
@@ -3001,7 +3026,7 @@ struct EditorView: View {
         .sheet(item:$subjectRequest) { request in
             let epoch=desk.workspaceEpoch
             VideoSubjectPanel(request:request,backgrounds:desk.project.assets) { url,background in
-                await desk.applySubjectCutout(request,url:url,backgroundID:background,epoch:epoch)
+                await desk.applySubjectCutout(request,url:url,background:background,epoch:epoch)
             }.preferredColorScheme(.dark)
         }
         .sheet(item: $cleanPlateRequest) { request in

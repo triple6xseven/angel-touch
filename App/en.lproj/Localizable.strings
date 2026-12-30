@@ -851,3 +851,9 @@
 "Tracking can lose an object during a cut, occlusion or merged subjects. The whole operation is refused if the match is ambiguous. Review the exported result." = "Tracking can lose an object during a cut, occlusion or merged subjects. The whole operation is refused if the match is ambiguous. Review the exported result.";
 "The source changed or the matte could not be applied. The project is unchanged." = "The source changed or the matte could not be applied. The project is unchanged.";
 "Select a foreground subject and replace its background with project media" = "Select a foreground subject and replace its background with project media";
+"Choose project media, Photos or Files. A video background must cover the clip. Its audio is muted; original sound remains." = "Choose project media, Photos or Files. A video background must cover the clip. Its audio is muted; original sound remains.";
+"Selected from Photos" = "Selected from Photos";
+"Choose a photo or a video at least as long as the edited clip." = "Choose a photo or a video at least as long as the edited clip.";
+"Add a new lower clip, or keep the current lower tracks." = "Add a new lower clip, or keep the current lower tracks.";
+"Adding another background creates another lower clip. Removing the subject cutout keeps the separate background tracks." = "Adding another background creates another lower clip. Removing the subject cutout keeps the separate background tracks.";
+"Applying subject cutout" = "Applying subject cutout";
