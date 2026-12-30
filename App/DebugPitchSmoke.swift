@@ -540,21 +540,48 @@ enum DebugPitchSmoke {
             // Independently test the previously truncated final active
             // source window (191349..<192000). Do not classify it as silence.
             let player = prepared.makePlayerItem()
-            let sourceTail = try await probe(asset: player.asset, start: 3.90, mix: player.audioMix,
-                                             algorithm: prepared.timePitch, window: 0.095)
-            guard abs(sourceTail.frequency-220)<=15, sourceTail.rms>0.01 else {
-                throw Failure(detail:"Gap source tail incorrect: \(sourceTail.frequency)Hz, RMS \(sourceTail.rms).")
+            do {
+                let sourceTail = try await probe(asset: player.asset, start: 3.90, mix: player.audioMix,
+                                                 algorithm: prepared.timePitch, window: 0.095)
+                guard abs(sourceTail.frequency-220)<=15, sourceTail.rms>0.01 else {
+                    throw Failure(detail:"Gap source tail incorrect: \(sourceTail.frequency)Hz, RMS \(sourceTail.rms).")
+                }
+                details.append("Gap source tail: \(sourceTail.count) frames, \(sourceTail.frequency)Hz.")
+            } catch {
+                try Task.checkCancellation()
+                // Preserve the exact pre-encode failure and inspect every
+                // output path instead of masking unrelated exporter defects.
+                failures.append("Gap native source clock: " + error.localizedDescription)
             }
-            details.append("Gap source tail: \(sourceTail.count) frames, \(sourceTail.frequency)Hz.")
-            _ = try await QuickOutput.audio(prepared,durationTicks:3000,to:sound)
+            var completed: [URL] = []
+            do {
+                _ = try await QuickOutput.audio(prepared,durationTicks:3000,to:sound)
+                completed.append(sound)
+            } catch {
+                try Task.checkCancellation()
+                failures.append("Gap M4A: " + error.localizedDescription)
+            }
             guard let plan = try CaptionBurnPlan.make(project:control,style:.classic) else {
                 throw Failure(detail:"Gap control captions missing.")
             }
-            try await MediaPipeline.export(prepared,to:movie,captionPlan:plan)
-            try await checkCaptionFrames(AVURLAsset(url:movie),terminalMarker:true)
-            try await MediaPipeline.export(prepared,to:clean)
-            try await checkCaptionFrames(AVURLAsset(url:clean),terminalMarker:true)
-            for url in [sound,movie,clean] {
+            do {
+                try await MediaPipeline.export(prepared,to:movie,captionPlan:plan)
+                try await checkCaptionFrames(AVURLAsset(url:movie),terminalMarker:true)
+                completed.append(movie)
+            } catch {
+                try Task.checkCancellation()
+                failures.append("Gap captioned MP4: " + error.localizedDescription)
+            }
+            do {
+                try await MediaPipeline.export(prepared,to:clean)
+                try await checkCaptionFrames(AVURLAsset(url:clean),terminalMarker:true)
+                completed.append(clean)
+            } catch {
+                try Task.checkCancellation()
+                failures.append("Gap clean MP4: " + error.localizedDescription)
+            }
+            for url in completed {
+              do {
                 let asset = AVURLAsset(url:url)
                 guard abs(try await asset.load(.duration).seconds-5)<0.065 else {
                     throw Failure(detail:"Gap control duration changed.")
@@ -573,6 +600,10 @@ enum DebugPitchSmoke {
                 if FileManager.default.fileExists(atPath:proof.path) { try FileManager.default.removeItem(at:proof) }
                 try FileManager.default.copyItem(at:url,to:proof)
                 details.append("Actual clip-free gaps and terminal picture marker: \(url.pathExtension) \(leading.rms)/\(middle.rms)/\(trailing.rms), audible \(audible.frequency)Hz, final source \(tail.count) frames \(tail.frequency)Hz")
+              } catch {
+                try Task.checkCancellation()
+                failures.append("Gap \(url.lastPathComponent) probe: " + error.localizedDescription)
+              }
             }
         } catch {
             try Task.checkCancellation()

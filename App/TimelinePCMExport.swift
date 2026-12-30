@@ -14,6 +14,13 @@ enum TimelinePCMExport {
         var errorDescription: String? { "Timeline PCM: " + detail }
     }
 
+    /// Distinguish proven source loss from format, writer or cancellation
+    /// failures. Only these cases may request a fresh source-clock graph.
+    struct MissingSourceCoverage: LocalizedError {
+        let detail: String
+        var errorDescription: String? { "Timeline PCM: " + detail }
+    }
+
     static let rate: Int32 = 48_000
     static let pcm: [String: Any] = [
         AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000,
@@ -125,7 +132,7 @@ enum TimelinePCMExport {
     static func requireNoMissingSource(_ gap: Range<Int64>, expected: [Range<Int64>]) throws {
         guard !gap.isEmpty else { return }
         guard !expected.contains(where: { max(gap.lowerBound, $0.lowerBound) < min(gap.upperBound, $0.upperBound) }) else {
-            throw TimingError(detail: "Decoded audio is missing from \(gap.lowerBound)..<\(gap.upperBound).")
+            throw MissingSourceCoverage(detail: "Decoded audio is missing from \(gap.lowerBound)..<\(gap.upperBound).")
         }
     }
 
@@ -171,8 +178,10 @@ enum TimelinePCMExport {
             }
         }
         #endif
-        guard CMTimeCompare(map.source.duration,map.target.duration) == 0,
-              CMTimeCompare(map.target.start,CMTime(value:try index(map.target.start),timescale:rate)) == 0,
+        guard CMTimeCompare(map.source.duration,map.target.duration) == 0 else {
+            throw MissingSourceCoverage(detail: "A scaled terminal source lost active PCM.")
+        }
+        guard CMTimeCompare(map.target.start,CMTime(value:try index(map.target.start),timescale:rate)) == 0,
               CMTimeCompare(map.source.start,CMTime(value:try index(map.source.start),timescale:rate)) == 0 else {
             throw TimingError(detail: "Terminal source is not exact unity-rate PCM.")
         }
@@ -403,11 +412,9 @@ enum TimelinePCMExport {
         return Array(converted[offset...])
     }
 
-    /// Candidate encoder for an already-rendered, exact 48 kHz stereo
-    /// timeline. This is intentionally disconnected from the shipping routes
-    /// until the native clock witness qualifies. The producer owns source
-    /// coverage; this boundary refuses any incomplete or non-finite block.
-    @MainActor
+    /// Encoder for a verified, exact 48 kHz stereo timeline. The producer
+    /// owns source coverage; this boundary refuses any incomplete or
+    /// non-finite block. The retry worker calls it away from the main actor.
     static func encodeExactPCM(frameCount: Int64, to destination: URL,
                                read: (Range<Int64>) throws -> [Float]) async throws {
         guard frameCount > 0, frameCount <= DeterministicPCMSpan.maximumOutputFrames,
@@ -496,7 +503,24 @@ enum TimelinePCMExport {
     static func audio(asset: AVAsset, mix: AVAudioMix?, pitch: AVAudioTimePitchAlgorithm,
                       duration: CMTime, to destination: URL) async throws {
         let job = Job(asset: asset, mix: mix, pitch: pitch, duration: duration, destination: destination)
-        let worker = Task.detached(priority: .userInitiated) { try await encode(job) }
+        let worker = Task.detached(priority: .userInitiated) {
+            do { try await encode(job) }
+            catch let missing as MissingSourceCoverage {
+                try Task.checkCancellation()
+                // The failed writer has unwound; do not reuse partial bytes.
+                let fm = FileManager.default
+                if fm.fileExists(atPath:job.destination.path) { try fm.removeItem(at:job.destination) }
+                guard try await NativeExactWAVRetry.render(asset:job.asset,mix:job.mix,pitch:job.pitch,
+                    duration:job.duration,to:job.destination) else { throw missing }
+#if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--angel-speed-smoke") {
+                    let path = fm.temporaryDirectory.appendingPathComponent("Angel-source-clock-retry.txt")
+                    try? Data("SOURCE_CLOCK_RETRY_V1: complete source-clock PCM retry after native missing coverage".utf8)
+                        .write(to:path,options:.atomic)
+                }
+#endif
+            }
+        }
         try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
     }
 
