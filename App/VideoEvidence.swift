@@ -106,15 +106,13 @@ enum VideoEvidence {
             // A broad, isolated transition (for example a cut to a stationary
             // title card/menu) must not manufacture a strong motion cue. Keep
             // moving sequences; leave isolated discontinuities unknown.
-            let evidence: Double?
-            if let d = observation.difference, d.broadJump,
-               (earlierActivity ?? 0) < 0.10, (following?.activity ?? 0) < 0.10 {
-                evidence = nil
-                if includeDirector, let before = observation.precedingTime, before < observation.time {
-                    discontinuities.append(.init(before: before, after: observation.time))
-                }
-            } else {
-                evidence = observation.difference?.activity
+            let disposition=DirectorDiscontinuityPolicy.classify(activity:observation.difference?.activity,
+                broadJump:observation.difference?.broadJump ?? false,earlierActivity:earlierActivity,
+                followingActivity:following?.activity)
+            let evidence=disposition.motion
+            if includeDirector, disposition == .bracketedDiscontinuity,
+               let before=observation.precedingTime,before<observation.time {
+                discontinuities.append(.init(before:before,after:observation.time))
             }
             result.append(HighlightSample(time: observation.time, sceneActivity: evidence))
             // Do not count a rejected discontinuity as temporal support for a

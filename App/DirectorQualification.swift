@@ -61,6 +61,7 @@ enum DirectorQualification {
 
     static func run(asset: MediaAsset, clip: Clip, originalURL: URL, originalBytes: Data) async throws -> String {
         try await qualifyPictureCoverage(originalURL)
+        try await DirectorDiscontinuityQualification.run()
         let project = Project(assets: [asset], clips: [clip], canvasWidth: 320, canvasHeight: 180)
         let session = DirectorDraftSession()
         let clock = ContinuousClock()
@@ -171,7 +172,7 @@ enum DirectorQualification {
                     "pre-start cancellation published obsolete evidence")
         let rows = scan.evidence.tape.samples.count
         let serialized = try JSONEncoder().encode(scan.evidence.tape).count
-        return "DIRECTOR_V1: actual local video/PCM one visual + one audio pass, no OCR; \(rows) tape rows / \(serialized) encoded bytes; dual cue retained, no invented speech, three modes + pin + caption-only reprojection from one scan, changed trim invalidated, actual AVFoundation picture coverage 4 admitted / 5 refused, exact repeated plan/editable montage, original bytes unchanged, pre-start cancellation. source+first plan \(firstMS)ms; four replans \(replanMS)ms; not physical-device performance."
+        return "DIRECTOR_V1: actual local video/PCM one visual + one audio pass, no OCR; \(rows) tape rows / \(serialized) encoded bytes; dual cue retained, no invented speech, three modes + pin + caption-only reprojection from one scan, changed trim invalidated, actual AVFoundation picture coverage 4 admitted / 5 refused, measured-neighbor scene-bracket positive/edge and continuing-motion controls, exact repeated plan/editable montage, original bytes unchanged, pre-start cancellation. source+first plan \(firstMS)ms; four replans \(replanMS)ms; not physical-device performance."
     }
 }
 #endif
