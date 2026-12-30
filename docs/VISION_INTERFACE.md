@@ -81,7 +81,7 @@ are preserved. The alternate editor's real timeline retains the existing
 sequence rail, direct trim and move callbacks and zoomable player. The native
 review script in `Qualification/VisionInterface/run-native-review.sh` applies
 the review patch only in a clean disposable checkout, copies the independent
-UI tests into the existing test target, compiles Release, and runs two XCTest
+UI tests into the existing test target, compiles Release, and runs three XCTest
 cases on a newly created simulator, retaining actual XCResult attachments for
 all six routes. It is not scheduled or enabled by the portable workflow.
 The authored caption fixture is a DEBUG-only cue, not speech recognition.
@@ -89,3 +89,13 @@ The review candidate still shows manual framing until Smart Reframe is
 integrated, and legacy cue review until Dynamic Captions is integrated.
 Actual screenshot parity, gestures, UI type checking and native result
 must be verified before an integration claim.
+
+The additional two-sequence native witness uses the existing authored
+sequence-demo fixture, chooses a remapped alternative clip, trims in that
+sequence, toggles Vision and OG, undoes only the alternative edit and
+checks the original sequence source range/label unchanged. A relaunch of
+the original gesture fixture proves mode preference persistence, not
+project-document reopen. The capture device/runtime is selected at run time;
+record it and the actual image orientation for each receipt. The six routes
+have mixed portrait/landscape orientations, not all six in both orientations
+or a physical XS Max claim.

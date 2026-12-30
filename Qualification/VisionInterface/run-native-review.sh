@@ -65,4 +65,5 @@ xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouchGestures \
   -resultBundlePath "$OUT/Angel-Vision-UI.xcresult" CODE_SIGNING_ALLOWED=NO test \
   2>&1 | tee "$OUT/vision-ui-tests.log"
 grep -Ei 'testNativeVisionSwitchPreservesTrimUndoAndOG.*passed' "$OUT/vision-ui-tests.log"
+grep -Ei 'testNativeVisionSequenceSwitchKeepsIndependentUndo.*passed' "$OUT/vision-ui-tests.log"
 grep -Ei 'testNativeVisionSixSurfaceCaptures.*passed' "$OUT/vision-ui-tests.log"

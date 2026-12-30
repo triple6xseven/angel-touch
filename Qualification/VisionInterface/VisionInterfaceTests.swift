@@ -97,6 +97,54 @@ final class VisionInterfaceTests: XCTestCase {
         XCTAssertTrue(wait("Persisted mode did not reopen Vision") { command.exists })
     }
 
+    func testNativeVisionSequenceSwitchKeepsIndependentUndo() {
+        continueAfterFailure=false
+        XCUIDevice.shared.orientation = .portrait
+        let app=XCUIApplication()
+        app.launchArguments=["--angel-gesture-ui-test","--angel-sequence-demo","--angel-vision-ui-reset",
+                             "-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch()
+        guard ready(app) else{return}
+        let original=app.buttons["sequence.00000000-0000-0000-0000-000000000001"]
+        let alternative=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@", "sequence.", "Alternative cut")).firstMatch
+        guard wait("Two real sequence buttons absent",timeout:100,{ original.exists && alternative.exists }) else{return}
+        guard tap(original,in:app),wait("Original sequence not selected", { original.isSelected }) else{return}
+        let originalClip=app.buttons[firstID]
+        guard tap(originalClip,in:app) else{return}
+        let originalLabel=originalClip.label
+        let trailing=app.descendants(matching:.any)["timeline.trim.trailing"]
+        guard reveal(trailing,in:app),let originalEnd=sourceTick(trailing) else{XCTFail("Original source interval absent");return}
+        guard tap(alternative,in:app),wait("Alternative sequence not selected", { alternative.isSelected && !originalClip.exists }) else{return}
+        // A duplicate sequence deliberately remaps all clip IDs, sharing the
+        // asset. Select a real clip from that sequence, not a guessed UUID.
+        let alternateClip=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "timeline.clip.")).firstMatch
+        guard tap(alternateClip,in:app) else{return}
+        let alternateID=alternateClip.identifier
+        guard !alternateID.isEmpty,alternateID != firstID,
+              reveal(trailing,in:app),let initialEnd=sourceTick(trailing) else{XCTFail("Alternative source interval absent");return}
+        let from=trailing.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        from.press(forDuration:0.05,thenDragTo:from.withOffset(CGVector(dx:-24,dy:0)))
+        guard wait("Alternative trim did not commit", { (self.sourceTick(trailing) ?? initialEnd)<initialEnd-0.001 }),
+              let editedEnd=sourceTick(trailing) else{return}
+        guard setMode("Vision",app:app),
+              wait("Vision lost the alternative sequence", { alternative.exists && alternative.isSelected }) else{return}
+        let retained=app.buttons[alternateID]
+        guard reveal(retained,in:app),reveal(trailing,in:app) else{XCTFail("Alternative edited clip not retained");return}
+        XCTAssertEqual(sourceTick(trailing) ?? -1,editedEnd,accuracy:0.001)
+        guard tap(app.buttons["workspace.undo"],in:app),
+              wait("Alternative Undo did not restore exact source end", {
+                  alternative.isSelected && abs((self.sourceTick(trailing) ?? -1)-initialEnd)<0.001
+              }) else{return}
+        capture("Vision_AlternativeSequence_Undo")
+        guard setMode("OG",app:app),
+              wait("OG lost active sequence", { alternative.exists && alternative.isSelected }),
+              tap(original,in:app),wait("Original sequence not restored", { original.isSelected }) else{return}
+        guard tap(originalClip,in:app),reveal(trailing,in:app) else{return}
+        XCTAssertEqual(originalClip.label,originalLabel)
+        XCTAssertEqual(sourceTick(trailing) ?? -1,originalEnd,accuracy:0.001)
+        capture("OG_OriginalSequence_Unchanged")
+    }
+
     func testNativeVisionSixSurfaceCaptures() {
         continueAfterFailure=false
         XCUIDevice.shared.orientation = .landscapeLeft
