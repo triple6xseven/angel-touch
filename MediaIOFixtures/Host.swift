@@ -33,25 +33,36 @@ private struct FixtureHost:View {
         var details:[String:Any]=[:]
         do {
             let root=try MediaIOConverter.makeWorkspace();defer{try? FileManager.default.removeItem(at:root)}
-            details["copy_benchmark"] = try copyBenchmark(root)
-            details["photos"] = try await photoChecks(root)
-            details["video"] = try await videoChecks(root)
-            details["storage_fault"] = try await storageFaultChecks(root)
             var errors:[String]=[]
-            do {
-                let codecs=try await codecSeekChecks(root)
-                details["codec_seek"]=codecs
-                if codecs["all_passed"] as? Bool != true {errors.append("Codec diagnostic failed; see per-format results.")}
-            } catch is CancellationError {throw CancellationError()}
-            catch let failure as MediaIOStageRetirementFailure {throw failure}
-            catch {errors.append("Codec diagnostic: \(error.localizedDescription)")}
-            do {
-                let interrupted=try await interruptedVideoChecks(root)
-                details["interrupted_video"]=interrupted
-                if interrupted["no_incomplete_publication"] as? Bool != true {errors.append("Interrupted input produced an incomplete admitted output.")}
-            } catch is CancellationError {throw CancellationError()}
-            catch let failure as MediaIOStageRetirementFailure {throw failure}
-            catch {errors.append("Interrupted diagnostic: \(error.localizedDescription)")}
+            // Each independent witness gets its own owned workspace; a failed
+            // synthetic writer must not suppress the pre-authored codec corpus.
+            // Every lane is still mandatory and a failure keeps the run red.
+            func lane(_ name:String,_ run:@MainActor (URL) async throws->[String:Any]) async throws {
+                try Task.checkCancellation()
+                let workspace=root.appendingPathComponent(name,isDirectory:true)
+                try FileManager.default.createDirectory(at:workspace,withIntermediateDirectories:false)
+                do {
+                    let result=try await run(workspace)
+                    details[name]=result
+                    if name=="codec_seek",result["all_passed"] as? Bool != true {
+                        errors.append("Codec diagnostic failed; see per-format results.")
+                    }
+                    if name=="interrupted_video",result["no_incomplete_publication"] as? Bool != true {
+                        errors.append("Interrupted input produced an incomplete admitted output.")
+                    }
+                } catch is CancellationError {throw CancellationError()}
+                catch let failure as MediaIOStageRetirementFailure {throw failure}
+                catch {
+                    details[name]=["ok":false,"error":error.localizedDescription]
+                    errors.append("\(name): \(error.localizedDescription)")
+                }
+            }
+            try await lane("codec_seek"){try await codecSeekChecks($0)}
+            try await lane("interrupted_video"){try await interruptedVideoChecks($0)}
+            try await lane("copy_benchmark"){try copyBenchmark($0)}
+            try await lane("photos"){try await photoChecks($0)}
+            try await lane("video"){try await videoChecks($0)}
+            try await lane("storage_fault"){try await storageFaultChecks($0)}
             details["ok"]=errors.isEmpty
             if !errors.isEmpty {details["errors"]=errors;details["error"]=errors.joined(separator:" | ")}
         } catch {details["ok"]=false;details["error"]=error.localizedDescription}
@@ -200,7 +211,10 @@ private struct FixtureHost:View {
         for i in 0..<30 {
             try Task.checkCancellation()
             for _ in 0..<200 where !input.isReadyForMoreMediaData {try await Task.sleep(nanoseconds:5_000_000)}
-            guard input.isReadyForMoreMediaData,let pool=adapter.pixelBufferPool else{throw Failure(message:"video writer stalled")}
+            guard input.isReadyForMoreMediaData,let pool=adapter.pixelBufferPool else{
+                let error=writer.error as NSError?
+                throw Failure(message:"synthetic video writer stalled at frame \(i)/30; status \(writer.status.rawValue), ready \(input.isReadyForMoreMediaData), pool \(adapter.pixelBufferPool != nil), writer error \(error?.domain ?? "none")/\(error?.code ?? 0): \(error?.localizedDescription ?? "none")")
+            }
             var optional:CVPixelBuffer?;guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault,pool,&optional)==kCVReturnSuccess,let buffer=optional else{throw Failure(message:"video buffer")}
             CVPixelBufferLockBaseAddress(buffer,[])
             if let bytes=CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to:UInt8.self){
