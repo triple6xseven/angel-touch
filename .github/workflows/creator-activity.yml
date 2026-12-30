@@ -1,0 +1,45 @@
+name: Activity widget checks
+on:
+  push:
+    branches:
+      - 'codex/angel-creator-tools-activity-*'
+    paths:
+      - 'App/**'
+      - 'Sources/**'
+      - 'Tests/**'
+      - 'CreatorFixtures/Activity/**'
+      - 'creator-activity.yml'
+      - '.github/workflows/creator-activity.yml'
+permissions:
+  contents: read
+jobs:
+  mounted:
+    runs-on: macos-26
+    timeout-minutes: 55
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Mount the widget in an isolated copy of the real editor
+        run: |
+          set -euo pipefail
+          python3 -B CreatorFixtures/Activity/Adapter/test_make_host.py
+          python3 -B CreatorFixtures/Activity/Adapter/make_host.py --out build/ActivityFixture/EditorView.swift
+          git diff --exit-code -- App/EditorView.swift
+          brew install xcodegen
+          xcodegen generate --spec creator-activity.yml
+          udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for r,g in sorted(json.load(sys.stdin)["devices"].items(),reverse=True) if ".iOS-" in r for d in g if d["name"].startswith("iPad")))')
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid"
+          xcodebuild -project ActivityFixture.xcodeproj -scheme ActivityFixture \
+            -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO \
+            -derivedDataPath "$RUNNER_TEMP/fixture" -resultBundlePath "$RUNNER_TEMP/Widget.xcresult" test
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: Activity-Interactions
+          path: ${{ runner.temp }}/Widget.xcresult
+          retention-days: 7
