@@ -54,14 +54,34 @@ public actor MediaIOProjectIndex {
         let duration:Int64
         let cover:MediaAsset?
         let tick:Int64?
+        // The canonical Project format has no filename byte bound. Do not retain
+        // arbitrarily large strings in either the summary cache or returned rows.
+        // This is a presentation budget, not an on-disk filename validation rule.
+        private static let maximumNameBytes=1024
         init(_ project:Project) {
-            fallback=project.assets.first.map{URL(fileURLWithPath:$0.filename).deletingPathExtension().lastPathComponent}
-            clips=project.clips.count;duration=project.clips.map{$0.timelineStartTicks+$0.timelineDurationTicks}.max() ?? 0
-            let assets=Dictionary(uniqueKeysWithValues:project.assets.map{($0.id,$0)})
-            let first=project.clips.lazy.filter{assets[$0.assetID]?.kind != .audio}.min{a,b in
-                a.timelineStartTicks==b.timelineStartTicks ? a.track>b.track : a.timelineStartTicks<b.timelineStartTicks
+            if let first=project.assets.first,first.filename.utf8.count<=Self.maximumNameBytes {
+                let name=URL(fileURLWithPath:first.filename).deletingPathExtension().lastPathComponent
+                fallback=name.utf8.count<=Self.maximumNameBytes ? name:nil
+            } else {fallback=nil}
+            clips=project.clips.count
+            var assets:[UUID:MediaAsset]=[:]
+            assets.reserveCapacity(project.assets.count)
+            for asset in project.assets { assets[asset.id]=asset }
+            // Only validated Projects reach this initializer. Compute duration
+            // and the same earliest/topmost picture in one traversal without
+            // allocating arrays of clip ends or asset tuples.
+            var maximumEnd:Int64=0
+            var first:Clip?
+            for clip in project.clips {
+                maximumEnd=max(maximumEnd,clip.timelineStartTicks+clip.timelineDurationTicks)
+                guard assets[clip.assetID]?.kind != .audio else{continue}
+                if let current=first {
+                    if clip.timelineStartTicks<current.timelineStartTicks ||
+                        (clip.timelineStartTicks==current.timelineStartTicks && clip.track>current.track) {first=clip}
+                } else{first=clip}
             }
-            if let first,var asset=assets[first.assetID] {
+            duration=maximumEnd
+            if let first,var asset=assets[first.assetID],asset.filename.utf8.count<=Self.maximumNameBytes {
                 asset.captionCues=nil;cover=asset;tick=first.reversed ? first.sourceStartTicks+first.sourceDurationTicks-1 : first.sourceStartTicks
             } else {cover=nil;tick=nil}
         }

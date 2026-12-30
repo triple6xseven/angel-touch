@@ -34,6 +34,116 @@ final class MediaIOProjectIndexTests:XCTestCase {
         let removed=try await index.refresh(root:root,generation:UUID())
         XCTAssertEqual(removed.rows.count,99);XCTAssertEqual(removed.documentDecodes,0)
     }
+    func testSummaryNamesHaveByteBudgetWithoutChangingCanonicalProject() async throws {
+        let fm=FileManager.default,root=fm.temporaryDirectory.appendingPathComponent("angel-index-budget-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:root,withIntermediateDirectories:false);defer{try? fm.removeItem(at:root)}
+        let encoder=JSONEncoder(),decoder=JSONDecoder()
+        let names=[String(repeating:"x",count:1020)+".mov",
+                   String(repeating:"x",count:1021)+".mov",
+                   String(repeating:"é",count:512)+".mov",
+                   String(repeating:"z",count:1024*1024)+".mov"]
+        var fixtures:[(String,URL,Project,Data)]=[]
+        for name in names {
+            let id=UUID().uuidString,asset=MediaAsset(filename:name,kind:.video,durationTicks:1200)
+            let project=Project(assets:[asset],clips:[Clip(assetID:asset.id,sourceDurationTicks:600)])
+            // The canonical schema accepts these strings; index-only omissions
+            // must not change the document, time, or project validity.
+            try project.validate()
+            let data=try encoder.encode(project),url=root.appendingPathComponent("draft-"+id+".json")
+            try data.write(to:url,options:.atomic);fixtures.append((id,url,project,data))
+        }
+        let index=MediaIOProjectIndex()
+        let cold=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(cold.documentDecodes,4);XCTAssertEqual(cold.rows.count,4)
+        for (i,fixture) in fixtures.enumerated() {
+            let row=try XCTUnwrap(cold.rows.first{$0.id==fixture.0})
+            XCTAssertEqual(row.clipCount,1);XCTAssertEqual(row.durationTicks,600)
+            if i==0 {
+                XCTAssertEqual(row.fallbackTitle,String(repeating:"x",count:1020))
+                XCTAssertEqual(row.coverAsset?.filename,names[i]);XCTAssertEqual(row.coverTick,0)
+            } else {
+                XCTAssertNil(row.fallbackTitle);XCTAssertNil(row.coverAsset);XCTAssertNil(row.coverTick)
+            }
+            let bytes=try Data(contentsOf:fixture.1)
+            XCTAssertEqual(bytes,fixture.3);XCTAssertEqual(try decoder.decode(Project.self,from:bytes),fixture.2)
+        }
+        let warm=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(warm.documentDecodes,0);XCTAssertEqual(warm.rows,cold.rows)
+        // Explicit user title remains separately cached even when the fallback and cover are omitted.
+        let title=fixtures[3].1.deletingPathExtension().appendingPathExtension("title")
+        try Data("Owned title".utf8).write(to:title,options:.atomic)
+        let changed=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(changed.documentDecodes,0);XCTAssertEqual(changed.titleReads,1)
+        XCTAssertEqual(changed.rows.first{$0.id==fixtures[3].0}?.title,"Owned title")
+    }
+
+    func testSummaryPassPreservesCoverOrderDurationAndReverseTick() async throws {
+        let fm=FileManager.default,root=fm.temporaryDirectory.appendingPathComponent("angel-index-cover-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:root,withIntermediateDirectories:false);defer{try? fm.removeItem(at:root)}
+        let sound=MediaAsset(filename:"sound.m4a",kind:.audio,durationTicks:2400)
+        let low=MediaAsset(filename:"low.mov",kind:.video,durationTicks:1200)
+        let high=MediaAsset(filename:"high.mov",kind:.video,durationTicks:1200)
+        let clips=[
+            Clip(assetID:low.id,sourceDurationTicks:500,timelineStartTicks:2000,track:0),
+            Clip(assetID:low.id,sourceDurationTicks:600,timelineStartTicks:100,track:1),
+            Clip(assetID:sound.id,sourceDurationTicks:1200,track:0),
+            Clip(assetID:high.id,sourceStartTicks:40,sourceDurationTicks:600,timelineStartTicks:100,track:2,reversed:true)
+        ]
+        let projects=[Project(assets:[sound,low,high],clips:clips),
+                      Project(assets:[sound,low,high],clips:Array(clips.reversed())),
+                      Project(assets:[sound],clips:[clips[2]]),Project()]
+        var ids:[String]=[]
+        for project in projects {
+            let id=UUID().uuidString;ids.append(id)
+            try JSONEncoder().encode(project).write(to:root.appendingPathComponent("draft-"+id+".json"),options:.atomic)
+        }
+        let index=MediaIOProjectIndex(),cold=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(cold.documentDecodes,4);XCTAssertEqual(cold.rows.count,4)
+        for id in ids.prefix(2) {
+            let row=try XCTUnwrap(cold.rows.first{$0.id==id})
+            XCTAssertEqual(row.fallbackTitle,"sound")
+            XCTAssertEqual(row.coverAsset?.id,high.id);XCTAssertEqual(row.coverTick,639)
+            XCTAssertEqual(row.durationTicks,2500);XCTAssertEqual(row.clipCount,4)
+        }
+        let audio=try XCTUnwrap(cold.rows.first{$0.id==ids[2]})
+        XCTAssertNil(audio.coverAsset);XCTAssertNil(audio.coverTick);XCTAssertEqual(audio.durationTicks,1200)
+        let empty=try XCTUnwrap(cold.rows.first{$0.id==ids[3]})
+        XCTAssertNil(empty.coverAsset);XCTAssertEqual(empty.durationTicks,0)
+        let warm=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(warm.documentDecodes,0);XCTAssertEqual(warm.rows,cold.rows)
+    }
+
+    func testCompleteSnapshotCacheCapacityCliff() async throws {
+        let fm=FileManager.default,root=fm.temporaryDirectory.appendingPathComponent("angel-index-capacity-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:root,withIntermediateDirectories:false);defer{try? fm.removeItem(at:root)}
+        let data=try JSONEncoder().encode(Project())
+        func id(_ i:Int)->String {String(format:"00000000-0000-0000-0000-%012d",i)}
+        func url(_ i:Int)->URL {root.appendingPathComponent("draft-"+id(i)+".json")}
+        for i in 0..<512 {
+            try data.write(to:url(i),options:.atomic)
+            try fm.setAttributes([.modificationDate:Date(timeIntervalSince1970:Double(10000+i))],ofItemAtPath:url(i).path)
+        }
+        let index=MediaIOProjectIndex(),cold=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(cold.rows.count,512);XCTAssertEqual(cold.documentDecodes,512)
+        let warm=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(warm.documentDecodes,0);XCTAssertEqual(warm.rows,cold.rows)
+        // The newest UUID is last lexically. A complete snapshot must retain
+        // all 513 rows even though its cache has room for only 512.
+        try data.write(to:url(512),options:.atomic)
+        try fm.setAttributes([.modificationDate:Date(timeIntervalSince1970:10512)],ofItemAtPath:url(512).path)
+        let over=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(over.rows.count,513);XCTAssertEqual(over.documentDecodes,1)
+        XCTAssertEqual(over.rows.first?.id,id(512))
+        let repeatWarm=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(repeatWarm.documentDecodes,1);XCTAssertEqual(repeatWarm.rows,over.rows)
+        let title=url(512).deletingPathExtension().appendingPathExtension("title")
+        try Data("Newest title".utf8).write(to:title,options:.atomic)
+        let titled=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(titled.rows.count,513);XCTAssertEqual(titled.documentDecodes,1)
+        XCTAssertEqual(titled.titleReads,1);XCTAssertEqual(titled.rows.first?.title,"Newest title")
+        XCTAssertEqual(titled.rows.map(\.id),over.rows.map(\.id))
+    }
+
     func testCorruptAndSymlinksDoNotBecomeValidRows() async throws {
         let fm=FileManager.default,root=fm.temporaryDirectory.appendingPathComponent("angel-index-"+UUID().uuidString,isDirectory:true)
         try fm.createDirectory(at:root,withIntermediateDirectories:false);defer{try? fm.removeItem(at:root)}
