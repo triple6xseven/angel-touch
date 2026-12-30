@@ -186,6 +186,15 @@ enum DebugSpeedSmoke {
         let fastLoud = try await DebugAudioMixSmoke.rms(movie, start: 0.65)
         let slowQuiet = try await DebugAudioMixSmoke.rms(movie, start: 1.5)
         let slowLoud = try await DebugAudioMixSmoke.rms(movie, start: 3.5)
+        // The Build 263 native export lost almost seven seconds of the
+        // quarter-speed lane. Early RMS windows alone cannot prove it.
+        let terminalLoud = try await DebugAudioMixSmoke.rms(movie, start: 12.8)
+        let actualAudio = try await exported.loadTracks(withMediaType:.audio)
+        guard actualAudio.count == 1, let decodedAudio = actualAudio.first,
+              CMTimeRangeGetEnd(try await decodedAudio.load(.timeRange)).seconds >= 13.45,
+              terminalLoud > 0.01 else {
+            throw Failure(detail:"Retimed MP4 terminal audio coverage or RMS missing: \(terminalLoud).")
+        }
         guard fastQuiet > 0.01, fastLoud > fastQuiet * 1.8,
               slowQuiet > 0.004, slowLoud > slowQuiet * 1.8,
               (0.25...0.8).contains(slowLoud / fastLoud),
@@ -265,7 +274,7 @@ enum DebugSpeedSmoke {
                                                   originalVideo: vOriginal, originalAudio: aOriginal)
         let curveProof = " | VELOCITY_V1: actual single-clip three-rate MP4 2.75s, source caption 1200→1650, preview/decoded visual step, gain and A/V source energy step, v8 roundtrip and unchanged original; RMS \(varQuiet)→\(varLoud), 50% gain/control ratios \(quietRatio), \(middleRatio), \(loudRatio); independent pre-encode PCM ratio \(preRatio); three exact separate native source/target mappings."
         let silentSplitProof = try await qualifySilentSplit(root: root)
-        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No pitch or optical-flow guarantee." + curveProof + smoothProof + freezeProof + silentSplitProof
+        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud), terminal quarter-rate \(terminalLoud). RETIMED_AUDIO_EXTENT_V1. No pitch or optical-flow guarantee." + curveProof + smoothProof + freezeProof + silentSplitProof
     }
 
     /// Reproduce the separate no-reframe control: 60 source frames at
