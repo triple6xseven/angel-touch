@@ -728,13 +728,36 @@ private final class CutDesk: ObservableObject {
     }
 
     struct PreparedImport {
+        let id = UUID()
         let epoch: UUID
         let assets: [MediaAsset]
+    }
+
+    /// Only the explicit Home picker admits first-import auto-opening.
+    /// A later edit, Undo/Redo, changed project or inactive app requires
+    /// review instead of silently committing to a different destination.
+    struct FirstImportIntent {
+        let epoch: UUID
+        let pristine: Project
+    }
+
+    func firstImportIntent() -> FirstImportIntent? {
+        guard isProjectOpen, canPrepareImport, !canUndo, !canRedo,
+              project == Project() else { return nil }
+        return FirstImportIntent(epoch: workspaceEpoch, pristine: project)
+    }
+
+    private func permitsFirstImport(_ intent: FirstImportIntent, batchID: UUID) -> Bool {
+        isProjectOpen && workspaceEpoch == intent.epoch && project == intent.pristine &&
+        project.clips.isEmpty && project.assets.isEmpty && !canUndo && !canRedo &&
+        pendingImport?.id == batchID && scanOperation == nil && !backgroundRenderActive &&
+        UIApplication.shared.applicationState == .active
     }
 
     /// The decoder lane owns the copies until preparation completes. Never
     /// retain a stale Project snapshot across a provider read or still encode.
     private func prepareImport<Source>(_ sources: [Source], title: String,
+                            firstImport: FirstImportIntent? = nil,
                             importing: @escaping @MainActor (Source) async throws -> MediaAsset) async {
         guard !sources.isEmpty else { return }
         guard sources.count <= ImportBatch.maximumCount else {
@@ -745,6 +768,7 @@ private final class CutDesk: ObservableObject {
             scanNotice = "Finish or dismiss the current import or source scan first."
             return
         }
+        var preparedID: UUID?
         await runScan(title) { [self] token, epoch in
             var copied: [MediaAsset] = []
             var retained = false
@@ -763,17 +787,26 @@ private final class CutDesk: ObservableObject {
                 else { throw CancellationError() }
                 scanStatus = MediaScanProgress(title: title, completed: copied.count, total: sources.count)
             }
-            pendingImport = PreparedImport(epoch: epoch, assets: copied)
+            let batch = PreparedImport(epoch: epoch, assets: copied)
+            pendingImport = batch
+            preparedID = batch.id
             retained = true
+        }
+        // runScan has released the decoder lane before we enter the
+        // existing exclusive commit. A stale/paused admission remains
+        // visibly reviewable; no uncommitted file is lost here.
+        if !Task.isCancelled, let firstImport, let preparedID,
+           operation == nil, permitsFirstImport(firstImport, batchID: preparedID) {
+            await applyPreparedImport(expectedID: preparedID, firstImport: firstImport)
         }
     }
 
-    func prepareFiles(_ urls: [URL]) async {
-        await prepareImport(urls, title: "Preparing media") { try await MediaPipeline.importFile($0) }
+    func prepareFiles(_ urls: [URL], firstImport: FirstImportIntent? = nil) async {
+        await prepareImport(urls, title: "Preparing media", firstImport: firstImport) { try await MediaPipeline.importFile($0) }
     }
 
-    func preparePhotos(_ items: [PhotosPickerItem]) async {
-        await prepareImport(items, title: "Preparing Photos") { item in
+    func preparePhotos(_ items: [PhotosPickerItem], firstImport: FirstImportIntent? = nil) async {
+        await prepareImport(items, title: "Preparing Photos", firstImport: firstImport) { item in
             try await Self.importPickedPhotoOrMovie(item)
         }
     }
@@ -786,11 +819,14 @@ private final class CutDesk: ObservableObject {
         for asset in pending.assets { try? MediaPipeline.discardUncommittedImport(asset) }
     }
 
-    func applyPreparedImport() async {
-        guard busy == nil, let pending = pendingImport, pending.epoch == workspaceEpoch else { return }
-        await run("Adding prepared media") { [self] in
-            guard pendingImport?.epoch == workspaceEpoch, pending.epoch == workspaceEpoch,
+    func applyPreparedImport(expectedID: UUID? = nil, firstImport: FirstImportIntent? = nil) async {
+        guard busy == nil, let pending = pendingImport, pending.epoch == workspaceEpoch,
+              expectedID == nil || pending.id == expectedID else { return }
+        if let firstImport, !permitsFirstImport(firstImport, batchID: pending.id) { return }
+        await run("Adding media to timeline") { [self] in
+            guard pendingImport?.id == pending.id, pending.epoch == workspaceEpoch,
                   isProjectOpen else { throw CancellationError() }
+            if let firstImport, !permitsFirstImport(firstImport, batchID: pending.id) { return }
             let plan = try ImportBatch.append(pending.assets, to: project)
             let current = selectedID
             let position = seekPending ? nil : playheadTick()
@@ -1619,7 +1655,74 @@ private final class CutDesk: ObservableObject {
         }
         guard let canceledURL, !FileManager.default.fileExists(atPath: canceledURL.path),
               test.pendingImport == nil, test.project == before else { throw DeskError.selectionChanged }
-        return "BACKGROUND_IMPORT_V1: actual local media staged while unrelated canvas edit succeeded; current lane ends used, existing clip and original bytes unchanged, one Undo, discard and canceled staging removed only uncommitted copies."
+        let first = try await debugFirstVideoImport()
+        return "BACKGROUND_IMPORT_V1: actual local media staged while unrelated canvas edit succeeded; current lane ends used, existing clip and original bytes unchanged, one Undo, discard and canceled staging removed only uncommitted copies. | " + first
+    }
+
+
+    /// Real generated video, same preparation and commit that Home uses.
+    /// No public media or provider data in this fixture.
+    private func debugFirstVideoImport() async throws -> String {
+        let first = CutDesk(recordsLastProject: false)
+        first.closeProject()
+        await first.newProject(persistEmpty: false)
+        guard let intent = first.firstImportIntent(), first.projectID != WorkspaceProjects.legacyID else {
+            throw DeskError.empty
+        }
+        let id = first.projectID
+        let drafted = try WorkspaceProjects.url(for: id)
+        let movie = try await DemoFixture.make()
+        let bytes = try Data(contentsOf: movie)
+        var owned: [MediaAsset] = []
+        defer {
+            first.closeProject()
+            do {
+                try WorkspaceProjects.remove(id)
+                for asset in owned { try? MediaPipeline.discardUncommittedImport(asset) }
+            } catch {}
+            try? FileManager.default.removeItem(at: movie)
+        }
+        guard !FileManager.default.fileExists(atPath: drafted.path) else { throw DeskError.selectionChanged }
+        await first.prepareFiles([movie], firstImport: intent)
+        owned += first.project.assets
+        guard first.pendingImport == nil, first.project.assets.count == 1, first.project.clips.count == 1,
+              let asset = first.project.assets.first, asset.kind == .video,
+              first.selection == first.project.clips.first, first.player.currentItem != nil, first.canUndo,
+              FileManager.default.fileExists(atPath: drafted.path),
+              try Data(contentsOf: MediaPipeline.mediaURL(for: asset)) == bytes,
+              try Data(contentsOf: movie) == bytes else {
+            throw DeskError.selectionChanged
+        }
+        await first.undo(false)
+        guard first.project == intent.pristine, first.canRedo else { throw DeskError.selectionChanged }
+
+        // Separate fresh workspace; if an unrelated edit changes the
+        // destination during staging, never silently consume the batch.
+        let stale = CutDesk(recordsLastProject: false)
+        stale.closeProject()
+        await stale.newProject(persistEmpty: false)
+        guard let staleIntent = stale.firstImportIntent() else { throw DeskError.empty }
+        let staleID = stale.projectID
+        var staleOwned: [MediaAsset] = []
+        defer {
+            stale.closeProject()
+            do {
+                try WorkspaceProjects.remove(staleID)
+                for asset in staleOwned { try? MediaPipeline.discardUncommittedImport(asset) }
+            } catch {}
+        }
+        await stale.prepareImport([movie], title: "Preparing first video", firstImport: staleIntent) { source in
+            let asset = try await MediaPipeline.importFile(source)
+            staleOwned.append(asset)
+            await stale.setCanvas(width: 720, height: 1280)
+            return asset
+        }
+        guard let pending = stale.pendingImport, pending.assets == staleOwned,
+              stale.project.clips.isEmpty, stale.project.canvasWidth == 720 else { throw DeskError.selectionChanged }
+        await stale.applyPreparedImport(expectedID: pending.id)
+        guard stale.pendingImport == nil, stale.project.clips.count == 1,
+              stale.project.canvasWidth == 720, stale.player.currentItem != nil else { throw DeskError.selectionChanged }
+        return "FIRST_VIDEO_IMPORT_V1: generated video opens automatically in pristine Home workspace, exact source and one Undo; changed canvas retains review and explicit add."
     }
 
     func markEmptyLaunchIfNeeded() {
@@ -1917,6 +2020,8 @@ struct EditorView: View {
     @StateObject private var fastCrop = FastCropController()
     @StateObject private var backgroundMovie = BackgroundMovieQueue()
     @State private var showBackgroundMovies = false
+    @State private var showWorkspaceTasks = false
+    @State private var afterTaskPanel: (() -> Void)?
 
     @State private var showFastCrop = false
     @State private var fastCropEditSource: URL?
@@ -1926,6 +2031,7 @@ struct EditorView: View {
     @State private var pickingFiles = false
     @State private var pickingPhotos = false
     @State private var pickerEpoch: UUID?
+    @State private var firstImportIntent: CutDesk.FirstImportIntent?
     @State private var photosItems: [PhotosPickerItem] = []
     @State private var trimming: Clip?
     @State private var durationPhoto: Clip?
@@ -2011,7 +2117,6 @@ struct EditorView: View {
             } else {
             VStack(spacing: 0) {
                 if !phoneLandscape { header }
-                scanStrip(compact: phoneLandscape)
                 if !phoneLandscape { Rectangle().fill(palette.hairline).frame(height: 1) }
                 if phoneLandscape {
                     landscapeWorkspace.padding(.horizontal, 6).padding(.vertical, 4)
@@ -2051,47 +2156,6 @@ struct EditorView: View {
             }
         }
         .background(palette.ground.ignoresSafeArea())
-        .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(spacing: 0) {
-                if backgroundMovie.running || !backgroundMovie.receipts.isEmpty || backgroundMovie.issue != nil {
-                    Button { showBackgroundMovies=true } label: {
-                        HStack(spacing:8) {
-                            Image(systemName:"film").foregroundStyle(palette.mint)
-                            if backgroundMovie.running { ProgressView().controlSize(.small) }
-                            Text(backgroundMovie.running ? "Rendering in background" : backgroundMovie.issue != nil ? "Export notice" : "\(backgroundMovie.receipts.count) exports ready")
-                                .font(.caption.weight(.semibold))
-                            Spacer(minLength:0)
-                            Image(systemName:"chevron.right").font(.caption)
-                        }.padding(.horizontal,10).frame(minHeight:36)
-                            .modifier(EditorGlass(radius:10))
-                    }.buttonStyle(.plain).padding(.horizontal,12)
-                        .accessibilityLabel("Open background exports")
-                }
-                if let batch = fastCrop.batch, fastCrop.running || fastCrop.saving || !batch.readyIDs.isEmpty {
-                    Button { showFastCrop = true } label: {
-                        HStack(spacing:8) {
-                            Image(systemName: "crop").foregroundStyle(palette.mint)
-                            Text(fastCrop.saving ? "Saving crop copies" : "Fast crop")
-                                .font(.caption.weight(.semibold))
-                            if fastCrop.running {
-                                ProgressView(value: Double(batch.scannedCount), total: Double(batch.items.count))
-                            } else { Spacer(minLength:0) }
-                            Text("\(batch.scannedCount)/\(batch.items.count)")
-                                .font(.caption.monospacedDigit())
-                            Image(systemName:"chevron.right").font(.caption)
-                        }.padding(.horizontal,10).frame(minHeight:36)
-                            .modifier(EditorGlass(radius:10))
-                    }.buttonStyle(.plain).padding(.horizontal,12)
-                        .accessibilityLabel("Open fast crop progress")
-                }
-                if let message = desk.note, desk.busy == nil {
-                    EditorNoticeBanner(message: message, dismiss: { desk.note = nil })
-                        .id(message).frame(maxWidth: 620)
-                        .padding(.horizontal, 12).padding(.vertical, 4)
-                        .transition(reduceMotion ? .identity : .move(edge: .top).combined(with: .opacity))
-                }
-            }.animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: desk.note)
-        }
         .overlay {
             if let busy = desk.busy, desk.isProjectOpen { busyOverlay(busy) }
         }
@@ -2378,7 +2442,7 @@ struct EditorView: View {
         }
         .onChange(of: desk.isProjectOpen) { _, open in
             if !open {
-                pickingFiles = false; pickingPhotos = false; pickerEpoch = nil
+                pickingFiles = false; pickingPhotos = false; pickerEpoch = nil; firstImportIntent = nil
                 photosItems = []; trimming = nil; durationPhoto = nil; inlineDurationPhoto = nil; inlineAudioMix = nil; inlineVelocity = nil; sheetVelocity = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; timedEffectRequest = nil; greenScreenRequest = nil; privacyMaskRequest = nil; cleanPlateRequest = nil
                 highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel(); cropTask?.cancel()
             }
@@ -2398,11 +2462,12 @@ struct EditorView: View {
         }
         .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.movie, .audio, .image], allowsMultipleSelection: true) { result in
             guard let epoch = pickerEpoch, desk.workspaceEpoch == epoch, desk.isProjectOpen else { return }
-            pickerEpoch = nil
+            let intent = firstImportIntent
+            pickerEpoch = nil; firstImportIntent = nil
             switch result {
             case .success(let urls): Task {
                 guard desk.workspaceEpoch == epoch else { return }
-                await desk.prepareFiles(urls)
+                await desk.prepareFiles(urls, firstImport: intent)
             }
             case .failure(let error):
                 let e = error as NSError
@@ -2416,12 +2481,18 @@ struct EditorView: View {
             guard !items.isEmpty else { return }
             photosItems = []
             guard let epoch = pickerEpoch, desk.workspaceEpoch == epoch, desk.isProjectOpen else { return }
-            pickerEpoch = nil
+            let intent = firstImportIntent
+            pickerEpoch = nil; firstImportIntent = nil
             Task {
                 guard desk.workspaceEpoch == epoch else { return }
-                await desk.preparePhotos(items)
+                await desk.preparePhotos(items, firstImport: intent)
             }
         }
+        .sheet(isPresented: $showWorkspaceTasks, onDismiss: {
+            let action = afterTaskPanel
+            afterTaskPanel = nil
+            action?()
+        }) { taskPanel }
         .sheet(isPresented: $showSettings) {
             EditorSettings()
         }
@@ -2550,6 +2621,7 @@ struct EditorView: View {
                 VStack(spacing: 2) {
                     landscapeProjectsButton
                     landscapeImportButton
+                    workspaceTaskButton
                     Spacer(minLength: 0)
                     VStack(spacing: 0) { undoButton; redoButton }
                         .modifier(EditorGlass(radius: 9))
@@ -2559,6 +2631,7 @@ struct EditorView: View {
                 HStack(spacing: 0) {
                     landscapeProjectsButton
                     landscapeImportButton
+                    workspaceTaskButton
                     Spacer(minLength: 0)
                     historyButtons
                     compactWorkspaceMenu
@@ -2905,7 +2978,8 @@ struct EditorView: View {
                                 allTools: {
                                     if toolsFloating { dockFloatingTools() }
                                     else { toolsDockedBesideTimeline = false; landscapeInspectorTab = "tools" }
-                                })
+                                },
+                                importControl: { workspaceImportButton })
             }
         }
     }
@@ -3015,7 +3089,7 @@ struct EditorView: View {
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 6) {
                     brand
-                    HStack { historyButtons; Spacer(minLength: 3); exportAction }
+                    HStack(spacing: 4) { historyButtons; workspaceImportButton; workspaceTaskButton; Spacer(minLength: 3); exportAction }
                 }
             } else {
                 ViewThatFits(in: .horizontal) {
@@ -3023,11 +3097,13 @@ struct EditorView: View {
                         brand.fixedSize(horizontal: true, vertical: false)
                         Spacer(minLength: 4)
                         historyButtons
+                        workspaceImportButton
+                        workspaceTaskButton
                         exportAction
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         brand
-                        HStack { historyButtons; Spacer(minLength: 3); exportAction }
+                        HStack(spacing: 4) { historyButtons; workspaceImportButton; workspaceTaskButton; Spacer(minLength: 3); exportAction }
                     }
                 }
             }
@@ -3036,135 +3112,150 @@ struct EditorView: View {
         .background(palette.ground)
     }
 
-    @ViewBuilder private func scanStrip(compact: Bool) -> some View {
-        if compact {
-            compactScanStrip
-        } else {
-            standardScanStrip
-        }
-    }
-
     private var scanResultCount: Int {
         (desk.pendingHighlights == nil ? 0 : 1) + (desk.pendingCaptions == nil ? 0 : 1) +
         (desk.scanNotice == nil ? 0 : 1) + (desk.pendingCrop == nil ? 0 : 1) +
         (desk.pendingImport == nil ? 0 : 1)
     }
 
-    /// Keep a single-height task lane in landscape, even when several completed
-    /// results are awaiting review. No press is needed to continue editing.
-    @ViewBuilder private var compactScanStrip: some View {
-        if desk.scanStatus != nil || scanResultCount > 0 {
-            HStack(spacing: 6) {
-                if let progress = desk.scanStatus {
-                    EditorTaskBar(title: progress.title, completed: progress.completed, total: progress.total,
-                                  cancel: desk.cancelScan)
-                }
-                if scanResultCount > 0 {
-                    Menu {
-                        if let batch = desk.pendingImport {
-                            Button("Add \(batch.assets.count) prepared items", systemImage: "plus.circle") {
-                                Task { await desk.applyPreparedImport() }
-                            }.disabled(desk.busy != nil)
-                            Button("Discard prepared items", systemImage: "xmark", action: desk.discardPreparedImport)
-                                .disabled(desk.busy != nil)
-                        }
-                        if let request = desk.pendingHighlights {
-                            Button("Review moments · " + request.asset.filename, systemImage: "sparkles",
-                                   action: desk.reviewHighlights)
-                        }
-                        if let request = desk.pendingCaptions {
-                            Button("Review captions · " + request.asset.filename, systemImage: "text.bubble",
-                                   action: desk.reviewCaptions)
-                        }
-                        if let crop = desk.pendingCrop {
-                            Button("Review border crop · " + crop.source.asset.filename, systemImage: "crop",
-                                   action: openCropReview)
-                            Button("Dismiss border crop", systemImage: "xmark", action: desk.clearCropReview)
-                        }
-                        if let message = desk.scanNotice {
-                            Button("Read scan notice", systemImage: "info.circle") {
-                                desk.note = message
-                                desk.clearScanNotice()
-                            }
-                            Button("Dismiss notice", systemImage: "xmark", action: desk.clearScanNotice)
-                        }
-                    } label: {
-                        Label("\(scanResultCount) updates", systemImage: "tray")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.mint)
-                            .padding(.horizontal, 12).frame(minHeight: 44)
-                            .modifier(EditorGlass(radius: 12))
-                    }.buttonStyle(.plain)
-                      .accessibilityLabel("\(scanResultCount) task updates")
-                }
-                if desk.scanStatus == nil { Spacer(minLength: 0) }
-            }
-            .padding(.horizontal, 6).padding(.bottom, 4)
-        }
+    private var movieUpdates: Bool {
+        backgroundMovie.running || !backgroundMovie.receipts.isEmpty || backgroundMovie.issue != nil
+    }
+    private var cropUpdates: Bool {
+        guard let batch = fastCrop.batch else { return false }
+        return fastCrop.running || fastCrop.saving || !batch.readyIDs.isEmpty
+    }
+    private var taskCount: Int {
+        scanResultCount + (desk.scanStatus == nil ? 0 : 1) + (desk.note == nil ? 0 : 1) +
+        (desk.beatNotice == nil ? 0 : 1) + (movieUpdates ? 1 : 0) + (cropUpdates ? 1 : 0)
+    }
+    private var taskRunning: Bool {
+        desk.scanStatus != nil || backgroundMovie.running || fastCrop.running || fastCrop.saving
     }
 
-    @ViewBuilder private var standardScanStrip: some View {
-        if let progress = desk.scanStatus {
-            EditorTaskBar(title: progress.title, completed: progress.completed, total: progress.total,
-                          cancel: desk.cancelScan)
-                .padding(.horizontal, 12).padding(.bottom, 4)
-        }
-        if desk.pendingHighlights != nil || desk.pendingCaptions != nil || desk.pendingCrop != nil ||
-            desk.pendingImport != nil || desk.scanNotice != nil {
-            VStack(alignment: .leading, spacing: 5) {
-                if let batch = desk.pendingImport {
-                    HStack {
-                        Button {
-                            Task { await desk.applyPreparedImport() }
-                        } label: {
-                            Label("Add \(batch.assets.count) prepared items", systemImage: "plus.circle")
-                                .lineLimit(1).frame(minHeight: 44)
-                        }.disabled(desk.busy != nil)
-                        Spacer(minLength: 0)
-                        Button(action: desk.discardPreparedImport) {
-                            Image(systemName: "xmark").frame(width: 44, height: 44)
-                        }.accessibilityLabel("Discard prepared items").disabled(desk.busy != nil)
-                    }
+    private var workspaceImportButton: some View {
+        Menu { importOptions } label: {
+            Image(systemName: "plus.circle.fill").font(.title3.weight(.semibold))
+                .foregroundStyle(palette.mint)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityLabel("Add media from Photos, Files or Photo studio")
+            .accessibilityIdentifier("workspace.add.persistent")
+    }
+
+    /// The badge is always the same size, even if a scan finishes, a
+    /// queue grows, or a notice appears. Reviews and cancellation stay
+    /// available without shrinking the preview or timeline.
+    private var workspaceTaskButton: some View {
+        Button { showWorkspaceTasks = true } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "tray").font(.title3.weight(.medium))
+                    .foregroundStyle(taskCount == 0 ? .secondary : palette.mint)
+                    .frame(width: 44, height: 44)
+                if taskRunning {
+                    ProgressView().controlSize(.mini)
+                        .padding(3).background(palette.ground, in: Circle())
+                } else if taskCount > 0 {
+                    Text(taskCount > 9 ? "9+" : String(taskCount))
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(palette.ground)
+                        .padding(.horizontal, 4).frame(height: 15)
+                        .background(palette.mint, in: Capsule())
                 }
-                if let request = desk.pendingHighlights {
-                    Button(action: desk.reviewHighlights) {
-                        Label("Review moments · " + request.asset.filename, systemImage: "sparkles")
-                            .lineLimit(1).frame(minHeight: 44)
+            }.frame(width: 44, height: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityLabel("Workspace tasks")
+            .accessibilityValue(Text("\(taskCount) task updates"))
+            .accessibilityIdentifier("workspace.tasks")
+    }
+
+    private func closeTasks(then action: @escaping () -> Void) {
+        afterTaskPanel = action
+        showWorkspaceTasks = false
+    }
+
+    private var taskPanel: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let progress = desk.scanStatus {
+                        EditorTaskBar(title: progress.title, completed: progress.completed, total: progress.total,
+                                      cancel: desk.cancelScan)
                     }
-                }
-                if let request = desk.pendingCaptions {
-                    Button(action: desk.reviewCaptions) {
-                        Label("Review captions · " + request.asset.filename, systemImage: "text.bubble")
-                            .lineLimit(1).frame(minHeight: 44)
-                    }
-                }
-                if let crop = desk.pendingCrop {
-                    HStack {
-                        Button(action: openCropReview) {
-                            Label("Review border crop · " + crop.source.asset.filename, systemImage: "crop")
-                                .lineLimit(1).frame(minHeight: 44)
+                    if let batch = desk.pendingImport {
+                        HStack {
+                            Button("Add to timeline · \(batch.assets.count)", systemImage: "plus.circle") {
+                                closeTasks { Task { await desk.applyPreparedImport(expectedID: batch.id) } }
+                            }.disabled(desk.busy != nil)
+                            Spacer(minLength: 4)
+                            Button("Discard import", systemImage: "xmark", action: desk.discardPreparedImport)
+                                .disabled(desk.busy != nil)
                         }
-                        Spacer(minLength: 0)
-                        Button(action: desk.clearCropReview) {
-                            Image(systemName: "xmark").frame(width: 44, height: 44)
-                        }.accessibilityLabel("Dismiss border crop")
+                    }
+                    if let request = desk.pendingHighlights {
+                        Button("Review moments · " + request.asset.filename, systemImage: "sparkles") {
+                            closeTasks { desk.reviewHighlights() }
+                        }
+                    }
+                    if let request = desk.pendingCaptions {
+                        Button("Review captions · " + request.asset.filename, systemImage: "text.bubble") {
+                            closeTasks { desk.reviewCaptions() }
+                        }
+                    }
+                    if let crop = desk.pendingCrop {
+                        HStack {
+                            Button("Review border crop · " + crop.source.asset.filename, systemImage: "crop") {
+                                closeTasks { openCropReview() }
+                            }
+                            Spacer(minLength: 4)
+                            Button("Dismiss", systemImage: "xmark", action: desk.clearCropReview)
+                        }
+                    }
+                    if let message = desk.scanNotice {
+                        EditorNoticeBanner(message: message, dismiss: desk.clearScanNotice)
+                    }
+                    if let note = desk.note {
+                        EditorNoticeBanner(message: note, dismiss: { desk.note = nil })
+                    }
+                    if let beatNotice = desk.beatNotice {
+                        Text(beatNotice).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if movieUpdates {
+                        Button {
+                            closeTasks { showBackgroundMovies = true }
+                        } label: {
+                            Label(backgroundMovie.running ? "Rendering in background" :
+                                    backgroundMovie.issue != nil ? "Export notice" : "\(backgroundMovie.receipts.count) exports ready",
+                                  systemImage: "film")
+                        }
+                    }
+                    if cropUpdates, let batch = fastCrop.batch {
+                        Button {
+                            closeTasks { showFastCrop = true }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label(fastCrop.saving ? "Saving crop copies" : "Fast crop", systemImage: "crop")
+                                if fastCrop.running {
+                                    ProgressView(value: Double(batch.scannedCount), total: Double(batch.items.count))
+                                }
+                                Text("\(batch.scannedCount)/\(batch.items.count)").font(.caption.monospacedDigit())
+                            }
+                        }
+                    }
+                    if taskCount == 0 {
+                        Text("No pending tasks").font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
-                if let message = desk.scanNotice {
-                    HStack {
-                        Text(LocalizedStringKey(message)).font(.caption).lineLimit(3)
-                        Spacer(minLength: 0)
-                        Button(action: desk.clearScanNotice) {
-                            Image(systemName: "xmark").frame(width: 44, height: 44)
-                        }.accessibilityLabel("Dismiss scan notice")
-                    }
-                }
+                .buttonStyle(.bordered)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .font(.caption.weight(.medium)).padding(.horizontal, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .modifier(EditorGlass(radius: 14))
-            .padding(.horizontal, 12).padding(.bottom, 4)
+            .navigationTitle("Workspace tasks")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showWorkspaceTasks = false } } }
         }
+        .presentationDetents([.height(280), .medium])
+        .presentationDragIndicator(.visible)
     }
 
     private var brand: some View {
@@ -3191,7 +3282,7 @@ struct EditorView: View {
     private var startHome: some View {
         StudioStart(photos: { importFromHome(photos: true) }, files: { importFromHome(photos: false) },
                     studio: openPhotoStudioFromHome, projects: openProjects,
-                    settings: { showSettings = true }, fastCrop: { showFastCrop = true })
+                    settings: { showSettings = true }, fastCrop: { showFastCrop = true }, taskControl: { workspaceTaskButton })
             .disabled(desk.busy != nil)
     }
 
@@ -3257,13 +3348,13 @@ struct EditorView: View {
 
     private func importFromHome(photos: Bool) {
         if desk.isProjectOpen {
-            if photos { openPhotos() } else { openFiles() }
+            if photos { openPhotos(fromHome: true) } else { openFiles(fromHome: true) }
         } else {
             Task {
                 await desk.newProject(persistEmpty: false)
                 guard desk.isProjectOpen else { return }
                 showHomeWhenClosed = false
-                if photos { openPhotos() } else { openFiles() }
+                if photos { openPhotos(fromHome: true) } else { openFiles(fromHome: true) }
             }
         }
     }
@@ -3287,7 +3378,7 @@ struct EditorView: View {
                        restoreBackup: { url in Task { await desk.restoreBackup(url) } },
                        backupReceipt: desk.backupReceipt,
                        cancelOperation: { desk.cancelOperation() },
-                       reportIssue: { desk.note = $0 })
+                       reportIssue: { desk.note = $0 }, taskControl: { workspaceTaskButton })
     }
 
     private var undoButton: some View {
@@ -3440,6 +3531,24 @@ struct EditorView: View {
             }.frame(height: height)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.hairline) }
+                .overlay(alignment: .topTrailing) {
+                    if let note = desk.note, desk.busy == nil, count > 0 {
+                        Button {
+                            showWorkspaceTasks = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                PixelAngelMark(palette: palette).frame(width: 24, height: 22)
+                                Text(LocalizedStringKey(note)).font(.caption2.weight(.semibold))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right").font(.caption2)
+                            }.padding(.horizontal, 9).frame(minHeight: 44)
+                                .frame(maxWidth: 180)
+                                .modifier(EditorGlass(radius: 18))
+                        }.buttonStyle(.plain).padding(5)
+                            .accessibilityLabel(Text(LocalizedStringKey(note)))
+                            .accessibilityHint("Open workspace tasks")
+                    }
+                }
 
             if count > 0 {
                 EditorTransport(player: desk.player, durationTicks: desk.length,
@@ -3500,35 +3609,37 @@ struct EditorView: View {
                         Image(systemName: "film").font(.system(size: 22, weight: .light))
                             .foregroundStyle(palette.mint)
                     }.accessibilityHidden(true)
-                    Text("Your next cut").font(.title2.weight(.bold))
-                    Text("Start with a video, photo or audio file.")
+                    Text(LocalizedStringKey(desk.pendingImport == nil ? "Your next cut" : "Your media is ready")).font(.title2.weight(.bold))
+                    Text(LocalizedStringKey(desk.pendingImport == nil ? "Start with a video, photo or audio file." : "Open your selected media on the timeline."))
                         .font(.subheadline).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                     emptyImportAction
                 }.padding(9)
                 VStack(spacing: 8) {
-                    Text("Your next cut").font(.headline.weight(.bold))
+                    Text(LocalizedStringKey(desk.pendingImport == nil ? "Your next cut" : "Your media is ready")).font(.headline.weight(.bold))
                     emptyImportAction
                 }.padding(8)
             }
         }
     }
 
-    private func openFiles() {
+    private func openFiles(fromHome: Bool = false) {
         guard desk.canPrepareImport else {
             desk.note = "Finish or dismiss the current import or source scan first."
             return
         }
         pickerEpoch = desk.workspaceEpoch
+        firstImportIntent = fromHome ? desk.firstImportIntent() : nil
         pickingFiles = true
     }
 
-    private func openPhotos() {
+    private func openPhotos(fromHome: Bool = false) {
         guard desk.canPrepareImport else {
             desk.note = "Finish or dismiss the current import or source scan first."
             return
         }
         pickerEpoch = desk.workspaceEpoch
+        firstImportIntent = fromHome ? desk.firstImportIntent() : nil
         pickingPhotos = true
     }
 
@@ -3541,16 +3652,36 @@ struct EditorView: View {
         }
     }
 
-    private var emptyImportAction: some View {
-        Menu {
-            importOptions
-        } label: {
-            Label("Import media", systemImage: "plus")
-                .font(.subheadline.weight(.bold)).frame(minHeight: 44)
-                .padding(.horizontal, 18)
-                .foregroundStyle(palette.ground)
-                .background(palette.mint, in: RoundedRectangle(cornerRadius: 11))
-        }.buttonStyle(.plain)
+    @ViewBuilder private var emptyImportAction: some View {
+        if let batch = desk.pendingImport {
+            Button {
+                Task { await desk.applyPreparedImport(expectedID: batch.id) }
+            } label: {
+                Label(LocalizedStringKey(batch.assets.count == 1 && batch.assets.first?.kind == .video ? "Open video" : "Add to timeline"),
+                      systemImage: "play.rectangle")
+                    .font(.subheadline.weight(.bold)).frame(minHeight: 44)
+                    .padding(.horizontal, 18)
+                    .foregroundStyle(palette.ground)
+                    .background(palette.mint, in: RoundedRectangle(cornerRadius: 11))
+            }.buttonStyle(.plain)
+                .disabled(desk.busy != nil)
+                .accessibilityIdentifier("import.openPrepared")
+        } else if desk.scanStatus != nil || desk.busy != nil {
+            Label("Opening media…", systemImage: "film")
+                .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+                .foregroundStyle(.secondary)
+                .accessibilityAddTraits(.updatesFrequently)
+        } else {
+            Menu {
+                importOptions
+            } label: {
+                Label("Import media", systemImage: "plus")
+                    .font(.subheadline.weight(.bold)).frame(minHeight: 44)
+                    .padding(.horizontal, 18)
+                    .foregroundStyle(palette.ground)
+                    .background(palette.mint, in: RoundedRectangle(cornerRadius: 11))
+            }.buttonStyle(.plain)
+        }
     }
 
     private var captionStyleMenu: some View {
@@ -3656,10 +3787,6 @@ struct EditorView: View {
                                next: { desk.navigateBeat(forward: true) },
                                split: { Task { await desk.splitOnBeat() } },
                                clear: { desk.clearBeatGuide() })
-            }
-            if !compact, let notice = desk.beatNotice {
-                Text(notice).font(.caption).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }.padding(compact ? 4 : 11).background(palette.panel, in: RoundedRectangle(cornerRadius: 16))
             .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.hairline) }
@@ -3805,6 +3932,7 @@ struct EditorView: View {
                     Spacer(minLength: 3)
                     Text(timeLabel(Double(clip.timelineDurationTicks) / scale))
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    workspaceImportButton
                     if collapsible {
                         Button(action: toggleCompactTools) {
                             Image(systemName: compactToolsOpen ? "chevron.down" : "chevron.up")

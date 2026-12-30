@@ -11,6 +11,9 @@ struct WorkspaceDraft: Identifiable {
     let modified: Date
     let durationTicks: Int64
     let cover: Cover?
+    let documentBytes: Int64?
+    /// Small references only: don't retain caption data from every draft.
+    let mediaReferences: [MediaAsset]
 
     struct Cover {
         let asset: MediaAsset
@@ -179,7 +182,7 @@ enum WorkspaceProjects {
     }
 
     static func list(root: URL? = nil) throws -> [WorkspaceDraft] {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]
         let urls = try FileManager.default.contentsOfDirectory(at: root ?? folder(), includingPropertiesForKeys: Array(keys))
         return urls.compactMap { url -> WorkspaceDraft? in
             let name = url.lastPathComponent
@@ -198,7 +201,11 @@ enum WorkspaceProjects {
             let ticks = project?.clips.map { $0.timelineStartTicks + $0.timelineDurationTicks }.max() ?? 0
             return WorkspaceDraft(id: id, title: title(for: url) ?? fallback, clipCount: project?.clips.count,
                                   modified: resources.contentModificationDate ?? .distantPast,
-                                  durationTicks: ticks, cover: project.flatMap { WorkspaceDraft.cover(for: $0) })
+                                  durationTicks: ticks, cover: project.flatMap { WorkspaceDraft.cover(for: $0) },
+                                  documentBytes: project == nil ? nil : resources.fileSize.map { Int64($0) },
+                                  mediaReferences: project?.assets.map { value in
+                                      var source = value; source.captionCues = nil; return source
+                                  } ?? [])
         }.sorted { $0.modified == $1.modified ? $0.id < $1.id : $0.modified > $1.modified }
     }
 }
@@ -225,8 +232,30 @@ extension WorkspaceProjects {
               row.cover?.asset.id == first.assets.first?.id, row.cover?.tick == 0,
               try read(copy, root: root) == first, validTitle(" \n ") == nil,
               (try? url(for: "../legacy", root: root)) == nil else { throw CocoaError(.fileReadCorruptFile) }
+        let measured = ProjectFootprint.measure(ProjectFootprint.inputs(rows))
+        // Repeated clips and copied drafts refer to one shared source set.
+        let uniqueSources = try Set(first.assets.map { try MediaPipeline.mediaURL(for: $0).standardizedFileURL })
+        let sourceBytes = try uniqueSources.reduce(Int64(0)) {
+            $0 + Int64(try Data(contentsOf: $1).count)
+        }
+        let copiedDocument = try Data(contentsOf: url(for: copy, root: root))
+        guard measured[legacyID] == Int64(before.count) + sourceBytes,
+              measured[copy] == Int64(copiedDocument.count) + sourceBytes else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
         try rename(copy, title: "Version B", root: root)
         try save(Project(), id: copy, root: root)
+        let changedRows = try list(root: root)
+        let changedSizes = ProjectFootprint.measure(ProjectFootprint.inputs(changedRows))
+        let emptyDocument = try Data(contentsOf: url(for: copy, root: root))
+        guard changedSizes[copy] == Int64(emptyDocument.count),
+              let large = changedSizes[legacyID], large > Int64(emptyDocument.count) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let unavailable = ProjectFootprint.measure([
+            .init(id: "missing", documentBytes: 1, sources: [root.appendingPathComponent("missing-asset")])
+        ])
+        guard unavailable["missing"] == nil else { throw CocoaError(.fileReadCorruptFile) }
         guard try Data(contentsOf: original) == before,
               try list(root: root).first(where: { $0.id == copy })?.title == "Version B",
               try read(copy, root: root).clips.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
@@ -288,7 +317,7 @@ extension WorkspaceProjects {
               try Data(contentsOf: titleLinkDocument) == before,
               !(try FileManager.default.contentsOfDirectory(atPath: root.path)).contains(where: { $0.contains(".deleting-") })
         else { throw CocoaError(.fileReadCorruptFile) }
-        return "Project library: rename, independent copy, deletion preserves original document and shared source bytes; refuses links."
+        return "Project library: rename, independent copy, deletion preserves original document and shared source bytes; refuses links. | PROJECT_SIZE_V1: exact document plus unique referenced originals, empty edit smaller, missing source unknown."
     }
 }
 #endif

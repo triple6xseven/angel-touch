@@ -2,13 +2,14 @@ import SwiftUI
 import EditingCore
 
 enum EditorTheme: String, CaseIterable {
-    case classic, cuteAngel
+    case classic, cuteAngel, angelGlass
     static let storageKey = "angel.appearance.v1"
 
     var title: LocalizedStringKey {
         switch self {
         case .classic: "Classic"
         case .cuteAngel: "Cute Angel"
+        case .angelGlass: "Angel Glass"
         }
     }
 
@@ -16,6 +17,7 @@ enum EditorTheme: String, CaseIterable {
         switch self {
         case .classic: .classic
         case .cuteAngel: .cuteAngel
+        case .angelGlass: .angelGlass
         }
     }
 }
@@ -50,6 +52,17 @@ struct EditorPalette {
         lavender: Color(red: 0.80, green: 0.72, blue: 1.00),
         hairline: Color(red: 0.95, green: 0.82, blue: 1.0).opacity(0.21)
     )
+
+    static let angelGlass = Self(
+        theme: .angelGlass,
+        ground: Color(red: 0.045, green: 0.047, blue: 0.087),
+        panel: Color(red: 0.12, green: 0.10, blue: 0.19),
+        raised: Color(red: 0.24, green: 0.22, blue: 0.34),
+        mint: Color(red: 1.00, green: 0.75, blue: 0.91),
+        lavender: Color(red: 0.68, green: 0.82, blue: 1.00),
+        hairline: Color.white.opacity(0.23)
+    )
+
 }
 
 private struct EditorPaletteKey: EnvironmentKey {
@@ -118,8 +131,12 @@ struct EditorSettings: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage(EditorTheme.storageKey) private var selected = EditorTheme.classic.rawValue
+    @AppStorage(AdjustmentRulerPreference.storageKey) private var precisionRulers =
+        AdjustmentRulerPreference.defaultEnabled
+    @AppStorage(AdjustmentRuler.hapticsKey) private var tactileFeedback = true
     @AppStorage(WorkspaceStartup.resumeKey) private var resumeLastProject = false
     @AppStorage(FastCropOutputMode.storageKey) private var fastCropMode = FastCropOutputMode.copies.rawValue
+    @AppStorage(MarkupOutputMode.storageKey) private var markupMode = MarkupOutputMode.copies.rawValue
 
     private var palette: EditorPalette { (EditorTheme(rawValue: selected) ?? .classic).palette }
 
@@ -133,6 +150,17 @@ struct EditorSettings: View {
                     ForEach(EditorTheme.allCases, id: \.self) { theme in
                         themeRow(theme)
                     }
+                    Text("Interaction").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Toggle("Precision rulers", isOn: $precisionRulers)
+                        .padding(12).background(palette.raised, in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityIdentifier("settings.precisionRulers")
+                    Text("Off by default. Keep the existing sliders or try the new interactive rulers.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Toggle("Adjustment haptics", isOn: $tactileFeedback)
+                        .padding(12).background(palette.raised, in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityIdentifier("settings.adjustmentHaptics")
+                    Text("Feel major ruler divisions while adjusting. Turn off to stop custom vibration.")
+                        .font(.caption).foregroundStyle(.secondary)
                     Text("Privacy & startup").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                     Toggle("Resume last project on launch", isOn: $resumeLastProject)
                         .padding(12).background(palette.raised, in: RoundedRectangle(cornerRadius: 12))
@@ -146,6 +174,12 @@ struct EditorSettings: View {
                     }.pickerStyle(.menu)
                         .padding(12).background(palette.raised,in:RoundedRectangle(cornerRadius:12))
                     Text("Every Photos edit requires a separate confirmation and exact source verification. No original is deleted.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("Fast Photo output").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Toggle("Edit the existing Photos photo",isOn:Binding(get:{MarkupOutputMode.read(markupMode) == .editOriginal},set:{markupMode=($0 ? MarkupOutputMode.editOriginal:MarkupOutputMode.copies).rawValue}))
+                        .padding(12).background(palette.raised,in:RoundedRectangle(cornerRadius:12))
+                        .accessibilityIdentifier("settings.markupEditOriginal")
+                    Text("Off by default: Save creates a PNG copy. On: confirm a reversible edit of the same selected asset, only when Photos supports a verified full-resolution PNG with compatible capture metadata.")
                         .font(.caption).foregroundStyle(.secondary)
                     Label("Native effects · Local editing", systemImage: "lock.shield")
                         .font(.footnote.weight(.medium)).foregroundStyle(.secondary)
@@ -188,6 +222,9 @@ struct EditorSettings: View {
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Text(theme.title).font(.headline)
+                    if theme == .angelGlass {
+                        Text("Responsive glass · optional").font(.caption).foregroundStyle(.secondary)
+                    }
                     HStack(spacing: 4) {
                         ForEach(0..<3) { index in
                             Circle().fill([colors.ground, colors.mint, colors.lavender][index])

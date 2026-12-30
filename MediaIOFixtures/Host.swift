@@ -44,6 +44,9 @@ private struct FixtureHost:View {
                 do {
                     let result=try await run(workspace)
                     details[name]=result
+                    if name=="vfr_remux",result["ok"] as? Bool != true {
+                        errors.append("VFR remux diagnostic failed; see stage and actual source witness.")
+                    }
                     if name=="codec_seek",result["all_passed"] as? Bool != true {
                         errors.append("Codec diagnostic failed; see per-format results.")
                     }
@@ -57,6 +60,8 @@ private struct FixtureHost:View {
                     errors.append("\(name): \(error.localizedDescription)")
                 }
             }
+            try await lane("vfr_remux"){try await vfrRemuxChecks($0)}
+            try await lane("photo_orientation"){try await photoOrientationChecks($0)}
             try await lane("codec_seek"){try await codecSeekChecks($0)}
             try await lane("interrupted_video"){try await interruptedVideoChecks($0)}
             try await lane("copy_benchmark"){try copyBenchmark($0)}
@@ -164,6 +169,243 @@ private struct FixtureHost:View {
         try check(try digest(source)==before,"image original changed")
         return ["PNG_alpha":true,"JPEG_explicit_matte":true,"opaque_rgba_to_jpeg":true,"one_translucent_pixel_refused":true,"content_detection":true,"formats_reported":MediaIOConverter.imageFormats().map(\.rawValue),"optional_formats":optional,"png_ms":png.seconds*1000,"jpeg_ms":jpg.seconds*1000]
     }
+    /// Source-only conversion must preserve real VFR presentation times,
+    /// display rotation and shifted stereo. No editor/timeline renderer.
+    private static func vfrRemuxChecks(_ root:URL) async throws->[String:Any] {
+        let corpus=try FileManager.default.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:false)
+            .appendingPathComponent("CodecCorpus",isDirectory:true)
+        let src=corpus.appendingPathComponent("vfr-rotated-offset.mp4")
+        let hash="303a4d8340df06c2683073790ec5f0106f30733d0363a68d648a15de13fabe46"
+        try check(try digest(src)==hash,"VFR source hash")
+        // Authored subset of the existing 30 fps test corpus; not a new
+        // guessed evenly-spaced time grid. These are stored source indices.
+        let indices=[0,1,3,7,10,12,17,20,24,29,30,34,40,41,49,50,59,60,67,70,78,80,89]
+        let colors=[[230,12,12],[12,230,12],[12,12,230],[230,230,12],[230,12,230],[12,230,230],[230,120,12],[120,12,230],[12,120,230]]
+        func inspect(_ url:URL,traceOpening:Bool=false) async throws -> (witness:[String:Any],transform:CGAffineTransform,audioStart:Double,audioDuration:Double,levels:[Double]) {
+            let asset=AVURLAsset(url:url,options:[AVURLAssetPreferPreciseDurationAndTimingKey:true,
+                AVURLAssetReferenceRestrictionsKey:AVAssetReferenceRestrictions.forbidAll.rawValue])
+            let videos=try await asset.loadTracks(withMediaType:.video),audios=try await asset.loadTracks(withMediaType:.audio)
+            guard videos.count==1,audios.count==1,let video=videos.first,let audio=audios.first else{throw Failure(message:"VFR track shape")}
+            let transform=try await video.load(.preferredTransform),size=try await video.load(.naturalSize)
+            let displayed=CGRect(origin:.zero,size:size).applying(transform).standardized.size
+            try check(displayed.width==96 && displayed.height==160 && size.width==160 && size.height==96,"VFR portrait transform")
+            let duration=try await asset.load(.duration).seconds
+            try check(abs(duration-3)<=0.001,"VFR duration")
+            let reader=try AVAssetReader(asset:asset)
+            let output=AVAssetReaderTrackOutput(track:video,outputSettings:[kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA])
+            output.alwaysCopiesSampleData=false
+            try check(reader.canAdd(output),"VFR reader")
+            reader.add(output)
+            try check(reader.startReading(),"VFR reader start")
+            defer{if reader.status == .reading {reader.cancelReading()}}
+            var times:[Double]=[],maxError=0.0
+            while let sample=output.copyNextSampleBuffer() {
+                try Task.checkCancellation()
+                let n=times.count
+                guard n<indices.count,let buffer=CMSampleBufferGetImageBuffer(sample),
+                      CVPixelBufferGetWidth(buffer)==160,CVPixelBufferGetHeight(buffer)==96,
+                      CVPixelBufferGetPixelFormatType(buffer)==kCVPixelFormatType_32BGRA,
+                      CVPixelBufferLockBaseAddress(buffer,.readOnly)==kCVReturnSuccess else{throw Failure(message:"VFR frame shape/count")}
+                defer{CVPixelBufferUnlockBaseAddress(buffer,.readOnly)}
+                guard let base=CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to:UInt8.self) else{throw Failure(message:"VFR raster")}
+                let stride=CVPixelBufferGetBytesPerRow(buffer)
+                func rgb(_ x:Int,_ y:Int)->[Int] {
+                    let i=y*stride+x*4;return [Int(base[i+2]),Int(base[i+1]),Int(base[i])]
+                }
+                let index=indices[n],expected=colors[index/10],col=index%10
+                let t=CMSampleBufferGetPresentationTimeStamp(sample).seconds,error=abs(t-Double(index)/30)
+                try check(t.isFinite && error<=0.001,"VFR PTS mismatch at source frame \(index): \(t)")
+                let center=rgb(80,48),patch=rgb(14+14*col,16),neighbor=rgb(14+14*((col+1)%10),16)
+                try check(zip(center,expected).allSatisfy{abs($0.0-$0.1)<=32} && patch.allSatisfy{$0>=200}
+                    && zip(neighbor,expected).allSatisfy{abs($0.0-$0.1)<=32},"VFR marker mismatch at source frame \(index)")
+                maxError=max(maxError,error);times.append(t)
+            }
+            try check(reader.status == .completed && times.count==indices.count,"VFR sample coverage")
+            let range=try await audio.load(.timeRange)
+            let formats=try await audio.load(.formatDescriptions)
+            try check(!formats.isEmpty && formats.allSatisfy{ desc in
+                guard let asbd=CMAudioFormatDescriptionGetStreamBasicDescription(desc) else{return false}
+                return asbd.pointee.mSampleRate==48_000 && asbd.pointee.mChannelsPerFrame==2
+            },"VFR expected AAC source clock")
+            let levels=try await stereoLevels(asset:asset,track:audio,windows:[0.46..<0.59,0.96..<1.09])
+            let quiet=try await stereoLevels(asset:asset,track:audio,windows:[0.32..<0.40,0.81..<0.89])
+            try check(levels[0]>0.05 && levels[1]<0.025 && levels[2]<0.025 && levels[3]>0.05
+                && quiet.allSatisfy{$0<0.025},"VFR shifted stereo witness: \(levels), quiet \(quiet)")
+            try check(range.start.seconds.isFinite && range.duration.seconds.isFinite && range.duration.seconds>0,"VFR audio range")
+            var witness:[String:Any]=["frames":times.count,"source_indices":indices,"pts":times,"max_pts_error_ms":maxError*1000,
+                "duration":duration,"display_width":Int(displayed.width),"display_height":Int(displayed.height),
+                "audio_start":range.start.seconds,"audio_duration":range.duration.seconds,
+                "active_LR_LR":levels,"quiet_LR_LR":quiet]
+            if traceOpening {
+                // Source MP4 has a known 278 ms empty edit, followed by its
+                // real AAC interval; track.timeRange includes that empty edit.
+                // Independently replay the exact old guard, then read at the
+                // authored nonempty edit start, without using the new helper.
+                let segments=try await audio.load(.segments)
+                try check(segments.count<=32,"VFR fixture segment bound")
+                let mappings=segments.map { segment -> [String:Any] in
+                    let target=segment.timeMapping.target
+                    return ["empty":segment.isEmpty,"start":target.start.seconds,"duration":target.duration.seconds]
+                }
+                func attempt(_ selected:CMTimeRange)throws->[String:Any] {
+                    let pcmReader=try AVAssetReader(asset:asset)
+                    let pcm=AVAssetReaderTrackOutput(track:audio,outputSettings:[AVFormatIDKey:kAudioFormatLinearPCM])
+                    pcm.alwaysCopiesSampleData=false
+                    try check(pcmReader.canAdd(pcm),"VFR opening PCM reader")
+                    pcmReader.add(pcm);pcmReader.timeRange=selected
+                    defer{pcmReader.cancelReading()}
+                    let began=pcmReader.startReading()
+                    let sample=began ? pcm.copyNextSampleBuffer():nil
+                    try Task.checkCancellation()
+                    let n=sample.map{CMSampleBufferGetNumSamples($0)} ?? 0
+                    let block=sample.flatMap{CMSampleBufferGetDataBuffer($0)} != nil
+                    var channels=0
+                    if let sample,let description=CMSampleBufferGetFormatDescription(sample),
+                       let asbd=CMAudioFormatDescriptionGetStreamBasicDescription(description){
+                        channels=Int(asbd.pointee.mChannelsPerFrame)
+                    }
+                    var result:[String:Any]=["start":selected.start.seconds,"duration":selected.duration.seconds,
+                        "began":began,"sample_count":n,"data_block":block,"channels":channels,
+                        "status":pcmReader.status.rawValue,"ok":began && n>0 && block && channels==2]
+                    if let sample {
+                        let pts=CMSampleBufferGetPresentationTimeStamp(sample).seconds
+                        if pts.isFinite{result["sample_pts"]=pts}
+                    }
+                    if let error=pcmReader.error {let e=error as NSError;result["domain"]=e.domain;result["code"]=e.code}
+                    return result
+                }
+                let old=try attempt(CMTimeRange(start:range.start,duration:CMTimeMinimum(range.duration,CMTime(value:1,timescale:5))))
+                let authored=try attempt(CMTimeRange(start:CMTime(value:278,timescale:1000),duration:CMTime(value:1,timescale:5)))
+                let leading=segments.contains{segment in
+                    segment.isEmpty && abs(segment.timeMapping.target.start.seconds)<=0.001 &&
+                    abs(segment.timeMapping.target.duration.seconds-0.278)<=0.001
+                }
+                let real=segments.contains{segment in
+                    !segment.isEmpty && abs(segment.timeMapping.target.start.seconds-0.278)<=0.001 &&
+                    segment.timeMapping.target.duration.seconds>0.2
+                }
+                let noEarlyMapping=segments.filter{!$0.isEmpty}.allSatisfy{segment in
+                    segment.timeMapping.target.start.seconds>=0.2
+                }
+                witness["opening_probe"]=["mappings":mappings,"explicit_empty_edit":leading,
+                    "no_early_nonempty_mapping":noEarlyMapping,"old_200ms":old,"authored_200ms":authored,
+                    "ok":noEarlyMapping && real && (old["ok"] as? Bool == false) && (authored["ok"] as? Bool == true)]
+            }
+            return (witness,transform,range.start.seconds,range.duration.seconds,levels)
+        }
+        let base=try await inspect(src,traceOpening:true)
+        guard let opening=base.witness["opening_probe"] as? [String:Any],opening["ok"] as? Bool == true else{
+            return ["ok":false,"source":base.witness,"stage":"source_probe","detail":"Old refusal / positive authored edit probe did not reproduce."]
+        }
+        let fm=FileManager.default,before=Set(try fm.contentsOfDirectory(atPath:root.path))
+        let input:MediaIOInput
+        do {input=try await MediaIOConverter.open(src,in:root)}
+        catch {
+            if error is CancellationError || error is MediaIOStageRetirementFailure {throw error}
+            let e=error as NSError
+            try check(try digest(src)==hash && Set(try fm.contentsOfDirectory(atPath:root.path))==before,"VFR admission leaked/changed source")
+            return ["ok":false,"source":base.witness,"stage":"open","domain":e.domain,"code":e.code,"detail":e.localizedDescription]
+        }
+        try check(input.probe.width==96 && input.probe.height==160,"VFR admission displayed geometry")
+        let out:MediaIOReceipt
+        let admitted=Set(try fm.contentsOfDirectory(atPath:root.path))
+        do {out=try await MediaIOConverter.convertVideo(input,container:.mov,mode:.remux,in:root)}
+        catch {
+            if error is CancellationError || error is MediaIOStageRetirementFailure {throw error}
+            let e=error as NSError
+            try check(Set(try fm.contentsOfDirectory(atPath:root.path))==admitted,"VFR remux failure leaked output")
+            try input.stage.discardChecked()
+            try check(try digest(src)==hash && Set(try fm.contentsOfDirectory(atPath:root.path))==before,"VFR remux leaked/changed source")
+            return ["ok":false,"source":base.witness,"stage":"remux","domain":e.domain,"code":e.code,"detail":e.localizedDescription]
+        }
+        let actual=try await inspect(out.url)
+        try check(base.transform==actual.transform,"VFR changed transform")
+        // A separate reference remux retained decoded PCM exactly while the
+        // container's AAC end metadata moved by 5.334 ms. Permit at most one
+        // 1024-sample AAC packet at the known 48 kHz rate, never a shifted
+        // start; active/quiet witnesses independently anchor the pulses.
+        let audioDurationDelta=abs(base.audioDuration-actual.audioDuration)
+        try check(abs(base.audioStart-actual.audioStart)<=0.001 && audioDurationDelta<=1024.0/48_000+0.001,"VFR remux changed audio range")
+        try check(zip(base.levels,actual.levels).allSatisfy{abs($0.0-$0.1)<=0.005},"VFR remux changed audio energy")
+        try check(out.pendingRetirement==nil,"VFR pending retirement")
+        try check(try out.output.release() == .removed,"VFR output release")
+        try input.stage.discardChecked()
+        try check(try digest(src)==hash && Set(try fm.contentsOfDirectory(atPath:root.path))==before,"VFR original/stage changed")
+        return ["ok":true,"source":base.witness,"mov":actual.witness,"audio_duration_delta_ms":audioDurationDelta*1000,"original_unchanged":true,
+                "scope":"Exact authored variable-frame source-to-MOV passthrough PTS, rotated geometry and shifted stereo; no reencode or general VFR claim."]
+    }
+
+    private static func photoOrientationChecks(_ root:URL) async throws->[String:Any] {
+        // Distinct corner colors generated on-device, with independently known
+        // EXIF permutations. Read the stored (untransformed) raster first;
+        // never use the same ImageIO orientation transform as the oracle.
+        let colors:[[Int]]=[[255,0,0],[0,255,0],[0,0,255],[255,255,0]]
+        func corners(_ bitmap:CGImage)throws->[[Int]] {
+            guard let sRGB=CGColorSpace(name:CGColorSpace.sRGB) else{throw Failure(message:"sRGB unavailable")}
+            let coords=[(8,8),(bitmap.width-9,8),(8,bitmap.height-9),(bitmap.width-9,bitmap.height-9)]
+            return try coords.map {x,y in try pixel(bitmap,x:x,y:y,space:sRGB).prefix(3).map{Int($0)}}
+        }
+        func identify(_ rgb:[Int])throws->Int {
+            let matches=colors.indices.filter {i in zip(rgb,colors[i]).allSatisfy{abs($0.0-$0.1)<=24}}
+            guard matches.count==1,let first=matches.first else{throw Failure(message:"orientation color marker missing")}
+            return first
+        }
+        func tags(_ url:URL)throws->[CFString:Any] {
+            guard let source=CGImageSourceCreateWithURL(url as CFURL,nil),
+                  let properties=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any] else{throw Failure(message:"orientation metadata")}
+            return properties
+        }
+        let cases:[(Int,Int,Int,[Int])]=[
+            (80,48,1,[0,1,2,3]),(80,48,2,[1,0,3,2]),(48,48,3,[3,2,1,0]),(80,48,4,[2,3,0,1]),
+            (48,48,5,[0,2,1,3]),(80,48,6,[2,0,3,1]),(48,48,7,[3,1,2,0]),(80,48,8,[1,3,0,2])
+        ]
+        let fm=FileManager.default
+        var rows:[[String:Any]]=[]
+        for (w,h,orientation,permutation) in cases {
+            try Task.checkCancellation()
+            let source=root.appendingPathComponent("orientation-\(orientation).tiff")
+            guard let space=CGColorSpace(name:CGColorSpace.sRGB),
+                  let c=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:0,
+                  space:space,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue|CGBitmapInfo.byteOrder32Big.rawValue)else{throw Failure(message:"orientation context")}
+            for i in 0..<4 {
+                let rgb=colors[i]
+                c.setFillColor(red:CGFloat(rgb[0])/255,green:CGFloat(rgb[1])/255,blue:CGFloat(rgb[2])/255,alpha:1)
+                c.fill(CGRect(x:(i%2)*(w/2),y:(i/2)*(h/2),width:w/2,height:h/2))
+            }
+            guard let bitmap=c.makeImage(),let writer=CGImageDestinationCreateWithURL(source as CFURL,UTType.tiff.identifier as CFString,1,nil)else{throw Failure(message:"orientation source writer")}
+            CGImageDestinationAddImage(writer,bitmap,[kCGImagePropertyOrientation:orientation] as CFDictionary)
+            try check(CGImageDestinationFinalize(writer),"oriented source encode")
+            let tag=try tags(source)[kCGImagePropertyOrientation]
+            try check(tag == nil ? orientation==1 : (tag as? Int)==orientation,"fixture orientation tag missing: \(orientation)")
+            let raw=try image(source)
+            try check(raw.width==w && raw.height==h,"untransformed input raster dimensions")
+            let rawMarkers=try corners(raw).map(identify)
+            try check(Set(rawMarkers).count==4,"orientation fixture must have four distinct raw corners")
+            let expected=permutation.map{rawMarkers[$0]}
+            let hash=try digest(source),before=Set(try fm.contentsOfDirectory(atPath:root.path))
+            let input=try await MediaIOConverter.open(source,in:root)
+            for format in [MediaIOImageFormat.png,.jpeg] {
+                let label="EXIF \(orientation) → \(format.rawValue)"
+                let out=try await MediaIOConverter.convertPhoto(input,format:format,alpha:.preserve,in:root)
+                let decoded=try image(out.url),attrs=try tags(out.url)
+                let outputTag=attrs[kCGImagePropertyOrientation]
+                try check(outputTag == nil || (outputTag as? Int)==1,"\(label): orientation retained instead of normalized")
+                let expectedWidth=orientation>=5 ? h:w,expectedHeight=orientation>=5 ? w:h
+                try check(decoded.width==expectedWidth && decoded.height==expectedHeight,"\(label): orientation changed displayed size")
+                let actual=try corners(decoded).map(identify)
+                try check(actual==expected,"\(label): expected \(expected), got \(actual)")
+                try check(out.pendingRetirement==nil,"orientation result pending retirement")
+                try check(try out.output.release() == .removed,"orientation output release")
+                rows.append(["format":format.rawValue,"source_orientation":orientation,"raw_markers":rawMarkers,"expected":expected,"actual":actual,
+                             "width":decoded.width,"height":decoded.height,"output_orientation":outputTag as? Int ?? 1])
+            }
+            try input.stage.discardChecked()
+            try check(Set(try fm.contentsOfDirectory(atPath:root.path))==before,"orientation left stages/results")
+            try check(try digest(source)==hash,"orientation original changed")
+        }
+        return ["ok":true,"cases":rows,"count":rows.count,"originals_unchanged":true]
+    }
+
     private static func storageFaultChecks(_ root:URL) async throws->[String:Any] {
         let fm=FileManager.default,workspace=root.appendingPathComponent("storage-fixture",isDirectory:true)
         try fm.createDirectory(at:workspace,withIntermediateDirectories:false)
@@ -259,7 +501,8 @@ private struct FixtureHost:View {
         try check(result[0]>0.05 && result[1]<0.025 && result[2]<0.025 && result[3]>0.05,"stereo identity/timing lost: \(result)")
         return result
     }
-    private static func stereoLevels(asset video:AVURLAsset,track:AVAssetTrack) async throws->[Double] {
+    private static func stereoLevels(asset video:AVURLAsset,track:AVAssetTrack,windows:[Range<Double>]=[0.16..<0.29,0.66..<0.79]) async throws->[Double] {
+        try check(windows.count==2,"stereo fixture windows")
         let reader=try AVAssetReader(asset:video)
         let output=AVAssetReaderTrackOutput(track:track,outputSettings:[AVFormatIDKey:kAudioFormatLinearPCM,AVLinearPCMBitDepthKey:32,AVLinearPCMIsFloatKey:true,AVLinearPCMIsBigEndianKey:false,AVLinearPCMIsNonInterleaved:false])
         guard reader.canAdd(output)else{throw Failure(message:"stereo reader")};reader.add(output)
@@ -283,7 +526,7 @@ private struct FixtureHost:View {
             try check(result==0,"stereo sample copy")
             for i in 0..<n {
                 let t=pts+Double(i)/rate
-                let window=(0.16..<0.29).contains(t) ? 0 : (0.66..<0.79).contains(t) ? 1 : -1
+                let window=windows[0].contains(t) ? 0 : windows[1].contains(t) ? 1 : -1
                 guard window>=0 else{continue}
                 let l=Double(floats[2*i]),r=Double(floats[2*i+1]);guard l.isFinite,r.isFinite else{throw Failure(message:"nonfinite stereo samples")}
                 energy[window*2]+=l*l;energy[window*2+1]+=r*r;counts[window]+=1
@@ -527,12 +770,31 @@ private struct FixtureHost:View {
             try check(reader.startReading(),"interrupted reader start")
             defer{if reader.status == .reading {reader.cancelReading()}}
             var count=0,maxError=0.0
+            var firstMarkerMismatch:Int?=nil
+            let colors:[[Int]]=[[230,12,12],[12,230,12],[12,12,230],[230,230,12],[230,12,230],[12,230,230],[230,120,12],[120,12,230],[12,120,230]]
             while let sample=output.copyNextSampleBuffer() {
                 try Task.checkCancellation()
                 try check(count<91,"interrupted unexpected frame count")
                 let error=abs(CMSampleBufferGetPresentationTimeStamp(sample).seconds-Double(count)/30)
                 try check(error.isFinite,"interrupted invalid PTS")
                 maxError=max(maxError,error)
+                if count<90,let buffer=CMSampleBufferGetImageBuffer(sample),
+                   CVPixelBufferGetWidth(buffer)==160,CVPixelBufferGetHeight(buffer)==96,
+                   CVPixelBufferGetPixelFormatType(buffer)==kCVPixelFormatType_32BGRA,
+                   CVPixelBufferLockBaseAddress(buffer,.readOnly)==kCVReturnSuccess {
+                    defer{CVPixelBufferUnlockBaseAddress(buffer,.readOnly)}
+                    if let base=CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to:UInt8.self) {
+                        let stride=CVPixelBufferGetBytesPerRow(buffer)
+                        func rgb(_ x:Int,_ y:Int)->[Int] {
+                            let i=y*stride+x*4;return [Int(base[i+2]),Int(base[i+1]),Int(base[i])]
+                        }
+                        let expected=colors[count/10],col=count%10
+                        let center=rgb(80,48),patch=rgb(14+14*col,16),neighbor=rgb(14+14*((col+1)%10),16)
+                        let matches=zip(center,expected).allSatisfy{abs($0.0-$0.1)<=32} &&
+                            patch.allSatisfy{$0>=200} && zip(neighbor,expected).allSatisfy{abs($0.0-$0.1)<=32}
+                        if !matches && firstMarkerMismatch==nil{firstMarkerMismatch=count}
+                    } else if firstMarkerMismatch==nil{firstMarkerMismatch=count}
+                } else if firstMarkerMismatch==nil{firstMarkerMismatch=count}
                 count+=1
             }
             let readerComplete=reader.status == .completed
@@ -548,7 +810,8 @@ private struct FixtureHost:View {
             } catch {try Task.checkCancellation()}
             return ["frames":count,"duration_seconds":duration.isFinite ? duration : -1,
                     "max_pts_error_ms":maxError*1000,"reader_completed":readerComplete,"late_picture_verified":late,
-                    "complete":readerComplete && count==90 && maxError<=0.001 && late && abs(duration-3)<=0.001]
+                    "first_marker_mismatch":firstMarkerMismatch ?? -1,
+                    "complete":readerComplete && count==90 && firstMarkerMismatch==nil && maxError<=0.001 && late && abs(duration-3)<=0.001]
         }
         let positive=try await inspect(complete)
         try check(positive["complete"] as? Bool == true,"complete interruption control failed")

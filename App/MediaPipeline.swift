@@ -163,6 +163,7 @@ struct PreparedMedia {
     fileprivate let duration: CMTime
     fileprivate let hasAudio: Bool
     fileprivate let hasPicture: Bool
+    fileprivate let hasScaledPicture: Bool
     // AVAssetTrack references an owning asset; keep inputs alive through export.
     fileprivate let sources: [AVURLAsset]
     fileprivate let temporaryFiles: RenderTemporaryFiles?
@@ -552,6 +553,7 @@ enum MediaPipeline {
         var temporaryFiles: RenderTemporaryFiles?
         var videoLanes: [PictureLane: AVMutableCompositionTrack] = [:]
         var audioLanes: [AudioLane: AVMutableCompositionTrack] = [:]
+        var hasScaledPicture = false
         let evaluateAudioEnvelopes = project.clips.contains { clip in
             guard let envelope = clip.audioEnvelope else { return false }
             return envelope.gainPercent != 100 || envelope.fadeInTicks > 0 || envelope.fadeOutTicks > 0
@@ -714,6 +716,7 @@ enum MediaPipeline {
                         continue
                     }
 
+                    if !still, CMTimeCompare(outputDuration, portion.duration) != 0 { hasScaledPicture = true }
                     if visual == nil {
                         let info: VideoMetadata
                         if let cached = metadata[asset.id] { info = cached }
@@ -922,7 +925,7 @@ enum MediaPipeline {
             }
         }
         return PreparedMedia(composition: comp, visuals: visuals, audioMix: audioMix, duration: end,
-                             hasAudio: !audioLanes.isEmpty, hasPicture: !layers.isEmpty, sources: Array(opened.values) + [backgroundAsset], temporaryFiles: temporaryFiles, highResolutionPreflight: preflight)
+                             hasAudio: !audioLanes.isEmpty, hasPicture: !layers.isEmpty, hasScaledPicture: hasScaledPicture, sources: Array(opened.values) + [backgroundAsset], temporaryFiles: temporaryFiles, highResolutionPreflight: preflight)
     }
 
     private static func requireHighResolutionEncoder(_ size: CanvasResolution) async throws {
@@ -1011,6 +1014,13 @@ enum MediaPipeline {
         return overlay
     }
 
+    private static func exactProjectTicks(_ time: CMTime) -> Int64? {
+        guard time.isNumeric, time.epoch == 0 else { return nil }
+        let ticks = CMTimeConvertScale(time, timescale: Project.timescale, method: .roundHalfAwayFromZero)
+        guard ticks.isNumeric, CMTimeCompare(ticks, time) == 0 else { return nil }
+        return ticks.value
+    }
+
     static func export(_ prepared: PreparedMedia, to destination: URL,
                        captionPlan: CaptionBurnPlan? = nil) async throws {
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4" else {
@@ -1049,6 +1059,17 @@ enum MediaPipeline {
                                                visuals: prepared.visuals, audioMix: prepared.audioMix,
                                                duration: prepared.duration, overlay: overlay, blackOnly: !prepared.hasPicture, to: scratch)
             guard prepared.visuals.animationTool == nil else { throw PipelineIssue.cannotRender }
+        } else if prepared.hasScaledPicture, !prepared.hasAudio, !resolution.exceedsUHD,
+                  let durationTicks = exactProjectTicks(prepared.duration),
+                  CaptionFrameSequence(durationTicks: durationTicks) != nil {
+            // The native MP4 preset can omit the last retimed picture even
+            // when its container duration is correct. Use the existing exact
+            // picture writer only for silent bounded retimed movies, with no
+            // subtitle overlay. Audio-bearing/unscaled export is unchanged.
+            let overlay = CaptionFrameOverlay.clean(width: width, height: height, durationTicks: durationTicks)
+            try await CaptionBurnExport.export(composition: prepared.composition, visuals: prepared.visuals,
+                                               audioMix: prepared.audioMix, duration: prepared.duration,
+                                               overlay: overlay, blackOnly: !prepared.hasPicture, to: scratch)
         } else if resolution.exceedsUHD {
             // iOS 18 lacks Apple's iOS 26 8K preset. Explicit reader/writer
             // keeps the exact composition size instead of trusting a preset.

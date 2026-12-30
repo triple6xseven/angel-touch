@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 import CoreGraphics
+import CoreImage
+import ImageIO
+import UniformTypeIdentifiers
 import Foundation
 import EditingCore
 
@@ -51,9 +54,12 @@ enum MarkupPainter {
 
     /// The original decoder is read-only and upright. Preserve alpha outside
     /// markup; cap dimensions through the existing ImageIO decoder.
-    static func render(_ image:CGImage,document:MarkupDocument) throws -> CGImage {
+    static func render(_ image:CGImage,document:MarkupDocument,preserveColorSpace:Bool = false,
+                       cutoutPrepared:Bool = false) throws -> CGImage {
+        // A missing model result must not silently produce the original.
+        guard document.cutout == nil || cutoutPrepared else { throw QuickPhotoMatteLab.Issue.mask }
         guard image.width>0,image.height>0,max(image.width,image.height)<=4096,
-              let space=CGColorSpace(name:CGColorSpace.sRGB),
+              let space=preserveColorSpace ? image.colorSpace : CGColorSpace(name:CGColorSpace.sRGB),
               let ctx=CGContext(data:nil,width:image.width,height:image.height,bitsPerComponent:8,
                                 bytesPerRow:image.width*4,space:space,
                                 bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
@@ -68,27 +74,91 @@ enum MarkupPainter {
             ctx.setStrokeColor(color(stroke.color));ctx.setLineWidth(lineWidth(stroke,size:size))
             ctx.addPath(path(stroke,size:size));ctx.strokePath()
         }
-        guard let output=ctx.makeImage() else { throw MarkupIssue.render }
-        return output
+        guard let output=ctx.makeImage(),
+              let rect=document.cropRect(width:image.width,height:image.height),
+              let cropped=output.cropping(to:CGRect(x:rect.x,y:rect.y,width:rect.width,height:rect.height)) else { throw MarkupIssue.render }
+        if document.quarterTurns == 0 { return cropped }
+        // Cardinal orientation only: no arbitrary-angle interpolation or
+        // implicit crop during a viewing gesture.
+        let orientations:[CGImagePropertyOrientation]=[.up,.right,.down,.left]
+        let upright=CIImage(cgImage:cropped).oriented(orientations[document.quarterTurns])
+        let ci=CIContext(options:[.cacheIntermediates:false])
+        guard let rotated=ci.createCGImage(upright,from:upright.extent,format:.RGBA8,colorSpace:space) else { throw MarkupIssue.render }
+        return rotated
     }
 }
 
 enum MarkupIssue:LocalizedError, Equatable {
-    case load, render
-    var errorDescription:String? { self == .load ? "This photo is unavailable. Try again or move to the next." : "Couldn't prepare the marked PNG." }
+    case load, render, exactCrop
+    var errorDescription:String? {
+        switch self {
+        case .load: "This photo is unavailable. Try again or move to the next."
+        case .render: "Couldn't prepare the marked PNG."
+        case .exactCrop: "Full-resolution border detection is unavailable for this photo. Adjust the frame manually."
+        }
+    }
 }
 
 /// Serial off-main decoder/encoder, no ten-image bitmap cache.
 actor MarkupLab {
     private let renderer=PhotoRenderer()
-    func preview(_ url:URL) throws -> CGImage { try renderer.load(url,maxPixelSize:1280) }
-    func export(_ url:URL,document:MarkupDocument) throws -> URL {
+    private let matteLab=QuickPhotoMatteLab()
+    struct Preview: Sendable { let image: CGImage; let source: EditingSize }
+    func preview(_ url:URL) throws -> Preview {
+        let image=try renderer.load(url,maxPixelSize:1280)
+        guard let metadata=renderer.uprightDimensions(url),
+              metadata.width <= CGFloat(Int.max/4),metadata.height <= CGFloat(Int.max/4),
+              let size=EditingSize(width:Int(metadata.width),height:Int(metadata.height)) else { throw MarkupIssue.load }
+        return Preview(image:image,source:size)
+    }
+    func border(_ url:URL) throws -> UnitRegion? {
+        try autoreleasepool {
+            let full=try renderer.load(url,maxPixelSize:4096)
+            guard let actual=renderer.uprightDimensions(url),actual.width==CGFloat(full.width),actual.height==CGFloat(full.height),
+                  let size=EditingSize(width:full.width,height:full.height) else { throw MarkupIssue.exactCrop }
+            let result=try MediaAnalysis.detect(full,allowColoredBorders:true)
+            try Task.checkCancellation()
+            guard result.didCrop,let rect=result.rect else { return nil }
+            return MarkupCropGeometry(source:size,rect:rect)?.region
+        }
+    }
+    func prepareCutout(_ url:URL,subject:QuickPhotoSubject = .all) async throws {
+        guard let size=renderer.uprightDimensions(url),max(size.width,size.height)<=4096 else {
+            throw QuickPhotoMatteLab.Issue.fullResolution
+        }
+        try await matteLab.prepare(url,subject:subject)
+    }
+    func subjectFrame(_ url:URL,size:EditingSize,style:QuickPhotoCutout,subject:QuickPhotoSubject = .all) async throws -> UnitRegion {
+        try await matteLab.suggestedFrame(source:url,size:size,style:style,subject:subject)
+    }
+    func cutoutPreview(_ image:CGImage,url:URL,style:QuickPhotoCutout,subject:QuickPhotoSubject = .all) async throws -> CGImage {
+        try await matteLab.render(image,source:url,style:style,subject:subject)
+    }
+#if DEBUG
+    func seedCutoutForQualification(_ matte:CIImage,url:URL,subject:QuickPhotoSubject = .all) async throws {
+        try await matteLab.seedForQualification(matte,source:url,subject:subject)
+    }
+#endif
+    func export(_ url:URL,document:MarkupDocument) async throws -> URL {
         let full=try renderer.load(url,maxPixelSize:4096)
-        let edited=try MarkupPainter.render(full,document:document)
+        let prepared:CGImage
+        if let style=document.cutout {
+            guard let exact=renderer.uprightDimensions(url),exact.width==CGFloat(full.width),exact.height==CGFloat(full.height) else {
+                throw QuickPhotoMatteLab.Issue.fullResolution
+            }
+            prepared=try await matteLab.render(full,source:url,style:style,subject:document.subject)
+        } else { prepared=full }
+        let edited=try MarkupPainter.render(prepared,document:document,cutoutPrepared:document.cutout != nil)
         let fm=FileManager.default, folder=fm.temporaryDirectory.appendingPathComponent("Angel-Photo-"+UUID().uuidString,isDirectory:true)
         try fm.createDirectory(at:folder,withIntermediateDirectories:false)
         let target=folder.appendingPathComponent("Angel-Markup.png")
-        do {try renderer.writePNG(edited,to:target);return target}
-        catch {try? fm.removeItem(at:folder);throw error}
+        do {
+            try renderer.writePNG(edited,to:target)
+            guard let decoder=CGImageSourceCreateWithURL(target as CFURL,nil),
+                  let verified=CGImageSourceCreateImageAtIndex(decoder,0,[kCGImageSourceShouldCache:false] as CFDictionary),
+                  verified.width==edited.width,verified.height==edited.height else {throw MarkupIssue.render}
+            try Task.checkCancellation()
+            return target
+        } catch {try? fm.removeItem(at:folder);throw error}
     }
 }

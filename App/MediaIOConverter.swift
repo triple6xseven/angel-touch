@@ -293,13 +293,30 @@ private final class MediaIOCoordination: @unchecked Sendable {
         guard !(try await asset.load(.hasProtectedContent)),try await asset.load(.isReadable) else {throw MediaIOIssue.unsupported}
         guard let track=try await asset.loadTracks(withMediaType:.audio).first else { throw MediaIOIssue.failedVerification }
         let range=try await track.load(.timeRange)
+        // timeRange can begin with an empty edit rather than a media sample.
+        // Probe the first actual target mapping, not a guessed later instant.
+        // The probe remains bounded to 200 ms and never retimes the source.
+        let segments=try await track.load(.segments)
+        guard range.isValid,range.start.isNumeric,range.duration.isNumeric,
+              range.duration > .zero,segments.count<=30_000 else{throw MediaIOIssue.failedVerification}
+        var first:CMTimeRange?
+        for segment in segments where !segment.isEmpty {
+            try Task.checkCancellation()
+            let portion=CMTimeRangeGetIntersection(range,otherRange:segment.timeMapping.target)
+            guard portion.isValid,portion.start.isNumeric,portion.duration.isNumeric,portion.duration > .zero else{continue}
+            if first.map({portion.start<$0.start}) ?? true {first=portion}
+        }
+        // Some admitted native tracks have no edit mappings. Preserve the
+        // previous direct track-range probe, which must still decode PCM.
+        let nonempty=segments.isEmpty ? Optional(range):first
+        guard let available=nonempty else{throw MediaIOIssue.failedVerification}
         try Task.checkCancellation()
         let reader=try AVAssetReader(asset:asset)
         let output=AVAssetReaderTrackOutput(track:track,outputSettings:[AVFormatIDKey:kAudioFormatLinearPCM])
         output.alwaysCopiesSampleData=false
         guard reader.canAdd(output) else { throw MediaIOIssue.failedVerification }
         reader.add(output)
-        reader.timeRange=CMTimeRange(start:range.start,duration:CMTimeMinimum(range.duration,CMTime(value:1,timescale:5)))
+        reader.timeRange=CMTimeRange(start:available.start,duration:CMTimeMinimum(available.duration,CMTime(value:1,timescale:5)))
         defer { reader.cancelReading() }
         guard reader.startReading(),let sample=output.copyNextSampleBuffer(),CMSampleBufferGetNumSamples(sample)>0,
               CMSampleBufferGetDataBuffer(sample) != nil,let description=CMSampleBufferGetFormatDescription(sample),
