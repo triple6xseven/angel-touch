@@ -186,10 +186,10 @@ struct AudioMixPanel: View {
                     .accessibilityIdentifier("audio.mix.level")
             }
             layout {
-                Slider(value: Binding(get: { Double(gain) }, set: { newGain in
+                AdjustmentRuler(value: Binding(get: { Double(gain) }, set: { newGain in
                     guard newGain.isFinite else { return }
                     edit { $0.setGain(Int(min(100, max(0, newGain)).rounded())) }
-                }), in: 0...100, step: 1)
+                }), range: 0...100, step: 1, label: "Base volume")
                     .frame(minHeight: 44)
                     .accessibilityLabel("Base volume")
                     .accessibilityValue(words.volume(value))
@@ -253,13 +253,13 @@ struct AudioMixPanel: View {
                     nudgeButton(side, increase: true, disabled: length == limit)
                 }
             }
-            Slider(value: Binding(get: {
+            AdjustmentRuler(value: Binding(get: {
                 limit == 0 ? 0 : Double(length) / Double(limit)
             }, set: { fraction in
                 guard fraction.isFinite, limit > 0 else { return }
                 let scaled = (Double(limit) * min(1, max(0, fraction))).rounded()
                 edit { $0.setLength(Int64(exactly: scaled) ?? limit, for: side) }
-            }), in: 0...1)
+            }), range: 0...1, label: title + " duration")
                 .frame(minHeight: 44)
                 .disabled(limit == 0)
                 .accessibilityLabel(title)

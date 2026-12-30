@@ -7,6 +7,7 @@ struct EditorGlass: ViewModifier {
     @Environment(\.editorPalette) private var palette
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var radius: CGFloat = 18
 
     func body(content: Content) -> some View {
@@ -14,11 +15,67 @@ struct EditorGlass: ViewModifier {
         if reduceTransparency || contrast == .increased {
             content.background(palette.panel, in: shape)
                 .overlay { shape.strokeBorder(palette.hairline).allowsHitTesting(false) }
+        } else if palette.theme == .angelGlass {
+            // Decoration must not own a parent recognizer. An ancestor
+            // long press competes with sliders, rulers, crop and scroll
+            // gestures. Native controls keep their own press feedback.
+            content.background {
+                AngelGlassSurface(radius: radius, pressed: false,
+                                  reduceMotion: reduceMotion)
+            }
         } else {
             content.background {
                 EditorGlassSurface(radius: radius)
             }
         }
+    }
+}
+
+/// One native material, a pearlescent directional lens and two fine edge
+/// highlights. No capture of the media, no persistent render loop, no
+/// deformation of the app content. A press animates the optical surface only.
+private struct AngelGlassSurface: View {
+    @Environment(\.editorPalette) private var palette
+    let radius: CGFloat
+    let pressed: Bool
+    let reduceMotion: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius + 4, style: .continuous)
+        shape.fill(.regularMaterial)
+            .overlay {
+                shape.fill(LinearGradient(colors: [
+                    palette.raised.opacity(pressed ? 0.9 : 0.65),
+                    palette.panel.opacity(0.48),
+                    palette.ground.opacity(0.7)
+                ], startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
+            .overlay {
+                shape.fill(RadialGradient(colors: [
+                    .white.opacity(pressed ? 0.35 : 0.18),
+                    palette.lavender.opacity(pressed ? 0.18 : 0.08), .clear
+                ], center: .topLeading, startRadius: 0, endRadius: 160))
+            }
+            .overlay {
+                shape.strokeBorder(LinearGradient(colors: [
+                    .white.opacity(pressed ? 0.92 : 0.58),
+                    palette.lavender.opacity(0.32), .black.opacity(0.35),
+                    palette.mint.opacity(pressed ? 0.72 : 0.36)
+                ], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1.5)
+            }
+            .overlay {
+                shape.inset(by: 3).strokeBorder(LinearGradient(colors: [
+                    .white.opacity(pressed ? 0.26 : 0.12), .clear,
+                    palette.lavender.opacity(0.12)
+                ], startPoint: .top, endPoint: .bottom), lineWidth: 1)
+            }
+            .shadow(color: palette.lavender.opacity(pressed ? 0.25 : 0.08),
+                    radius: pressed ? 11 : 5, x: 0, y: 1)
+            .shadow(color: .black.opacity(0.25), radius: 7, x: 0, y: 5)
+            .scaleEffect(pressed && !reduceMotion ? 1.015 : 1)
+            .animation(reduceMotion ? nil : .spring(response: 0.27, dampingFraction: 0.74), value: pressed)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 

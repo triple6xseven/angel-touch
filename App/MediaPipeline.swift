@@ -163,6 +163,7 @@ struct PreparedMedia {
     fileprivate let duration: CMTime
     fileprivate let hasAudio: Bool
     fileprivate let hasPicture: Bool
+    fileprivate let hasScaledPicture: Bool
     // AVAssetTrack references an owning asset; keep inputs alive through export.
     fileprivate let sources: [AVURLAsset]
     fileprivate let temporaryFiles: RenderTemporaryFiles?
@@ -254,6 +255,7 @@ enum MediaPipeline {
         var chromaKey: ChromaKeySettings?
         var privacyMask: PrivacyMask?
         var cleanPlatePatch: CleanPlatePatch?
+        var subjectMatte:GradeSubjectMatteSource?
         var pictureEffects: [TimedPictureEffect]
         let timeMap: ClipTimeMap
         var supportsGradeGeometry: Bool
@@ -539,9 +541,9 @@ enum MediaPipeline {
         }
         guard let resolution = CanvasResolution(width: project.canvasWidth, height: project.canvasHeight)
         else { throw PipelineIssue.unsupported("Use even dimensions within the 7680 × 4320 UHD 8K pixel budget.") }
-        let hasGradeCandidate = project.clips.contains { ($0.colorGrade.map { !$0.isNeutral } ?? false) || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlate != nil || $0.hasPictureEffects }
+        let hasGradeCandidate = project.clips.contains { ($0.colorGrade.map { !$0.isNeutral } ?? false) || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlate != nil || $0.subjectMatte != nil || $0.hasPictureEffects }
         if hasGradeCandidate, resolution.exceedsUHD {
-            throw PipelineIssue.unsupported("Color grade, green screen, privacy masks and background repair currently support up to 4K. Choose a smaller canvas; effects are never silently removed.")
+            throw PipelineIssue.unsupported("Color grade, green screen, privacy masks, subject cutout and background repair currently support up to 4K. Choose a smaller canvas; effects are never silently removed.")
         }
         let preflight = fullResolutionStills && resolution.exceedsUHD
         if preflight { try await requireHighResolutionEncoder(resolution) }
@@ -551,7 +553,9 @@ enum MediaPipeline {
         var opened: [UUID: AVURLAsset] = [:]
         var temporaryFiles: RenderTemporaryFiles?
         var videoLanes: [PictureLane: AVMutableCompositionTrack] = [:]
+        var matteLanes:[Int:AVMutableCompositionTrack]=[:]
         var audioLanes: [AudioLane: AVMutableCompositionTrack] = [:]
+        var hasScaledPicture = false
         let evaluateAudioEnvelopes = project.clips.contains { clip in
             guard let envelope = clip.audioEnvelope else { return false }
             return envelope.gainPercent != 100 || envelope.fadeInTicks > 0 || envelope.fadeOutTicks > 0
@@ -665,8 +669,32 @@ enum MediaPipeline {
             // Track start times need not match asset start: preserve delayed audio
             // and trim offsets instead of moving a soundtrack ahead of its picture.
             for type in [AVMediaType.video, AVMediaType.audio] {
-                guard let src = try await av.loadTracks(withMediaType: type).first else { continue }
+                guard let src = try await av.loadTracks(withMediaType: type).first else {
+                    if type == .video,clip.subjectMatte != nil {throw PipelineIssue.malformed}
+                    continue
+                }
                 let actual = try await src.load(.timeRange)
+                var sourceMatte:(AVAssetTrack,CMTimeRange,CGSize)?
+                if type == .video,let matte=clip.subjectMatte {
+                    guard let matteAsset=assets[matte.assetID],matteAsset.kind == .subjectMatte,
+                          CMTimeRangeEqual(CMTimeRangeGetIntersection(actual,source),source) else{throw PipelineIssue.malformed}
+                    let avMatte:AVURLAsset
+                    if let cached=opened[matteAsset.id] {avMatte=cached}
+                    else {
+                        avMatte=AVURLAsset(url:try mediaURL(for:matteAsset),options:[AVURLAssetPreferPreciseDurationAndTimingKey:true])
+                        opened[matteAsset.id]=avMatte
+                    }
+                    let tracks=try await avMatte.loadTracks(withMediaType:.video)
+                    guard tracks.count==1,let matteTrack=tracks.first,
+                          try await avMatte.loadTracks(withMediaType:.audio).isEmpty else{throw PipelineIssue.malformed}
+                    let range=try await matteTrack.load(.timeRange)
+                    let size=try await matteTrack.load(.naturalSize)
+                    let orientation=try await matteTrack.load(.preferredTransform)
+                    guard range.start == .zero,range.duration==tick(matte.sourceDurationTicks),
+                          orientation == .identity,let w=Int(exactly:size.width),let h=Int(exactly:size.height),
+                          (1...512).contains(w),(1...512).contains(h) else{throw PipelineIssue.malformed}
+                    sourceMatte=(matteTrack,range,size)
+                }
                 let still = asset.kind == .image && type == .video
                 // Native source geometry is invariant across all rate pieces.
                 // Cache it lazily: a track with no intersection must not load
@@ -714,6 +742,7 @@ enum MediaPipeline {
                         continue
                     }
 
+                    if !still, CMTimeCompare(outputDuration, portion.duration) != 0 { hasScaledPicture = true }
                     if visual == nil {
                         let info: VideoMetadata
                         if let cached = metadata[asset.id] { info = cached }
@@ -747,6 +776,15 @@ enum MediaPipeline {
                         visual = (info, geometry, patch)
                     }
                     guard let (info, geometry, patch) = visual else { throw PipelineIssue.malformed }
+                    let admittedMatte:GradeSubjectMatteSource?
+                    if let matte=clip.subjectMatte {
+                        guard let (matteTrack,range,maskSize)=sourceMatte else{throw PipelineIssue.malformed}
+                        let maskRange=CMTimeRange(start:portion.start-tick(matte.sourceStartTicks),duration:portion.duration)
+                        guard CMTimeRangeEqual(CMTimeRangeGetIntersection(range,maskRange),maskRange) else{throw PipelineIssue.malformed}
+                        let dest=try lane(clip.track,.video,in:&matteLanes)
+                        try append(maskRange,of:matteTrack,to:dest,at:position,outputDuration:outputDuration)
+                        admittedMatte=GradeSubjectMatteSource(trackID:dest.trackID,size:maskSize)
+                    } else {admittedMatte=nil}
                     let grade: ClipColorGrade? = clip.colorGrade.flatMap { $0.isNeutral ? nil : $0 }
                     // Both views use exactly the same source interval and grade;
                     // splitting the visual never advances, repeats or doubles sound.
@@ -760,14 +798,14 @@ enum MediaPipeline {
                             order: clip.track, picture: index, track: dest,
                             sourceCrop: picture.sourceCrop, transform: picture.transform,
                             sourceSize: info.naturalSize, grade: grade, chromaKey: clip.chromaKey,
-                            privacyMask: clip.privacyMask, cleanPlatePatch: patch, pictureEffects: clip.pictureEffects, timeMap: timeMap,
+                            privacyMask: clip.privacyMask, cleanPlatePatch: patch, subjectMatte:admittedMatte,pictureEffects: clip.pictureEffects, timeMap: timeMap,
                             supportsGradeGeometry: info.supportsGradeGeometry,
                             motion: motionPath, fittedSize: bounds.applying(picture.transform).size))
                     }
                 }
             }
         }
-        let useGradeCompositor = layers.contains { $0.grade != nil || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlatePatch != nil || !$0.pictureEffects.isEmpty }
+        let useGradeCompositor = layers.contains { $0.grade != nil || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlatePatch != nil || $0.subjectMatte != nil || !$0.pictureEffects.isEmpty }
         if useGradeCompositor, !layers.allSatisfy({ $0.supportsGradeGeometry }) {
             // Every currently visible source (graded or not) will use the
             // custom compositor. Reject ambiguous source coordinates instead
@@ -825,7 +863,7 @@ enum MediaPipeline {
                                                  grade: layer.grade, chromaKey: layer.chromaKey,
                                                  endTransform: try layer.placement(at: until, canvas: canvas),
                                                  privacyMask: layer.privacyMask, cleanPlatePatch: layer.cleanPlatePatch,
-                                                 timeMap: layer.timeMap, pictureEffects: layer.pictureEffects)
+                                                 timeMap: layer.timeMap, pictureEffects: layer.pictureEffects,subjectMatte:layer.subjectMatte)
                 }
                 if stack.isEmpty {
                     stack.append(GradeCompositionLayer(trackID: plate.trackID,
@@ -922,7 +960,7 @@ enum MediaPipeline {
             }
         }
         return PreparedMedia(composition: comp, visuals: visuals, audioMix: audioMix, duration: end,
-                             hasAudio: !audioLanes.isEmpty, hasPicture: !layers.isEmpty, sources: Array(opened.values) + [backgroundAsset], temporaryFiles: temporaryFiles, highResolutionPreflight: preflight)
+                             hasAudio: !audioLanes.isEmpty, hasPicture: !layers.isEmpty, hasScaledPicture: hasScaledPicture, sources: Array(opened.values) + [backgroundAsset], temporaryFiles: temporaryFiles, highResolutionPreflight: preflight)
     }
 
     private static func requireHighResolutionEncoder(_ size: CanvasResolution) async throws {
@@ -1011,6 +1049,13 @@ enum MediaPipeline {
         return overlay
     }
 
+    private static func exactProjectTicks(_ time: CMTime) -> Int64? {
+        guard time.isNumeric, time.epoch == 0 else { return nil }
+        let ticks = CMTimeConvertScale(time, timescale: Project.timescale, method: .roundHalfAwayFromZero)
+        guard ticks.isNumeric, CMTimeCompare(ticks, time) == 0 else { return nil }
+        return ticks.value
+    }
+
     static func export(_ prepared: PreparedMedia, to destination: URL,
                        captionPlan: CaptionBurnPlan? = nil) async throws {
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4" else {
@@ -1049,6 +1094,17 @@ enum MediaPipeline {
                                                visuals: prepared.visuals, audioMix: prepared.audioMix,
                                                duration: prepared.duration, overlay: overlay, blackOnly: !prepared.hasPicture, to: scratch)
             guard prepared.visuals.animationTool == nil else { throw PipelineIssue.cannotRender }
+        } else if prepared.hasScaledPicture, !prepared.hasAudio, !resolution.exceedsUHD,
+                  let durationTicks = exactProjectTicks(prepared.duration),
+                  CaptionFrameSequence(durationTicks: durationTicks) != nil {
+            // The native MP4 preset can omit the last retimed picture even
+            // when its container duration is correct. Use the existing exact
+            // picture writer only for silent bounded retimed movies, with no
+            // subtitle overlay. Audio-bearing/unscaled export is unchanged.
+            let overlay = CaptionFrameOverlay.clean(width: width, height: height, durationTicks: durationTicks)
+            try await CaptionBurnExport.export(composition: prepared.composition, visuals: prepared.visuals,
+                                               audioMix: prepared.audioMix, duration: prepared.duration,
+                                               overlay: overlay, blackOnly: !prepared.hasPicture, to: scratch)
         } else if resolution.exceedsUHD {
             // iOS 18 lacks Apple's iOS 26 8K preset. Explicit reader/writer
             // keeps the exact composition size instead of trusting a preset.

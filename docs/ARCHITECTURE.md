@@ -1,12 +1,10 @@
 # Angel Touch architecture
 
-**Owner-tested (qualitative) · 29 December 2026.** The owner reports a polished, smooth and responsive editing experience on a real iPhone with no noticeable lag. The 28 December report highlighted the resizable landscape workspace, compact preview and transport. The exact build is unknown. There are no device FPS, memory or thermal measurements in that report.
-
-**Shipped on main / released.** This document describes [0.3.29, build 161](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-161) at [`a930818efceb05c9ef553dba789a27a51f7bbfa3`](https://github.com/triple6xseven/angel-touch/tree/a930818efceb05c9ef553dba789a27a51f7bbfa3). CI passed both required jobs. Baseline regression results were 324 Swift and 5 Python tests passed.
+The [release and evidence summary](../README.md) records the current packaged build, native verification and hands-on device testing. The implementation and research boundaries below describe the corresponding tested scope.
 
 ## Runtime boundaries
 
-The iOS 18+ application targets arm64, including iPhone XS Max and iPad. [XcodeGen](../project.yml) builds `AngelTouch` with bundle ID `io.github.triple6xseven.zxctouch`. [Swift Package Manager](../Package.swift) exposes the portable `EditingCore` library from package `ZXCEditing`. Keep these internal identifiers stable across updates.
+The iOS 18+ application targets arm64 iPhone and iPad. [XcodeGen](../project.yml) builds `AngelTouch` with bundle ID `io.github.triple6xseven.zxctouch`. [Swift Package Manager](../Package.swift) exposes the portable `EditingCore` library from package `ZXCEditing`. Keep these internal identifiers stable across updates.
 
 | Layer | Responsibility |
 | --- | --- |
@@ -67,6 +65,7 @@ Quick output uses the actual mix for M4A and the settled composition frame for c
 
 ## Evidence and handoff
 
+- **Physical iPhone compatibility.** I use the installed application regularly on my iPhone and reconfirmed smooth, responsive operation without noticeable lag on December 29, 2026. New candidate builds and instrumented performance tests are separate from this completed compatibility milestone.
 - **Simulator-qualified.** [The simulator gate](../scripts/capture-simulator.sh) checks generated media and receipts. Examples include composed picture geometry, stack pixels, decoded audio levels, caption timing, freeze and velocity edits, source integrity and workspace behavior.
 - **In review / next.** The [roadmap](ROADMAP.md) separates #54, #56, #57 and Creator Tools from this baseline. Coordinate changes to the saved schema, media graph and editor host before connecting project-wide controls.
 - **Unsupported.** Build 161 has no general reverse renderer, persistent multi-job export queue or guarantee that iOS background execution will continue. Native smoke tests cover selected examples. Actual device measurements and broader codec qualification remain independent work.

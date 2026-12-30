@@ -5,6 +5,12 @@ import PhotosUI
 
 enum StudioSubjectPicking: Equatable { case add, replace }
 
+struct StudioMarkupAnchor: Equatable {
+    let source: UUID
+    let revision: UUID
+    let recipe: StudioRecipe
+}
+
 struct StudioRequest: Identifiable {
     let id = UUID()
     var assetURL: URL?
@@ -29,6 +35,8 @@ final class StudioSession: ObservableObject {
     @Published private(set) var recipe = StudioRecipe()
     @Published private(set) var busy: String?
     @Published private(set) var subjectPicking: StudioSubjectPicking?
+    private var maskEditing = false
+    private var markupRevision = UUID()
     var pickingSubjects: Bool { subjectPicking != nil }
     @Published private(set) var borderScanning = false
     @Published private(set) var borderCandidate: UnitRegion?
@@ -42,6 +50,18 @@ final class StudioSession: ObservableObject {
     private var maskIntent = UUID()
     private var operation: Task<Void, Never>?
     private var renderTask: Task<Void, Never>?
+    private struct DisplayFrame {
+        let source:UUID
+        let base:StudioRecipe
+        let snapshot:StudioRecipe
+        let image:CGImage
+    }
+    private var acceptedDisplay:DisplayFrame?
+    // Only the opposite render intent for the exact same source/recipe.
+    // 1600px previews, never export-resolution buffers or history entries.
+    private var alternateDisplay:DisplayFrame?
+
+    func releaseAlternatePreview() { alternateDisplay=nil }
     private var compareTask: Task<Void, Never>?
     private var back: [StudioRecipe] = []
     private var forward: [StudioRecipe] = []
@@ -83,6 +103,8 @@ final class StudioSession: ObservableObject {
         leaveRetouch()
         cancelOperation()
         renderTask?.cancel()
+        alternateDisplay=nil
+        acceptedDisplay=nil
         setRetouchComparison(false)
         maskReveal = nil
         rendering = false
@@ -127,8 +149,8 @@ final class StudioSession: ObservableObject {
     }
 
     func replaceBackground(photo: PhotosPickerItem? = nil, fileURL: URL? = nil) {
-        guard recipe.hasMask else { return }
-        let intent = maskIntent
+        guard original != nil else { return }
+        let intent = maskIntent, source = exportSource
         run("Loading background") { [self] in
             let file: PickerOwnedFile
             if let fileURL {
@@ -141,13 +163,14 @@ final class StudioSession: ObservableObject {
             let next = StudioBackground(file: file)
             _ = try await lab.background(next, export: false)
             try Task.checkCancellation()
-            guard maskIntent == intent, recipe.hasMask else { return }
+            guard maskIntent == intent, exportSource == source else { return }
             change { $0.background = next }
         }
     }
 
     private func load(_ url: URL, owner: PickerOwnedFile?) async throws {
         cancelBorderScan()
+        renderTask?.cancel()
         let (image, dimensions) = try await lab.open(url: url, owner: owner)
         let swatches = try? await lab.thumbnails()
         try Task.checkCancellation()
@@ -163,6 +186,8 @@ final class StudioSession: ObservableObject {
         original = image
         subjectPicking = nil
         preview = image
+        acceptedDisplay=DisplayFrame(source:exportSource,base:StudioRecipe(),snapshot:StudioRecipe(),image:image)
+        alternateDisplay=nil
         thumbnails = swatches ?? [:]
 #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo") {
@@ -382,17 +407,119 @@ final class StudioSession: ObservableObject {
         try RetouchQualification.require(race.readyExport?.url == editedFile.url && race.result?.url == editedFile.url,
                                          "late obsolete export replaced current cached PNG")
         race.result = nil
+        let photoWorkflow = ProcessInfo.processInfo.arguments.contains("--angel-crop-demo")
+            ? "Not repeated for the crop-only screenshot."
+            : try await race.qualifyUnifiedPhotoWorkflow(sourceURL: groupFile.url)
         race.close()
         let inference = try await MaskInferenceQualification.run()
+        let statusLayout = try PhotoFloatingStatusQualification.run()
         let receipt = ["marker": "RETOUCH_HISTORY_V1", "undoRedo": "passed",
                        "originalUnchanged": "true", "pngMaxChannelDelta": String(delta),
                        "pngAlphaDelta": String(alpha), "groupUndoCount": "1", "groupRedoCount": "1",
                        "editDeleteStableID": "true", "staleNoOp": "true", "cancelNoOp": "true",
                        "actualBatchAccepted": String(accepted.count), "maskInference": inference,
-                       "undoCancelsSampling": "true", "exportRecipeBound": "true"]
+                       "undoCancelsSampling": "true", "exportRecipeBound": "true", "photoStatusLayout": statusLayout, "photoWorkflow": photoWorkflow]
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("angel-retouch-history.json")
         try JSONEncoder().encode(receipt).write(to: file, options: .atomic)
     }
+    /// Real actor rendering and Studio history on the existing small owned
+    /// fixture. The editing-preview override never changes the export.
+    private func qualifyUnifiedPhotoWorkflow(sourceURL: URL) async throws -> String {
+        let bytes = try Data(contentsOf: sourceURL)
+        change { $0 = StudioRecipe() }
+        await renderTask?.value
+        guard let baseline = preview else { throw StudioIssue.input }
+        let x = baseline.width / 2, y = baseline.height / 2
+        let originalPixel = RetouchQualification.pixel(baseline, x, y)
+        let transparentPoint=(3,baseline.height-5)
+        try RetouchQualification.require(RetouchQualification.pixel(baseline,transparentPoint.0,transparentPoint.1)[3]<5,
+                                         "fixture is not a transparent PNG")
+        setMaskEditing(true)
+        try RetouchQualification.require(!rendering && preview.map{RetouchQualification.pixel($0,transparentPoint.0,transparentPoint.1)[3]<5}==true,
+                                         "unchanged transparent PNG triggered a tool-switch render")
+        setMaskEditing(false)
+        try RetouchQualification.require(!rendering && preview.map{RetouchQualification.pixel($0,transparentPoint.0,transparentPoint.1)[3]<5}==true,
+                                         "unchanged transparent PNG lost alpha on return")
+        change { $0.edit.backdrop = .white }
+        await renderTask?.value
+        guard let unmasked = preview else { throw StudioIssue.input }
+        try RetouchQualification.require(!recipe.hasMask && RetouchQualification.pixel(unmasked, x, y) == originalPixel,
+                                         "preselected fill painted pixels before mask")
+        setMaskEditing(true); await renderTask?.value
+        let point = CGPoint(x: 0.5, y: 0.5)
+        draw(MaskStroke(points: [point], diameter: 0.18, restore: false))
+        await renderTask?.value
+        guard let erased = preview else { throw StudioIssue.input }
+        let erasedRecipe = recipe
+        try RetouchQualification.require(recipe.edit.backdrop == .white &&
+                                         RetouchQualification.pixel(erased, x, y)[3] < 5,
+                                         "erase preview did not expose actual alpha")
+        setMaskEditing(false); await renderTask?.value
+        guard let filled = preview else { throw StudioIssue.input }
+        try RetouchQualification.require(recipe == erasedRecipe &&
+                                         RetouchQualification.pixel(filled, x, y).allSatisfy { $0 > 245 },
+                                         "background review changed history or fill")
+        let filledExport = try await lab.export(recipe)
+        defer { try? FileManager.default.removeItem(at: filledExport.url.deletingLastPathComponent()) }
+        let decodedFill = try PhotoRenderer().load(filledExport.url)
+        try RetouchQualification.require(RetouchQualification.pixel(decodedFill, x, y).allSatisfy { $0 > 245 },
+                                         "actual exported fill differs from composed preview")
+        setMaskEditing(true)
+        try RetouchQualification.require(!rendering && preview.map{RetouchQualification.pixel($0,x,y)[3]<5}==true,
+                                         "raw mask preview flashed the filled frame on tool switch")
+        setMaskEditing(false)
+        try RetouchQualification.require(!rendering && preview.map{RetouchQualification.pixel($0,x,y).allSatisfy{$0>245}}==true,
+                                         "composed preview flashed the raw mask on tool switch")
+        setMaskEditing(true)
+        try RetouchQualification.require(!rendering && preview.map{RetouchQualification.pixel($0,x,y)[3]<5}==true,
+                                         "second raw-mask switch did not use its exact accepted frame")
+        draw(MaskStroke(points: [point], diameter: 0.18, restore: true))
+        await renderTask?.value
+        guard let restored = preview else { throw StudioIssue.input }
+        try RetouchQualification.require(zip(RetouchQualification.pixel(restored, x, y), originalPixel)
+            .allSatisfy { abs(Int($0.0) - Int($0.1)) <= 1 },
+                                         "restore did not restore original foreground")
+        undo(redo: false); await renderTask?.value
+        guard let undone = preview else { throw StudioIssue.input }
+        try RetouchQualification.require(recipe == erasedRecipe && RetouchQualification.pixel(undone, x, y)[3] < 5,
+                                         "Undo did not restore raw mask")
+        setMaskEditing(false); await renderTask?.value
+        let beforeMark = recipe
+        guard let anchor = markupAnchor(),
+              let start = MarkupPoint(x: 0.18, y: 0.25),
+              let finish = MarkupPoint(x: 0.8, y: 0.25),
+              let mark = MarkupStroke(kind: .line, points: [start, finish], color: .red, width: 0.04)
+        else { throw StudioIssue.input }
+        try RetouchQualification.require(commitMarkup(mark, anchor: anchor), "Studio mark not committed")
+        await renderTask?.value
+        let marked = recipe
+        try RetouchQualification.require(marked.markup == [mark], "Studio mark absent from recipe")
+        undo(redo: false); await renderTask?.value
+        try RetouchQualification.require(recipe == beforeMark && !commitMarkup(mark, anchor: anchor),
+                                         "single Undo or stale gesture failed")
+        undo(redo: true); await renderTask?.value
+        try RetouchQualification.require(recipe == marked, "single Redo did not restore mark")
+        // The same source-space mark follows an asymmetric crop and rotation.
+        change { $0.edit.crop = .square; $0.edit.quarterTurns = 1; $0.edit.mirrored = true }
+        await renderTask?.value
+        guard let original, let displayed = preview,
+              let geometry = PhotoMarkupGeometry(edit: recipe.edit, width: original.width, height: original.height),
+              let mid = MarkupPoint(x: 0.5, y: 0.25) else { throw StudioIssue.input }
+        let output = geometry.outputPoint(mid)
+        let px = Int(output.x.rounded(.down)), py = Int(output.y.rounded(.down))
+        guard px >= 0, py >= 0, px < displayed.width, py < displayed.height else { throw StudioIssue.input }
+        let ink = RetouchQualification.pixel(displayed, px, py)
+        let export = try await lab.export(recipe)
+        defer { try? FileManager.default.removeItem(at: export.url.deletingLastPathComponent()) }
+        let png = try PhotoRenderer().load(export.url)
+        let sourceUnchanged = try Data(contentsOf: sourceURL) == bytes
+        try RetouchQualification.require(ink[0] > 220 && ink[1] < 75 && ink[2] < 85 &&
+                                         zip(ink, RetouchQualification.pixel(png, px, py)).allSatisfy { abs(Int($0.0)-Int($0.1)) <= 1 } &&
+                                         sourceUnchanged,
+                                         "source anchored mark missing from decoded PNG")
+        return "PHOTO_SWITCH_FRAME_V1: synchronous raw/composed preview swaps with exact alpha, no intermediate render on repeat. PHOTO_WORKSPACE_V1: preselected fill, transparent erase/restore, unchanged export recipe, one mark Undo/Redo, stale gesture refused and rotated marked PNG."
+    }
+
 #endif
 
     /// The selection is only committed once Vision returns a valid mask.
@@ -444,6 +571,7 @@ final class StudioSession: ObservableObject {
         update(&next)
         next.edit = next.edit.normalized
         guard next != recipe else { return }
+        invalidateMarkupGesture()
         if next.retouches != recipe.retouches { retouchNotice = nil }
         retouchIntent = UUID()
         if next.subjects != recipe.subjects || next.strokes != recipe.strokes ||
@@ -487,6 +615,7 @@ final class StudioSession: ObservableObject {
 
     func undo(redo: Bool) {
         endGesture()
+        invalidateMarkupGesture()
         maskIntent = UUID()
         retouchIntent = UUID()
         // The outstanding donor search belongs to the superseded recipe.
@@ -544,6 +673,7 @@ final class StudioSession: ObservableObject {
     }
 
     func draw(_ stroke: MaskStroke) {
+        guard original != nil, operation == nil, !rendering, !previewFailed else { return }
         guard recipe.strokes.count < 200 else { issue = StudioIssue.strokeLimit.localizedDescription; return }
         change { $0.strokes.append(stroke) }
     }
@@ -687,16 +817,63 @@ final class StudioSession: ObservableObject {
         }
     }
 
+    func invalidateMarkupGesture() { markupRevision = UUID() }
+
+    func setMaskEditing(_ enabled: Bool) {
+        guard enabled != maskEditing else { return }
+        invalidateMarkupGesture()
+        maskEditing = enabled
+        if original != nil { refresh() }
+    }
+
+    /// The gesture captures the exact source and recipe at touch-down.
+    /// No mark can land on a later crop, replacement source or Undo state.
+    func markupAnchor() -> StudioMarkupAnchor? {
+        guard let original, let preview, !maskEditing, !pickingSubjects,
+              operation == nil, !rendering, !previewFailed,
+              let crop = recipe.edit.cropRect(width: original.width, height: original.height),
+              crop.width == preview.width, crop.height == preview.height else { return nil }
+        return StudioMarkupAnchor(source: exportSource, revision: markupRevision, recipe: recipe)
+    }
+
+    @discardableResult
+    func commitMarkup(_ stroke: MarkupStroke, anchor: StudioMarkupAnchor) -> Bool {
+        guard markupAnchor() == anchor, recipe.markup.count < MarkupDocument.maximumStrokes else { return false }
+        endGesture()
+        change { $0.markup.append(stroke) }
+        return true
+    }
+
     private func refresh(reveal: Bool = false) {
         let previous = !rendering && !previewFailed ? preview : nil
         renderTask?.cancel()
         setRetouchComparison(false)
         invalidateReveal()
         let epoch = revealGate.token
-        var snapshot = recipe
+        let source=exportSource,base=recipe
+        var snapshot = maskEditing && !pickingSubjects ? base.maskEditingPreview() : base
         if pickingSubjects {
             snapshot.subjects = nil
             snapshot.strokes = []
+            snapshot.markup = []
+        }
+        // Never use an image keyed only by tool, dimensions or source URL.
+        // A no-op switch avoids another decode/render; toggling between raw
+        // mask and composed pixels reuses the bounded opposite frame.
+        if alternateDisplay?.source != source || alternateDisplay?.base != base {alternateDisplay=nil}
+        if !reveal, !previewFailed {
+            if let current=acceptedDisplay,current.source==source,current.base==base,current.snapshot==snapshot {
+                renderTask=nil;rendering=false
+                return
+            }
+            if let alternate=alternateDisplay,alternate.snapshot==snapshot {
+                let current=acceptedDisplay
+                acceptedDisplay=alternate
+                alternateDisplay=current?.source==source && current?.base==base ? current : nil
+                preview=alternate.image
+                renderTask=nil;rendering=false
+                return
+            }
         }
         rendering = true
         renderTask = Task {
@@ -711,15 +888,20 @@ final class StudioSession: ObservableObject {
                     image = try await lab.display(snapshot)
                 }
                 try Task.checkCancellation()
+                guard exportSource==source,recipe==base else{throw CancellationError()}
                 if let previous, previous.width == image.width, previous.height == image.height {
                     frame?.previous = previous
                 }
+                if let current=acceptedDisplay,current.source==source,current.base==base,current.snapshot != snapshot {
+                    alternateDisplay=current
+                } else {alternateDisplay=nil}
+                acceptedDisplay=DisplayFrame(source:source,base:base,snapshot:snapshot,image:image)
                 preview = image
                 maskReveal = revealGate.admits(epoch) ? frame : nil
                 previewFailed = false
                 rendering = false
             } catch {
-                if !Task.isCancelled {
+                if !Task.isCancelled,exportSource==source,recipe==base {
                     rendering = false
                     previewFailed = true
                     issue = error.localizedDescription
@@ -746,19 +928,6 @@ final class StudioSession: ObservableObject {
         guard !pickingSubjects, !rendering, !previewFailed, busy == nil else { return }
         synchronizeReadyExport()
         result = readyExport
-    }
-
-    /// Hand off a full-resolution rendered copy of the exact current recipe.
-    /// No original or cached export is overwritten; owner removes this private
-    /// temporary handoff after markup closes.
-    func markupSource() async throws -> PickerOwnedFile {
-        guard !pickingSubjects,!rendering,!previewFailed,busy==nil,original != nil else {throw StudioIssue.input}
-        let source=exportSource,snapshot=recipe
-        let result=try await lab.export(snapshot)
-        let file=PickerOwnedFile(url:result.url,directory:result.url.deletingLastPathComponent())
-        try Task.checkCancellation()
-        guard source==exportSource,snapshot==recipe else {throw CancellationError()}
-        return file
     }
 
     func export() {

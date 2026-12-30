@@ -79,7 +79,7 @@ private struct SectionLine: View {
 }
 
 private enum DeskError: LocalizedError {
-    case empty, cannotSplit, photosUnavailable, selectionChanged, invalidFraming, invalidHighlightSource, staleHighlights
+    case empty, cannotSplit, photosUnavailable, selectionChanged, invalidFraming, motionConflictsWithMultiView, invalidHighlightSource, staleHighlights
     case invalidCaptionSource, staleCaptionReview, noCaptions, captionDestinationExists
     case noBurnCaptions, movieDestinationExists
     case invalidBeatSource, staleBeatGuide, noNearbyBeat, seekInProgress
@@ -91,6 +91,7 @@ private enum DeskError: LocalizedError {
         case .photosUnavailable: return "Photos could not deliver this item. Try downloading it to your device or selecting it in Files."
         case .selectionChanged: return "The selected clip has changed. Open Framing again."
         case .invalidFraming: return "Choose valid source regions for a photo or video."
+        case .motionConflictsWithMultiView: return "Choose None in Motion before switching to MultiView."
         case .invalidHighlightSource: return "Select a forward-playing video clip to scan for highlights."
         case .staleHighlights: return "The selected source clip or canvas changed. Scan for highlights again."
         case .invalidCaptionSource: return "Select a forward-playing video or audio clip to generate captions."
@@ -212,11 +213,11 @@ private final class CutDesk: ObservableObject {
         guard operation==nil,scanOperation==nil,!backgroundRenderActive else {
             throw BackgroundExportSnapshot.Issue.busy
         }
-        return try BackgroundExportSnapshot(projectKey:projectID,project:project,captionStyle:style)
+        return try BackgroundExportSnapshot(projectKey:projectID,project:project,captionStyle:style, sequenceID:activeSequenceID)
     }
 
     func matchesBackgroundMovie(_ snapshot:BackgroundExportSnapshot)->Bool {
-        isProjectOpen && snapshot.matches(projectKey:projectID,project:project)
+        isProjectOpen && snapshot.matches(projectKey:projectID,project:project,sequenceID:activeSequenceID)
     }
 
     @Published private(set) var selectedID: UUID?
@@ -227,6 +228,8 @@ private final class CutDesk: ObservableObject {
     @Published private(set) var quickExports: [QuickOutputReceipt] = []
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
+    @Published private(set) var undoImpact: ProjectDocumentHistory.Impact?
+    @Published private(set) var redoImpact: ProjectDocumentHistory.Impact?
     @Published var note: String?
     @Published private(set) var activeScanProfile: EditingProfile?
     var scanningHighlights: Bool { activeScanProfile != nil }
@@ -243,7 +246,17 @@ private final class CutDesk: ObservableObject {
     private var seekToken = UUID()
     let player = AVPlayer()
     private var prepared: PreparedMedia?
-    private var history: ProjectHistory?
+    private var history: ProjectDocumentHistory?
+    private var persistedDocument: ProjectDocument?
+    @Published var timelineSession = TimelineEditSession()
+    @Published private(set) var sequenceDocument: ProjectDocument?
+    var sequences: [TimelineSequence] { sequenceDocument?.sequences ?? [] }
+    var activeSequenceID: UUID? { sequenceDocument?.activeSequenceID }
+    var canSwitchSequence: Bool {
+        isProjectOpen && operation == nil && scanOperation == nil && pendingImport == nil &&
+        pendingCrop == nil && pendingHighlights == nil && pendingCaptions == nil &&
+        highlightReview == nil && captionReview == nil && !backgroundRenderActive
+    }
     private var restored = false
 #if DEBUG
     private var demoAttempted = false
@@ -271,8 +284,9 @@ private final class CutDesk: ObservableObject {
         prepared = nil
         project = Project()
         selectedID = nil
-        history = nil
+        history = nil; persistedDocument = nil; sequenceDocument = nil
         canUndo = false; canRedo = false
+        undoImpact = nil; redoImpact = nil
         highlightReview = nil; captionReview = nil
         pendingHighlights = nil; pendingCaptions = nil; pendingCrop = nil; scanNotice = nil; scanStatus = nil
         discardPreparedImport()
@@ -285,6 +299,7 @@ private final class CutDesk: ObservableObject {
     }
 
     func closeProject() {
+        timelineSession = TimelineEditSession()
         workspaceEpoch = UUID()
         isProjectOpen = false
         player.pause()
@@ -298,8 +313,14 @@ private final class CutDesk: ObservableObject {
     func createBackup(_ draft: WorkspaceDraft) async {
         guard !isProjectOpen else { return }
         await run("Preparing project backup", allowClosed: true) { [self] in
-            let snapshot = try WorkspaceProjects.read(draft.id)
-            let url = try await PortableDraftArchive.create(project: snapshot, title: draft.title)
+            let snapshot = try WorkspaceProjects.readDocument(draft.id)
+            let url: URL
+            if snapshot.sequences.count == 1, snapshot.activeSequenceID == ProjectDocument.legacySequenceID,
+               snapshot.sequences.first?.title == "Sequence 1" {
+                url = try await PortableDraftArchive.create(project: snapshot.activeProject, title: draft.title)
+            } else {
+                url = try await PortableDraftArchive.create(document: snapshot, title: draft.title)
+            }
             backupReceipt = url
         }
     }
@@ -316,11 +337,12 @@ private final class CutDesk: ObservableObject {
     func openProject(_ id: String) async {
         guard !isProjectOpen, operation == nil else { return }
         await run("Opening project", allowClosed: true) { [self] in
-            let next = try WorkspaceProjects.read(id)
-            try await replace(next, selecting: nil, persist: false)
+            let next = try WorkspaceProjects.readDocument(id)
+            try await replace(next.activeProject, selecting: nil, persist: false)
             projectID = id
+            persistedDocument = next
             rememberCurrentProject()
-            setHistory(try ProjectHistory(next, capacity: 30))
+            setHistory(try ProjectDocumentHistory(next, capacity: 30))
             workspaceEpoch = UUID()
             isProjectOpen = true
         }
@@ -341,11 +363,13 @@ private final class CutDesk: ObservableObject {
             let id = UUID().uuidString
             let value = Project()
             try Task.checkCancellation()
+            let document = try ProjectDocument(legacy: value)
             if persistEmpty { try WorkspaceProjects.save(value, id: id) }
             try await replace(value, selecting: nil, persist: false)
             projectID = id
+            persistedDocument = persistEmpty ? document : nil
             if persistEmpty { rememberCurrentProject() }
-            setHistory(try ProjectHistory(value, capacity: 30))
+            setHistory(try ProjectDocumentHistory(document, capacity: 30))
             workspaceEpoch = UUID()
             isProjectOpen = true
         }
@@ -476,7 +500,7 @@ private final class CutDesk: ObservableObject {
     }
 
     private func replace(_ value: Project, selecting id: UUID?, persist: Bool = true,
-                         preservingPlayhead: Int64? = nil) async throws {
+                         preservingPlayhead: Int64? = nil, document: ProjectDocument? = nil) async throws {
         try value.validate()
         let nextCaptions = try CaptionTimeline.projected(project: value)
         // Caption metadata does not alter the native preview composition or
@@ -495,7 +519,10 @@ private final class CutDesk: ObservableObject {
         } else { next = prepared }
         try Task.checkCancellation()
         if persist {
-            try WorkspaceProjects.save(value, id: projectID)
+            let target = try document ?? ProjectDocument(legacy: value)
+            guard target.activeProject == value else { throw SequenceDocumentError.staleSequence }
+            try WorkspaceProjects.saveEditingDocument(target, id: projectID, expected: persistedDocument)
+            persistedDocument = target
             rememberCurrentProject()
         }
         let captionMetadataChanged = value.assets.count != project.assets.count ||
@@ -526,17 +553,89 @@ private final class CutDesk: ObservableObject {
             seek(to: position)
         }
     }
-    private func commit(_ value: Project, selecting id: UUID?, preservingPlayhead: Int64? = nil) async throws {
+    private func commit(_ value: Project, selecting id: UUID?, preservingPlayhead: Int64? = nil,
+                        batch: ProjectDocumentHistory.BatchBookmark? = nil) async throws {
         guard value != project else { return }
-        var next = try history ?? ProjectHistory(project, capacity: 30)
-        try next.edit { $0 = value }
-        try await replace(value, selecting: id, preservingPlayhead: preservingPlayhead)
+        var next = try history ?? ProjectDocumentHistory(ProjectDocument(legacy: project), capacity: 30)
+        let active = next.current.activeSequenceID
+        try next.edit(batch:batch) { try $0.commitActive(value, expectedSequenceID: active) }
+        try await replace(next.current.activeProject, selecting: id,
+                          preservingPlayhead: preservingPlayhead, document: next.current)
         setHistory(next)
     }
-    private func setHistory(_ value: ProjectHistory) {
+    private func setHistory(_ value: ProjectDocumentHistory) {
         history = value
+        if sequenceDocument?.activeSequenceID != value.current.activeSequenceID {
+            timelineSession=TimelineEditSession()
+        }
+        timelineSession.reconcile(with:value.current.activeProject)
+        sequenceDocument = value.current
         canUndo = value.canUndo
         canRedo = value.canRedo
+        undoImpact = value.undoImpact
+        redoImpact = value.redoImpact
+    }
+
+    /// The active sequence is an explicit editing session. Do not admit an
+    /// old import/review/seek into another timeline after a switch.
+    private func changeSequence(_ label: String,
+                                _ change: @escaping (inout ProjectDocumentHistory) throws -> Void) async {
+        guard canSwitchSequence else {
+            note = "Finish or dismiss the active media task before switching sequences."
+            return
+        }
+        await run(label) { [self] in
+            guard var next = history, scanOperation == nil, !backgroundRenderActive else {
+                throw SequenceDocumentError.staleSequence
+            }
+            let old = next.current
+            try change(&next)
+            guard next.current != old else { return }
+            let switching = old.activeSequenceID != next.current.activeSequenceID
+            let unchangedPlayhead = switching ? nil : playheadTick()
+            try await replace(next.current.activeProject, selecting: switching ? nil : selectedID,
+                              preservingPlayhead: unchangedPlayhead, document: next.current)
+            if switching {
+                workspaceEpoch = UUID()
+                beatResult = nil; beatNotice = nil; scanNotice = nil
+                movieExports.removeAll(); quickExports.removeAll(); exportedSRT = nil
+            }
+            setHistory(next)
+        }
+    }
+
+    func addExistingAsset(_ assetID: UUID, epoch: UUID) async {
+        await run("Adding project media") { [self] in
+            guard workspaceEpoch == epoch else { throw SequenceDocumentError.staleSequence }
+            var value = project
+            let clipID = try value.appendExistingAsset(assetID)
+            try await commit(value, selecting: clipID)
+        }
+    }
+
+    func selectSequence(_ id: UUID) async {
+        await changeSequence("Opening sequence") { try $0.select(id) }
+    }
+    func createSequence(title: String) async {
+        await changeSequence("Creating sequence") { history in
+            let source = history.current.activeProject
+            try history.edit { _ = try $0.create(title: title, canvasWidth: source.canvasWidth, canvasHeight: source.canvasHeight) }
+        }
+    }
+    func duplicateSequence(_ id: UUID, title: String) async {
+        await changeSequence("Duplicating sequence") { history in
+            try history.edit { _ = try $0.duplicate(id, title: title) }
+        }
+    }
+    func renameSequence(_ id: UUID, title: String) async {
+        await changeSequence("Renaming sequence") { history in
+            try history.edit { try $0.rename(id, title: title) }
+        }
+    }
+    func removeSequence(_ id: UUID) async {
+        await changeSequence("Removing sequence") { history in
+            try history.edit { try $0.remove(id) }
+        }
     }
 
     func restore() async {
@@ -551,6 +650,9 @@ private final class CutDesk: ObservableObject {
                 await openProject(WorkspaceProjects.legacyID)
             } else if ProcessInfo.processInfo.arguments.contains("--zxc-demo") {
                 projectID = WorkspaceProjects.legacyID
+                if let initial = try? ProjectDocument(legacy: project),
+                   let records = try? ProjectDocumentHistory(initial) { setHistory(records) }
+                persistedDocument = nil
                 isProjectOpen = true
             }
             return
@@ -572,9 +674,39 @@ private final class CutDesk: ObservableObject {
     func undo(_ forwards: Bool) async {
         guard var next = history, forwards ? next.canRedo : next.canUndo else { return }
         await run(forwards ? "Redoing edit" : "Undoing edit") { [self] in
+            let priorSequence = activeSequenceID
+            let impact = forwards ? next.redoImpact : next.undoImpact
+            let batch=forwards ? next.redoBatch : next.undoBatch
+            let bookmark = batch?.sequenceID == priorSequence ? (forwards ? batch?.after : batch?.before) : nil
             if forwards { next.redo() } else { next.undo() }
-            try await replace(next.current, selecting: selectedID)
+            let switching = next.current.activeSequenceID != priorSequence
+            if switching, scanOperation != nil || pendingImport != nil || pendingCrop != nil ||
+                pendingHighlights != nil || pendingCaptions != nil || highlightReview != nil || captionReview != nil || backgroundRenderActive {
+                throw SequenceDocumentError.staleSequence
+            }
+            try await replace(next.current.activeProject,selecting:switching ? nil : (bookmark?.primaryID ?? selectedID),
+                              preservingPlayhead:bookmark?.playheadTick,document:next.current)
+            if switching {
+                workspaceEpoch = UUID()
+                beatResult = nil; beatNotice = nil; scanNotice = nil
+                movieExports.removeAll(); quickExports.removeAll(); exportedSRT = nil
+            }
             setHistory(next)
+            if let bookmark,!switching { timelineSession.restore(bookmark,in:project) }
+            // A document-wide Undo can affect a tab other than the one the
+            // user is viewing. Keep selection stable, but confirm the target.
+            switch impact {
+            case let .sequence(id, title) where id != priorSequence:
+                note = forwards ? String(localized: "Redo applied in sequence \(title).") :
+                    String(localized: "Undo applied in sequence \(title).")
+            case .sequences:
+                note = forwards ? String(localized: "Redo updated several sequences.") :
+                    String(localized: "Undo updated several sequences.")
+            case .mediaCatalog:
+                note = forwards ? String(localized: "Redo updated project media.") :
+                    String(localized: "Undo updated project media.")
+            default: break
+            }
         }
     }
     func choose(_ clip: Clip) {
@@ -611,7 +743,7 @@ private final class CutDesk: ObservableObject {
     }
 
     func clearBeatGuide() {
-        guard busy == nil else { return }
+        guard busy == nil, scanOperation == nil else { return }
         beatResult = nil
         beatNotice = nil
     }
@@ -662,6 +794,7 @@ private final class CutDesk: ObservableObject {
     }
 
     func splitOnBeat() async {
+        guard !backgroundRenderActive else { return }
         guard !seekPending else { note = DeskError.seekInProgress.localizedDescription; return }
         await run("Splitting on beat") { [self] in
             refreshBeatGuide()
@@ -681,6 +814,21 @@ private final class CutDesk: ObservableObject {
                 (beatResult == nil ? " The source guide was cleared because its clip changed." : "")
         }
     }
+    func splitOnMeasuredBeat(_ marker: Int64, target: Clip, guide: BeatGuide, epoch: UUID) async {
+        guard !backgroundRenderActive else { return }
+        await run("Splitting on beat") { [self] in
+            refreshBeatGuide()
+            guard workspaceEpoch == epoch, beatGuide == guide, project.clips.contains(target),
+                  let kind=asset(target)?.kind,kind == .video || kind == .image,
+                  guide.permitsCut(at:marker,inside:target)
+            else { throw DeskError.staleBeatGuide }
+            var value = project
+            let right = try value.split(clipID: target.id, atTimelineTick: marker)
+            try await commit(value, selecting: right)
+            beatNotice = String(localized:"Picture split on the chosen beat. Undo is available.")
+        }
+    }
+
     private func append<Source>(_ sources: [Source],
                                 importing: @MainActor (Source) async throws -> MediaAsset) async throws {
         var next = project
@@ -715,6 +863,46 @@ private final class CutDesk: ObservableObject {
 
     /// Keep the photo editor alive until the media copy, preview composition
     /// and project save all succeed. A failed import can be retried or shared.
+    func applyCreatorBatch(_ plan:TimelineBatchEditPlan,epoch:UUID,sequenceID:UUID) async {
+        guard isProjectOpen,workspaceEpoch==epoch,activeSequenceID==sequenceID,
+              !seekPending,!backgroundRenderActive,operation==nil else{return}
+        await run("Editing selected clips") { [self] in
+            guard workspaceEpoch==epoch,activeSequenceID==sequenceID,project==plan.projectBefore else{
+                throw TimelineBatchEditPlan.Failure.staleProject
+            }
+            let bookmark=ProjectDocumentHistory.BatchBookmark(sequenceID:sequenceID,before:plan.before,after:plan.after)
+            try await commit(plan.projectAfter,selecting:plan.after.primaryID,preservingPlayhead:plan.after.playheadTick,batch:bookmark)
+            timelineSession.restore(plan.after,in:project)
+        }
+    }
+
+    /// The shelf resolves the selected file revision before calling this.
+    /// The epoch and sequence identity are captured at the original action.
+    func importShelfSound(_ url:URL,epoch:UUID,sequenceID:UUID) async throws {
+        try Task.checkCancellation()
+        guard isProjectOpen,workspaceEpoch==epoch,activeSequenceID==sequenceID else{throw CancellationError()}
+        guard operation==nil,!backgroundRenderActive else{throw SoundShelf.Issue.busy}
+        guard SoundShelfStorage.local(url) else{throw SoundShelf.Issue.unavailable}
+        var outcome:Result<Void,Error> = .failure(CancellationError())
+        await run("Importing media") { [self] in
+            do {
+                guard isProjectOpen,workspaceEpoch==epoch,activeSequenceID==sequenceID else{throw CancellationError()}
+                try await append([url]){source in
+                    let copy=try await MediaPipeline.importFile(source)
+                    guard !Task.isCancelled,copy.kind == .audio,isProjectOpen,
+                          workspaceEpoch==epoch,activeSequenceID==sequenceID else{
+                        try? MediaPipeline.discardUncommittedImport(copy)
+                        if copy.kind != .audio {throw SoundShelf.Issue.unsupported}
+                        throw CancellationError()
+                    }
+                    return copy
+                }
+                outcome = .success(())
+            }catch{outcome = .failure(error)}
+        }
+        try outcome.get()
+    }
+
     func importStudioPhoto(_ url: URL, epoch: UUID) async throws {
         guard isProjectOpen, workspaceEpoch == epoch, operation == nil else { throw DeskError.selectionChanged }
         var outcome: Result<Void, Error> = .failure(CancellationError())
@@ -728,13 +916,36 @@ private final class CutDesk: ObservableObject {
     }
 
     struct PreparedImport {
+        let id = UUID()
         let epoch: UUID
         let assets: [MediaAsset]
+    }
+
+    /// Only the explicit Home picker admits first-import auto-opening.
+    /// A later edit, Undo/Redo, changed project or inactive app requires
+    /// review instead of silently committing to a different destination.
+    struct FirstImportIntent {
+        let epoch: UUID
+        let pristine: Project
+    }
+
+    func firstImportIntent() -> FirstImportIntent? {
+        guard isProjectOpen, canPrepareImport, !canUndo, !canRedo,
+              project == Project() else { return nil }
+        return FirstImportIntent(epoch: workspaceEpoch, pristine: project)
+    }
+
+    private func permitsFirstImport(_ intent: FirstImportIntent, batchID: UUID) -> Bool {
+        isProjectOpen && workspaceEpoch == intent.epoch && project == intent.pristine &&
+        project.clips.isEmpty && project.assets.isEmpty && !canUndo && !canRedo &&
+        pendingImport?.id == batchID && scanOperation == nil && !backgroundRenderActive &&
+        UIApplication.shared.applicationState == .active
     }
 
     /// The decoder lane owns the copies until preparation completes. Never
     /// retain a stale Project snapshot across a provider read or still encode.
     private func prepareImport<Source>(_ sources: [Source], title: String,
+                            firstImport: FirstImportIntent? = nil,
                             importing: @escaping @MainActor (Source) async throws -> MediaAsset) async {
         guard !sources.isEmpty else { return }
         guard sources.count <= ImportBatch.maximumCount else {
@@ -745,6 +956,7 @@ private final class CutDesk: ObservableObject {
             scanNotice = "Finish or dismiss the current import or source scan first."
             return
         }
+        var preparedID: UUID?
         await runScan(title) { [self] token, epoch in
             var copied: [MediaAsset] = []
             var retained = false
@@ -763,17 +975,26 @@ private final class CutDesk: ObservableObject {
                 else { throw CancellationError() }
                 scanStatus = MediaScanProgress(title: title, completed: copied.count, total: sources.count)
             }
-            pendingImport = PreparedImport(epoch: epoch, assets: copied)
+            let batch = PreparedImport(epoch: epoch, assets: copied)
+            pendingImport = batch
+            preparedID = batch.id
             retained = true
+        }
+        // runScan has released the decoder lane before we enter the
+        // existing exclusive commit. A stale/paused admission remains
+        // visibly reviewable; no uncommitted file is lost here.
+        if !Task.isCancelled, let firstImport, let preparedID,
+           operation == nil, permitsFirstImport(firstImport, batchID: preparedID) {
+            await applyPreparedImport(expectedID: preparedID, firstImport: firstImport)
         }
     }
 
-    func prepareFiles(_ urls: [URL]) async {
-        await prepareImport(urls, title: "Preparing media") { try await MediaPipeline.importFile($0) }
+    func prepareFiles(_ urls: [URL], firstImport: FirstImportIntent? = nil) async {
+        await prepareImport(urls, title: "Preparing media", firstImport: firstImport) { try await MediaPipeline.importFile($0) }
     }
 
-    func preparePhotos(_ items: [PhotosPickerItem]) async {
-        await prepareImport(items, title: "Preparing Photos") { item in
+    func preparePhotos(_ items: [PhotosPickerItem], firstImport: FirstImportIntent? = nil) async {
+        await prepareImport(items, title: "Preparing Photos", firstImport: firstImport) { item in
             try await Self.importPickedPhotoOrMovie(item)
         }
     }
@@ -786,11 +1007,14 @@ private final class CutDesk: ObservableObject {
         for asset in pending.assets { try? MediaPipeline.discardUncommittedImport(asset) }
     }
 
-    func applyPreparedImport() async {
-        guard busy == nil, let pending = pendingImport, pending.epoch == workspaceEpoch else { return }
-        await run("Adding prepared media") { [self] in
-            guard pendingImport?.epoch == workspaceEpoch, pending.epoch == workspaceEpoch,
+    func applyPreparedImport(expectedID: UUID? = nil, firstImport: FirstImportIntent? = nil) async {
+        guard busy == nil, let pending = pendingImport, pending.epoch == workspaceEpoch,
+              expectedID == nil || pending.id == expectedID else { return }
+        if let firstImport, !permitsFirstImport(firstImport, batchID: pending.id) { return }
+        await run("Adding media to timeline") { [self] in
+            guard pendingImport?.id == pending.id, pending.epoch == workspaceEpoch,
                   isProjectOpen else { throw CancellationError() }
+            if let firstImport, !permitsFirstImport(firstImport, batchID: pending.id) { return }
             let plan = try ImportBatch.append(pending.assets, to: project)
             let current = selectedID
             let position = seekPending ? nil : playheadTick()
@@ -888,6 +1112,47 @@ private final class CutDesk: ObservableObject {
                 try value.trim(clipID: clip.id, sourceStartTicks: start, sourceDurationTicks: end - start)
             }
             try await commit(value, selecting: clip.id)
+        }
+    }
+
+    func applyDirectMove(_ plan: DirectMovePlan, placement: DirectMovePlan.Placement, epoch: UUID) async {
+        await run("Moving clip") { [self] in
+            guard isProjectOpen, workspaceEpoch == epoch, project.clips.contains(plan.clip) else {
+                throw DeskError.selectionChanged
+            }
+            var value = project
+            try value.applyDirectMove(plan, placement: placement)
+            guard value != project else { return }
+            try await commit(value, selecting: plan.clip.id)
+        }
+    }
+
+    func applyTimelineAction(_ action: TimelineClipAction, clip: Clip, epoch: UUID) async {
+        await run("Editing clip") { [self] in
+            guard isProjectOpen, workspaceEpoch == epoch, project.clips.contains(clip) else {
+                throw DeskError.selectionChanged
+            }
+            var value = project
+            let selected: UUID?
+            switch action {
+            case .duplicate: selected = try value.duplicate(clipID: clip.id)
+            case .delete: try value.delete(clipID: clip.id); selected = nil
+            case let .split(tick): selected = try value.split(clipID: clip.id, atTimelineTick: tick)
+            case .trim: return
+            }
+            try await commit(value, selecting: selected)
+        }
+    }
+
+    func applyDirectTrim(_ plan: DirectTrimPlan, tick: Int64, epoch: UUID) async {
+        await run("Trimming clip") { [self] in
+            guard isProjectOpen, workspaceEpoch == epoch, selection == plan.clip else {
+                throw DeskError.selectionChanged
+            }
+            var value = project
+            try value.applyDirectTrim(plan, at: tick)
+            guard value != project else { return }
+            try await commit(value, selecting: plan.clip.id)
         }
     }
 
@@ -1060,9 +1325,8 @@ private final class CutDesk: ObservableObject {
               let medium = asset(clip), medium.kind != .audio,
               let index = project.clips.firstIndex(where: { $0.id == clip.id })
         else { throw DeskError.selectionChanged }
-        if layout?.webcam != nil, clip.motion != nil {
-            note = "Choose None in Motion before switching to MultiView."
-            return
+        guard FramingInteraction.permits(layout:layout,hasMotion:clip.motion != nil) else {
+            throw DeskError.motionConflictsWithMultiView
         }
         var value = project
         value.clips[index].visualLayout = layout
@@ -1092,6 +1356,59 @@ private final class CutDesk: ObservableObject {
             try value.setPrivacyMask(clipID: request.clip.id, mask: mask)
             try await commit(value, selecting: request.clip.id, preservingPlayhead: position)
         }
+    }
+
+    func applySubjectCutout(_ request:VideoSubjectRequest,url:URL?,background:SubjectBackgroundSelection,epoch:UUID) async->String? {
+        var failure:String?=String(localized:"The source changed or the matte could not be applied. The project is unchanged.")
+        await run("Applying subject cutout") { [self] in
+            var newlyImported:[MediaAsset]=[]
+            var retained=false
+            defer {if !retained {for asset in newlyImported {try? MediaPipeline.discardUncommittedImport(asset)}}}
+            do {
+                guard workspaceEpoch==epoch,selection==request.clip,asset(request.clip)==request.asset
+                else{throw DeskError.selectionChanged}
+                let original=project
+                var value=original
+                if let url {
+                    var imported=try await MediaPipeline.importFile(url)
+                    newlyImported.append(imported)
+                    guard imported.kind == .video,imported.durationTicks==request.clip.sourceDurationTicks,
+                          let matte=SubjectMatte(assetID:imported.id,sourceStartTicks:request.clip.sourceStartTicks,
+                                                 sourceDurationTicks:request.clip.sourceDurationTicks)
+                    else{throw VideoSubjectMatte.Issue.source}
+                    var backgroundID:UUID?
+                    var newBackground:MediaAsset?
+                    switch background {
+                    case .lowerTrack:break
+                    case .existing(let id):backgroundID=id
+                    case .photos(let item):newBackground=try await Self.importPickedPhotoOrMovie(item)
+                    case .file(let file):newBackground=try await MediaPipeline.importFile(file)
+                    }
+                    if let newBackground {
+                        newlyImported.append(newBackground)
+                        backgroundID=newBackground.id
+                        guard newBackground.kind == .image ||
+                            (newBackground.kind == .video && newBackground.durationTicks>=request.clip.timelineDurationTicks)
+                        else{throw VideoSubjectMatte.Issue.backgroundTooShort}
+                    }
+                    try Task.checkCancellation()
+                    guard workspaceEpoch==epoch,project==original,selection==request.clip,
+                          asset(request.clip)==request.asset else{throw DeskError.selectionChanged}
+                    imported.kind = .subjectMatte
+                    try value.setSubjectMatte(clipID:request.clip.id,matte:matte,asset:imported,
+                                              backgroundID:backgroundID,backgroundAsset:newBackground)
+                    try await commit(value,selecting:request.clip.id,preservingPlayhead:playheadTick())
+                } else {
+                    try value.setSubjectMatte(clipID:request.clip.id,matte:nil)
+                    try await commit(value,selecting:request.clip.id,preservingPlayhead:playheadTick())
+                }
+                retained=true;failure=nil
+            } catch {
+                if !(error is CancellationError) {failure=error.localizedDescription}
+                throw error
+            }
+        }
+        return failure
     }
 
     func applyCleanPlate(_ request: PrivacyMaskRequest, plate: CleanPlate?) async {
@@ -1400,6 +1717,205 @@ private final class CutDesk: ObservableObject {
         }
     }
 #if DEBUG
+    /// XCUITest explicitly creates a separate disposable workspace. The
+    /// gesture test interacts with the mounted editor, not model callbacks.
+    func debugInstallGestureFixture() async throws {
+        closeProject()
+        await newProject(persistEmpty: false)
+        guard isProjectOpen, projectID != WorkspaceProjects.legacyID else { throw DeskError.empty }
+        let fixture = try await DemoFixture.make()
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let asset = try await MediaPipeline.importFile(fixture)
+        var keepAsset = false
+        defer { if !keepAsset { try? MediaPipeline.discardUncommittedImport(asset) } }
+        guard asset.durationTicks >= 1800 else { throw DeskError.empty }
+        let grade=ProcessInfo.processInfo.arguments.contains("--angel-adjustment-demo")
+            ? ClipColorGrade(exposureQuarterStops:1,contrastPercent:100,saturationPercent:100,warmthPercent:0)
+            : nil
+        let a = Clip(id: UUID(uuidString: "80000000-0000-0000-0000-000000000001")!,
+                     assetID: asset.id, sourceStartTicks: 300, sourceDurationTicks: 600, timelineStartTicks: 600,
+                     colorGrade:grade)
+        let b = Clip(id: UUID(uuidString: "80000000-0000-0000-0000-000000000002")!,
+                     assetID: asset.id, sourceDurationTicks: 600, timelineStartTicks: 1500)
+        let c = Clip(id: UUID(uuidString: "80000000-0000-0000-0000-000000000003")!,
+                     assetID: asset.id, sourceDurationTicks: 600, timelineStartTicks: 2400, track: 2)
+        let base = Project(assets: [asset], clips: [a, b, c], canvasWidth: 320, canvasHeight: 180)
+        try await replace(base, selecting: a.id)
+        setHistory(try ProjectDocumentHistory(ProjectDocument(legacy: base), capacity: 30))
+        keepAsset = true
+    }
+
+    func debugDirectTimeline() async throws -> String {
+        let test = CutDesk(recordsLastProject: false)
+        await test.newProject(persistEmpty: false)
+        guard test.isProjectOpen else { throw DeskError.empty }
+        let id = test.projectID
+        let fixture = try await DemoFixture.make()
+        defer {
+            let assets = test.project.assets
+            test.closeProject()
+            try? WorkspaceProjects.remove(id)
+            for asset in assets { try? MediaPipeline.discardUncommittedImport(asset) }
+            try? FileManager.default.removeItem(at: fixture)
+        }
+        let asset = try await MediaPipeline.importFile(fixture)
+        let url = try MediaPipeline.mediaURL(for: asset)
+        let source = try Data(contentsOf: url)
+        guard asset.durationTicks >= 1800 else { throw DeskError.empty }
+        let a = Clip(assetID: asset.id, sourceStartTicks: 300, sourceDurationTicks: 600, timelineStartTicks: 600)
+        let b = Clip(assetID: asset.id, sourceDurationTicks: 600, timelineStartTicks: 1500)
+        let c = Clip(assetID: asset.id, sourceDurationTicks: 600, timelineStartTicks: 2400, track: 2)
+        let base = Project(assets: [asset], clips: [a, b, c], canvasWidth: 320, canvasHeight: 180)
+        try await test.replace(base, selecting: a.id)
+        test.setHistory(try ProjectDocumentHistory(ProjectDocument(legacy: base), capacity: 30))
+        guard let trim = DirectTrimPlan(project: base, clipID: a.id, edge: .trailing),
+              trim.resolve(proposed: 1495, pointsPerTick: 1).tick == 1500 else { throw DeskError.cannotSplit }
+        await test.applyDirectTrim(trim, tick: 1500, epoch: test.workspaceEpoch)
+        let extended = test.project
+        guard test.selection?.sourceDurationTicks == 900, extended.clips.contains(b),
+              extended.clips.contains(c), test.canUndo, test.player.currentItem != nil,
+              let move = DirectMovePlan(project: extended, clipID: a.id),
+              let destination = move.placement(start: 1496, track: 2, pointsPerTick: 1),
+              destination.start == 1500, destination.magnet else { throw DeskError.selectionChanged }
+        await test.applyDirectMove(move, placement: destination, epoch: test.workspaceEpoch)
+        guard test.selection?.track == 2, test.selection?.timelineStartTicks == 1500,
+              test.project.clips.contains(b), test.project.clips.contains(c),
+              test.player.currentItem != nil else { throw DeskError.selectionChanged }
+        await test.undo(false)
+        guard test.project == extended else { throw DeskError.selectionChanged }
+        await test.undo(false)
+        guard test.project == base, !test.canUndo else { throw DeskError.selectionChanged }
+        await test.applyDirectTrim(trim, tick: 1500, epoch: UUID())
+        guard test.project == base, try Data(contentsOf: url) == source else { throw DeskError.selectionChanged }
+        return "DIRECT_TIMELINE_V1: actual H264 source, anchored trim to exact adjacent edge, move across lanes into a gap, two independent Undo steps, stale project epoch rejected, original bytes unchanged."
+    }
+
+    func debugCreatorShelfHost() async throws -> String {
+        let test=CutDesk(recordsLastProject:false)
+        await test.newProject(persistEmpty:false)
+        guard let first=test.activeSequenceID,test.isProjectOpen else{throw DeskError.empty}
+        let documentID=test.projectID,oldEpoch=test.workspaceEpoch
+        let source=try DemoFixture.makeAudio()
+        let bytes=try Data(contentsOf:source)
+        let scratch=FileManager.default.temporaryDirectory.appendingPathComponent("Angel-Creator-Host-"+UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:scratch,withIntermediateDirectories:false)
+        let shelf=SoundShelfStore(root:scratch.appendingPathComponent("Library",isDirectory:true))
+        var owned:[MediaAsset]=[]
+        defer{
+            test.closeProject()
+            try? WorkspaceProjects.remove(documentID)
+            for asset in owned{try? MediaPipeline.discardUncommittedImport(asset)}
+            try? FileManager.default.removeItem(at:scratch)
+            DemoFixture.discardAudio(at:source)
+        }
+        let item=try await shelf.add(source)
+        let verifiedURL=try await shelf.url(for:item)
+        await test.createSequence(title:"Second edit")
+        guard let second=test.activeSequenceID,second != first,
+              let before=test.sequenceDocument,test.workspaceEpoch != oldEpoch else{throw DeskError.selectionChanged}
+        do{
+            try await test.importShelfSound(verifiedURL,epoch:oldEpoch,sequenceID:first)
+            throw DeskError.selectionChanged
+        }catch is CancellationError{}
+        guard test.sequenceDocument==before,test.project.clips.isEmpty else{throw DeskError.selectionChanged}
+        try await test.importShelfSound(verifiedURL,epoch:test.workspaceEpoch,sequenceID:second)
+        owned=test.project.assets
+        guard let audio=owned.first,owned.count==1,audio.kind == .audio,
+              test.project.clips.count==1,test.player.currentItem != nil,
+              try Data(contentsOf:MediaPipeline.mediaURL(for:audio))==bytes,
+              try MediaPipeline.mediaURL(for:audio) != verifiedURL,
+              let inserted=test.sequenceDocument else{throw DeskError.selectionChanged}
+        await test.undo(false)
+        guard test.sequenceDocument==before,test.project.clips.isEmpty else{throw DeskError.selectionChanged}
+        await test.undo(true)
+        guard test.sequenceDocument==inserted,test.project.clips.count==1 else{throw DeskError.selectionChanged}
+        try await shelf.remove(item)
+        test.closeProject()
+        await test.openProject(documentID)
+        guard test.sequenceDocument==inserted,test.player.currentItem != nil,
+              try Data(contentsOf:MediaPipeline.mediaURL(for:audio))==bytes else{throw DeskError.selectionChanged}
+
+        // Actual batch commit, one history edge, with the original sequence
+        // identity and selection bookmarks, not the standalone fixture host.
+        await test.duplicate()
+        for _ in 0..<100 where test.seekPending {try await Task.sleep(for:.milliseconds(20))}
+        guard !test.seekPending,let primary=test.project.clips.first,
+              test.project.clips.count==2 else{throw DeskError.selectionChanged}
+        let groupBefore=test.project
+        let selection=TimelineSelection(ids:Set(groupBefore.clips.map(\.id)),primaryID:primary.id,playheadTick:primary.timelineStartTicks)
+        test.timelineSession.restore(selection,in:groupBefore)
+        let plan=try TimelineBatchEditPlan(project:groupBefore,selection:selection,action:.duplicate)
+        await test.applyCreatorBatch(plan,epoch:test.workspaceEpoch,sequenceID:second)
+        guard test.project==plan.projectAfter,test.timelineSession.selectedIDs==plan.after.ids else{throw DeskError.selectionChanged}
+        await test.undo(false)
+        guard test.project==groupBefore,test.timelineSession.selectedIDs==selection.ids else{throw DeskError.selectionChanged}
+        await test.undo(true)
+        guard test.project==plan.projectAfter,test.timelineSession.selectedIDs==plan.after.ids else{throw DeskError.selectionChanged}
+        return "SOUND_SHELF_HOST_V1: stale same-document sequence insertion refused, one independent project audio copy, Undo/Redo, reopened after shelf removal. | CREATOR_BATCH_HOST_V1: production duplicate group and exact sequence-scoped selection Undo/Redo."
+    }
+
+    func debugSequenceWorkspace() async throws -> String {
+        let test = CutDesk(recordsLastProject: false)
+        await test.newProject(persistEmpty: false)
+        guard test.isProjectOpen else { throw DeskError.empty }
+        let id = test.projectID
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("angel-sequence-" + UUID().uuidString + ".png")
+        var owned: [MediaAsset] = []
+        defer {
+            test.closeProject()
+            try? WorkspaceProjects.remove(id)
+            for asset in owned { try? MediaPipeline.discardUncommittedImport(asset) }
+            try? FileManager.default.removeItem(at: fixture)
+        }
+        try DebugRenderSmoke.fixture(to: fixture)
+        await test.importFiles([fixture])
+        await test.setCanvas(width: 320, height: 180)
+        owned = test.project.assets
+        guard let source = owned.first, let first = test.activeSequenceID,
+              test.project.clips.count == 1, test.player.currentItem != nil else { throw DeskError.empty }
+        let baseline = test.project
+        let original = try Data(contentsOf: MediaPipeline.mediaURL(for: source))
+        let epoch = test.workspaceEpoch
+        let firstSnapshot = try test.captureBackgroundMovie()
+        await test.createSequence(title: "Wide edit")
+        guard let second = test.activeSequenceID, second != first, test.sequences.count == 2,
+              test.project.clips.isEmpty, test.project.assets == owned, test.workspaceEpoch != epoch,
+              !test.matchesBackgroundMovie(firstSnapshot) else { throw DeskError.selectionChanged }
+        // Old async media picker callbacks cannot add to a newly selected timeline.
+        await test.addExistingAsset(source.id, epoch: epoch)
+        guard test.project.clips.isEmpty else { throw DeskError.selectionChanged }
+        await test.addExistingAsset(source.id, epoch: test.workspaceEpoch)
+        await test.setCanvas(width: 640, height: 360)
+        let wide = test.project
+        guard wide.clips.count == 1, wide.assets == owned, wide.canvasWidth == 640,
+              test.player.currentItem != nil else { throw DeskError.selectionChanged }
+        let secondSnapshot = try test.captureBackgroundMovie()
+        await test.selectSequence(first)
+        guard test.project == baseline, test.matchesBackgroundMovie(firstSnapshot),
+              !test.matchesBackgroundMovie(secondSnapshot),
+              test.undoImpact == .sequence(id: second, title: "Wide edit") else { throw DeskError.selectionChanged }
+        // Real commands while A is being viewed must affect B, not A, and
+        // reveal the actual target to the user instead of appearing dead.
+        await test.undo(false)
+        guard test.activeSequenceID == first, test.project == baseline,
+              let undone = try test.sequenceDocument?.project(sequenceID: second),
+              undone.canvasWidth == baseline.canvasWidth, undone.clips.count == 1,
+              test.redoImpact == .sequence(id: second, title: "Wide edit"),
+              test.note?.contains("Wide edit") == true else { throw DeskError.selectionChanged }
+        await test.undo(true)
+        guard test.activeSequenceID == first, test.project == baseline,
+              try test.sequenceDocument?.project(sequenceID: second) == wide,
+              test.note?.contains("Wide edit") == true else { throw DeskError.selectionChanged }
+        await test.selectSequence(second)
+        guard test.project == wide else { throw DeskError.selectionChanged }
+        let doc = try WorkspaceProjects.readDocument(id)
+        test.closeProject()
+        await test.openProject(id)
+        guard test.sequenceDocument == doc, test.activeSequenceID == second, test.project == wide,
+              try Data(contentsOf: MediaPipeline.mediaURL(for: source)) == original else { throw DeskError.selectionChanged }
+        return "SEQUENCE_WORKSPACE_V1: actual imported photo shared by two independent canvases, stale epoch ignored, native player rebuilt, sequence-specific export snapshots, history and persisted reopen intact. | CROSS_SEQUENCE_HISTORY_V1: undo/redo B while viewing A states target, A unchanged."
+    }
+
     func debugBackgroundScan() async throws -> String {
         guard let a = project.clips.first(where: { asset($0)?.kind == .video }),
               let b = project.clips.first(where: { $0.id != a.id }),
@@ -1498,7 +2014,22 @@ private final class CutDesk: ObservableObject {
         await test.applyReviewedCrop(review, layout: review.layout)
         guard test.project == staleBaseline, test.project.clips.contains(a),
               try Data(contentsOf: url) == bytes else { throw DeskError.selectionChanged }
-        return "SMART_CROP_BACKGROUND_V1: actual local 320×180 photo, source A decoded while B selected; pending crop kept project unchanged until explicit Apply to A, original bytes and B unchanged, Undo exact; stale canvas rejected."
+        test.choose(a)
+        await test.applyMotion(a,preset:.pushIn)
+        guard let moving=test.selection,moving.motion != nil,
+              let sourceWithMotion=test.captureScanSource(forCrop:true) else {throw DeskError.invalidFraming}
+        await test.scanSmartCrop(source:sourceWithMotion)
+        guard let motionReview=test.takeCropReview(),
+              let blockedLayout=ClipVisualLayout(primary:motionReview.layout.primary,webcam:.full) else {throw DeskError.invalidFraming}
+        let motionBaseline=test.project
+        await test.applyReviewedCrop(motionReview,layout:blockedLayout)
+        guard test.project==motionBaseline,test.note==DeskError.motionConflictsWithMultiView.localizedDescription
+        else {throw DeskError.invalidFraming}
+        await test.applyReviewedCrop(motionReview,layout:motionReview.layout)
+        guard test.selection?.visualLayout==motionReview.layout,test.selection?.motion != nil else {throw DeskError.invalidFraming}
+        await test.undo(false)
+        guard test.project==motionBaseline,try Data(contentsOf:url)==bytes else {throw DeskError.selectionChanged}
+        return "SMART_CROP_BACKGROUND_V1: actual local 320×180 photo, source A decoded while B selected; pending crop kept project unchanged until explicit Apply to A, original bytes and B unchanged, Undo exact; stale canvas rejected. | FRAMING_ADMISSION_V1: actual reviewed photo with motion refused MultiView without false success or canvas mutation; single crop applied and Undo exact."
     }
 
     func debugBackgroundMovieExport() async throws -> String {
@@ -1619,7 +2150,74 @@ private final class CutDesk: ObservableObject {
         }
         guard let canceledURL, !FileManager.default.fileExists(atPath: canceledURL.path),
               test.pendingImport == nil, test.project == before else { throw DeskError.selectionChanged }
-        return "BACKGROUND_IMPORT_V1: actual local media staged while unrelated canvas edit succeeded; current lane ends used, existing clip and original bytes unchanged, one Undo, discard and canceled staging removed only uncommitted copies."
+        let first = try await debugFirstVideoImport()
+        return "BACKGROUND_IMPORT_V1: actual local media staged while unrelated canvas edit succeeded; current lane ends used, existing clip and original bytes unchanged, one Undo, discard and canceled staging removed only uncommitted copies. | " + first
+    }
+
+
+    /// Real generated video, same preparation and commit that Home uses.
+    /// No public media or provider data in this fixture.
+    private func debugFirstVideoImport() async throws -> String {
+        let first = CutDesk(recordsLastProject: false)
+        first.closeProject()
+        await first.newProject(persistEmpty: false)
+        guard let intent = first.firstImportIntent(), first.projectID != WorkspaceProjects.legacyID else {
+            throw DeskError.empty
+        }
+        let id = first.projectID
+        let drafted = try WorkspaceProjects.url(for: id)
+        let movie = try await DemoFixture.make()
+        let bytes = try Data(contentsOf: movie)
+        var owned: [MediaAsset] = []
+        defer {
+            first.closeProject()
+            do {
+                try WorkspaceProjects.remove(id)
+                for asset in owned { try? MediaPipeline.discardUncommittedImport(asset) }
+            } catch {}
+            try? FileManager.default.removeItem(at: movie)
+        }
+        guard !FileManager.default.fileExists(atPath: drafted.path) else { throw DeskError.selectionChanged }
+        await first.prepareFiles([movie], firstImport: intent)
+        owned += first.project.assets
+        guard first.pendingImport == nil, first.project.assets.count == 1, first.project.clips.count == 1,
+              let asset = first.project.assets.first, asset.kind == .video,
+              first.selection == first.project.clips.first, first.player.currentItem != nil, first.canUndo,
+              FileManager.default.fileExists(atPath: drafted.path),
+              try Data(contentsOf: MediaPipeline.mediaURL(for: asset)) == bytes,
+              try Data(contentsOf: movie) == bytes else {
+            throw DeskError.selectionChanged
+        }
+        await first.undo(false)
+        guard first.project == intent.pristine, first.canRedo else { throw DeskError.selectionChanged }
+
+        // Separate fresh workspace; if an unrelated edit changes the
+        // destination during staging, never silently consume the batch.
+        let stale = CutDesk(recordsLastProject: false)
+        stale.closeProject()
+        await stale.newProject(persistEmpty: false)
+        guard let staleIntent = stale.firstImportIntent() else { throw DeskError.empty }
+        let staleID = stale.projectID
+        var staleOwned: [MediaAsset] = []
+        defer {
+            stale.closeProject()
+            do {
+                try WorkspaceProjects.remove(staleID)
+                for asset in staleOwned { try? MediaPipeline.discardUncommittedImport(asset) }
+            } catch {}
+        }
+        await stale.prepareImport([movie], title: "Preparing first video", firstImport: staleIntent) { source in
+            let asset = try await MediaPipeline.importFile(source)
+            staleOwned.append(asset)
+            await stale.setCanvas(width: 720, height: 1280)
+            return asset
+        }
+        guard let pending = stale.pendingImport, pending.assets == staleOwned,
+              stale.project.clips.isEmpty, stale.project.canvasWidth == 720 else { throw DeskError.selectionChanged }
+        await stale.applyPreparedImport(expectedID: pending.id)
+        guard stale.pendingImport == nil, stale.project.clips.count == 1,
+              stale.project.canvasWidth == 720, stale.player.currentItem != nil else { throw DeskError.selectionChanged }
+        return "FIRST_VIDEO_IMPORT_V1: generated video opens automatically in pristine Home workspace, exact source and one Undo; changed canvas retains review and explicit add."
     }
 
     func markEmptyLaunchIfNeeded() {
@@ -1892,8 +2490,19 @@ private enum ToolGroup: String, CaseIterable {
     }
 }
 
+private struct CompactShelfRailKey: EnvironmentKey {
+    static let defaultValue = false
+}
+private extension EnvironmentValues {
+    var compactShelfRail: Bool {
+        get { self[CompactShelfRailKey.self] }
+        set { self[CompactShelfRailKey.self] = newValue }
+    }
+}
+
 struct ShelfTile: View {
     @Environment(\.editorPalette) private var palette
+    @Environment(\.compactShelfRail) private var compactRail
     let title: String
     let icon: String
     var accent: Color = .white
@@ -1903,9 +2512,12 @@ struct ShelfTile: View {
                 .foregroundStyle(accent)
             Text(LocalizedStringKey(title)).font(.caption.weight(.medium))
                 .multilineTextAlignment(.center).foregroundStyle(.primary)
+                .lineLimit(compactRail ? 2 : nil)
+                .minimumScaleFactor(compactRail ? 0.8 : 1)
                 .fixedSize(horizontal: false, vertical: true)
         }.padding(.horizontal, 4).padding(.vertical, 7)
-            .frame(maxWidth: .infinity, minHeight: 55)
+            .frame(minWidth: compactRail ? 96 : nil, maxWidth: .infinity,
+                   minHeight: compactRail ? 64 : 55, maxHeight: compactRail ? 64 : nil)
             .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
             .contentShape(RoundedRectangle(cornerRadius: 9))
     }
@@ -1917,15 +2529,29 @@ struct EditorView: View {
     @StateObject private var fastCrop = FastCropController()
     @StateObject private var backgroundMovie = BackgroundMovieQueue()
     @State private var showBackgroundMovies = false
+    @State private var showWorkspaceTasks = false
+    @State private var afterTaskPanel: (() -> Void)?
 
     @State private var showFastCrop = false
     @State private var fastCropEditSource: URL?
     @State private var studio: StudioRequest?
+#if DEBUG
+    @State private var debugPhotoSwitchFixture:PickerOwnedFile?
+    @State private var sliderFixture: PickerOwnedFile?
+#endif
     @State private var showHomeWhenClosed = true
     @State private var showSettings = false
+    @State private var showFullscreenPreview = false
+    @State private var previewZoom = PlayerViewportZoom()
+    @State private var sequenceTitle = ""
+    @State private var showProjectMedia = false
+    @State private var mediaQuery = ""
+    @State private var sequenceDialog: SequenceDialog?
+    @State private var pendingSequenceRemoval: TimelineSequence?
     @State private var pickingFiles = false
     @State private var pickingPhotos = false
     @State private var pickerEpoch: UUID?
+    @State private var firstImportIntent: CutDesk.FirstImportIntent?
     @State private var photosItems: [PhotosPickerItem] = []
     @State private var trimming: Clip?
     @State private var durationPhoto: Clip?
@@ -1933,6 +2559,7 @@ struct EditorView: View {
     @State private var inlineAudioMix: AudioMixRequest?
     @State private var inlineVelocity: Clip?
     @State private var sheetVelocity: Clip?
+    @State private var showBeatWorkshop = false
     @AppStorage("angel.workspace.quickPocket.v1") private var quickPocketStored = "__default__"
     @State private var framing: FramingSheet?
     @State private var audioMixRequest: AudioMixRequest?
@@ -1940,6 +2567,7 @@ struct EditorView: View {
     @State private var timedEffectRequest: ColorGradeRequest?
     @State private var greenScreenRequest: GreenScreenRequest?
     @State private var privacyMaskRequest: PrivacyMaskRequest?
+    @State private var subjectRequest: VideoSubjectRequest?
     @State private var cleanPlateRequest: PrivacyMaskRequest?
     @State private var highlightTask: Task<Void, Never>?
     @State private var captionTask: Task<Void, Never>?
@@ -1948,7 +2576,7 @@ struct EditorView: View {
     @State private var showCaptions = true
     @State private var captionStyle: CaptionBurnStyle = .classic
     @State private var toolGroup: ToolGroup = .edit
-    @State private var compactToolsOpen = false
+    @State private var compactToolsOpen = true
     @State private var largePortraitPreview = false
     @AppStorage("angel.workspace.landscapeSplit.v1") private var landscapeSplit = 0.45
     @AppStorage("angel.workspace.previewOnRight.v1") private var previewOnRight = false
@@ -2005,13 +2633,12 @@ struct EditorView: View {
                 } else {
                     projectsHome
                 }
-            } else if count == 0 && !desk.canUndo && !desk.canRedo && desk.scanStatus == nil &&
+            } else if count == 0 && desk.sequences.count <= 1 && !desk.canUndo && !desk.canRedo && desk.scanStatus == nil &&
                         desk.pendingImport == nil && desk.scanNotice == nil {
                 startHome
             } else {
             VStack(spacing: 0) {
                 if !phoneLandscape { header }
-                scanStrip(compact: phoneLandscape)
                 if !phoneLandscape { Rectangle().fill(palette.hairline).frame(height: 1) }
                 if phoneLandscape {
                     landscapeWorkspace.padding(.horizontal, 6).padding(.vertical, 4)
@@ -2043,7 +2670,7 @@ struct EditorView: View {
                 }
                 if pinned && !phoneLandscape {
                     Rectangle().fill(palette.hairline).frame(height: 1)
-                    toolShelf(collapsible: multiLaneCompact).padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 5)
+                    toolShelf(collapsible: true, compactRail: true).padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 5)
                         .background(palette.ground)
                 }
             }
@@ -2051,47 +2678,6 @@ struct EditorView: View {
             }
         }
         .background(palette.ground.ignoresSafeArea())
-        .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(spacing: 0) {
-                if backgroundMovie.running || !backgroundMovie.receipts.isEmpty || backgroundMovie.issue != nil {
-                    Button { showBackgroundMovies=true } label: {
-                        HStack(spacing:8) {
-                            Image(systemName:"film").foregroundStyle(palette.mint)
-                            if backgroundMovie.running { ProgressView().controlSize(.small) }
-                            Text(backgroundMovie.running ? "Rendering in background" : backgroundMovie.issue != nil ? "Export notice" : "\(backgroundMovie.receipts.count) exports ready")
-                                .font(.caption.weight(.semibold))
-                            Spacer(minLength:0)
-                            Image(systemName:"chevron.right").font(.caption)
-                        }.padding(.horizontal,10).frame(minHeight:36)
-                            .modifier(EditorGlass(radius:10))
-                    }.buttonStyle(.plain).padding(.horizontal,12)
-                        .accessibilityLabel("Open background exports")
-                }
-                if let batch = fastCrop.batch, fastCrop.running || fastCrop.saving || !batch.readyIDs.isEmpty {
-                    Button { showFastCrop = true } label: {
-                        HStack(spacing:8) {
-                            Image(systemName: "crop").foregroundStyle(palette.mint)
-                            Text(fastCrop.saving ? "Saving crop copies" : "Fast crop")
-                                .font(.caption.weight(.semibold))
-                            if fastCrop.running {
-                                ProgressView(value: Double(batch.scannedCount), total: Double(batch.items.count))
-                            } else { Spacer(minLength:0) }
-                            Text("\(batch.scannedCount)/\(batch.items.count)")
-                                .font(.caption.monospacedDigit())
-                            Image(systemName:"chevron.right").font(.caption)
-                        }.padding(.horizontal,10).frame(minHeight:36)
-                            .modifier(EditorGlass(radius:10))
-                    }.buttonStyle(.plain).padding(.horizontal,12)
-                        .accessibilityLabel("Open fast crop progress")
-                }
-                if let message = desk.note, desk.busy == nil {
-                    EditorNoticeBanner(message: message, dismiss: { desk.note = nil })
-                        .id(message).frame(maxWidth: 620)
-                        .padding(.horizontal, 12).padding(.vertical, 4)
-                        .transition(reduceMotion ? .identity : .move(edge: .top).combined(with: .opacity))
-                }
-            }.animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: desk.note)
-        }
         .overlay {
             if let busy = desk.busy, desk.isProjectOpen { busyOverlay(busy) }
         }
@@ -2133,6 +2719,26 @@ struct EditorView: View {
 
             await desk.loadDemoIfRequested()
             desk.markEmptyLaunchIfNeeded()
+            if ProcessInfo.processInfo.arguments.contains("--angel-gesture-ui-test") {
+                do { try await desk.debugInstallGestureFixture() }
+                catch { desk.note = "Gesture fixture failed: " + error.localizedDescription }
+            }
+            if ProcessInfo.processInfo.arguments.contains("--angel-fullscreen-demo") {
+                let path = FileManager.default.temporaryDirectory.appendingPathComponent("angel-fullscreen-ready")
+                let ok = desk.player.currentItem != nil && !desk.project.clips.isEmpty && PlayerViewportZoom.qualify()
+                if ok {
+                    showFullscreenPreview = true
+                    // Let the actual full-screen surface mount before capture.
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                }
+                try? Data((ok && showFullscreenPreview ? "ready" : "failed").utf8).write(to: path, options: .atomic)
+            }
+            if ProcessInfo.processInfo.arguments.contains("--angel-sequence-demo"), let id = desk.activeSequenceID {
+                let ready = FileManager.default.temporaryDirectory.appendingPathComponent("angel-sequence-ready")
+                if desk.sequences.count == 1 { await desk.duplicateSequence(id, title: "Alternative cut") }
+                let ok = desk.sequences.count == 2 && desk.activeSequenceID != id && !desk.project.clips.isEmpty
+                try? Data((ok ? "ready" : "failed").utf8).write(to: ready, options: .atomic)
+            }
             if ProcessInfo.processInfo.arguments.contains("--angel-projects-demo") {
                 openProjects()
                 let marker = FileManager.default.temporaryDirectory.appendingPathComponent("angel-projects-ready")
@@ -2259,9 +2865,31 @@ struct EditorView: View {
                     let crop = try await desk.debugBackgroundCrop()
                     let imported = try await desk.debugBackgroundImport()
                     let movie = try await desk.debugBackgroundMovieExport()
-                    receipt = .init(ok: true, observations: [motion, crop, imported, movie])
+                    let timeline = try await desk.debugDirectTimeline()
+                    let sequences = try await desk.debugSequenceWorkspace()
+                    let creator = try await desk.debugCreatorShelfHost()
+                    receipt = .init(ok: true, observations: [motion, crop, imported, movie, timeline, sequences, creator])
                 } catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
                 if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
+            }
+            if ProcessInfo.processInfo.arguments.contains("--angel-framing-demo"),
+               let clip=desk.project.clips.first(where:{ desk.asset($0)?.kind == .video }),
+               let asset=desk.asset(clip) {
+                desk.choose(clip);framing=FramingSheet(clip:clip,asset:asset)
+            }
+            if ProcessInfo.processInfo.arguments.contains("--angel-slider-ui-test") {
+                do {
+                    let file = try RetouchQualification.groupFixture()
+                    sliderFixture = file
+                    studio = StudioRequest(assetURL: file.url)
+                } catch { desk.note = error.localizedDescription }
+            }
+            if ProcessInfo.processInfo.arguments.contains("--angel-photo-switch-ui-test") {
+                do {
+                    let file=try RetouchQualification.groupFixture()
+                    debugPhotoSwitchFixture=file
+                    studio=StudioRequest(assetURL:file.url)
+                } catch { desk.note=error.localizedDescription }
             }
             if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo"),
                let asset = desk.project.assets.first(where: { $0.kind == .video && $0.filename.hasPrefix("Synthetic-Arcade-") }),
@@ -2331,7 +2959,7 @@ struct EditorView: View {
             if ProcessInfo.processInfo.arguments.contains("--zxc-key-smoke") {
                 let receiptPath = FileManager.default.temporaryDirectory.appendingPathComponent("zxc-green-screen-receipt.json")
                 let receipt: DebugHighlightSmoke.Receipt
-                do { receipt = .init(ok: true, observations: [try await DebugGreenScreenSmoke.run()]) }
+                do { receipt = .init(ok: true, observations: [try await DebugGreenScreenSmoke.run(),try await DebugSubjectMatteSmoke.run()]) }
                 catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
                 if let bytes = try? JSONEncoder().encode(receipt) {
                     try? bytes.write(to: receiptPath, options: .atomic)
@@ -2378,8 +3006,8 @@ struct EditorView: View {
         }
         .onChange(of: desk.isProjectOpen) { _, open in
             if !open {
-                pickingFiles = false; pickingPhotos = false; pickerEpoch = nil
-                photosItems = []; trimming = nil; durationPhoto = nil; inlineDurationPhoto = nil; inlineAudioMix = nil; inlineVelocity = nil; sheetVelocity = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; timedEffectRequest = nil; greenScreenRequest = nil; privacyMaskRequest = nil; cleanPlateRequest = nil
+                pickingFiles = false; pickingPhotos = false; pickerEpoch = nil; firstImportIntent = nil
+                photosItems = []; trimming = nil; durationPhoto = nil; inlineDurationPhoto = nil; inlineAudioMix = nil; inlineVelocity = nil; sheetVelocity = nil; framing = nil; audioMixRequest = nil; colorGradeRequest = nil; timedEffectRequest = nil; greenScreenRequest = nil; privacyMaskRequest = nil; subjectRequest=nil; cleanPlateRequest = nil
                 highlightTask?.cancel(); captionTask?.cancel(); beatTask?.cancel(); cropTask?.cancel()
             }
         }
@@ -2398,11 +3026,12 @@ struct EditorView: View {
         }
         .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.movie, .audio, .image], allowsMultipleSelection: true) { result in
             guard let epoch = pickerEpoch, desk.workspaceEpoch == epoch, desk.isProjectOpen else { return }
-            pickerEpoch = nil
+            let intent = firstImportIntent
+            pickerEpoch = nil; firstImportIntent = nil
             switch result {
             case .success(let urls): Task {
                 guard desk.workspaceEpoch == epoch else { return }
-                await desk.prepareFiles(urls)
+                await desk.prepareFiles(urls, firstImport: intent)
             }
             case .failure(let error):
                 let e = error as NSError
@@ -2416,15 +3045,91 @@ struct EditorView: View {
             guard !items.isEmpty else { return }
             photosItems = []
             guard let epoch = pickerEpoch, desk.workspaceEpoch == epoch, desk.isProjectOpen else { return }
-            pickerEpoch = nil
+            let intent = firstImportIntent
+            pickerEpoch = nil; firstImportIntent = nil
             Task {
                 guard desk.workspaceEpoch == epoch else { return }
-                await desk.preparePhotos(items)
+                await desk.preparePhotos(items, firstImport: intent)
             }
+        }
+        .sheet(isPresented: $showWorkspaceTasks, onDismiss: {
+            let action = afterTaskPanel
+            afterTaskPanel = nil
+            action?()
+        }) { taskPanel }
+        .sheet(isPresented: $showBeatWorkshop) {
+            NavigationStack {
+                ScrollView { beatWorkshopContent.padding(12) }
+                    .navigationTitle("Cut to beats").navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { showBeatWorkshop = false } } }
+            }.presentationDetents([.medium,.large])
         }
         .sheet(isPresented: $showSettings) {
             EditorSettings()
         }
+        .fullScreenCover(isPresented: $showFullscreenPreview) {
+            FullScreenEditorPlayer(player: desk.player, aspect: previewAspect, duration: desk.length,
+                                   seekPending: desk.seekPending,
+                                   captions: showCaptions ? desk.captionTimeline : nil, style: captionStyle,
+                                   seek: { seekTimeline($0) }, dismiss: { showFullscreenPreview = false },
+                                   zoom: $previewZoom)
+        }
+        .onChange(of: desk.workspaceEpoch) { _, _ in
+            showFullscreenPreview = false; showBeatWorkshop = false; previewZoom = .init()
+        }
+        .sheet(isPresented: $showProjectMedia) {
+            NavigationStack {
+                List {
+                    ForEach(desk.project.assets.filter { $0.kind != .subjectMatte && (mediaQuery.isEmpty || $0.filename.localizedStandardContains(mediaQuery)) }) { asset in
+                        Button {
+                            let epoch = desk.workspaceEpoch
+                            showProjectMedia = false
+                            Task { await desk.addExistingAsset(asset.id, epoch: epoch) }
+                        } label: {
+                            Label(asset.filename, systemImage: asset.kind == .audio ? "waveform" : asset.kind == .image ? "photo" : "film")
+                                .frame(minHeight: 44)
+                        }.disabled(desk.busy != nil)
+                    }
+                }
+                .searchable(text: $mediaQuery)
+                .navigationTitle("Project media")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showProjectMedia = false } } }
+            }.presentationDetents([.medium, .large])
+        }
+        .sheet(item: $sequenceDialog) { dialog in
+            NavigationStack {
+                Form { TextField("Sequence name", text: $sequenceTitle) }
+                    .navigationTitle(dialog.title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { sequenceDialog = nil } }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Save") {
+                                let title = sequenceTitle
+                                sequenceDialog = nil
+                                Task {
+                                    switch dialog {
+                                    case .create: await desk.createSequence(title: title)
+                                    case .rename(let id): await desk.renameSequence(id, title: title)
+                                    case .duplicate(let id): await desk.duplicateSequence(id, title: title)
+                                    }
+                                }
+                            }.disabled(sequenceTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+            }.presentationDetents([.medium])
+        }
+        .confirmationDialog("Remove sequence?", isPresented: Binding(get: { pendingSequenceRemoval != nil },
+            set: { if !$0 { pendingSequenceRemoval = nil } }), titleVisibility: .visible) {
+                if let sequence = pendingSequenceRemoval {
+                    Button("Remove sequence", role: .destructive) {
+                        pendingSequenceRemoval = nil
+                        Task { await desk.removeSequence(sequence.id) }
+                    }
+                }
+                Button("Cancel", role: .cancel) { pendingSequenceRemoval = nil }
+            } message: { Text("Other sequences and original media will remain.") }
         .fullScreenCover(item: $studio) { request in
             PhotoStudio(request: request, addToTimeline: studioAppender)
         }
@@ -2448,6 +3153,7 @@ struct EditorView: View {
         }
         .sheet(item: $framing) { request in
             RegionEditor(clip: request.clip, asset: request.asset,
+                         canvasSize: EditingSize(width:desk.project.canvasWidth,height:desk.project.canvasHeight),
                          initialLayout: request.cropReview?.layout) { layout in
                 Task {
                     if let review = request.cropReview { await desk.applyReviewedCrop(review, layout: layout) }
@@ -2500,6 +3206,12 @@ struct EditorView: View {
                 Task { await desk.applyPrivacyMask(request, mask: mask) }
             }.preferredColorScheme(.dark)
         }
+        .sheet(item:$subjectRequest) { request in
+            let epoch=desk.workspaceEpoch
+            VideoSubjectPanel(request:request,backgrounds:desk.project.assets) { url,background in
+                await desk.applySubjectCutout(request,url:url,background:background,epoch:epoch)
+            }.preferredColorScheme(.dark)
+        }
         .sheet(item: $cleanPlateRequest) { request in
             CleanPlatePanel(request: request) { plate in
                 Task { await desk.applyCleanPlate(request, plate: plate) }
@@ -2533,7 +3245,17 @@ struct EditorView: View {
                 }
             }.preferredColorScheme(.dark)
         }
+        .environment(\.soundShelfInsertion,soundInsertion)
 
+    }
+
+    private var soundInsertion: SoundShelfInsertion? {
+        guard desk.isProjectOpen,let sequenceID=desk.activeSequenceID else{return nil}
+        let epoch=desk.workspaceEpoch
+        return SoundShelfInsertion { [weak host=desk] url in
+            guard let host else{throw CancellationError()}
+            try await host.importShelfSound(url,epoch:epoch,sequenceID:sequenceID)
+        }
     }
 
     private var studioAppender: ((URL) async throws -> Void)? {
@@ -2550,6 +3272,7 @@ struct EditorView: View {
                 VStack(spacing: 2) {
                     landscapeProjectsButton
                     landscapeImportButton
+                    workspaceTaskButton
                     Spacer(minLength: 0)
                     VStack(spacing: 0) { undoButton; redoButton }
                         .modifier(EditorGlass(radius: 9))
@@ -2559,6 +3282,7 @@ struct EditorView: View {
                 HStack(spacing: 0) {
                     landscapeProjectsButton
                     landscapeImportButton
+                    workspaceTaskButton
                     Spacer(minLength: 0)
                     historyButtons
                     compactWorkspaceMenu
@@ -2905,7 +3629,8 @@ struct EditorView: View {
                                 allTools: {
                                     if toolsFloating { dockFloatingTools() }
                                     else { toolsDockedBesideTimeline = false; landscapeInspectorTab = "tools" }
-                                })
+                                },
+                                importControl: { workspaceImportButton })
             }
         }
     }
@@ -2915,10 +3640,11 @@ struct EditorView: View {
         if asset.kind != .audio {
             result.formUnion([.smartCrop, .framing])
             if !clip.reversed { result.formUnion([.colorGrade, .photoStudio, .privacyMask]) }
-            if !clip.reversed && clip.chromaKey == nil { result.insert(.videoEffects) }
+            if !clip.reversed && clip.chromaKey == nil && clip.subjectMatte==nil { result.insert(.videoEffects) }
         }
         if !clip.reversed && asset.kind != .image { result.formUnion([.audioMix, .beats]) }
-        if !clip.reversed && asset.kind == .video { result.formUnion([.highlights, .gameEvents]) }
+        if desk.beatGuide != nil { result.insert(.beats) }
+        if !clip.reversed && asset.kind == .video { result.formUnion([.highlights, .gameEvents,.subjectCutout]) }
         return result
     }
 
@@ -2950,9 +3676,11 @@ struct EditorView: View {
             inlineAudioMix = AudioMixRequest(clip: clip, asset: asset)
             landscapeInspectorTab = "timeline"
             floatingTools = false; toolsDockedBesideTimeline = false
-        case .beats: startBeatScan()
+        case .beats: showBeatWorkshop = true
         case .highlights: startAnalysis(.highlights)
         case .gameEvents: startAnalysis(.gameEvents)
+        case .subjectCutout:
+            desk.player.pause();subjectRequest=VideoSubjectRequest(clip:clip,asset:asset)
         case .privacyMask:
             desk.player.pause(); privacyMaskRequest = PrivacyMaskRequest(clip: clip, asset: asset)
         }
@@ -3015,7 +3743,7 @@ struct EditorView: View {
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 6) {
                     brand
-                    HStack { historyButtons; Spacer(minLength: 3); exportAction }
+                    HStack(spacing: 4) { historyButtons; workspaceImportButton; workspaceTaskButton; Spacer(minLength: 3); exportAction }
                 }
             } else {
                 ViewThatFits(in: .horizontal) {
@@ -3023,11 +3751,13 @@ struct EditorView: View {
                         brand.fixedSize(horizontal: true, vertical: false)
                         Spacer(minLength: 4)
                         historyButtons
+                        workspaceImportButton
+                        workspaceTaskButton
                         exportAction
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         brand
-                        HStack { historyButtons; Spacer(minLength: 3); exportAction }
+                        HStack(spacing: 4) { historyButtons; workspaceImportButton; workspaceTaskButton; Spacer(minLength: 3); exportAction }
                     }
                 }
             }
@@ -3036,135 +3766,150 @@ struct EditorView: View {
         .background(palette.ground)
     }
 
-    @ViewBuilder private func scanStrip(compact: Bool) -> some View {
-        if compact {
-            compactScanStrip
-        } else {
-            standardScanStrip
-        }
-    }
-
     private var scanResultCount: Int {
         (desk.pendingHighlights == nil ? 0 : 1) + (desk.pendingCaptions == nil ? 0 : 1) +
         (desk.scanNotice == nil ? 0 : 1) + (desk.pendingCrop == nil ? 0 : 1) +
         (desk.pendingImport == nil ? 0 : 1)
     }
 
-    /// Keep a single-height task lane in landscape, even when several completed
-    /// results are awaiting review. No press is needed to continue editing.
-    @ViewBuilder private var compactScanStrip: some View {
-        if desk.scanStatus != nil || scanResultCount > 0 {
-            HStack(spacing: 6) {
-                if let progress = desk.scanStatus {
-                    EditorTaskBar(title: progress.title, completed: progress.completed, total: progress.total,
-                                  cancel: desk.cancelScan)
-                }
-                if scanResultCount > 0 {
-                    Menu {
-                        if let batch = desk.pendingImport {
-                            Button("Add \(batch.assets.count) prepared items", systemImage: "plus.circle") {
-                                Task { await desk.applyPreparedImport() }
-                            }.disabled(desk.busy != nil)
-                            Button("Discard prepared items", systemImage: "xmark", action: desk.discardPreparedImport)
-                                .disabled(desk.busy != nil)
-                        }
-                        if let request = desk.pendingHighlights {
-                            Button("Review moments · " + request.asset.filename, systemImage: "sparkles",
-                                   action: desk.reviewHighlights)
-                        }
-                        if let request = desk.pendingCaptions {
-                            Button("Review captions · " + request.asset.filename, systemImage: "text.bubble",
-                                   action: desk.reviewCaptions)
-                        }
-                        if let crop = desk.pendingCrop {
-                            Button("Review border crop · " + crop.source.asset.filename, systemImage: "crop",
-                                   action: openCropReview)
-                            Button("Dismiss border crop", systemImage: "xmark", action: desk.clearCropReview)
-                        }
-                        if let message = desk.scanNotice {
-                            Button("Read scan notice", systemImage: "info.circle") {
-                                desk.note = message
-                                desk.clearScanNotice()
-                            }
-                            Button("Dismiss notice", systemImage: "xmark", action: desk.clearScanNotice)
-                        }
-                    } label: {
-                        Label("\(scanResultCount) updates", systemImage: "tray")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.mint)
-                            .padding(.horizontal, 12).frame(minHeight: 44)
-                            .modifier(EditorGlass(radius: 12))
-                    }.buttonStyle(.plain)
-                      .accessibilityLabel("\(scanResultCount) task updates")
-                }
-                if desk.scanStatus == nil { Spacer(minLength: 0) }
-            }
-            .padding(.horizontal, 6).padding(.bottom, 4)
-        }
+    private var movieUpdates: Bool {
+        backgroundMovie.running || !backgroundMovie.receipts.isEmpty || backgroundMovie.issue != nil
+    }
+    private var cropUpdates: Bool {
+        guard let batch = fastCrop.batch else { return false }
+        return fastCrop.running || fastCrop.saving || !batch.readyIDs.isEmpty
+    }
+    private var taskCount: Int {
+        scanResultCount + (desk.scanStatus == nil ? 0 : 1) + (desk.note == nil ? 0 : 1) +
+        (desk.beatNotice == nil ? 0 : 1) + (movieUpdates ? 1 : 0) + (cropUpdates ? 1 : 0)
+    }
+    private var taskRunning: Bool {
+        desk.scanStatus != nil || backgroundMovie.running || fastCrop.running || fastCrop.saving
     }
 
-    @ViewBuilder private var standardScanStrip: some View {
-        if let progress = desk.scanStatus {
-            EditorTaskBar(title: progress.title, completed: progress.completed, total: progress.total,
-                          cancel: desk.cancelScan)
-                .padding(.horizontal, 12).padding(.bottom, 4)
-        }
-        if desk.pendingHighlights != nil || desk.pendingCaptions != nil || desk.pendingCrop != nil ||
-            desk.pendingImport != nil || desk.scanNotice != nil {
-            VStack(alignment: .leading, spacing: 5) {
-                if let batch = desk.pendingImport {
-                    HStack {
-                        Button {
-                            Task { await desk.applyPreparedImport() }
-                        } label: {
-                            Label("Add \(batch.assets.count) prepared items", systemImage: "plus.circle")
-                                .lineLimit(1).frame(minHeight: 44)
-                        }.disabled(desk.busy != nil)
-                        Spacer(minLength: 0)
-                        Button(action: desk.discardPreparedImport) {
-                            Image(systemName: "xmark").frame(width: 44, height: 44)
-                        }.accessibilityLabel("Discard prepared items").disabled(desk.busy != nil)
-                    }
+    private var workspaceImportButton: some View {
+        Menu { importOptions } label: {
+            Image(systemName: "plus.circle.fill").font(.title3.weight(.semibold))
+                .foregroundStyle(palette.mint)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityLabel("Add media from Photos, Files or Photo studio")
+            .accessibilityIdentifier("workspace.add.persistent")
+    }
+
+    /// The badge is always the same size, even if a scan finishes, a
+    /// queue grows, or a notice appears. Reviews and cancellation stay
+    /// available without shrinking the preview or timeline.
+    private var workspaceTaskButton: some View {
+        Button { showWorkspaceTasks = true } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "tray").font(.title3.weight(.medium))
+                    .foregroundStyle(taskCount == 0 ? .secondary : palette.mint)
+                    .frame(width: 44, height: 44)
+                if taskRunning {
+                    ProgressView().controlSize(.mini)
+                        .padding(3).background(palette.ground, in: Circle())
+                } else if taskCount > 0 {
+                    Text(taskCount > 9 ? "9+" : String(taskCount))
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(palette.ground)
+                        .padding(.horizontal, 4).frame(height: 15)
+                        .background(palette.mint, in: Capsule())
                 }
-                if let request = desk.pendingHighlights {
-                    Button(action: desk.reviewHighlights) {
-                        Label("Review moments · " + request.asset.filename, systemImage: "sparkles")
-                            .lineLimit(1).frame(minHeight: 44)
+            }.frame(width: 44, height: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityLabel("Workspace tasks")
+            .accessibilityValue(Text("\(taskCount) task updates"))
+            .accessibilityIdentifier("workspace.tasks")
+    }
+
+    private func closeTasks(then action: @escaping () -> Void) {
+        afterTaskPanel = action
+        showWorkspaceTasks = false
+    }
+
+    private var taskPanel: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let progress = desk.scanStatus {
+                        EditorTaskBar(title: progress.title, completed: progress.completed, total: progress.total,
+                                      cancel: desk.cancelScan)
                     }
-                }
-                if let request = desk.pendingCaptions {
-                    Button(action: desk.reviewCaptions) {
-                        Label("Review captions · " + request.asset.filename, systemImage: "text.bubble")
-                            .lineLimit(1).frame(minHeight: 44)
-                    }
-                }
-                if let crop = desk.pendingCrop {
-                    HStack {
-                        Button(action: openCropReview) {
-                            Label("Review border crop · " + crop.source.asset.filename, systemImage: "crop")
-                                .lineLimit(1).frame(minHeight: 44)
+                    if let batch = desk.pendingImport {
+                        HStack {
+                            Button("Add to timeline · \(batch.assets.count)", systemImage: "plus.circle") {
+                                closeTasks { Task { await desk.applyPreparedImport(expectedID: batch.id) } }
+                            }.disabled(desk.busy != nil)
+                            Spacer(minLength: 4)
+                            Button("Discard import", systemImage: "xmark", action: desk.discardPreparedImport)
+                                .disabled(desk.busy != nil)
                         }
-                        Spacer(minLength: 0)
-                        Button(action: desk.clearCropReview) {
-                            Image(systemName: "xmark").frame(width: 44, height: 44)
-                        }.accessibilityLabel("Dismiss border crop")
+                    }
+                    if let request = desk.pendingHighlights {
+                        Button("Review moments · " + request.asset.filename, systemImage: "sparkles") {
+                            closeTasks { desk.reviewHighlights() }
+                        }
+                    }
+                    if let request = desk.pendingCaptions {
+                        Button("Review captions · " + request.asset.filename, systemImage: "text.bubble") {
+                            closeTasks { desk.reviewCaptions() }
+                        }
+                    }
+                    if let crop = desk.pendingCrop {
+                        HStack {
+                            Button("Review border crop · " + crop.source.asset.filename, systemImage: "crop") {
+                                closeTasks { openCropReview() }
+                            }
+                            Spacer(minLength: 4)
+                            Button("Dismiss", systemImage: "xmark", action: desk.clearCropReview)
+                        }
+                    }
+                    if let message = desk.scanNotice {
+                        EditorNoticeBanner(message: message, dismiss: desk.clearScanNotice)
+                    }
+                    if let note = desk.note {
+                        EditorNoticeBanner(message: note, dismiss: { desk.note = nil })
+                    }
+                    if let beatNotice = desk.beatNotice {
+                        Text(beatNotice).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if movieUpdates {
+                        Button {
+                            closeTasks { showBackgroundMovies = true }
+                        } label: {
+                            Label(backgroundMovie.running ? "Rendering in background" :
+                                    backgroundMovie.issue != nil ? "Export notice" : "\(backgroundMovie.receipts.count) exports ready",
+                                  systemImage: "film")
+                        }
+                    }
+                    if cropUpdates, let batch = fastCrop.batch {
+                        Button {
+                            closeTasks { showFastCrop = true }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label(fastCrop.saving ? "Saving crop copies" : "Fast crop", systemImage: "crop")
+                                if fastCrop.running {
+                                    ProgressView(value: Double(batch.scannedCount), total: Double(batch.items.count))
+                                }
+                                Text("\(batch.scannedCount)/\(batch.items.count)").font(.caption.monospacedDigit())
+                            }
+                        }
+                    }
+                    if taskCount == 0 {
+                        Text("No pending tasks").font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
-                if let message = desk.scanNotice {
-                    HStack {
-                        Text(LocalizedStringKey(message)).font(.caption).lineLimit(3)
-                        Spacer(minLength: 0)
-                        Button(action: desk.clearScanNotice) {
-                            Image(systemName: "xmark").frame(width: 44, height: 44)
-                        }.accessibilityLabel("Dismiss scan notice")
-                    }
-                }
+                .buttonStyle(.bordered)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .font(.caption.weight(.medium)).padding(.horizontal, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .modifier(EditorGlass(radius: 14))
-            .padding(.horizontal, 12).padding(.bottom, 4)
+            .navigationTitle("Workspace tasks")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showWorkspaceTasks = false } } }
         }
+        .presentationDetents([.height(280), .medium])
+        .presentationDragIndicator(.visible)
     }
 
     private var brand: some View {
@@ -3191,7 +3936,7 @@ struct EditorView: View {
     private var startHome: some View {
         StudioStart(photos: { importFromHome(photos: true) }, files: { importFromHome(photos: false) },
                     studio: openPhotoStudioFromHome, projects: openProjects,
-                    settings: { showSettings = true }, fastCrop: { showFastCrop = true })
+                    settings: { showSettings = true }, fastCrop: { showFastCrop = true }, taskControl: { workspaceTaskButton })
             .disabled(desk.busy != nil)
     }
 
@@ -3257,13 +4002,13 @@ struct EditorView: View {
 
     private func importFromHome(photos: Bool) {
         if desk.isProjectOpen {
-            if photos { openPhotos() } else { openFiles() }
+            if photos { openPhotos(fromHome: true) } else { openFiles(fromHome: true) }
         } else {
             Task {
                 await desk.newProject(persistEmpty: false)
                 guard desk.isProjectOpen else { return }
                 showHomeWhenClosed = false
-                if photos { openPhotos() } else { openFiles() }
+                if photos { openPhotos(fromHome: true) } else { openFiles(fromHome: true) }
             }
         }
     }
@@ -3287,20 +4032,40 @@ struct EditorView: View {
                        restoreBackup: { url in Task { await desk.restoreBackup(url) } },
                        backupReceipt: desk.backupReceipt,
                        cancelOperation: { desk.cancelOperation() },
-                       reportIssue: { desk.note = $0 })
+                       reportIssue: { desk.note = $0 }, taskControl: { workspaceTaskButton })
     }
 
-    private var undoButton: some View {
-        Button { Task { await desk.undo(false) } } label: {
-            Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44).contentShape(Rectangle())
-        }.disabled(!desk.canUndo).buttonStyle(.plain).accessibilityLabel("Undo edit")
+    private func historyContext(_ impact: ProjectDocumentHistory.Impact?) -> String? {
+        switch impact {
+        case let .sequence(id, title) where id != desk.activeSequenceID: title
+        case .sequences: String(localized: "Several sequences")
+        case .mediaCatalog: String(localized: "Project media")
+        default: nil
+        }
     }
 
-    private var redoButton: some View {
-        Button { Task { await desk.undo(true) } } label: {
-            Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44).contentShape(Rectangle())
-        }.disabled(!desk.canRedo).buttonStyle(.plain).accessibilityLabel("Redo edit")
+    private func historyButton(forwards: Bool) -> some View {
+        let context = historyContext(forwards ? desk.redoImpact : desk.undoImpact)
+        let label = context.map {
+            forwards ? String(localized: "Redo in \($0)") : String(localized: "Undo in \($0)")
+        } ?? (forwards ? String(localized: "Redo edit") : String(localized: "Undo edit"))
+        return Button { Task { await desk.undo(forwards) } } label: {
+            VStack(spacing: 2) {
+                Image(systemName: forwards ? "arrow.uturn.forward" : "arrow.uturn.backward")
+                if let context {
+                    Text(context).font(.system(size: 8, weight: .semibold)).lineLimit(1)
+                        .foregroundStyle(palette.mint)
+                        .frame(maxWidth: 40)
+                }
+            }.frame(width: 44, height: 44).contentShape(Rectangle())
+        }.disabled(forwards ? !desk.canRedo : !desk.canUndo)
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(label))
+            .accessibilityIdentifier(forwards ? "workspace.redo" : "workspace.undo")
     }
+
+    private var undoButton: some View { historyButton(forwards: false) }
+    private var redoButton: some View { historyButton(forwards: true) }
 
     private var historyButtons: some View {
         HStack(spacing: 0) { undoButton; redoButton }
@@ -3390,6 +4155,10 @@ struct EditorView: View {
             .contentShape(RoundedRectangle(cornerRadius: 11))
     }
 
+    private var previewAspect: CGSize {
+        CGSize(width: CGFloat(desk.project.canvasWidth), height: CGFloat(desk.project.canvasHeight))
+    }
+
     private func previewWorkspace(height: CGFloat, compactTransport: Bool, canResizePreview: Bool = false,
                                   showControls: Bool = true, showCaptionControls: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -3429,17 +4198,56 @@ struct EditorView: View {
             ZStack {
                 Color.black
                 if count > 0 {
-                    VideoPlayer(player: desk.player) {
-                        if showCaptions, !desk.captionTimeline.isEmpty {
-                            CaptionOverlay(player: desk.player, timeline: desk.captionTimeline, style: captionStyle)
-                        }
+                    if !showFullscreenPreview {
+                        ZoomableEditorPlayer(player: desk.player, aspect: previewAspect,
+                                             captions: showCaptions ? desk.captionTimeline : nil,
+                                             style: captionStyle, viewport: $previewZoom)
                     }
                 } else {
                     emptyPreview
                 }
             }.frame(height: height)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.hairline) }
+                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.hairline).allowsHitTesting(false) }
+                .overlay(alignment: .topTrailing) {
+                    if let note = desk.note, desk.busy == nil, count > 0 {
+                        Button {
+                            showWorkspaceTasks = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                PixelAngelMark(palette: palette).frame(width: 24, height: 22)
+                                Text(LocalizedStringKey(note)).font(.caption2.weight(.semibold))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right").font(.caption2)
+                            }.padding(.horizontal, 9).frame(minHeight: 44)
+                                .frame(maxWidth: 180)
+                                .modifier(EditorGlass(radius: 18))
+                        }.buttonStyle(.plain).padding(5)
+                            .accessibilityLabel(Text(LocalizedStringKey(note)))
+                            .accessibilityHint("Open workspace tasks")
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if count > 0 {
+                        Button { showFullscreenPreview = true } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.subheadline.weight(.bold)).foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 11))
+                        }.buttonStyle(.plain).padding(5)
+                            .accessibilityLabel("Open full-screen preview")
+                            .accessibilityIdentifier("preview.fullscreen")
+#if DEBUG
+                            .accessibilityValue(Text(
+                                ProcessInfo.processInfo.arguments.contains("--angel-gesture-ui-test") &&
+                                desk.project.clips.contains(where: {
+                                    $0.id.uuidString == "80000000-0000-0000-0000-000000000001"
+                                }) ? "gesture-fixture" : ""
+                            ))
+#endif
+
+                    }
+                }
 
             if count > 0 {
                 EditorTransport(player: desk.player, durationTicks: desk.length,
@@ -3500,57 +4308,82 @@ struct EditorView: View {
                         Image(systemName: "film").font(.system(size: 22, weight: .light))
                             .foregroundStyle(palette.mint)
                     }.accessibilityHidden(true)
-                    Text("Your next cut").font(.title2.weight(.bold))
-                    Text("Start with a video, photo or audio file.")
+                    Text(LocalizedStringKey(desk.pendingImport == nil ? "Your next cut" : "Your media is ready")).font(.title2.weight(.bold))
+                    Text(LocalizedStringKey(desk.pendingImport == nil ? "Start with a video, photo or audio file." : "Open your selected media on the timeline."))
                         .font(.subheadline).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                     emptyImportAction
                 }.padding(9)
                 VStack(spacing: 8) {
-                    Text("Your next cut").font(.headline.weight(.bold))
+                    Text(LocalizedStringKey(desk.pendingImport == nil ? "Your next cut" : "Your media is ready")).font(.headline.weight(.bold))
                     emptyImportAction
                 }.padding(8)
             }
         }
     }
 
-    private func openFiles() {
+    private func openFiles(fromHome: Bool = false) {
         guard desk.canPrepareImport else {
             desk.note = "Finish or dismiss the current import or source scan first."
             return
         }
         pickerEpoch = desk.workspaceEpoch
+        firstImportIntent = fromHome ? desk.firstImportIntent() : nil
         pickingFiles = true
     }
 
-    private func openPhotos() {
+    private func openPhotos(fromHome: Bool = false) {
         guard desk.canPrepareImport else {
             desk.note = "Finish or dismiss the current import or source scan first."
             return
         }
         pickerEpoch = desk.workspaceEpoch
+        firstImportIntent = fromHome ? desk.firstImportIntent() : nil
         pickingPhotos = true
     }
 
     @ViewBuilder private var importOptions: some View {
         Button("Photos & video", systemImage: "photo.on.rectangle") { openPhotos() }
         Button("Files", systemImage: "folder") { openFiles() }
+        if !desk.project.assets.isEmpty {
+            Button("Project media", systemImage: "film.stack") { mediaQuery = ""; showProjectMedia = true }
+        }
         Button("Photo studio", systemImage: "camera.filters") {
             desk.player.pause()
             studio = StudioRequest()
         }
     }
 
-    private var emptyImportAction: some View {
-        Menu {
-            importOptions
-        } label: {
-            Label("Import media", systemImage: "plus")
-                .font(.subheadline.weight(.bold)).frame(minHeight: 44)
-                .padding(.horizontal, 18)
-                .foregroundStyle(palette.ground)
-                .background(palette.mint, in: RoundedRectangle(cornerRadius: 11))
-        }.buttonStyle(.plain)
+    @ViewBuilder private var emptyImportAction: some View {
+        if let batch = desk.pendingImport {
+            Button {
+                Task { await desk.applyPreparedImport(expectedID: batch.id) }
+            } label: {
+                Label(LocalizedStringKey(batch.assets.count == 1 && batch.assets.first?.kind == .video ? "Open video" : "Add to timeline"),
+                      systemImage: "play.rectangle")
+                    .font(.subheadline.weight(.bold)).frame(minHeight: 44)
+                    .padding(.horizontal, 18)
+                    .foregroundStyle(palette.ground)
+                    .background(palette.mint, in: RoundedRectangle(cornerRadius: 11))
+            }.buttonStyle(.plain)
+                .disabled(desk.busy != nil)
+                .accessibilityIdentifier("import.openPrepared")
+        } else if desk.scanStatus != nil || desk.busy != nil {
+            Label("Opening media…", systemImage: "film")
+                .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+                .foregroundStyle(.secondary)
+                .accessibilityAddTraits(.updatesFrequently)
+        } else {
+            Menu {
+                importOptions
+            } label: {
+                Label("Import media", systemImage: "plus")
+                    .font(.subheadline.weight(.bold)).frame(minHeight: 44)
+                    .padding(.horizontal, 18)
+                    .foregroundStyle(palette.ground)
+                    .background(palette.mint, in: RoundedRectangle(cornerRadius: 11))
+            }.buttonStyle(.plain)
+        }
     }
 
     private var captionStyleMenu: some View {
@@ -3625,6 +4458,64 @@ struct EditorView: View {
         desk.seek(to: ticks)
     }
 
+    private enum SequenceDialog: Identifiable {
+        case create, rename(UUID), duplicate(UUID)
+        var id: String {
+            switch self { case .create: "create"; case .rename(let id): "rename-" + id.uuidString
+            case .duplicate(let id): "duplicate-" + id.uuidString }
+        }
+        var title: LocalizedStringKey {
+            switch self { case .create: "New sequence"; case .rename: "Rename sequence"; case .duplicate: "Duplicate sequence" }
+        }
+    }
+
+    private func showSequenceDialog(_ dialog: SequenceDialog, title: String) {
+        sequenceTitle = title; sequenceDialog = dialog
+    }
+
+    private var sequenceRail: some View {
+        HStack(spacing: 4) {
+            ScrollView(.horizontal, showsIndicators: true) {
+                HStack(spacing: 5) {
+                    ForEach(desk.sequences) { sequence in
+                        Button {
+                            Task { await desk.selectSequence(sequence.id) }
+                        } label: {
+                            Label(sequence.title, systemImage: sequence.id == desk.activeSequenceID ? "film.stack.fill" : "film.stack")
+                                .font(.caption.weight(.semibold)).lineLimit(1)
+                                .frame(minHeight: 44).padding(.horizontal, 10)
+                                .foregroundStyle(sequence.id == desk.activeSequenceID ? palette.mint : Color.secondary)
+                                .background(sequence.id == desk.activeSequenceID ? palette.mint.opacity(0.13) : palette.raised,
+                                            in: RoundedRectangle(cornerRadius: 9))
+                        }.buttonStyle(.plain)
+                            .accessibilityAddTraits(sequence.id == desk.activeSequenceID ? .isSelected : [])
+                            .accessibilityIdentifier("sequence." + sequence.id.uuidString)
+                    }
+                }.disabled(!desk.canSwitchSequence)
+            }
+            if desk.beatGuide != nil {beatGuideAccess(iconOnly:true)}
+            Button {
+                showSequenceDialog(.create, title: "Sequence \(desk.sequences.count + 1)")
+            } label: {
+                Image(systemName: "plus").frame(width: 44, height: 44)
+            }.buttonStyle(.plain).accessibilityLabel("New sequence")
+                .disabled(!desk.canSwitchSequence || desk.sequences.count >= ProjectDocument.maximumSequences)
+            if let active = desk.sequences.first(where: { $0.id == desk.activeSequenceID }) {
+                Menu {
+                    Button("Rename sequence", systemImage: "pencil") { showSequenceDialog(.rename(active.id), title: active.title) }
+                    Button("Duplicate sequence", systemImage: "plus.square.on.square") {
+                        showSequenceDialog(.duplicate(active.id), title: active.title + " Copy")
+                    }.disabled(desk.sequences.count >= ProjectDocument.maximumSequences)
+                    Button(role: .destructive) { pendingSequenceRemoval = active } label: {
+                        Label("Remove sequence", systemImage: "trash")
+                    }.disabled(desk.sequences.count <= 1)
+                } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
+                    .buttonStyle(.plain).accessibilityLabel("Sequence actions")
+                    .disabled(!desk.canSwitchSequence)
+            }
+        }
+    }
+
     private var timelineCard: some View { timelineCard(compact: false) }
 
     private func timelineCard(compact: Bool) -> some View {
@@ -3635,32 +4526,62 @@ struct EditorView: View {
                     Spacer(minLength: 4)
                     (Text("Clips · \(count)") + Text(" · " + timeLabel(Double(desk.length) / scale)))
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    if desk.sequences.count <= 1,desk.beatGuide != nil {beatGuideAccess(iconOnly:true)}
+                    if desk.sequences.count <= 1 {
+                        Menu {
+                            Button("New sequence", systemImage: "plus") {
+                                showSequenceDialog(.create, title: "Sequence 2")
+                            }
+                            if let first = desk.sequences.first {
+                                Button("Rename sequence", systemImage: "pencil") { showSequenceDialog(.rename(first.id), title: first.title) }
+                                Button("Duplicate sequence", systemImage: "plus.square.on.square") {
+                                    showSequenceDialog(.duplicate(first.id), title: first.title + " Copy")
+                                }
+                            }
+                        } label: { Image(systemName: "film.stack").frame(width: 44, height: 44) }
+                            .buttonStyle(.plain).accessibilityLabel("Sequence actions")
+                            .disabled(!desk.canSwitchSequence)
+                    }
                 }
             }
+            if compact || desk.sequences.count > 1 { sequenceRail }
             if count > 0 {
+                let timelineEpoch=desk.workspaceEpoch
+                let timelineSequence=desk.activeSequenceID
                 TimelineWorkspace(project: desk.project, selectedID: desk.selectedID,
                                   player: desk.player, seekPending: desk.seekPending,
-                                  choose: { desk.choose($0) }, seek: { seekTimeline($0) }, compact: compact)
+                                  choose: { desk.choose($0) }, seek: { seekTimeline($0) }, compact: compact,
+                                  editsLocked: desk.busy != nil || desk.backgroundRenderActive,
+                                  trimEdge: { plan, tick in
+                                      let epoch = desk.workspaceEpoch
+                                      Task { await desk.applyDirectTrim(plan, tick: tick, epoch: epoch) }
+                                  }, clipAction: { clip, action in
+                                      let epoch = desk.workspaceEpoch
+                                      guard desk.busy == nil, desk.project.clips.contains(clip) else { return }
+                                      if case .trim = action {
+                                          desk.choose(clip)
+                                          if desk.asset(clip)?.kind == .image {
+                                              if compact {openInlineDuration(clip)} else {durationPhoto=clip}
+                                          } else {trimming=clip}
+                                      } else {
+                                          Task { await desk.applyTimelineAction(action, clip: clip, epoch: epoch) }
+                                      }
+                                  }, moveClip: { plan, placement in
+                                      let epoch = desk.workspaceEpoch
+                                      Task { await desk.applyDirectMove(plan, placement: placement, epoch: epoch) }
+                                  },hostSession:Binding(get:{desk.timelineSession},set:{value in
+                                      guard desk.workspaceEpoch==timelineEpoch,desk.activeSequenceID==timelineSequence else{return}
+                                      desk.timelineSession=value
+                                  }),applyBatch:{plan in
+                                      guard let timelineSequence else{return}
+                                      Task{await desk.applyCreatorBatch(plan,epoch:timelineEpoch,sequenceID:timelineSequence)}
+                                  })
             } else {
                 Text("Clips will appear here with their exact timing.")
                     .font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
-            if !compact, let guide = desk.beatGuide {
-                BeatGuidePanel(guide: guide,
-                               observationCount: desk.beatResult?.observationCount ?? 0,
-                               sourceName: desk.asset(guide.sourceClip)?.filename ?? "Source clip",
-                               selected: desk.selection,
-                               waitingForSeek: desk.seekPending,
-                               previous: { desk.navigateBeat(forward: false) },
-                               next: { desk.navigateBeat(forward: true) },
-                               split: { Task { await desk.splitOnBeat() } },
-                               clear: { desk.clearBeatGuide() })
-            }
-            if !compact, let notice = desk.beatNotice {
-                Text(notice).font(.caption).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+
         }.padding(compact ? 4 : 11).background(palette.panel, in: RoundedRectangle(cornerRadius: 16))
             .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.hairline) }
     }
@@ -3688,6 +4609,77 @@ struct EditorView: View {
         captionTask = Task {
             await desk.autoCaptions(localeIdentifier: localeIdentifier, source: source)
             captionTask = nil
+        }
+    }
+
+    private func beatGuideAccess(iconOnly:Bool)->some View {
+        BeatGuideAccess(label:{
+            if iconOnly {
+                Image(systemName:"metronome")
+                    .foregroundStyle(palette.mint)
+                    .frame(width:44,height:44)
+                    .contentShape(Rectangle())
+                    .accessibilityLabel("Cut to beats")
+            } else {
+                ShelfTile(title:"Cut to beats",icon:"metronome",accent:desk.beatGuide != nil ? palette.mint : palette.lavender)
+            }
+        },panel:{beatWorkshopContent})
+            .accessibilityIdentifier(iconOnly ? "beat.guide.timeline" : "beat.guide.shelf")
+            .accessibilityHint("Detect beats in audio and cut a picture at a measured marker")
+    }
+
+    private var beatWorkshopContent: some View {
+        let canScan=desk.busy==nil && desk.scanStatus==nil && !desk.backgroundRenderActive
+        let sources=desk.ordered.filter { clip in
+            !clip.reversed && desk.asset(clip).map { $0.kind == .video || $0.kind == .audio } == true
+        }
+        return VStack(alignment:.leading,spacing:9) {
+            Label("Cut to beats",systemImage:"metronome").font(.headline)
+            Text("Make a video change on a drum hit or other clear sound. Detect beats first, then choose a picture and a cut point.")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("1 · Choose music or a video with sound").font(.caption.weight(.semibold))
+            if desk.scanningBeats {
+                HStack { ProgressView(); Text("Detecting beats…") }.font(.caption)
+                Text("You can close this panel while the scan runs.").font(.caption2).foregroundStyle(.secondary)
+            } else if sources.isEmpty {
+                Text("Add a video or audio clip to find its rhythm.").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Menu {
+                    ForEach(sources,id:\.id) { clip in
+                        Button {
+                            desk.choose(clip)
+                            startBeatScan()
+                        } label: { Label(desk.asset(clip)?.filename ?? "Source clip",systemImage:"waveform") }
+                    }
+                } label: {
+                    Label(LocalizedStringKey(desk.beatGuide == nil ? "Detect beats" : "Scan another source"),systemImage:"waveform.path")
+                        .frame(maxWidth:.infinity,minHeight:44)
+                }.buttonStyle(.bordered).disabled(!canScan)
+                Text("Analysis creates markers only; it does not change the video.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            if let guide=desk.beatGuide {
+                let targets=desk.ordered.compactMap { clip -> BeatCutTarget? in
+                    guard let asset=desk.asset(clip),asset.kind == .video || asset.kind == .image,
+                          !guide.markers(inside:clip).isEmpty else{return nil}
+                    return BeatCutTarget(clip:clip,name:asset.filename+" · "+String(localized:"Lane")+" "+String(clip.track))
+                }
+                BeatGuidePanel(guide:guide,observationCount:desk.beatResult?.observationCount ?? 0,
+                    sourceName:desk.asset(guide.sourceClip)?.filename ?? "Source clip",
+                    selected:desk.selection,pictureTargets:targets,splitAtMarker:{tick,clip,expected in
+                        let epoch=desk.workspaceEpoch
+                        Task { await desk.splitOnMeasuredBeat(tick,target:clip,guide:expected,epoch:epoch) }
+                    },waitingForSeek:desk.seekPending,
+                    canNavigate:desk.busy==nil,canEdit:desk.busy==nil && !desk.backgroundRenderActive,
+                    canClear:desk.busy==nil && desk.scanStatus==nil,
+                    previous:{desk.navigateBeat(forward:false)},next:{desk.navigateBeat(forward:true)},
+                    split:{Task{await desk.splitOnBeat()}},clear:{desk.clearBeatGuide()})
+            }
+            if let notice=desk.beatNotice {
+                Text(notice).font(.caption).foregroundStyle(.secondary)
+            } else if let notice=desk.scanNotice {
+                Text(notice).font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -3795,7 +4787,7 @@ struct EditorView: View {
                      count: typeSize.isAccessibilitySize ? min(2, count) : count)
     }
 
-    private func toolShelf(collapsible: Bool = false, landscapeGrid: Bool = false) -> some View {
+    private func toolShelf(collapsible: Bool = false, landscapeGrid: Bool = false, compactRail: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             if let clip = desk.selection, let asset = desk.asset(clip) {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
@@ -3805,6 +4797,7 @@ struct EditorView: View {
                     Spacer(minLength: 3)
                     Text(timeLabel(Double(clip.timelineDurationTicks) / scale))
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    workspaceImportButton
                     if collapsible {
                         Button(action: toggleCompactTools) {
                             Image(systemName: compactToolsOpen ? "chevron.down" : "chevron.up")
@@ -3816,7 +4809,12 @@ struct EditorView: View {
                 }
                 groupRail(landscapeGrid: landscapeGrid)
                 if !collapsible || compactToolsOpen {
-                    if landscapeGrid {
+                    if compactRail {
+                        ScrollView(.horizontal, showsIndicators: true) {
+                            HStack(spacing: 6) { tools(for: shownGroup, clip: clip) }
+                                .environment(\.compactShelfRail, true)
+                        }.frame(height: 70)
+                    } else if landscapeGrid {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 106), spacing: 6)], spacing: 6) {
                             tools(for: shownGroup, clip: clip, inlineControls: true)
                         }
@@ -3829,13 +4827,13 @@ struct EditorView: View {
                             tools(for: shownGroup, clip: clip)
                         }
                     }
-                    if shownGroup == .ai {
+                    if !compactRail && shownGroup == .ai {
                         Text("Motion picks works without sound · Game events reads on-screen text")
                             .font(.caption2).foregroundStyle(.secondary)
-                    } else if shownGroup == .audio {
+                    } else if !compactRail && shownGroup == .audio {
                         Text("Speech ≤60 sec · Beat guide ≤5 min · On-device")
                             .font(.caption2).foregroundStyle(.secondary)
-                    } else if shownGroup == .frame {
+                    } else if !compactRail && shownGroup == .frame {
                         let framingStatus = clip.visualLayout.map { $0.webcam == nil ? "Custom crop applied" : "MultiView applied" }
                         let gradeStatus = clip.colorGrade?.isNeutral == false ? "Color grade applied" : nil
                         let keyStatus = clip.chromaKey == nil ? nil : "Green screen applied"
@@ -3960,12 +4958,17 @@ struct EditorView: View {
             tool("Smart crop", icon: "crop", accent: palette.mint) { startSmartCrop() }
             if !clip.reversed {
                 if desk.asset(clip)?.kind == .video {
+                    tool("Subject cutout",icon:"person.crop.rectangle.badge.plus",accent:clip.subjectMatte == nil ? palette.lavender : palette.mint) {
+                        if let asset=desk.asset(clip) {
+                            desk.player.pause();subjectRequest=VideoSubjectRequest(clip:clip,asset:asset)
+                        }
+                    }.accessibilityHint("Select a foreground subject and replace its background with project media")
                     tool("Background repair", icon: "eraser", accent: clip.cleanPlate == nil ? palette.lavender : palette.mint) {
                         if let asset = desk.asset(clip) {
                             desk.player.pause()
                             cleanPlateRequest = PrivacyMaskRequest(clip: clip, asset: asset)
                         }
-                    }.accessibilityHint("Replace a static background region from a real clean source frame")
+                    }.disabled(clip.subjectMatte != nil).accessibilityHint("Replace a static background region from a real clean source frame")
                 }
                 tool("Privacy mask", icon: "eye.slash", accent: clip.privacyMask == nil ? palette.lavender : palette.mint) {
                     if let asset = desk.asset(clip), asset.kind != .audio {
@@ -3978,7 +4981,7 @@ struct EditorView: View {
                         desk.player.pause()
                         greenScreenRequest = GreenScreenRequest(clip: clip, asset: asset)
                     }
-                }.disabled(clip.hasPictureEffects)
+                }.disabled(clip.hasPictureEffects || clip.subjectMatte != nil)
                     .accessibilityHint(clip.hasPictureEffects ? "Remove video effect before applying green screen" : "Preview and remove a green backdrop with adjustable edge softness")
                 tool("Overlay at playhead", icon: "square.on.square") {
                     Task { await desk.moveToOverlay() }
@@ -4011,6 +5014,11 @@ struct EditorView: View {
                 }
             }
         case .ai:
+            if let asset=desk.asset(clip),asset.kind == .video,!clip.reversed {
+                tool("Subject cutout",icon:"person.crop.rectangle.badge.plus",accent:palette.mint) {
+                    desk.player.pause();subjectRequest=VideoSubjectRequest(clip:clip,asset:asset)
+                }
+            }
             tool("Motion picks", icon: "film.stack", accent: palette.mint) {
                 startAnalysis(.motionPicks)
             }.accessibilityHint("Find active shots without requiring sound; create a reviewable fifteen second draft")
@@ -4031,8 +5039,7 @@ struct EditorView: View {
                 }
             }.accessibilityHint("Set volume, mute and clip-relative fades. Changes apply after review.")
             captionMenu
-            tool("Find beats", icon: "metronome", accent: palette.lavender) { startBeatScan() }
-                .accessibilityHint("Create a non-destructive local beat guide from the selected video or audio")
+            beatGuideAccess(iconOnly:false)
         }
     }
 

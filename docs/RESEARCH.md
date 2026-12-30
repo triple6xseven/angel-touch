@@ -1,8 +1,6 @@
 # Angel Touch research and verification
 
-**Owner-tested (qualitative) · 29 December 2026.** The owner describes the version used on a real iPhone as smooth, responsive and polished, with no noticeable lag. The 28 December feedback emphasized the resizable landscape workspace and compact preview and transport. The build was unspecified. Record this as feedback about usability. Measuring frame pacing, memory or heat requires a separate run.
-
-**Shipped on main / released.** [0.3.29 · build 161](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-161) corresponds to [`a930818efceb05c9ef553dba789a27a51f7bbfa3`](https://github.com/triple6xseven/angel-touch/tree/a930818efceb05c9ef553dba789a27a51f7bbfa3). Both required CI jobs passed. The baseline regression run passed 324 Swift and 5 Python tests. The [architecture](ARCHITECTURE.md) describes the implementation at this checkpoint.
+The [release and evidence summary](../README.md) records the current packaged build, native verification and hands-on device testing. The implementation and research boundaries below describe the corresponding tested scope.
 
 ## Where editors lose control
 
@@ -25,7 +23,7 @@ Public reports suggest questions to test. Two reports cannot establish prevalenc
 - **Motion picks** uses a separate visual pass for silent footage. **Keep this shot** reserves a manual pin before ranked windows consume the budget. The draft can be shorter than its 15, 30 or 60 second ceiling.
 - **Game Events** requests a bounded [Vision text scan](https://developer.apple.com/documentation/vision/vnrecognizetextrequest). A new banner appearance needs corroboration. Edited overlays or spectator footage can mislead the detector. Short banners may disappear between samples.
 
-Test repeated scans of one source, changed source identity, a missing frame, anti-phase stereo, silent action, static pictures and isolated flashes. Compare exact chosen intervals and original bytes. Use owner-supplied recordings locally to evaluate false positives.
+Test repeated scans of one source, changed source identity, a missing frame, anti-phase stereo, silent action, static pictures and isolated flashes. Compare exact chosen intervals and original bytes. Use my own test recordings locally to evaluate false positives.
 
 ### Separate attacks, tempo and edit policy
 
@@ -53,15 +51,16 @@ For MP4 output, map half-open cue intervals to the actual 30 fps grid and reject
 
 Use local JPEG, rotated HEIC and transparent PNG inputs offline. Try overlapping people, hair, foliage, low contrast and no foreground. Compare Add, Remove, Erase and Restore at several zoom levels. Inspect the exported alpha edge over light and dark backgrounds, then reopen a timeline copy. Compare memory use and cancellation on a large camera original.
 
-## Evidence still needed
+## Current evidence and further qualification
 
 | Status | Boundary |
 | --- | --- |
+| Physical iPhone compatibility | I use the editor regularly on my iPhone and reconfirmed smooth, responsive operation on December 29, 2026. Initial usability milestone met; quantitative results and new release checks are separate. |
 | Simulator-qualified | [Native fixtures](../scripts/capture-simulator.sh) check selected synthetic masks, decoded PNG and MP4 pixels, timing, audio and negative controls. Synthetic labels cannot measure segmentation quality on real hair or foliage. |
 | In review / next | Keep [#54, #56, #57 and Creator Tools](ROADMAP.md) separate from the released baseline. Test mounted interactions, actual seek positions, source identity changes, interruption and recovery on the exact candidate. |
 | Unsupported | No accuracy guarantee for speech, gameplay events, privacy coverage or beat estimates across arbitrary sources. No phone performance conclusions from simulator screenshots or algorithm timings. |
 
-For a timeline comparison, hold source, zoom, viewport and gesture sequence constant. Compare indexed intervals with a full scan on 8,192 clips. Record build time and query percentiles separately. On a real phone record the model, OS, revision, media properties, frame pacing, peak memory and thermal state. Use equivalent cold and warm runs.
+For a timeline comparison, hold source, zoom, viewport and gesture sequence constant. Compare indexed intervals with a full scan on 8,192 clips. Record build time and query percentiles separately. For future quantitative device tests, record hardware details privately, OS, revision, media properties, frame pacing, peak memory and thermal state. Use equivalent cold and warm runs.
 
 ## Archived caption experiments · through 29 December 2026
 

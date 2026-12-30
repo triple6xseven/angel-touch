@@ -88,6 +88,40 @@ public struct BeatGuide: Equatable, Sendable {
         return best
     }
 
+    /// Observed markers strictly inside the target, retaining the original
+    /// timeline timestamps. A slice avoids copying the complete beat guide.
+    public func markers(inside target: Clip) -> ArraySlice<Int64> {
+        guard let end = Self.validEnd(of: target) else { return timelineTicks[0..<0] }
+        let first = firstIndex(for: target.timelineStartTicks, strictlyAfter: true)
+        let pastLast = firstIndex(for: end, strictlyAfter: false)
+        guard first < pastLast else { return timelineTicks[0..<0] }
+        return timelineTicks[first..<pastLast]
+    }
+
+    /// Preflight the exact cut without mutating the project or rounding to a
+    /// nearby source boundary. The project still validates the final edit.
+    public func permitsCut(at marker: Int64, inside target: Clip) -> Bool {
+        guard nearest(to: marker, within: 0, inside: target) == marker,
+              let map = target.timeMap,
+              target.playbackSpeed?.alignsTimelineOffset(marker-map.timelineStart) ?? true,
+              let left = map.sourceRange(forTimelineRange: map.timelineStart..<marker),
+              let right = map.sourceRange(forTimelineRange: marker..<map.timelineEnd)
+        else { return false }
+        if let plan = target.velocityPlan {
+            guard let pieces = plan.split(atTimelineOffset: marker-map.timelineStart) else { return false }
+            return pieces.left.sourceDuration == left.upperBound-left.lowerBound && pieces.right.sourceDuration == right.upperBound-right.lowerBound
+        }
+        return true
+    }
+
+    /// The rhythm strip is on the output clock, including constant and
+    /// variable speed. Never use the original source duration as denominator.
+    public func fraction(of marker: Int64) -> Double? {
+        guard let map = sourceClip.timeMap, marker >= map.timelineStart,
+              marker < map.timelineEnd, map.timelineEnd > map.timelineStart else { return nil }
+        return Double(marker-map.timelineStart)/Double(map.timelineEnd-map.timelineStart)
+    }
+
     public func previous(before tick: Int64) -> Int64? {
         let i = firstIndex(for: tick, strictlyAfter: false)
         return i > 0 ? timelineTicks[i - 1] : nil
