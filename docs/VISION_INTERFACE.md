@@ -1,0 +1,75 @@
+# Vision interface / OG compatibility
+
+**Scope:** the six user-approved graphite/lavender concepts: Edit, Library,
+Director, Captions, Color and Velocity. This branch is an opt-in alternative
+layout, not a replacement of the user's existing OG presentation.
+
+## Implementation and ownership
+
+- The independent mode key `angel.interface.layout.v1` defaults to OG and
+  resolves unknown values to OG. The prior appearance key stays unchanged.
+- `App/Vision/` contains the matte style tokens, vector wing mark, mode picker,
+  adaptive six-workspace shell, real project cards, velocity panel, inspector,
+  cue strip, same-sample crop and color reviews and measured SDR sample scope.
+  It neither loads a second project history nor instantiates an AVPlayer.
+- `VisionWorkspaceLayout` is deterministic safe-area geometry; 44-point
+  controls are preferred to squeezing panels. On narrow or accessibility
+  widths, preserve the same regions in a vertical scrolling layout.
+- `Qualification/VisionInterface/host-integration-review.patch` is a review
+  proposal against main `40db263`. It must be applied by the shared host
+  integrator after checking their current diff. The branch does **not** commit
+  any changes to EditorView, ZXCApp, EditorTheme, RegionEditor, CaptionReview,
+  ColorGradePanel, project.yml, the renderer or shared CI. XcodeGen already
+  discovers the new App files via the existing App source tree.
+- The patch changes layout selection inside the same EditorView and existing
+  sheets, retains the single CutDesk/AVPlayer, host queue, existing lifecycle,
+  epoch/selection validation, project storage and Undo. Keep the existing
+  privacy-preserving start route: recent covers appear only on explicit
+  Projects navigation. The existing ProjectLibrary remains the real
+  management route for restore, backup, rename/copy and confirmed deletion.
+
+## Six screens: real capability boundary
+
+| Surface | Real adapter in review | Remaining parity with concept |
+|---|---|---|
+| Edit | Existing player/transport, timeline, selection, split/trim, speed, audio, export and real source-region inspector; OG tools reachable | Slip awaits Hunter integration; affine transform/opacity cannot masquerade as normalized crop; actual native screenshot |
+| Library | Real WorkspaceDraft project list/cover, title, source names, date, duration, existing task control and management actions | Volume usage and export codec/ETA are not available from current logical project summaries; don't invent a storage denominator |
+| Director | Same RegionEditor state, original source sample + cropped sample, manual MultiView, existing exact edge controls, source thumbnail strip | Real subject-path proposals, evidence and lock belong to branch Smart Reframe/#54; no invented confidence percentages or tracking claims |
+| Captions | Existing cue-review draft, authentic source sample, source-clock cue intervals and same apply transaction | #56 group editing, observed group timing and animated styles require combined native integration; no fabricated waveform or word intervals |
+| Color | Existing committed/draft color samples, same look selection and actual Exposure/Contrast/Saturation/Warmth; new wipe and bounded opaque SDR luma | ClipColorGrade lacks lift/gamma/gain, HSL qualifiers and channel curves; cannot promise or label a different operation as one of them |
+| Velocity | Same rational VelocityDraft and apply callback, actual section steps, duration, bounds, split/merge/smoothing/undoable commit; source sample only | Not Bézier interpolation, independent L/R waveform and Audio Sync not yet admitted; no duplicated mono waveform |
+
+The concept images are UI references, not source footage, real measured
+evidence or raster interface textures. Layout should follow their region
+relationships, icon hierarchy and palette without copying sample data.
+
+## Native qualification before merging or claiming visual parity
+
+1. Recheck current main and active PRs; coordinate host owner. Apply the review
+   patch in an **isolated** native candidate first, then build with existing
+   XcodeGen and iOS 18+ tools. Do not start a parallel macOS job while other
+   agreed native checks are active.
+2. On the repository's synthetic media fixtures, capture all six native
+   surfaces at XS Max-class landscape and portrait safe-area dimensions,
+   also 200%/accessibility type, Reduce Motion and increased contrast.
+   Compare region anchors with the six reference concepts; require all
+   operations reachable and no clipped or overlapping elements.
+3. On actual same controller instance record selected ID, project encoded
+   bytes, playhead and AVPlayer identity, toggle OG → Vision → OG and
+   relaunch. Confirm selection, exact media clock, jobs, undo history,
+   preference persistence and prior OG appearance are unchanged. Test while
+   paused, after cancel, and with an active draft (switch locked).
+4. Open/import real fixture, edit/apply/undo, export actual file, reopen,
+   compare native receipt/caption boundaries with existing gates. Do not
+   turn screenshots into artificial render evidence.
+5. Native Vision-qualified routes need real data from each admitted backend.
+   Keep the missing capabilities explicitly unavailable until qualification.
+   No physical-device performance claim from Linux or Simulator.
+
+## Evidence
+
+Portable layout tests verify valid wide regions, absence of rectangle
+overlap, safe-area bounds and opt-in mode fallback/independence from project
+encoding. Native source and review patch require separate compilation and
+qualification; portable suite passing alone does not prove a switch is mounted
+or six native screenshots match.

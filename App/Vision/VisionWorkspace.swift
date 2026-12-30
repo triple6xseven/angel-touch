@@ -9,11 +9,11 @@ import EditingCore
 struct VisionRegionContent: Identifiable {
     let role: VisionRegion
     let scrolls: Bool
-    let view: (CGSize?) -> AnyView
+    let view: @MainActor (CGSize?) -> AnyView
     var id: VisionRegion { role }
 
-    init<V: View>(_ role: VisionRegion, scrolls: Bool = false,
-                  @ViewBuilder view: @escaping (CGSize?) -> V) {
+    @MainActor init<V: View>(_ role: VisionRegion, scrolls: Bool = false,
+                  @ViewBuilder view: @escaping @MainActor (CGSize?) -> V) {
         self.role = role; self.scrolls = scrolls
         self.view = { AnyView(view($0)) }
     }

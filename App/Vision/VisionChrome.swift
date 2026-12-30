@@ -29,6 +29,7 @@ struct VisionPanel: ViewModifier {
 }
 
 struct VisionInterfacePicker: View {
+    var isLocked = false
     @AppStorage(VisionInterfaceMode.storageKey) private var stored = VisionInterfaceMode.og.rawValue
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -41,6 +42,8 @@ struct VisionInterfacePicker: View {
                 Text("Vision").tag(VisionInterfaceMode.vision)
             }.pickerStyle(.segmented)
                 .accessibilityIdentifier("settings.workspaceInterface")
+                .disabled(isLocked)
+            if isLocked { Text("Finish or cancel the open editing draft before changing the layout.").font(.caption).foregroundStyle(.secondary) }
             Text("Switch workspace layout only. Your original files, projects, theme and editing history stay intact.")
                 .font(.caption).foregroundStyle(.secondary)
         }.padding(12).modifier(VisionPanel())

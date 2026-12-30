@@ -14,3 +14,16 @@ jobs:
           persist-credentials: false
       - run: swift --version
       - run: swift test
+      - name: Parse independent Vision sources and review-only host proposal
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc -frontend -parse App/Vision/*.swift
+          patch=Qualification/VisionInterface/host-integration-review.patch
+          files=(App/ZXCApp.swift App/EditorTheme.swift App/EditorView.swift App/ColorGradePanel.swift App/CaptionReview.swift App/RegionEditor.swift)
+          restore() { git -c safe.directory="$GITHUB_WORKSPACE" restore -- "${files[@]}"; }
+          trap restore EXIT
+          git -c safe.directory="$GITHUB_WORKSPACE" apply --check "$patch"
+          git -c safe.directory="$GITHUB_WORKSPACE" apply "$patch"
+          swiftc -frontend -parse App/Vision/*.swift "${files[@]}"
+      - run: git -c safe.directory="$GITHUB_WORKSPACE" diff --exit-code
