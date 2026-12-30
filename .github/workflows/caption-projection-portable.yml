@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - run: swift --version
       - name: Reproduce old projection with the new regression fixture
         shell: bash
@@ -20,12 +20,12 @@ jobs:
           set -euo pipefail
           restore() {
             for path in Sources/EditingCore/{CaptionTimeline,DynamicCaptionModel,DynamicCaptionTimeline}.swift; do
-              git show "HEAD:$path" > "$path"
+              git -c safe.directory="$GITHUB_WORKSPACE" show "HEAD:$path" > "$path"
             done
           }
           trap restore EXIT
           for path in Sources/EditingCore/{CaptionTimeline,DynamicCaptionModel,DynamicCaptionTimeline}.swift; do
-            git show "HEAD^:$path" > "$path"
+            git -c safe.directory="$GITHUB_WORKSPACE" show "63e439deae7b65b52634f6087d588ec1f0321745:$path" > "$path"
           done
           if swift test --filter DynamicCaptionTests.testTrimmedDynamicPagePlainProjectionMatchesRenderedGroups > /tmp/caption-projection-before.log 2>&1; then
             cat /tmp/caption-projection-before.log
@@ -33,4 +33,4 @@ jobs:
           fi
           cat /tmp/caption-projection-before.log
           grep -F 'XCTAssertEqual failed' /tmp/caption-projection-before.log | grep -F 'FIRST SECOND' | grep -F 'SECOND'
-      - run: git diff --exit-code && swift test
+      - run: git -c safe.directory="$GITHUB_WORKSPACE" diff --exit-code && swift test
