@@ -19,6 +19,7 @@ struct StudioControls: View {
         VStack(alignment: .leading, spacing: 10) {
             switch tool {
             case .cutout: cutout
+            case .markup: EmptyView() // The shared Photo Studio markup shelf owns these controls.
             case .looks: looks
             case .adjust:
                 slider("Exposure", \.exposure, -2...2)
@@ -33,12 +34,27 @@ struct StudioControls: View {
 
     private var cutout: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Picker("Cutout tool", selection: $brush) {
-                ForEach(StudioBrush.allCases, id: \.self) { mode in Text(LocalizedStringKey(mode.rawValue)).tag(mode) }
-            }.pickerStyle(.segmented)
-                .onChange(of: brush) { _, _ in
-                    if session.pickingSubjects { session.showAllForPicking(false) }
+            // The chosen operation is explicit; a background fill is never
+            // represented as a colored eraser brush.
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(StudioBrush.allCases, id: \.self) { mode in
+                        Button {
+                            if session.pickingSubjects { session.showAllForPicking(false) }
+                            brush = mode
+                        } label: {
+                            Text(LocalizedStringKey(mode.rawValue))
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 44)
+                                .foregroundStyle(brush == mode ? palette.mint : .primary)
+                                .background(brush == mode ? palette.mint.opacity(0.18) : palette.raised,
+                                            in: RoundedRectangle(cornerRadius: 12))
+                        }.buttonStyle(.plain)
+                            .accessibilityAddTraits(brush == mode ? .isSelected : [])
+                    }
                 }
+            }
             if brush == .select {
                 if session.pickingSubjects {
                     Button("Cancel subject selection") { session.showAllForPicking(false) }
@@ -67,7 +83,7 @@ struct StudioControls: View {
                     : session.subjectPicking == .add ? "Tap another subject to keep both."
                     : "Tap one subject to keep it, or let AI find all subjects on device."))
                     .font(.caption).foregroundStyle(.secondary)
-            } else {
+            } else if brush.isMaskBrush {
                 HStack {
                     Text("Brush").font(.subheadline.weight(.medium))
                     AdjustmentRuler(value: $brushSize, range: 0.008...0.28, neutral: 0.085, label: "Brush size")
@@ -76,18 +92,36 @@ struct StudioControls: View {
                         .frame(width: 4 + brushSize * 95, height: 4 + brushSize * 95)
                         .frame(width: 34)
                 }
-                Text(LocalizedStringKey(brush == .erase ? "Paint over the areas you want to hide." : "Paint to bring back the original pixels."))
+                Text(LocalizedStringKey(brush == .erase
+                    ? "Erase removes opacity. Checkerboard means transparent."
+                    : "Restore brings back original pixels."))
                     .font(.caption).foregroundStyle(.secondary)
-            }
-            if session.recipe.hasMask && !session.pickingSubjects {
+                Text("Mask preview only. Export uses the selected background.")
+                    .font(.caption2).foregroundStyle(.secondary)
+                Button("Preview background", systemImage: "photo") { brush = .background }
+                    .font(.caption.weight(.semibold)).frame(minHeight: 44)
+            } else {
+                Text("Background fill").font(.subheadline.weight(.semibold))
                 backdrop
                 if session.recipe.background == nil && session.edit.backdrop == .blur {
                     slider("Blur strength", \.backdropBlur, reset: 0.5)
                 }
-                slider("Edge", \.edge, -1...1)
-                slider("Outline", \.outline)
-                Button("Clear cutout", systemImage: "xmark.circle") { session.clearMask(); brush = .select }
-                    .font(.subheadline).frame(minHeight: 44)
+                if session.recipe.hasMask {
+                    slider("Edge", \.edge, -1...1)
+                    slider("Outline", \.outline)
+                    Text("The fill appears behind the retained subject. Use Erase or Restore to change the mask.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Choose a fill now. It appears after a cutout or a manual erase.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("Remove background", systemImage: "sparkles") { session.select(nil) }
+                        .buttonStyle(.borderedProminent).frame(minHeight: 44)
+                }
+            }
+            if session.recipe.hasMask && !session.pickingSubjects {
+                Button("Reset cutout and background", systemImage: "xmark.circle") {
+                    session.clearMask(); brush = .select
+                }.font(.caption).frame(minHeight: 44)
             }
         }
     }

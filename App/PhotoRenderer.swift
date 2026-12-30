@@ -92,7 +92,8 @@ final class PhotoRenderer: @unchecked Sendable {
     /// The optional grayscale mask belongs to the upright, uncropped original.
     /// Reproject it before applying the same orientation and crop to both layers.
     func render(_ image: CGImage, edit: PhotoEdit, mask: CIImage? = nil,
-                backgroundImage: CGImage? = nil, retouches: [RetouchSpot] = []) throws -> CGImage {
+                backgroundImage: CGImage? = nil, retouches: [RetouchSpot] = [],
+                markup: [MarkupStroke] = []) throws -> CGImage {
         try Task.checkCancellation()
         var recipe = edit.normalized
         guard max(image.width, image.height) <= 4096,
@@ -124,7 +125,12 @@ final class PhotoRenderer: @unchecked Sendable {
                 .cropped(to: frame)
             result = result.composited(over: underlay)
         }
-        return try rasterize(result, in: original.extent)
+        let renderedPhoto = try rasterize(result, in: original.extent)
+        guard !markup.isEmpty else { return renderedPhoto }
+        guard let geometry = PhotoMarkupGeometry(edit: recipe, width: image.width, height: image.height) else {
+            throw Failure.render
+        }
+        return try MarkupPainter.renderStudio(renderedPhoto, strokes: markup, geometry: geometry)
     }
 
     /// Render small display-only layers from exactly the selected mask and

@@ -782,3 +782,17 @@
 "Cedar Haze" = "Cedar Haze";
 "Precision rulers" = "Precision rulers";
 "Off by default. Keep the existing sliders or try the new interactive rulers." = "Off by default. Keep the existing sliders or try the new interactive rulers.";
+
+/* Unified photo tools */
+"Erase removes opacity. Checkerboard means transparent." = "Erase removes opacity. Checkerboard means transparent.";
+"Restore brings back original pixels." = "Restore brings back original pixels.";
+"Preview background" = "Preview background";
+"Background fill" = "Background fill";
+"The fill appears behind the retained subject. Use Erase or Restore to change the mask." = "The fill appears behind the retained subject. Use Erase or Restore to change the mask.";
+"Choose a fill now. It appears after a cutout or a manual erase." = "Choose a fill now. It appears after a cutout or a manual erase.";
+"Reset cutout and background" = "Reset cutout and background";
+"MASK PREVIEW" = "MASK PREVIEW";
+"Markup preview" = "Markup preview";
+"Clear marks" = "Clear marks";
+"Draw with one finger. Pinch or rotate the view with two. Marks stay with this photo." = "Draw with one finger. Pinch or rotate the view with two. Marks stay with this photo.";
+"Mask preview only. Export uses the selected background." = "Mask preview only. Export uses the selected background.";
