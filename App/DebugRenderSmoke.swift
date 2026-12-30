@@ -373,8 +373,8 @@ enum DebugRenderSmoke {
         try WorkspaceProjects.save(portable, id: docID, root: drafts)
         let baselineDoc = try WorkspaceProjects.readDocument(docID, root: drafts)
         var document = baselineDoc
-        let first = document.activeSequenceID
-        let alt = try document.duplicate(first, title: "Alternative edit")
+        let primarySequenceID = document.activeSequenceID
+        let alt = try document.duplicate(primarySequenceID, title: "Alternative edit")
         var altEdit = document.activeProject
         altEdit.canvasWidth = 640; altEdit.canvasHeight = 360
         try document.commitActive(altEdit, expectedSequenceID: alt)
@@ -399,7 +399,7 @@ enum DebugRenderSmoke {
         let remap = Dictionary(uniqueKeysWithValues: zip(document.assets, restoredDocument.assets).map { ($0.id, $1.id) })
         guard restoredDocument == (try document.remappingAssets(remap)),
               restoredDocument.sequences.count == 2, restoredDocument.activeProject.canvasWidth == 640,
-              try restoredDocument.project(sequenceID: first).canvasWidth == portable.canvasWidth,
+              try restoredDocument.project(sequenceID: primarySequenceID).canvasWidth == portable.canvasWidth,
               try WorkspaceProjects.readDocument(docID, root: drafts) == document,
               try Data(contentsOf: legacy) == bytes else {
             throw Failure(message: "Restored archive lost inactive sequences or overwrote the source.")
