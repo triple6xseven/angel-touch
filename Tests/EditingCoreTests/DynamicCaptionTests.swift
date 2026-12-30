@@ -286,4 +286,42 @@ final class DynamicCaptionTests: XCTestCase {
         }
     }
 
+    func testReversedDynamicGapSkipsOnlyProvenEmptySourceIntersection() throws {
+        let first = DynamicCaptionGroup(text: "FIRST", startTicks: 100, endTicks: 200, origin: .manual)
+        let second = DynamicCaptionGroup(text: "SECOND", startTicks: 500, endTicks: 700, origin: .manual)
+        let asset = MediaAsset(filename: "gap-reversed.mov", kind: .video, durationTicks: 1200, captionCues: [
+            CaptionCue(startTicks: 100, durationTicks: 600, text: "FIRST SECOND",
+                       dynamic: .init(groups: [first, second], style: .init()))])
+        func reversed(_ start: Int64, _ duration: Int64, asset: MediaAsset) -> Project {
+            Project(assets: [asset], clips: [Clip(assetID: asset.id, sourceStartTicks: start,
+                                                 sourceDurationTicks: duration, reversed: true)])
+        }
+        let gap = reversed(200, 300, asset: asset)
+        XCTAssertFalse(gap.hasProjectedDynamicCaptions)
+        do {
+            let plain = try CaptionTimeline.projected(project: gap)
+            let dynamic = try DynamicCaptionTimeline.prepare(project: gap)
+            let burn = try CaptionBurnPlan.make(project: gap, style: .classic)
+            XCTAssertTrue(plain.isEmpty)
+            XCTAssertTrue(dynamic.pages.isEmpty)
+            XCTAssertNil(burn)
+        } catch {
+            XCTFail("BASELINE_REVERSED_EMPTY_DYNAMIC_GAP_REJECTED: \(error)")
+        }
+        for touched in [reversed(199, 301, asset: asset), reversed(200, 301, asset: asset)] {
+            XCTAssertTrue(touched.hasProjectedDynamicCaptions)
+            XCTAssertThrowsError(try CaptionTimeline.projected(project: touched)) {
+                XCTAssertEqual($0 as? CaptionTimelineError, .reversedCaption)
+            }
+            XCTAssertThrowsError(try DynamicCaptionTimeline.prepare(project: touched)) {
+                XCTAssertEqual($0 as? CaptionTimelineError, .reversedCaption)
+            }
+        }
+        let legacy = MediaAsset(filename: "legacy.mov", kind: .video, durationTicks: 1200, captionCues: [
+            CaptionCue(startTicks: 100, durationTicks: 600, text: "LEGACY")])
+        let touchingLegacy = reversed(200, 300, asset: legacy)
+        XCTAssertThrowsError(try CaptionTimeline.projected(project: touchingLegacy))
+        XCTAssertThrowsError(try DynamicCaptionTimeline.prepare(project: touchingLegacy))
+    }
+
 }
