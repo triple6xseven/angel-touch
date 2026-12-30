@@ -480,9 +480,10 @@ enum CaptionBurnExport {
                 }
             }
             if !progress, audioReady, let sample = pendingAudio, let track = audioInput {
-                let timing = try validateAudio(sample, duration: input.duration,
+                let bounded = try boundedTerminalAudio(sample, duration: input.duration, previousEnd: previousAudioEnd)
+                let timing = try validateAudio(bounded, duration: input.duration,
                                                previousPTS: previousAudioPTS, previousEnd: previousAudioEnd)
-                guard track.append(sample) else { throw writer.error ?? CaptionStreamIssue.cannotWrite }
+                guard track.append(bounded) else { throw writer.error ?? CaptionStreamIssue.cannotWrite }
                 previousAudioPTS = timing.pts
                 previousAudioEnd = timing.end
                 audioCount += 1
@@ -578,6 +579,86 @@ enum CaptionBurnExport {
         guard adaptor.append(buffer, withPresentationTime: time) else { throw CaptionStreamIssue.cannotWrite }
         return true
     }
+
+    /// AVAudioMix can return a final untrimmed PCM packet even when the
+    /// reader timeRange is exact (native Build 269). Copy only its real
+    /// authored prefix, then run the ordinary timestamp/format validator.
+    /// No copying on the normal path; no repair of gaps, overlaps or EOF.
+    private nonisolated static func boundedTerminalAudio(_ sample: CMSampleBuffer, duration: CMTime,
+                                                       previousEnd: CMTime?) throws -> CMSampleBuffer {
+        let start = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+        let length = CMSampleBufferGetOutputDuration(sample)
+        guard start.isNumeric, length.isNumeric, start + length > duration else { return sample }
+        // The range-copy API supports interleaved audio only. Reject any
+        // packet with applied trim/timing changes or inconsistent data.
+        guard CMSampleBufferDataIsReady(sample),
+              let format = CMSampleBufferGetFormatDescription(sample),
+              let desc = CMAudioFormatDescriptionGetStreamBasicDescription(format) else { return sample }
+        let pcm = desc.pointee
+        let frames = CMSampleBufferGetNumSamples(sample)
+        guard pcm.mFormatID == kAudioFormatLinearPCM, pcm.mSampleRate == 48_000,
+              pcm.mChannelsPerFrame == 2, pcm.mBitsPerChannel == 16, pcm.mBytesPerFrame == 4,
+              pcm.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0,
+              pcm.mFormatFlags & (kAudioFormatFlagIsFloat | kAudioFormatFlagIsBigEndian | kAudioFormatFlagIsNonInterleaved) == 0,
+              frames > 0, frames <= Int.max / 4, CMSampleBufferGetTotalSampleSize(sample) == frames * 4,
+              CMSampleBufferGetPresentationTimeStamp(sample) == start,
+              CMSampleBufferGetDuration(sample) == length,
+              length == CMTime(value: Int64(frames), timescale: 48_000) else { return sample }
+        func frame(_ time: CMTime) -> Int64? {
+            guard time.isNumeric, time.epoch == 0 else { return nil }
+            let converted = CMTimeConvertScale(time, timescale: 48_000, method: .roundHalfAwayFromZero)
+            return converted.isNumeric && converted == time ? converted.value : nil
+        }
+        guard let first = frame(start), let last = frame(duration) else { return sample }
+        let previous = previousEnd.flatMap(frame)
+        guard previousEnd == nil || previous != nil,
+              let count = RetimedExportCoverage.terminalPCMFrameCount(
+                startFrame: first, packetFrames: frames, previousEndFrame: previous, endFrame: last) else { return sample }
+        var copy: CMSampleBuffer?
+        let status = CMSampleBufferCopySampleBufferForRange(allocator: kCFAllocatorDefault,
+            sampleBuffer: sample, sampleRange: CFRange(location: 0, length: count), sampleBufferOut: &copy)
+        guard status == noErr, let copy, CMSampleBufferGetNumSamples(copy) == count,
+              CMSampleBufferGetTotalSampleSize(copy) == count * 4,
+              CMSampleBufferGetPresentationTimeStamp(copy) == start,
+              CMSampleBufferGetOutputPresentationTimeStamp(copy) == start,
+              CMSampleBufferGetOutputDuration(copy) == CMTime(value: Int64(count), timescale: 48_000),
+              CMSampleBufferGetOutputPresentationTimeStamp(copy) + CMSampleBufferGetOutputDuration(copy) == duration
+        else { throw CaptionStreamIssue.audioTiming("Cannot copy exact terminal PCM prefix.") }
+        return copy
+    }
+
+#if DEBUG
+    /// Verify the actual CoreMedia range-copy path using a real fixture
+    /// packet, independently of whether AVAudioMix overruns in this run.
+    nonisolated static func debugTerminalPCMRange(_ sample: CMSampleBuffer) throws -> Bool {
+        let start = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+        let frames = CMSampleBufferGetNumSamples(sample)
+        guard start.isNumeric, frames >= 2 else { return false }
+        let count = frames / 2
+        let endpoint = start + CMTime(value: Int64(count), timescale: 48_000)
+        let copy = try boundedTerminalAudio(sample, duration: endpoint, previousEnd: start)
+        guard CMSampleBufferGetNumSamples(copy) == count else { return false }
+        _ = try validateAudio(copy, duration: endpoint, previousPTS: nil, previousEnd: start)
+        guard let original = CMSampleBufferGetDataBuffer(sample),
+              let prefix = CMSampleBufferGetDataBuffer(copy) else { throw CaptionStreamIssue.unsupportedAudio }
+        var expected = Data(count: count * 4)
+        var actual = Data(count: count * 4)
+        let e = expected.withUnsafeMutableBytes { raw in
+            CMBlockBufferCopyDataBytes(original, atOffset: 0, dataLength: count * 4, destination: raw.baseAddress!)
+        }
+        let a = actual.withUnsafeMutableBytes { raw in
+            CMBlockBufferCopyDataBytes(prefix, atOffset: 0, dataLength: count * 4, destination: raw.baseAddress!)
+        }
+        let overlap = try boundedTerminalAudio(sample, duration: endpoint,
+            previousEnd: start + CMTime(value: 1, timescale: 48_000))
+        guard e == noErr, a == noErr, expected == actual,
+              CMSampleBufferGetNumSamples(sample) == frames,
+              CMSampleBufferGetNumSamples(overlap) == frames else {
+            throw CaptionStreamIssue.audioTiming("Terminal PCM prefix or overlap exclusion mismatch.")
+        }
+        return true
+    }
+#endif
 
     private nonisolated static func validateAudio(_ sample: CMSampleBuffer, duration: CMTime,
                                                  previousPTS: CMTime?, previousEnd: CMTime?) throws -> (pts: CMTime, end: CMTime) {

@@ -472,6 +472,8 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native speed smoke did not pass; see Angel-speed-receipt.json")
 if not any("RETIMED_AUDIO_EXTENT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Retimed native terminal audio extent witness missing")
+if not any("TERMINAL_PCM_PREFIX_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native terminal PCM range-copy witness missing")
 if not any("SILENT_SPLIT_GRID_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Silent split picture grid witness missing")
 if not any("VELOCITY_V1" in observation for observation in receipt.get("observations", [])):
