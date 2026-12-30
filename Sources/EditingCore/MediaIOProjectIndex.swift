@@ -28,6 +28,15 @@ public struct MediaIOProjectSnapshot: Sendable {
     public let titleReads: Int
 }
 
+/// A fast first page for display, not a complete title/search index.
+/// Admission count is a discovery observation, not an atomic filesystem snapshot.
+public struct MediaIORecentProjectPage: Sendable {
+    public let snapshot: MediaIOProjectSnapshot
+    public let admittedCount: Int
+    /// Row coverage only; unreadable document/title metadata remains unknown.
+    public var isComplete: Bool { snapshot.rows.count == admittedCount }
+}
+
 /// Inspired by ReflexCore File Intelligence's separate, generation-scoped
 /// metadata view. No filesystem crawling, database, hash scan or permissions.
 /// Only direct app-owned draft JSON + title siblings are admitted.
@@ -121,14 +130,31 @@ public actor MediaIOProjectIndex {
         guard !text.isEmpty,text.count<=80,text.utf8.count<=512,text.rangeOfCharacter(from:.controlCharacters)==nil,text.rangeOfCharacter(from:.newlines)==nil else{return nil}
         return text
     }
+    /// Complete refresh remains the canonical index query. A recent page must
+    /// never be used to decide a full-library search has no matches.
     public func refresh(root:URL,generation:UUID)throws->MediaIOProjectSnapshot {
+        try collect(root:root,generation:generation,recentLimit:nil).snapshot
+    }
+    /// Enumerate/stamp the bounded directory, but only decode the most recent
+    /// admitted rows. The caller can display these while a full refresh is
+    /// pending; both results carry the caller's generation.
+    public func recent(root:URL,generation:UUID,limit:Int=24)throws->MediaIORecentProjectPage {
+        guard (1...128).contains(limit) else{throw MediaIOIssue.limit}
+        return try collect(root:root,generation:generation,recentLimit:limit)
+    }
+    private struct Candidate {
+        let url:URL
+        let id:String
+        let stamp:Stamp
+    }
+    private func collect(root:URL,generation:UUID,recentLimit:Int?)throws->MediaIORecentProjectPage {
         try Task.checkCancellation()
         guard root.isFileURL,try root.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey]).isDirectory==true,
               try root.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink != true else{throw MediaIOIssue.badPath}
         let urls=try FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:nil).sorted{$0.lastPathComponent<$1.lastPathComponent}
         guard urls.count<=8192 else{throw MediaIOIssue.limit}
-        var nextDocs:[String:Document]=[:],nextTitles:[String:Title]=[:],rows:[MediaIOProjectRow]=[]
-        var decodes=0,reads=0
+        var admitted:[Candidate]=[]
+        admitted.reserveCapacity(urls.count)
         for url in urls {
             try Task.checkCancellation()
             let name=url.lastPathComponent,id:String
@@ -136,6 +162,22 @@ public actor MediaIOProjectIndex {
             else if name.hasPrefix("draft-"),url.pathExtension=="json",UUID(uuidString:String(url.deletingPathExtension().lastPathComponent.dropFirst(6))) != nil{id=String(url.deletingPathExtension().lastPathComponent.dropFirst(6))}
             else{continue}
             guard let key=Self.stamp(url)else{continue}
+            admitted.append(.init(url:url,id:id,stamp:key))
+        }
+        let count=admitted.count
+        if let recentLimit {
+            admitted.sort{lhs,rhs in
+                lhs.stamp.date==rhs.stamp.date ? lhs.id<rhs.id : lhs.stamp.date>rhs.stamp.date
+            }
+            admitted=Array(admitted.prefix(recentLimit))
+        }
+        var nextDocs:[String:Document]=[:],nextTitles:[String:Title]=[:],rows:[MediaIOProjectRow]=[]
+        var decodes=0,reads=0
+        for candidate in admitted {
+            try Task.checkCancellation()
+            let url=candidate.url,id=candidate.id,key=candidate.stamp
+            // Do not decode a row which already changed since discovery.
+            if recentLimit != nil,Self.stamp(url) != key{continue}
             let path=url.standardizedFileURL.path,document:Document?
             if let cached=documents[path],cached.stamp==key{document=cached}
             else {
@@ -165,7 +207,20 @@ public actor MediaIOProjectIndex {
             rows.append(.init(id:id,title:title,fallbackTitle:s?.fallback,clipCount:s?.clips,modified:key.date,durationTicks:s?.duration ?? 0,coverAsset:s?.cover,coverTick:s?.tick))
         }
         try Task.checkCancellation()
+        if recentLimit != nil {
+            // A first-page request must not reset an otherwise useful full
+            // cache. Keep selected fresh entries first, then bounded old
+            // entries. Every later use still requires an exact stamp match.
+            for path in documents.keys.sorted() where nextDocs.count<capacity && nextDocs[path]==nil {
+                nextDocs[path]=documents[path]
+            }
+            for path in titles.keys.sorted() where nextTitles.count<capacity && nextTitles[path]==nil {
+                nextTitles[path]=titles[path]
+            }
+        }
+        try Task.checkCancellation()
         documents=nextDocs;titles=nextTitles
-        return .init(generation:generation,rows:rows.sorted{$0.modified==$1.modified ? $0.id<$1.id : $0.modified>$1.modified},documentDecodes:decodes,titleReads:reads)
+        let snapshot=MediaIOProjectSnapshot(generation:generation,rows:rows.sorted{$0.modified==$1.modified ? $0.id<$1.id : $0.modified>$1.modified},documentDecodes:decodes,titleReads:reads)
+        return .init(snapshot:snapshot,admittedCount:count)
     }
 }

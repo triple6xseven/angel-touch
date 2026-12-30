@@ -174,6 +174,72 @@ final class MediaIOProjectIndexTests:XCTestCase {
         XCTAssertEqual(titled.rows.map(\.id),over.rows.map(\.id))
     }
 
+    func testRecentPageAvoidsColdDecodesWithoutHidingOlderTitles() async throws {
+        let fm=FileManager.default,root=fm.temporaryDirectory.appendingPathComponent("angel-index-recent-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:root,withIntermediateDirectories:false);defer{try? fm.removeItem(at:root)}
+        let data=try JSONEncoder().encode(Project())
+        func id(_ i:Int)->String {String(format:"00000000-0000-0000-0000-%012d",i)}
+        func url(_ i:Int)->URL {root.appendingPathComponent("draft-"+id(i)+".json")}
+        for i in 0..<513 {
+            try data.write(to:url(i),options:.atomic)
+            // Deterministic equal-timestamp pair within the recent page.
+            try fm.setAttributes([.modificationDate:Date(timeIntervalSince1970:Double(10000+min(i,511)))],ofItemAtPath:url(i).path)
+        }
+        try Data("Older searchable title".utf8).write(to:url(0).deletingPathExtension().appendingPathExtension("title"),options:.atomic)
+        try Data("Newest title".utf8).write(to:url(512).deletingPathExtension().appendingPathExtension("title"),options:.atomic)
+        let index=MediaIOProjectIndex(),generation=UUID()
+        let first=try await index.recent(root:root,generation:generation,limit:24)
+        XCTAssertEqual(first.snapshot.generation,generation)
+        XCTAssertEqual(first.admittedCount,513);XCTAssertFalse(first.isComplete)
+        XCTAssertEqual(first.snapshot.rows.count,24);XCTAssertEqual(first.snapshot.documentDecodes,24)
+        XCTAssertEqual(first.snapshot.titleReads,1)
+        XCTAssertEqual(first.snapshot.rows.prefix(2).map(\.id),[id(511),id(512)])
+        XCTAssertFalse(first.snapshot.rows.contains{$0.title=="Older searchable title"})
+        let warm=try await index.recent(root:root,generation:UUID(),limit:24)
+        XCTAssertEqual(warm.snapshot.documentDecodes,0);XCTAssertEqual(warm.snapshot.titleReads,0)
+        XCTAssertEqual(warm.snapshot.rows,first.snapshot.rows)
+        let full=try await index.refresh(root:root,generation:generation)
+        XCTAssertEqual(full.rows.count,513);XCTAssertEqual(full.documentDecodes,489)
+        XCTAssertEqual(full.titleReads,1);XCTAssertTrue(full.rows.contains{$0.title=="Older searchable title"})
+        XCTAssertEqual(Array(full.rows.prefix(24)),first.snapshot.rows)
+        // The complete cache has 512 entries; a recent request must not
+        // discard all nonselected cached summaries. Only the previously
+        // uncached newest entry is decoded on this first-page request.
+        let again=try await index.recent(root:root,generation:UUID(),limit:24)
+        XCTAssertEqual(again.snapshot.documentDecodes,1)
+        let after=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(after.documentDecodes,1);XCTAssertEqual(after.rows,full.rows)
+        // Rehydrate the page once after the complete-cache eviction. Then
+        // a title-only modification must not re-decode any selected document.
+        let rehydrated=try await index.recent(root:root,generation:UUID(),limit:24)
+        XCTAssertEqual(rehydrated.snapshot.documentDecodes,1)
+        try Data("Revised newest".utf8).write(to:url(512).deletingPathExtension().appendingPathExtension("title"),options:.atomic)
+        let edited=try await index.recent(root:root,generation:UUID(),limit:24)
+        XCTAssertEqual(edited.snapshot.documentDecodes,0)
+        XCTAssertEqual(edited.snapshot.titleReads,1);XCTAssertEqual(edited.snapshot.rows.first{$0.id==id(512)}?.title,"Revised newest")
+        do {_=try await index.recent(root:root,generation:UUID(),limit:0);XCTFail("zero page limit accepted")}catch MediaIOIssue.limit{}
+        do {_=try await index.recent(root:root,generation:UUID(),limit:129);XCTFail("oversized page accepted")}catch MediaIOIssue.limit{}
+    }
+
+    func testRecentSmallWorkspaceAndOversizeTitle() async throws {
+        let fm=FileManager.default,root=fm.temporaryDirectory.appendingPathComponent("angel-index-recent-small-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:root,withIntermediateDirectories:false);defer{try? fm.removeItem(at:root)}
+        let before=try await MediaIOProjectIndex().recent(root:root,generation:UUID())
+        XCTAssertTrue(before.isComplete);XCTAssertEqual(before.admittedCount,0)
+        let document=root.appendingPathComponent("project.json"),title=root.appendingPathComponent("project.title")
+        try Data([0]).write(to:document);let handle=try FileHandle(forWritingTo:document)
+        try handle.truncate(atOffset:64*1024*1024+1);try handle.close()
+        try Data("Still visible".utf8).write(to:title)
+        let index=MediaIOProjectIndex(),page=try await index.recent(root:root,generation:UUID())
+        XCTAssertTrue(page.isComplete);XCTAssertEqual(page.admittedCount,1)
+        XCTAssertEqual(page.snapshot.documentDecodes,0);XCTAssertEqual(page.snapshot.rows.first?.title,"Still visible")
+        XCTAssertNil(page.snapshot.rows.first?.clipCount)
+        try JSONEncoder().encode(Project()).write(to:document,options:.atomic)
+        let recovered=try await index.recent(root:root,generation:UUID())
+        XCTAssertTrue(recovered.isComplete);XCTAssertEqual(recovered.snapshot.documentDecodes,1)
+        XCTAssertEqual(recovered.snapshot.rows.first?.clipCount,0)
+    }
+
     func testCorruptAndSymlinksDoNotBecomeValidRows() async throws {
         let fm=FileManager.default,root=fm.temporaryDirectory.appendingPathComponent("angel-index-"+UUID().uuidString,isDirectory:true)
         try fm.createDirectory(at:root,withIntermediateDirectories:false);defer{try? fm.removeItem(at:root)}
