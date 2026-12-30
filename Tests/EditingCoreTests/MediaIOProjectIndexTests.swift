@@ -240,6 +240,98 @@ final class MediaIOProjectIndexTests:XCTestCase {
         XCTAssertEqual(recovered.snapshot.rows.first?.clipCount,0)
     }
 
+    func testRecentPageReordersAfterSaveAndPreservesGlobalArchive() async throws {
+        let fm=FileManager.default,root=fm.temporaryDirectory.appendingPathComponent("angel-index-recent-mutate-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:root,withIntermediateDirectories:false);defer{try? fm.removeItem(at:root)}
+        func id(_ i:Int)->String {String(format:"00000000-0000-0000-0000-%012d",i)}
+        func url(_ i:Int)->URL {root.appendingPathComponent("draft-"+id(i)+".json")}
+        let encoder=JSONEncoder(),empty=try encoder.encode(Project())
+        let asset=MediaAsset(filename:"AAA Archive.mov",kind:.video,durationTicks:1200)
+        let archive=Project(assets:[asset],clips:(0..<7).map {
+            Clip(assetID:asset.id,sourceDurationTicks:600,timelineStartTicks:Int64($0)*600)
+        })
+        try archive.validate()
+        let archiveBytes=try encoder.encode(archive)
+        for i in 0..<26 {
+            try (i==0 ? archiveBytes:empty).write(to:url(i),options:.atomic)
+            try fm.setAttributes([.modificationDate:Date(timeIntervalSince1970:Double(10000+i))],ofItemAtPath:url(i).path)
+        }
+        let index=MediaIOProjectIndex(),oldGeneration=UUID()
+        let first=try await index.recent(root:root,generation:oldGeneration,limit:24)
+        XCTAssertEqual(first.snapshot.documentDecodes,24)
+        XCTAssertEqual(first.admittedCount,26);XCTAssertFalse(first.isComplete)
+        XCTAssertFalse(first.snapshot.rows.contains{$0.id==id(0)})
+        let full=try await index.refresh(root:root,generation:oldGeneration)
+        XCTAssertEqual(full.documentDecodes,2);XCTAssertEqual(full.rows.count,26)
+        let oldest=try XCTUnwrap(full.rows.first{$0.id==id(0)})
+        XCTAssertEqual(oldest.fallbackTitle,"AAA Archive");XCTAssertEqual(oldest.clipCount,7)
+        XCTAssertEqual(full.rows.max{($0.clipCount ?? -1)<($1.clipCount ?? -1)}?.id,id(0))
+        XCTAssertEqual(oldest.durationTicks,4200)
+        // Save an older project, preserving its actual canonical contents.
+        try archiveBytes.write(to:url(0),options:.atomic)
+        try fm.setAttributes([.modificationDate:Date(timeIntervalSince1970:11000)],ofItemAtPath:url(0).path)
+        let newGeneration=UUID(),saved=try await index.recent(root:root,generation:newGeneration,limit:24)
+        XCTAssertEqual(saved.snapshot.generation,newGeneration)
+        XCTAssertEqual(saved.snapshot.documentDecodes,1);XCTAssertEqual(saved.snapshot.rows.first?.id,id(0))
+        XCTAssertEqual(saved.snapshot.rows.first?.clipCount,7)
+        XCTAssertEqual(first.snapshot.generation,oldGeneration)
+        XCTAssertFalse(first.snapshot.rows.contains{$0.id==id(0)})
+        let title=url(0).deletingPathExtension().appendingPathExtension("title")
+        try Data("Archive A".utf8).write(to:title,options:.atomic)
+        let named=try await index.recent(root:root,generation:UUID(),limit:24)
+        XCTAssertEqual(named.snapshot.documentDecodes,0);XCTAssertEqual(named.snapshot.titleReads,1)
+        XCTAssertEqual(named.snapshot.rows.first?.title,"Archive A")
+        // Equal-size atomic replacement with the same mtime must invalidate the
+        // independently stamped title; mtime/length alone are insufficient.
+        let oldDate=try XCTUnwrap(try title.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate)
+        try Data("Archive B".utf8).write(to:title,options:.atomic)
+        try fm.setAttributes([.modificationDate:oldDate],ofItemAtPath:title.path)
+        let renamed=try await index.recent(root:root,generation:UUID(),limit:24)
+        XCTAssertEqual(renamed.snapshot.documentDecodes,0);XCTAssertEqual(renamed.snapshot.titleReads,1)
+        XCTAssertEqual(renamed.snapshot.rows.first?.title,"Archive B")
+        XCTAssertEqual(try Data(contentsOf:url(0)),archiveBytes)
+        try fm.removeItem(at:url(0)) // orphan title must not reappear as a project
+        let removed=try await index.recent(root:root,generation:UUID(),limit:24)
+        XCTAssertEqual(removed.admittedCount,25);XCTAssertEqual(removed.snapshot.documentDecodes,0)
+        XCTAssertFalse(removed.snapshot.rows.contains{$0.id==id(0)})
+        XCTAssertEqual(removed.snapshot.rows.first?.id,id(25))
+    }
+
+    func testRecentPageRootIsolationAndPrecancelledRequest() async throws {
+        let fm=FileManager.default,root=fm.temporaryDirectory.appendingPathComponent("angel-index-recent-roots-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:root,withIntermediateDirectories:false);defer{try? fm.removeItem(at:root)}
+        let a=root.appendingPathComponent("A"),b=root.appendingPathComponent("B")
+        let bytes=try JSONEncoder().encode(Project()),date=Date(timeIntervalSince1970:10000)
+        for (dir,title) in [(a,"Root A"),(b,"Root B")] {
+            try fm.createDirectory(at:dir,withIntermediateDirectories:false)
+            let doc=dir.appendingPathComponent("project.json"),name=dir.appendingPathComponent("project.title")
+            try bytes.write(to:doc,options:.atomic);try Data(title.utf8).write(to:name,options:.atomic)
+            try fm.setAttributes([.modificationDate:date],ofItemAtPath:doc.path)
+            try fm.setAttributes([.modificationDate:date],ofItemAtPath:name.path)
+        }
+        let index=MediaIOProjectIndex(),ga=UUID(),gb=UUID()
+        let pa=try await index.recent(root:a,generation:ga)
+        XCTAssertTrue(pa.isComplete);XCTAssertEqual(pa.snapshot.rows.first?.title,"Root A")
+        let canceled=Task { () throws -> MediaIORecentProjectPage in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await index.recent(root:b,generation:gb)
+        }
+        do {_=try await canceled.value;XCTFail("cancelled request returned a page")}
+        catch is CancellationError {}
+        let warmA=try await index.recent(root:a,generation:ga)
+        XCTAssertEqual(warmA.snapshot.documentDecodes,0);XCTAssertEqual(warmA.snapshot.titleReads,0)
+        let pb=try await index.recent(root:b,generation:gb)
+        XCTAssertTrue(pb.isComplete);XCTAssertEqual(pb.snapshot.generation,gb)
+        XCTAssertEqual(pb.snapshot.documentDecodes,1);XCTAssertEqual(pb.snapshot.titleReads,1)
+        XCTAssertEqual(pb.snapshot.rows.first?.id,"legacy");XCTAssertEqual(pb.snapshot.rows.first?.title,"Root B")
+        let back=try await index.recent(root:a,generation:UUID())
+        XCTAssertEqual(back.snapshot.documentDecodes,0);XCTAssertEqual(back.snapshot.titleReads,0)
+        XCTAssertEqual(back.snapshot.rows,pa.snapshot.rows)
+        XCTAssertEqual(pa.snapshot.generation,ga);XCTAssertEqual(pa.snapshot.rows.first?.title,"Root A")
+        // Distinct generation tokens and immutable pages enable the host to
+        // discard stale results; this does not assert that the host does so.
+    }
+
     func testCorruptAndSymlinksDoNotBecomeValidRows() async throws {
         let fm=FileManager.default,root=fm.temporaryDirectory.appendingPathComponent("angel-index-"+UUID().uuidString,isDirectory:true)
         try fm.createDirectory(at:root,withIntermediateDirectories:false);defer{try? fm.removeItem(at:root)}
