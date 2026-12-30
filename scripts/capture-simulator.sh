@@ -160,12 +160,12 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native render smoke test did not pass; see ZXC-smoke-receipt.json")
 if not any("FAST_CROP_BATCH_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Fast crop real pixel/journal fixture missing")
-for marker in ("MARKUP_PNG_V1", "MARKUP_CROP_V2", "CAMERA_PATH_V1", "BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1"):
+for marker in ("CINEMATIC_LOOKS_V1", "MARKUP_PNG_V1", "MARKUP_CROP_V2", "PIXELSNAP_NESTED_V2", "QUICK_PHOTO_V1", "QUICK_PHOTO_TARGET_V1", "QUICK_PHOTO_COPY_QUEUE_V1", "CAMERA_PATH_V1", "BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1", "PROJECT_SIZE_V1"):
     if not any(marker in observation for observation in receipt.get("observations", [])):
         sys.exit("Missing required photo integration proof: " + marker)
 print("Native render, retouch, background blur, Photo Studio crop and fast crop batch smoke receipts passed")
 PY
-for name in ZXC-camera-path-red.png ZXC-camera-path-green.png Angel-markup-source.png Angel-markup-result.png; do
+for name in ZXC-camera-path-red.png ZXC-camera-path-green.png Angel-markup-source.png Angel-markup-result.png Angel-quick-photo-cutout.png Angel-quick-photo-sticker.png Angel-quick-photo-rotated.png Angel-quick-photo-left.png Angel-quick-photo-right.png Angel-quick-photo-queued.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   file -b "$actual" | grep -q '^PNG image data,'
@@ -185,6 +185,12 @@ with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native highlight smoke test did not pass; see ZXC-highlight-receipt.json")
+if not any("ANALYSIS_CACHE_CLEAR_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native analysis cache clearing proof missing")
+if not any("ADJUSTMENT_RULER_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native adjustment ruler lifecycle proof missing")
+if not any("PROJECT_COVER_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native high-resolution project cover proof missing")
 print("Native highlight smoke receipt passed")
 PYTEST
 # This PNG is a decoded frame of the real captioned MP4, not a UI
@@ -290,7 +296,7 @@ xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 for lang in en ru; do
   plutil -lint "$APP/$lang.lproj/Localizable.strings" "$APP/$lang.lproj/InfoPlist.strings"
 done
-launch --angel-photo-demo -AppleLanguages "(ru)" -AppleLocale ru_RU
+launch --angel-photo-demo --angel-glass-demo --angel-precision-rulers -AppleLanguages "(ru)" -AppleLocale ru_RU
 wait_file "$DATA/tmp/angel-photo-ready" 75
 # Dot B's photo-ready marker follows the actor history checks. Preserve their
 # actual independently produced receipt and fail if any required witness is absent.
@@ -308,6 +314,7 @@ assert all(history.get(key) == value for key, value in expected.items()), histor
 assert 0 <= int(history["pngMaxChannelDelta"]) <= 1, history
 assert 1 <= int(history["actualBatchAccepted"]) <= 2, history
 assert "MASK_INFERENCE_V1" in history["maskInference"], history
+assert "PHOTO_STATUS_OVERLAY_V1" in history["photoStatusLayout"], history
 assert smoke.get("ok") is True, smoke
 observations = " ".join(smoke.get("observations", []))
 for marker in ("RETOUCH_V1", "LIGHT_MATCH_V1", "RETOUCH_SCALE_V1", "RETOUCH_DETAIL_V1",
@@ -354,6 +361,8 @@ if not any("BACKGROUND_MOVIE_SNAPSHOT_V1" in observation for observation in rece
     sys.exit("Background movie snapshot native fixture missing")
 if not any("BACKGROUND_IMPORT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background import qualification is missing")
+if not any("FIRST_VIDEO_IMPORT_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("First video import qualification missing")
 print("Nonmodal scan, crop, import and snapshot export smoke passed")
 PYSCANUI
 assert_alive
@@ -373,9 +382,15 @@ with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native privacy smoke did not pass; see Angel-privacy-receipt.json")
+if not any("PLATE_OCR_PROPOSALS_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Local plate OCR proposal qualification missing")
+if not any("BIDIRECTIONAL_PRIVACY_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Middle-frame tracking proof missing")
+if not any("PRIVACY_DRAW_REGION_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Direct raw privacy geometry proof missing")
 print("Native privacy smoke receipt passed")
 PYPRIVACY
-for name in Angel-privacy-before.png Angel-privacy-blur.png Angel-privacy-tracked-cover.png; do
+for name in Angel-privacy-before.png Angel-privacy-blur.png Angel-privacy-tracked-cover.png Angel-privacy-plate-source.png Angel-privacy-plate-cover.png Angel-privacy-anchor-before.png Angel-privacy-anchor-after.png Angel-privacy-drawn-cover.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   file -b "$actual" | grep -q '^PNG image data,'
@@ -410,9 +425,9 @@ assert_alive
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 launch --angel-speed-smoke
 speed="$DATA/tmp/angel-speed-receipt.json"
-wait_file "$speed" 300
+wait_file "$speed" 420
 cp "$speed" "$OUT/Angel-speed-receipt.json"
-for fixture in Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4; do
+for fixture in Angel-silent-split.mp4 Angel-silent-split-native-control.mp4 Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4; do
   if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
 done
 python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
@@ -421,6 +436,8 @@ with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native speed smoke did not pass; see Angel-speed-receipt.json")
+if not any("SILENT_SPLIT_GRID_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Silent split picture grid witness missing")
 if not any("VELOCITY_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Variable-rate native smoke marker missing")
 if not any("VELOCITY_SMOOTH_JOIN_V1" in observation for observation in receipt.get("observations", [])):
@@ -596,3 +613,19 @@ wait_file "$DATA/tmp/angel-markup-ready" 60
 sleep 2
 screenshot "$OUT/25-fast-markup.png"
 assert_alive
+
+# Read-only original comparison: same seeded photo and exact same edit recipe.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-markup-ready"
+launch --angel-markup-demo --angel-markup-compare
+wait_file "$DATA/tmp/angel-markup-ready" 60
+[[ "$(cat "$DATA/tmp/angel-markup-ready")" == original-read-only ]]
+screenshot "$OUT/26-fast-photo-original.png"
+assert_alive
+python3 - "$OUT/25-fast-markup.png" "$OUT/26-fast-photo-original.png" <<'PYCOMPARE'
+import hashlib, struct, sys
+images = [open(path, "rb").read() for path in sys.argv[1:]]
+assert all(image.startswith(b"\x89PNG\r\n\x1a\n") for image in images)
+assert struct.unpack(">II", images[0][16:24]) == struct.unpack(">II", images[1][16:24])
+assert hashlib.sha256(images[0]).digest() != hashlib.sha256(images[1]).digest(), "Original and edited comparison must produce distinct native screens"
+PYCOMPARE

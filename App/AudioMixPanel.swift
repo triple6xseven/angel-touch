@@ -288,9 +288,9 @@ struct AudioMixPanel: View {
                 Image(systemName: gainPercent == 0 ? "speaker.slash" : "speaker.wave.2")
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                Slider(value: Binding(get: { Double(gainPercent) }, set: { value in
+                AdjustmentRuler(value: Binding(get: { Double(gainPercent) }, set: { value in
                     if value.isFinite { setGain(Int(min(100, max(0, value)).rounded())) }
-                }), in: 0...100, step: 1)
+                }), range: 0...100, step: 1, label: "Base volume")
                     .frame(minHeight: 44)
                     .accessibilityLabel("Base volume")
                     .accessibilityValue("\(gainPercent) percent")
@@ -328,7 +328,7 @@ struct AudioMixPanel: View {
                 }.buttonStyle(.plain).disabled(ticks(side) >= maximum(side))
                     .accessibilityLabel("Lengthen " + title.lowercased() + " by 0.1 seconds")
             }
-            Slider(value: fadeFraction(side), in: 0...1)
+            AdjustmentRuler(value: fadeFraction(side), range: 0...1, label: title + " duration")
                 .frame(minHeight: 44)
                 .disabled(maximum(side) == 0)
                 .accessibilityLabel(title + " duration")

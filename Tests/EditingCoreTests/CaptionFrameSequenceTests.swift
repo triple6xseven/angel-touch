@@ -185,4 +185,29 @@ final class CaptionFrameSequenceTests: XCTestCase {
         XCTAssertTrue(sequence.isComplete)
     }
 
+
+    func testBoundedTerminalRecoveryForActual401Of405Failure() throws {
+        var sequence = try XCTUnwrap(CaptionFrameSequence(durationTicks: 8100))
+        XCTAssertEqual(sequence.frameCount,405)
+        XCTAssertNil(sequence.terminalRecoveryTick)
+        for i in Int64(0)..<398 { XCTAssertTrue(sequence.accept(tick:i*20)) }
+        XCTAssertNil(sequence.terminalRecoveryTick) // seven missing: fail closed
+        for i in Int64(398)..<401 { XCTAssertTrue(sequence.accept(tick:i*20)) }
+        for i in Int64(401)..<405 {
+            XCTAssertEqual(sequence.terminalRecoveryTick,i*20)
+            let before=sequence
+            XCTAssertFalse(sequence.accept(tick:(i+1)*20))
+            XCTAssertEqual(sequence,before)
+            XCTAssertTrue(sequence.accept(tick:i*20))
+        }
+        XCTAssertTrue(sequence.isComplete)
+        XCTAssertNil(sequence.terminalRecoveryTick)
+        var one=try XCTUnwrap(CaptionFrameSequence(durationTicks:1))
+        XCTAssertEqual(one.terminalRecoveryTick,0)
+        XCTAssertTrue(one.accept(tick:0))
+        XCTAssertNil(one.terminalRecoveryTick)
+        let empty=try XCTUnwrap(CaptionFrameSequence(durationTicks:120))
+        XCTAssertNil(empty.terminalRecoveryTick)
+    }
+
 }

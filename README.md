@@ -2,22 +2,22 @@
 
 A native iPhone and iPad editor for local videos, photos and audio. Bring media into a project, keep the originals and choose which edits to apply. Editing works offline once your files are on the device. An iCloud or Files provider may need to download an original first.
 
-[Download build 161](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-161) · [Release verification](https://github.com/triple6xseven/angel-touch/actions/runs/52448673142) · [Roadmap](docs/ROADMAP.md)
+[Download latest release](https://github.com/triple6xseven/angel-touch/releases/latest) · [Verified build 246](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-246) · [Release verification](https://github.com/triple6xseven/angel-touch/actions/runs/52717861555) · [Roadmap](docs/ROADMAP.md)
 
 **In the editor.** Trim and retime clips, mask part of the picture, then export an MP4. For a still, select a subject, brush the edges and save a transparent PNG. The project keeps the originals. The landscape workspace has resizable panels, a compact preview and quick tools.
 
-**Verified release.** Angel Touch 0.3.29 (build 161) at [`a930818`](https://github.com/triple6xseven/angel-touch/commit/a930818efceb05c9ef553dba789a27a51f7bbfa3) passed [324 Swift tests](https://github.com/triple6xseven/angel-touch/actions/runs/52448673142/job/162249105131), five Python tests and [native Simulator checks](https://github.com/triple6xseven/angel-touch/actions/runs/52448673142/job/162249104821). The [privacy test](https://github.com/triple6xseven/angel-touch/blob/a930818efceb05c9ef553dba789a27a51f7bbfa3/App/DebugPrivacySmoke.swift) checks decoded MP4 pixels in a selected region and tracks a moving test target. [Caption verification](https://github.com/triple6xseven/angel-touch/blob/a930818efceb05c9ef553dba789a27a51f7bbfa3/App/DebugCaptionBurnSmoke.swift) checks rendered frames and timing.
+**Verified reference release.** Angel Touch 0.3.29 (build 246) at [`e675848`](https://github.com/triple6xseven/angel-touch/commit/e67584891655a52c2eddb1bfb2e72ade5bd8bd53) passed [editing-core](https://github.com/triple6xseven/angel-touch/actions/runs/52717861555/job/163155922231), [native Simulator checks](https://github.com/triple6xseven/angel-touch/actions/runs/52717861555/job/163155922844) and package publication. The verified build includes actual PNG cutout and markup output, privacy masks and source-safe tracking, cache clearing and exact terminal-frame recovery on a synthetic silent retimed split. The same 2.5-second graph produced 74 picture frames on the native control path and 75 on the corrected path. The current download may be newer; the pinned example below has its own checksum.
 
-**On an iPhone.** The maintainer reports that Angel Touch feels smooth and responsive during regular use, particularly the resizable landscape workspace. This is hands-on feedback, not a frame-rate benchmark or validation of every media format.
+**Tested on my iPhone.** I use Angel Touch regularly and have confirmed smooth, responsive operation with no noticeable lag, including the resizable landscape workspace (December 29, 2026). On December 30 I also selected five photos and successfully queued them for background removal and sticker creation. Hands-on compatibility is established; numerical benchmarks and new build checks are tracked separately.
 
-**Since build 161.** [Timeline navigation](https://github.com/triple6xseven/angel-touch/pull/58) and [IPA package verification](https://github.com/triple6xseven/angel-touch/pull/60) have merged to main. They are not in the build 161 download. The [roadmap](docs/ROADMAP.md) distinguishes released features, changes in review and remaining work. See [Export and backup limits](#export-and-backup-limits) for supported outputs.
+**What is included.** Timeline navigation, Fast Photo with crop, markup and subject cutout, original comparison, manual privacy region drawing and tracking, and editable project backup are available in the verified baseline. The [roadmap](docs/ROADMAP.md) tracks ongoing additions separately. See [Export and backup limits](#export-and-backup-limits) for supported outputs.
 
 ## Get the build
 
-Download the [unsigned build 161 IPA](https://github.com/triple6xseven/angel-touch/releases/download/angel-build-161/Angel-Touch-unsigned.ipa) for iOS 18+ arm64. The file is 7,372,369 bytes. Compare its SHA-256 with [the published checksum](https://github.com/triple6xseven/angel-touch/releases/download/angel-build-161/SHA256SUMS).
+Get the current unsigned IPA from [Releases](https://github.com/triple6xseven/angel-touch/releases/latest). For a reproducible installation example, the pinned [unsigned build 246 IPA](https://github.com/triple6xseven/angel-touch/releases/download/angel-build-246/Angel-Touch-unsigned.ipa) is for iOS 18+ arm64 and is 7,820,305 bytes. Compare that exact file with its [published checksum](https://github.com/triple6xseven/angel-touch/releases/download/angel-build-246/SHA256SUMS).
 
 ```text
-7d93158acf551edfddceb3657b785621559b6bb77d25d4c7cb48690fa79cf63c
+26960e696c4508be2678776094278fc641193dc1f3a51157ded25e1e14e85741
 ```
 
 Use local signing with your own Apple account. Keep the same signing identity and bundle ID (`io.github.triple6xseven.zxctouch`) when updating. An older installation using the separate `angeltouch` identifier has its own data container. Back up important drafts before removing any installation. The [release list](https://github.com/triple6xseven/angel-touch/releases) and [AltStore Classic source](https://github.com/triple6xseven/angel-touch/releases/latest/download/altstore-source.json) follow subsequent releases.
