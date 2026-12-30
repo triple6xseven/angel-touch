@@ -5,6 +5,8 @@ import EditingCore
 
 struct StudioControls: View {
     @Environment(\.editorPalette) private var palette
+    @AppStorage(AdjustmentRulerPreference.storageKey) private var precisionRulers =
+        AdjustmentRulerPreference.defaultEnabled
     @ObservedObject var session: StudioSession
     let tool: StudioTool
     @Binding var brush: StudioBrush
@@ -270,8 +272,24 @@ struct StudioControls: View {
         })
         return HStack(spacing: 8) {
             Text(LocalizedStringKey(label)).font(.caption.weight(.semibold)).frame(minWidth: 66, alignment: .leading)
-            AdjustmentRuler(value: binding, range: range, neutral: reset, label: label) { active in
-                if active { session.startGesture() } else { session.endGesture() }
+            if precisionRulers {
+                AdjustmentRuler(value: binding, range: range, neutral: reset, label: label) { active in
+                    if active { session.startGesture() } else { session.endGesture() }
+                }
+            } else {
+                VStack(spacing:0) {
+                    Slider(value: binding, in: range, onEditingChanged: { active in
+                        if active { session.startGesture() } else { session.endGesture() }
+                    }).accessibilityLabel(Text(LocalizedStringKey(label))).frame(minHeight:33)
+                    Canvas { context,size in
+                        for i in 0...20 {
+                            let x=CGFloat(i)*size.width/20
+                            var tick=Path();tick.move(to:CGPoint(x:x,y:0))
+                            tick.addLine(to:CGPoint(x:x,y:i.isMultiple(of:5) ? 8:4))
+                            context.stroke(tick,with:.color(i.isMultiple(of:5) ? palette.mint.opacity(0.7):palette.hairline),lineWidth:1)
+                        }
+                    }.frame(height:9).padding(.horizontal,12).allowsHitTesting(false).accessibilityHidden(true)
+                }.frame(minHeight:44)
             }
             Button { binding.wrappedValue = reset } label: {
                 Text(binding.wrappedValue, format: .number.precision(.fractionLength(2)))

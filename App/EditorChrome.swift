@@ -16,11 +16,11 @@ struct EditorGlass: ViewModifier {
         if reduceTransparency || contrast == .increased {
             content.background(palette.panel, in: shape)
                 .overlay { shape.strokeBorder(palette.hairline).allowsHitTesting(false) }
-        } else if palette.theme == .experimentalGlass {
+        } else if palette.theme == .angelGlass {
             // The optical response changes only decoration. The editor's
             // layout and control hit regions never scale or move.
             content.background {
-                ExperimentalGlassSurface(radius: radius, pressed: pressed,
+                AngelGlassSurface(radius: radius, pressed: pressed,
                                          reduceMotion: reduceMotion)
             }
             .simultaneousGesture(LongPressGesture(minimumDuration: 0.01, maximumDistance: 12)
@@ -36,7 +36,7 @@ struct EditorGlass: ViewModifier {
 /// One native material, a pearlescent directional lens and two fine edge
 /// highlights. No capture of the media, no persistent render loop, no
 /// deformation of the app content. A press animates the optical surface only.
-private struct ExperimentalGlassSurface: View {
+private struct AngelGlassSurface: View {
     @Environment(\.editorPalette) private var palette
     let radius: CGFloat
     let pressed: Bool

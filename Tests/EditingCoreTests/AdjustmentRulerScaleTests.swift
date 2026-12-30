@@ -1,7 +1,22 @@
 import XCTest
+import Foundation
 @testable import EditingCore
 
 final class AdjustmentRulerScaleTests: XCTestCase {
+    func testPrecisionRulerIsSeparateAndOffByDefault() throws {
+        let suite = "angel.ruler.preference.tests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertFalse(AdjustmentRulerPreference.defaultEnabled)
+        XCTAssertNil(defaults.object(forKey: AdjustmentRulerPreference.storageKey))
+        defaults.register(defaults: [AdjustmentRulerPreference.storageKey: AdjustmentRulerPreference.defaultEnabled])
+        XCTAssertFalse(defaults.bool(forKey: AdjustmentRulerPreference.storageKey))
+        defaults.set(true, forKey: AdjustmentRulerPreference.storageKey)
+        XCTAssertTrue(defaults.bool(forKey: AdjustmentRulerPreference.storageKey))
+        defaults.set(false, forKey: AdjustmentRulerPreference.storageKey)
+        XCTAssertFalse(defaults.bool(forKey: AdjustmentRulerPreference.storageKey))
+    }
+
     func testRangeAndDrag() throws {
         let scale = try XCTUnwrap(AdjustmentRulerScale(range: 0...1, neutral: 1))
         XCTAssertEqual(scale.dragged(from: 0.5, translation: -50, travel: 100), 1)

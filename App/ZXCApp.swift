@@ -1,12 +1,18 @@
 import SwiftUI
+import EditingCore
 
 @main
 struct ZXCApp: App {
     @AppStorage(EditorTheme.storageKey) private var appearance = EditorTheme.classic.rawValue
     init() {
 #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--angel-experimental-glass") {
-            UserDefaults.standard.set(EditorTheme.experimentalGlass.rawValue, forKey: EditorTheme.storageKey)
+        if ProcessInfo.processInfo.arguments.contains("--angel-precision-rulers") {
+            UserDefaults.standard.set(true, forKey: AdjustmentRulerPreference.storageKey)
+        } else if ProcessInfo.processInfo.arguments.contains("--angel-theme-demo") {
+            UserDefaults.standard.set(false, forKey: AdjustmentRulerPreference.storageKey)
+        }
+        if ProcessInfo.processInfo.arguments.contains("--angel-glass-demo") {
+            UserDefaults.standard.set(EditorTheme.angelGlass.rawValue, forKey: EditorTheme.storageKey)
         } else if ProcessInfo.processInfo.arguments.contains("--angel-theme-demo") {
             UserDefaults.standard.set(EditorTheme.cuteAngel.rawValue, forKey: EditorTheme.storageKey)
         }

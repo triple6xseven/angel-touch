@@ -294,7 +294,7 @@ xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 for lang in en ru; do
   plutil -lint "$APP/$lang.lproj/Localizable.strings" "$APP/$lang.lproj/InfoPlist.strings"
 done
-launch --angel-photo-demo --angel-experimental-glass -AppleLanguages "(ru)" -AppleLocale ru_RU
+launch --angel-photo-demo --angel-glass-demo --angel-precision-rulers -AppleLanguages "(ru)" -AppleLocale ru_RU
 wait_file "$DATA/tmp/angel-photo-ready" 75
 # Dot B's photo-ready marker follows the actor history checks. Preserve their
 # actual independently produced receipt and fail if any required witness is absent.

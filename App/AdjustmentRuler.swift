@@ -11,6 +11,8 @@ struct AdjustmentRuler: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.layoutDirection) private var direction
     @Environment(\.isEnabled) private var enabled
+    @AppStorage(AdjustmentRulerPreference.storageKey) private var precisionEnabled =
+        AdjustmentRulerPreference.defaultEnabled
     @AppStorage(AdjustmentRuler.hapticsKey) private var haptics = true
     @Binding var value: Double
     let range: ClosedRange<Double>
@@ -20,7 +22,7 @@ struct AdjustmentRuler: View {
     var onEditingChanged: (Bool) -> Void = { _ in }
 
     var body: some View {
-        if let scale = AdjustmentRulerScale(range: range, step: step, neutral: neutral),
+        if precisionEnabled, let scale = AdjustmentRulerScale(range: range, step: step, neutral: neutral),
            !typeSize.isAccessibilitySize, direction == .leftToRight {
             NativeRuler(value: $value, scale: scale, label: NSLocalizedString(label, comment: ""),
                         enabled: enabled, haptics: haptics, accent: UIColor(palette.mint),
@@ -28,10 +30,10 @@ struct AdjustmentRuler: View {
                 .frame(minWidth: 44, minHeight: 44, maxHeight: 44)
         } else if let step {
             Slider(value: $value, in: range, step: step, onEditingChanged: onEditingChanged)
-                .accessibilityLabel(Text(LocalizedStringKey(label))).frame(minHeight: 44)
+                .accessibilityLabel(Text(LocalizedStringKey(label)))
         } else {
             Slider(value: $value, in: range, onEditingChanged: onEditingChanged)
-                .accessibilityLabel(Text(LocalizedStringKey(label))).frame(minHeight: 44)
+                .accessibilityLabel(Text(LocalizedStringKey(label)))
         }
     }
 }

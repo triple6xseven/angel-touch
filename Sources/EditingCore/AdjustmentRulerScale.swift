@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 
+/// Independent opt-in. Existing installations have no such key and keep
+/// the legacy native controls until explicitly choosing precision rulers.
+public enum AdjustmentRulerPreference {
+    public static let storageKey = "angel.adjustment.precisionRuler.v1"
+    public static let defaultEnabled = false
+}
+
 /// Shared, input-only ruler geometry. UI chrome never changes a saved range.
 public struct AdjustmentRulerScale: Equatable, Sendable {
     public let range: ClosedRange<Double>

@@ -2,14 +2,14 @@ import SwiftUI
 import EditingCore
 
 enum EditorTheme: String, CaseIterable {
-    case classic, cuteAngel, experimentalGlass
+    case classic, cuteAngel, angelGlass
     static let storageKey = "angel.appearance.v1"
 
     var title: LocalizedStringKey {
         switch self {
         case .classic: "Classic"
         case .cuteAngel: "Cute Angel"
-        case .experimentalGlass: "Experimental Glass"
+        case .angelGlass: "Angel Glass"
         }
     }
 
@@ -17,7 +17,7 @@ enum EditorTheme: String, CaseIterable {
         switch self {
         case .classic: .classic
         case .cuteAngel: .cuteAngel
-        case .experimentalGlass: .experimentalGlass
+        case .angelGlass: .angelGlass
         }
     }
 }
@@ -53,8 +53,8 @@ struct EditorPalette {
         hairline: Color(red: 0.95, green: 0.82, blue: 1.0).opacity(0.21)
     )
 
-    static let experimentalGlass = Self(
-        theme: .experimentalGlass,
+    static let angelGlass = Self(
+        theme: .angelGlass,
         ground: Color(red: 0.045, green: 0.047, blue: 0.087),
         panel: Color(red: 0.12, green: 0.10, blue: 0.19),
         raised: Color(red: 0.24, green: 0.22, blue: 0.34),
@@ -131,6 +131,8 @@ struct EditorSettings: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage(EditorTheme.storageKey) private var selected = EditorTheme.classic.rawValue
+    @AppStorage(AdjustmentRulerPreference.storageKey) private var precisionRulers =
+        AdjustmentRulerPreference.defaultEnabled
     @AppStorage(AdjustmentRuler.hapticsKey) private var tactileFeedback = true
     @AppStorage(WorkspaceStartup.resumeKey) private var resumeLastProject = false
     @AppStorage(FastCropOutputMode.storageKey) private var fastCropMode = FastCropOutputMode.copies.rawValue
@@ -149,6 +151,11 @@ struct EditorSettings: View {
                         themeRow(theme)
                     }
                     Text("Interaction").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Toggle("Precision rulers", isOn: $precisionRulers)
+                        .padding(12).background(palette.raised, in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityIdentifier("settings.precisionRulers")
+                    Text("Off by default. Keep the existing sliders or try the new interactive rulers.")
+                        .font(.caption).foregroundStyle(.secondary)
                     Toggle("Adjustment haptics", isOn: $tactileFeedback)
                         .padding(12).background(palette.raised, in: RoundedRectangle(cornerRadius: 12))
                         .accessibilityIdentifier("settings.adjustmentHaptics")
@@ -215,7 +222,7 @@ struct EditorSettings: View {
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Text(theme.title).font(.headline)
-                    if theme == .experimentalGlass {
+                    if theme == .angelGlass {
                         Text("Responsive glass · optional").font(.caption).foregroundStyle(.secondary)
                     }
                     HStack(spacing: 4) {
