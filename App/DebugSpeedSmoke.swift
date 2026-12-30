@@ -163,7 +163,8 @@ enum DebugSpeedSmoke {
         let prepared = try await MediaPipeline.prepare(reopened)
         // The shipping graph must route each constant-rate island to its
         // own native lane, while preserving the original four mappings.
-        let rateTracks = try await prepared.composition.loadTracks(withMediaType: .audio)
+        let player = prepared.makePlayerItem()
+        let rateTracks = try await player.asset.loadTracks(withMediaType: .audio)
         var actualRateSpans: [CMTimeMapping] = []
         guard rateTracks.count == 4 else {
             throw Failure(detail: "Constant speed fixture used \(rateTracks.count) native audio lanes, expected four.")
@@ -203,7 +204,6 @@ enum DebugSpeedSmoke {
         let present = try contrast(await frame(raw, at: 0.5))
         let absent = try contrast(await frame(raw, at: 1.5))
         guard absent - present > 1500 else { throw Failure(detail: "Fixture lacks positive/negative picture contrast.") }
-        let player = prepared.makePlayerItem()
         for probe in probes {
             let on = try contrast(await frame(exported, at: probe.present))
             let off = try contrast(await frame(exported, at: probe.absent))
