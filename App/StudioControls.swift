@@ -280,7 +280,8 @@ struct StudioControls: View {
                 VStack(spacing:0) {
                     Slider(value: binding, in: range, onEditingChanged: { active in
                         if active { session.startGesture() } else { session.endGesture() }
-                    }).accessibilityLabel(Text(LocalizedStringKey(label))).frame(minHeight:33)
+                    }).accessibilityLabel(Text(LocalizedStringKey(label)))
+                        .accessibilityIdentifier("photo.adjustment."+label).frame(minHeight:33)
                     Canvas { context,size in
                         for i in 0...20 {
                             let x=CGFloat(i)*size.width/20
@@ -296,6 +297,7 @@ struct StudioControls: View {
                     .font(.caption.monospacedDigit()).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }.accessibilityLabel(Text("Reset \(Text(LocalizedStringKey(label)))"))
                 .accessibilityValue(Text(binding.wrappedValue, format: .number.precision(.fractionLength(2))))
+                .accessibilityIdentifier("photo.adjustment.value."+label)
         }
     }
 }

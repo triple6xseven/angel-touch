@@ -629,3 +629,15 @@ assert all(image.startswith(b"\x89PNG\r\n\x1a\n") for image in images)
 assert struct.unpack(">II", images[0][16:24]) == struct.unpack(">II", images[1][16:24])
 assert hashlib.sha256(images[0]).digest() != hashlib.sha256(images[1]).digest(), "Original and edited comparison must produce distinct native screens"
 PYCOMPARE
+
+# Test the real mounted adjustment control in each opt-in combination. No
+# inherited ancestor identifier or direct model mutation substitutes for drag.
+UI_DERIVED_DATA=$(cd "$(dirname "$APP")/../../.." && pwd)
+xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouchGestures \
+  -configuration Debug -destination "id=$DEVICE" \
+  -derivedDataPath "$UI_DERIVED_DATA" \
+  -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
+  -resultBundlePath "$OUT/Angel-native-ruler-gesture-tests.xcresult" \
+  CODE_SIGNING_ALLOWED=NO test 2>&1 | tee "$OUT/Angel-native-ruler-gesture-tests.log"
+grep -Ei 'testNativeAdjustmentDragAcrossThemes.*passed' "$OUT/Angel-native-ruler-gesture-tests.log"
+printf '%s\n' 'ADJUSTMENT_GESTURE_UI_V1: actual XCTest verifies four theme/ruler combinations, real exposure change and single Undo/Redo.' > "$OUT/Angel-native-ruler-gesture-tests.txt"

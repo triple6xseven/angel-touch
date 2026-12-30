@@ -104,6 +104,7 @@ private final class RulerView: UIView, UIGestureRecognizerDelegate {
         isUserInteractionEnabled = enabled
         accessibilityTraits = enabled ? [.adjustable] : [.adjustable, .notEnabled]
         accessibilityLabel = label
+        accessibilityIdentifier = "adjustment.ruler." + label
         accessibilityValue = String(format: "%.2f", self.value)
         setNeedsDisplay()
     }

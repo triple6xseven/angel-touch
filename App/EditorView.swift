@@ -2026,6 +2026,9 @@ struct EditorView: View {
     @State private var showFastCrop = false
     @State private var fastCropEditSource: URL?
     @State private var studio: StudioRequest?
+#if DEBUG
+    @State private var sliderFixture: PickerOwnedFile?
+#endif
     @State private var showHomeWhenClosed = true
     @State private var showSettings = false
     @State private var pickingFiles = false
@@ -2326,6 +2329,13 @@ struct EditorView: View {
                     receipt = .init(ok: true, observations: [motion, crop, imported, movie])
                 } catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
                 if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
+            }
+            if ProcessInfo.processInfo.arguments.contains("--angel-slider-ui-test") {
+                do {
+                    let file = try RetouchQualification.groupFixture()
+                    sliderFixture = file
+                    studio = StudioRequest(assetURL: file.url)
+                } catch { desk.note = error.localizedDescription }
             }
             if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo"),
                let asset = desk.project.assets.first(where: { $0.kind == .video && $0.filename.hasPrefix("Synthetic-Arcade-") }),
