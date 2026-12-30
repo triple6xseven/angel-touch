@@ -57,6 +57,8 @@ struct SoundShelfView: View {
     @State private var paneWidth: CGFloat = 0
     @State private var batchProgress: SoundShelfBatch?
     @State private var batchReceipt: SoundShelfBatch?
+    @State private var batchFailedNames: [Int: String] = [:]
+    @State private var showingBatchReceipt = false
 
     private var busy: Bool { job != nil || dropping }
     private var narrowed: Bool { favorites || tag != nil || !query.isEmpty }
@@ -104,12 +106,7 @@ struct SoundShelfView: View {
                             }
                         }
                     } footer: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(summary(results.count)).monospacedDigit().accessibilityIdentifier("sound.summary")
-                            if let receipt = batchReceipt {
-                                Text(batchSummary(receipt)).accessibilityIdentifier("sound.batch.receipt")
-                            }
-                        }
+                        Text(summary(results.count)).monospacedDigit().accessibilityIdentifier("sound.summary")
                     }
                     .listRowBackground(palette.panel)
                 } else if loaded {
@@ -127,10 +124,6 @@ struct SoundShelfView: View {
                         .accessibilityIdentifier("sound.empty")
                     }
                     .listRowBackground(palette.panel)
-                }
-                if loaded && catalogue.count == 0, let receipt = batchReceipt {
-                    Section { Text(batchSummary(receipt)).accessibilityIdentifier("sound.batch.receipt") }
-                        .listRowBackground(palette.panel)
                 }
                 if let failure {
                     Section {
@@ -169,12 +162,42 @@ struct SoundShelfView: View {
                 }
                 batchProgress = batch
                 batchReceipt = nil
+                batchFailedNames = [:]
                 begin(.add(urls))
             case .failure(let error):
                 if (error as NSError).code != NSUserCancelledError { failure = soundIssue(error) }
             }
         } onCancellation: {
             choosingFile = false
+        }
+        .sheet(isPresented: $showingBatchReceipt) {
+            if let receipt = batchReceipt {
+                NavigationStack {
+                    List {
+                        Section { Text(batchSummary(receipt)) }
+                        if !receipt.failureReasons.isEmpty {
+                            Section(soundText("Files needing attention")) {
+                                ForEach(receipt.failureReasons.keys.sorted(), id: \.self) { index in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(verbatim: batchFailedNames[index] ?? soundFormat("File %lld", Int64(index + 1)))
+                                            .font(.subheadline.weight(.semibold))
+                                        if let reason = receipt.failureReasons[index] {
+                                            Text(soundIssue(reason)).font(.footnote).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .navigationTitle(soundText("Import results"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(soundText("Close")) { showingBatchReceipt = false }
+                        }
+                    }
+                }
+            }
         }
         .sheet(item: $details, onDismiss: { begin(.refresh) }) { selected in
             MediaDetailsSheet(library: selected, store: store).id(selected.revision)
@@ -279,6 +302,14 @@ struct SoundShelfView: View {
                     Int64(receipt.added), Int64(receipt.duplicates), Int64(receipt.failures), Int64(receipt.remaining))
     }
 
+    private func compactBatchSummary(_ receipt: SoundShelfBatch) -> String {
+        if receipt.failures + receipt.remaining > 0 {
+            return soundFormat("%lld added · %lld need attention", Int64(receipt.added),
+                               Int64(receipt.failures + receipt.remaining))
+        }
+        return soundFormat("%lld added · %lld duplicates", Int64(receipt.added), Int64(receipt.duplicates))
+    }
+
     @ViewBuilder private func transport(_ results: [Item]) -> some View {
         VStack(spacing: 0) {
             if busy {
@@ -301,6 +332,38 @@ struct SoundShelfView: View {
                         }
                         .frame(minHeight: 44).accessibilityIdentifier("sound.cancel")
                     }
+                }
+                .padding(.horizontal, 14)
+                .background(palette.raised)
+            } else if let receipt = batchReceipt {
+                HStack(spacing: 8) {
+                    Button {
+                        showingBatchReceipt = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: receipt.failures + receipt.remaining > 0 ? "exclamationmark.circle" : "checkmark.circle")
+                                .foregroundStyle(receipt.failures + receipt.remaining > 0 ? Color.orange : palette.mint)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(soundText("Import results")).font(.footnote.weight(.semibold))
+                                Text(compactBatchSummary(receipt))
+                                    .font(.caption).lineLimit(1).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.up").font(.caption)
+                        }
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(Text(batchSummary(receipt)))
+                    .accessibilityIdentifier("sound.batch.receipt")
+                    Button {
+                        batchReceipt = nil
+                        batchFailedNames = [:]
+                    } label: {
+                        Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).accessibilityLabel(soundText("Dismiss import results"))
+                    .accessibilityIdentifier("sound.batch.dismiss")
                 }
                 .padding(.horizontal, 14)
                 .background(palette.raised)
@@ -435,6 +498,13 @@ struct SoundShelfView: View {
             case .reload: break
             case .added: clearFilters()
             case .batch(let receipt):
+                if case .add(let urls) = step.work {
+                    batchFailedNames = Dictionary(uniqueKeysWithValues: receipt.failureReasons.keys.compactMap { index in
+                        guard urls.indices.contains(index) else { return nil }
+                        // Session-only basename, never a path or persisted log.
+                        return SoundShelfBatch.safeFailureName(urls[index].lastPathComponent).map { (index, $0) }
+                    })
+                }
                 batchReceipt = receipt
                 if receipt.added > 0 { clearFilters() }
             case .played: return

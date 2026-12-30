@@ -7,6 +7,7 @@ public struct SoundShelfBatch: Equatable, Sendable {
     public enum Result: Equatable, Sendable { case added, duplicate, failed }
     public let total: Int
     public private(set) var results: [Result] = []
+    public private(set) var failureReasons: [Int: SoundShelf.Issue] = [:]
 
     public init?(count: Int) {
         guard (1...Self.maximumCount).contains(count) else { return nil }
@@ -20,11 +21,20 @@ public struct SoundShelfBatch: Equatable, Sendable {
     public var duplicates: Int { results.filter { $0 == .duplicate }.count }
     public var failures: Int { results.filter { $0 == .failed }.count }
 
+    /// Only show a bounded, safe basename in the transient result details.
+    /// A caller must supply lastPathComponent, never a full URL or path.
+    public static func safeFailureName(_ basename: String) -> String? {
+        guard !basename.contains("/"), !basename.contains("\\"), ![".", ".."].contains(basename) else { return nil }
+        return try? SoundShelf.title(String(basename.prefix(SoundShelf.maximumTitleLength)))
+    }
+
     /// Reject a stale or repeated completion rather than advancing twice.
     @discardableResult
-    public mutating func record(_ result: Result, index: Int) -> Bool {
-        guard index == completed, index < total else { return false }
+    public mutating func record(_ result: Result, index: Int, reason: SoundShelf.Issue? = nil) -> Bool {
+        guard index == completed, index < total, reason == nil || result == .failed,
+              reason != .duplicate else { return false }
         results.append(result)
+        if result == .failed { failureReasons[index] = reason ?? .unavailable }
         return true
     }
 }

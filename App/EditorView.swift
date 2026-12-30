@@ -1870,7 +1870,7 @@ private final class CutDesk: ObservableObject {
         let batchReceipt=try await shelf.addBatch([source,duplicate,invalid])
         let libraryItems=try await shelf.list()
         guard batchReceipt.results == [.added,.duplicate,.failed],
-              batchReceipt.remaining==0,libraryItems.count==1,let item=libraryItems.first,
+              batchReceipt.remaining==0,batchReceipt.failureReasons==[2:.unsupported],libraryItems.count==1,let item=libraryItems.first,
               try Data(contentsOf:source)==bytes,try Data(contentsOf:duplicate)==bytes
         else{throw DeskError.selectionChanged}
         let cancelShelf=SoundShelfStore(root:scratch.appendingPathComponent("Cancelled library",isDirectory:true))

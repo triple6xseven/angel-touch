@@ -34,6 +34,7 @@ actor SoundShelfStore {
             for (index, url) in urls.enumerated() {
                 if Task.isCancelled { break }
                 let result: SoundShelfBatch.Result
+                var reason: SoundShelf.Issue?
                 do {
                     _ = try await storage.add(url, title: nil, validating: nil)
                     result = .added
@@ -41,11 +42,13 @@ actor SoundShelfStore {
                     break
                 } catch {
                     if Task.isCancelled { break }
-                    result = (error as? SoundShelf.Issue) == .duplicate ? .duplicate : .failed
+                    let issue = (error as? SoundShelf.Issue) ?? .unavailable
+                    result = issue == .duplicate ? .duplicate : .failed
+                    if result == .failed { reason = issue }
                 }
                 // A successfully returned atomic commit counts even if the
                 // cancellation arrived immediately after its rename.
-                guard batch.record(result, index: index) else { throw SoundShelf.Issue.corrupt }
+                guard batch.record(result, index: index, reason: reason) else { throw SoundShelf.Issue.corrupt }
                 await progress(batch)
             }
             return batch

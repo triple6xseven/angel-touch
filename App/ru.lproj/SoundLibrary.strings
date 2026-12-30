@@ -85,3 +85,9 @@
 "Importing %lld of %lld sounds" = "Импорт %lld из %lld";
 "Added %lld · Duplicates %lld · Failed %lld · Not processed %lld" = "Добавлено %lld · Дубликаты %lld · Ошибки %lld · Не обработано %lld";
 "Import up to 50 audio files from Files, drop one recording here, or save a copy from the clip mixer." = "Импортируйте до 50 аудиофайлов из «Файлов», перетащите запись или сохраните копию из микшера клипа.";
+"Import results" = "Результаты импорта";
+"Files needing attention" = "Файлы, требующие внимания";
+"File %lld" = "Файл %lld";
+"Dismiss import results" = "Скрыть результаты импорта";
+"%lld added · %lld need attention" = "Добавлено %lld · Проверить %lld";
+"%lld added · %lld duplicates" = "Добавлено %lld · Дубликаты %lld";

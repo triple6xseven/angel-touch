@@ -85,3 +85,9 @@
 "Importing %lld of %lld sounds" = "Importing %lld of %lld sounds";
 "Added %lld · Duplicates %lld · Failed %lld · Not processed %lld" = "Added %lld · Duplicates %lld · Failed %lld · Not processed %lld";
 "Import up to 50 audio files from Files, drop one recording here, or save a copy from the clip mixer." = "Import up to 50 audio files from Files, drop one recording here, or save a copy from the clip mixer.";
+"Import results" = "Import results";
+"Files needing attention" = "Files needing attention";
+"File %lld" = "File %lld";
+"Dismiss import results" = "Dismiss import results";
+"%lld added · %lld need attention" = "%lld added · %lld need attention";
+"%lld added · %lld duplicates" = "%lld added · %lld duplicates";
