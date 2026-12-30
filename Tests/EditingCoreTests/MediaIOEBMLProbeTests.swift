@@ -138,6 +138,64 @@ final class MediaIOEBMLProbeTests: XCTestCase {
         XCTAssertEqual(MediaIOEBMLProbe.inspect(prefix: doc(tracks(atLimit)))?.tracks?.count, 32)
     }
 
+    func testEBMLStringTerminationDoesNotChangeDeclaredCodec() throws {
+        let plain = try XCTUnwrap(MediaIOEBMLProbe.inspect(prefix: doc(tracks(track()))))
+        // RFC 8794 section 13: consume the complete element, but interpret
+        // only bytes before the first NUL. The suffix may be old field data.
+        for (type, codec) in [("webm\0", "V_VP9\0"),
+                              ("webm\0\0", "V_VP9\0old"),
+                              ("webm\0" + String(repeating: "x", count: 40),
+                               "V_VP9\0" + String(repeating: "x", count: 90))] {
+            XCTAssertEqual(MediaIOEBMLProbe.inspect(prefix: doc(tracks(track(codec: codec)), type: type)), plain)
+        }
+        XCTAssertNil(MediaIOEBMLProbe.inspect(prefix: doc(tracks(track()), type: "\0webm")))
+        XCTAssertNil(MediaIOEBMLProbe.inspect(prefix: doc(tracks(track()), type: "we\0bm")))
+        XCTAssertNil(MediaIOEBMLProbe.inspect(prefix: doc(tracks(track(codec: "\0V_VP9"))))?.tracks)
+        XCTAssertNil(MediaIOEBMLProbe.inspect(prefix: doc(tracks(track(codec: "V_\nVP9\0"))))?.tracks)
+        XCTAssertNil(MediaIOEBMLProbe.inspect(prefix: doc(tracks(track(codec: String(repeating: "V", count: 65) + "\0"))))?.tracks)
+        // Binary VFW compression is exactly four bytes, never EBML text.
+        var privateBytes = Array(repeating: UInt8(0), count: 40)
+        privateBytes[0] = 40
+        privateBytes.replaceSubrange(16..<20, with: [0x46,0x46,0,0x31])
+        let binary = track(codec: "V_MS/VFW/FOURCC\0", extra: element([0x63,0xA2], privateBytes))
+        let declared = try XCTUnwrap(MediaIOEBMLProbe.inspect(prefix: doc(tracks(binary), type: "matroska\0"))?.tracks?.first)
+        XCTAssertEqual(declared.codecID, "V_MS/VFW/FOURCC")
+        XCTAssertNil(declared.declaredVFWFourCC)
+    }
+
+    func testLateTracksRemainUnknownOutsidePrefixEvenWithSeekHead() throws {
+        // RFC 9559 section 6.1 permits Tracks after the first Cluster if an
+        // early SeekHead references it. A metadata-only structural fixture,
+        // not a playable media file. The probe never follows distant seeks.
+        let tracksID: [UInt8] = [0x16,0x54,0xAE,0x6B]
+        let infoID: [UInt8] = [0x15,0x49,0xA9,0x66]
+        func seek(_ id: [UInt8], _ position: Int) -> [UInt8] {
+            let pos = UInt32(position).bigEndian
+            let data = withUnsafeBytes(of: pos) { Array($0) }
+            return element([0x4D,0xBB], element([0x53,0xAB], id) + element([0x53,0xAC], data))
+        }
+        let info = element(infoID, [])
+        let lateTracks = tracks(track(codec: "V_AV1"))
+        let padding = (0..<5).flatMap { _ in element([0xEC], Array(repeating: UInt8(0), count: 16_000)) }
+        // Four-octet Cluster ID, three-octet length, exact payload.
+        let size = padding.count
+        let cluster: [UInt8] = [0x1F,0x43,0xB6,0x75,0x20 | UInt8(size >> 16),UInt8((size >> 8) & 255),UInt8(size & 255)] + padding
+        let seekID: [UInt8] = [0x11,0x4D,0x9B,0x74]
+        let placeholder = element(seekID, seek(infoID, 0) + seek(tracksID, 0))
+        let infoPosition = placeholder.count
+        let tracksPosition = infoPosition + info.count + cluster.count
+        let head = element(seekID, seek(infoID, infoPosition) + seek(tracksID, tracksPosition))
+        XCTAssertEqual(head.count, placeholder.count)
+        let data = doc(head + info + cluster + lateTracks, type: "matroska")
+        XCTAssertGreaterThan(data.count, MediaIOEBMLProbe.maximumPrefixBytes)
+        let evidence = try XCTUnwrap(MediaIOEBMLProbe.inspect(prefix: data))
+        XCTAssertEqual(evidence.documentType, .matroska)
+        XCTAssertNil(evidence.tracks)
+        // Control: a complete Cluster within the budget can be skipped.
+        let smallCluster = element([0x1F,0x43,0xB6,0x75], [])
+        XCTAssertEqual(MediaIOEBMLProbe.inspect(prefix: doc(info + smallCluster + lateTracks, type: "matroska"))?.tracks?.first?.codecID, "V_AV1")
+    }
+
     func testPrefixBudgetAndVFWDeclaration() throws {
         // A complete header followed by padding exceeding the prefix budget.
         // 4 * (16,300 payload + 3 header) + 1,000 payload crosses 64 KiB.
