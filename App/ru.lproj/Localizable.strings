@@ -777,3 +777,13 @@
 "Open video" = "Открыть видео";
 "Add to timeline" = "Добавить на таймлайн";
 "Opening media…" = "Открываем медиа…";
+
+"Workspace tasks" = "Задачи проекта";
+"No pending tasks" = "Нет активных задач";
+"Open workspace tasks" = "Открыть задачи проекта";
+"Quick pocket options" = "Настройки быстрых инструментов";
+"Largest projects" = "Самые большие проекты";
+"Smallest projects" = "Самые маленькие проекты";
+"Calculating size…" = "Вычисляем размер…";
+"Size unavailable" = "Размер неизвестен";
+"Dismiss" = "Закрыть";

@@ -41,7 +41,7 @@ extension QuickTool {
 
 /// A compact, persistent row alongside the timeline. Native menus are only
 /// for configuring the row; pinned actions are usable directly.
-struct QuickPocketView: View {
+struct QuickPocketView<ImportControl: View>: View {
     @Environment(\.editorPalette) private var palette
     @Binding var stored: String
     let available: Set<QuickTool>
@@ -49,6 +49,7 @@ struct QuickPocketView: View {
     let awaitingSeek: Bool
     let invoke: (QuickTool) -> Void
     let allTools: () -> Void
+    @ViewBuilder let importControl: () -> ImportControl
     @State private var reordering = false
     private var pocket: QuickPocket { QuickPocket(stored: stored == "__default__" ? nil : stored) }
     var body: some View {
@@ -69,12 +70,19 @@ struct QuickPocketView: View {
                     }.frame(maxHeight: 140).scrollIndicators(.visible)
                 }
             } else {
-                HStack(spacing: 2) {
-                    directRail
-                    reorderButton
-                    configure
-                    catalog
-                }
+                GeometryReader { area in
+                    HStack(spacing: 3) {
+                        importControl()
+                        directRail.layoutPriority(1)
+                        if area.size.width >= 460 {
+                            reorderButton
+                            configure
+                            catalog
+                        } else {
+                            compactManagement
+                        }
+                    }
+                }.frame(height: 50)
             }
         }
         .padding(3).modifier(EditorGlass(radius: 11))
@@ -118,8 +126,8 @@ struct QuickPocketView: View {
                     Text("Pin tools here").font(.caption2).foregroundStyle(.secondary)
                         .padding(.horizontal, 5)
                 }
-            }
-        }.scrollIndicators(.hidden)
+            }.fixedSize(horizontal: true, vertical: false)
+        }.scrollIndicators(.visible)
     }
 
     private func toolTile(_ item: QuickTool, editing: Bool) -> some View {
@@ -128,10 +136,12 @@ struct QuickPocketView: View {
                 .font(.system(size: 16, weight: .semibold))
             Text(LocalizedStringKey(displayName(item)))
                 .font(.caption2.weight(.medium)).lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }.frame(minWidth: 56, minHeight: 44)
             .foregroundStyle(available.contains(item) ? palette.mint : Color.secondary)
             .padding(.horizontal, 4)
             .background(palette.raised, in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
     }
 
     private func reorderTile(_ item: QuickTool) -> some View {
@@ -155,6 +165,30 @@ struct QuickPocketView: View {
                 @unknown default: break
                 }
             }
+    }
+
+    private var compactManagement: some View {
+        Menu {
+            Button("Reorder favorites", systemImage: "arrow.left.arrow.right") { reordering = true }
+                .disabled(pocket.tools.count < 2)
+            Button("All tools", systemImage: "slider.horizontal.3", action: allTools)
+            Section("Pin or unpin") {
+                ForEach(QuickTool.allCases, id: \.self) { item in
+                    Button {
+                        var next = pocket; next.toggle(item); stored = next.stored
+                    } label: {
+                        Label(LocalizedStringKey(item.title), systemImage: pocket.tools.contains(item) ? "checkmark" : item.symbol)
+                    }.disabled(!pocket.tools.contains(item) && pocket.tools.count >= QuickPocket.capacity)
+                }
+            }
+            Button("Restore defaults", systemImage: "arrow.counterclockwise") { stored = "__default__" }
+        } label: {
+            Image(systemName: "ellipsis.circle").font(.title2)
+                .foregroundStyle(palette.mint)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityLabel("Quick pocket options")
+            .accessibilityIdentifier("workspace.quick.options")
     }
 
     private var configure: some View {

@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct StudioStart: View {
+struct StudioStart<TaskControl: View>: View {
     @Environment(\.editorPalette) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
     let photos: () -> Void
@@ -9,6 +9,7 @@ struct StudioStart: View {
     let projects: () -> Void
     let settings: () -> Void
     let fastCrop: () -> Void
+    @ViewBuilder let taskControl: () -> TaskControl
     @State private var choosingMarkup=false
 #if DEBUG
     @State private var debugMarkup:[PickerOwnedFile]=[]
@@ -19,6 +20,7 @@ struct StudioStart: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
+                    taskControl()
                     Spacer()
                     Button(action: projects) {
                         if typeSize.isAccessibilitySize {
