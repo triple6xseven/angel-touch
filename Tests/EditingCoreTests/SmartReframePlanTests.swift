@@ -377,6 +377,67 @@ final class SmartReframePlanTests:XCTestCase {
         XCTAssertEqual(checked,300)
     }
 
+    func testNativeGoldOracleMatchesQuantizedGraphAtEveryOutputFrame()throws {
+        // Match the native 360x640 fixture EXACTLY: saliency confidence 1,
+        // five source observations, original 60 frames, split after 2x.
+        let s=source(640,360,duration:1200),canvas=EditingSize(width:360,height:640)!
+        let rows=[0,15,30,45,59].map { frame in
+            let x=0.35+0.12*Double(frame)/59
+            return row(Int64(frame*20),[.init(region:box(x-0.065,0.36,0.13,0.28),kind:.saliency,confidence:1)])
+        }
+        let plan=try XCTUnwrap(SmartReframePlan.make(source:s,observations:rows))
+        var clip=Clip(assetID:s.assetID,sourceDurationTicks:1200)
+        clip.velocityPlan=try XCTUnwrap(VelocityPlan(pieces:[try XCTUnwrap(VelocityPiece(sourceTicks:600,timelineTicks:300)),
+            try XCTUnwrap(VelocityPiece(sourceTicks:600,timelineTicks:1200))]))
+        guard case .editable(let layout,let motion)=plan.graphProposal(clip:clip,canvas:canvas,currentSource:s,expectedRevision:plan.revision),let motion else{return XCTFail("native graph not representable")}
+        clip.visualLayout=layout;clip.motion=motion
+        var project=Project(assets:[.init(id:s.assetID,filename:"gold.mp4",kind:.video,durationTicks:1200)],clips:[clip],canvasWidth:360,canvasHeight:640)
+        try project.validate();try project.split(clipID:clip.id,atTimelineTick:300)
+        project=try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(project))
+        let full=try XCTUnwrap(CanvasFrame(x:0,y:0,width:1,height:1))
+        var checked=0,maxDelta=0.0,terminalWitnesses:[[Double]]=[]
+        for tick in stride(from:Int64(0),to:1500,by:20) {
+            let segment=try XCTUnwrap(project.clips.first { c in c.timeMap.map{tick >= $0.timelineStart && tick < $0.timelineEnd} ?? false })
+            let map=try XCTUnwrap(segment.timeMap),st=try XCTUnwrap(map.sourceSample(atTimelineTick:tick))
+            let base=try XCTUnwrap(segment.visualLayout?.primary),path=try XCTUnwrap(MotionPath(clip:segment))
+            let placed=try XCTUnwrap(CompositionGeometry.place(source:base,sourceSize:EditingSize(width:640,height:360)!,destination:full,canvasSize:canvas,mode:.fit))
+            let pose=path.pose(elapsedTicks:Double(tick-map.timelineStart))
+            let ideal=try XCTUnwrap(plan.decision(clip:segment,timelineTick:tick,currentSource:s)?.crop)
+            let fitW=360*placed.destination.width,fitH=640*placed.destination.height
+            // Match native Placement (source ROI fit, then center zoom and
+            // pan by fitted width/height). Transform real authored integer
+            // pixel centers; the ideal oracle uses normalized centers.
+            func projectPixel(_ sx:Double,_ sy:Double)->(Double,Double) {
+                let x=360*placed.destination.x+(sx-placed.source.x)/placed.source.width*fitW
+                let y=640*placed.destination.y+(sy-placed.source.y)/placed.source.height*fitH
+                return (x*pose.zoom+(1-pose.zoom)*180+pose.x*fitW,
+                        y*pose.zoom+(1-pose.zoom)*320+pose.y*fitH)
+            }
+            let frame=min(59,Int(st/20)),center=0.35+0.12*Double(frame)/59
+            for signY in [-1.0,1.0] {for signX in [-1.0,1.0] {
+                let mx=center+signX*0.045,my=0.5+signY*0.10
+                let cx=Int(mx*640),cy=Int(my*360)
+                let actual=projectPixel(Double(cx)/640,Double(cy)/360)
+                let sampleX=Int((mx-ideal.x)/ideal.width*360),sampleY=Int((my-ideal.y)/ideal.height*640)
+                maxDelta=max(maxDelta,max(abs(Double(sampleX)-actual.0),abs(Double(sampleY)-actual.1)))
+                // The authored 17x17 source square has an inner 11x11 core.
+                // A sample from the native ±8 neighborhood must fall inside
+                // that core, not merely somewhere within the ideal viewport.
+                let lo=projectPixel(Double(cx-5)/640,Double(cy-5)/360)
+                let hi=projectPixel(Double(cx+5)/640,Double(cy+5)/360)
+                let intersects=[-8,0,8].contains { dx in [-8,0,8].contains { dy in
+                    let x=Double(sampleX+dx),y=Double(sampleY+dy)
+                    return x>=0 && x<360 && y>=0 && y<640 && x>=lo.0 && x<=hi.0 && y>=lo.1 && y<=hi.1
+                }}
+                XCTAssertTrue(intersects,"oracle misses quantized inner marker at tick \(tick), source \(st), actual \(actual), expected \(sampleX),\(sampleY)")
+                if tick==1480 {terminalWitnesses.append([Double(sampleX),Double(sampleY),actual.0,actual.1])}
+                checked+=1
+            }}
+        }
+        XCTAssertEqual(checked,300);XCTAssertEqual(terminalWitnesses.count,4)
+        print("SMART_REFRAME_ORACLE_METRICS samples=\(checked) maximum_center_delta_px=\(maxDelta) terminal=\(terminalWitnesses)")
+    }
+
     func testReviewPersistsActualEvidenceAndRejectsFutureVersion()throws {
         let s=source()
         let pts=SmartReframePTS(value:1001,timescale:30000)
