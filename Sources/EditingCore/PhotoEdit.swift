@@ -4,6 +4,11 @@ public enum PhotoLook: String, CaseIterable, Identifiable, Sendable {
     case original = "Original", film = "Film 35", chrome = "Chrome", amber = "Amber"
     case arctic = "Arctic", noir = "Noir", fade = "Fade", punch = "Punch"
     case bloom = "Bloom", comic = "Comic"
+    case pineMist = "Pine Mist", silverRain = "Silver Rain"
+    case blueHour = "Blue Hour", amberDusk = "Amber Dusk"
+    case moonshade = "Moonshade", cedarHaze = "Cedar Haze"
+
+    public var cinematic: CinematicLook? { CinematicLook(rawValue: rawValue) }
 
     public var id: Self { self }
     public var title: String { rawValue }

@@ -768,7 +768,21 @@
 "Cancel drawing" = "Отменить выделение";
 "Drag a rectangle around what you want to cover." = "Проведите рамку вокруг области, которую нужно закрыть.";
 
-/* First media import */
+/* Optional glass, precision rulers and cinematic looks */
+"Angel Glass" = "Стекло Angel";
+"Responsive glass · optional" = "Интерактивное стекло · по желанию";
+"Interaction" = "Управление";
+"Adjustment haptics" = "Вибрация при настройке";
+"Feel major ruler divisions while adjusting. Turn off to stop custom vibration." = "Ощущайте крупные деления шкалы при настройке. Отключите, чтобы убрать вибрацию.";
+"Pine Mist" = "Хвойный туман";
+"Silver Rain" = "Серебряный дождь";
+"Blue Hour" = "Синий час";
+"Amber Dusk" = "Янтарные сумерки";
+"Moonshade" = "Лунная тень";
+"Cedar Haze" = "Кедровая дымка";
+"Precision rulers" = "Точные шкалы";
+"Off by default. Keep the existing sliders or try the new interactive rulers." = "Выключено по умолчанию. Оставьте прежние ползунки или попробуйте новые интерактивные шкалы.";
+
 "Adding media to timeline" = "Добавление медиа на таймлайн";
 "Add to timeline · %lld" = "На таймлайн · %lld";
 "Discard import" = "Отменить импорт";
@@ -777,7 +791,6 @@
 "Open video" = "Открыть видео";
 "Add to timeline" = "Добавить на таймлайн";
 "Opening media…" = "Открываем медиа…";
-
 "Workspace tasks" = "Задачи проекта";
 "No pending tasks" = "Нет активных задач";
 "Open workspace tasks" = "Открыть задачи проекта";

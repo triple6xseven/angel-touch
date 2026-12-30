@@ -1,16 +1,16 @@
 # Angel Touch roadmap
 
-## Current state · 29 December 2026
+## Current state · 30 December 2026
 
 [Release and device-use evidence](../README.md) records the current working product, including successful regular use on a physical iPhone.
 
-**Released baseline.** [0.3.29 · build 161](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-161) maps to [`a930818efceb05c9ef553dba789a27a51f7bbfa3`](https://github.com/triple6xseven/angel-touch/commit/a930818efceb05c9ef553dba789a27a51f7bbfa3). Both CI jobs passed. The baseline regression run passed 324 Swift and 5 Python tests. The [build record](../README.md#get-the-build) includes the unsigned IPA digest.
+**Verified reference baseline.** [0.3.29 · build 246](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-246) maps to [`e67584891655a52c2eddb1bfb2e72ade5bd8bd53`](https://github.com/triple6xseven/angel-touch/commit/e67584891655a52c2eddb1bfb2e72ade5bd8bd53). Both CI jobs and [publication](https://github.com/triple6xseven/angel-touch/actions/runs/52717861555) succeeded. The [build record](../README.md#get-the-build) includes the pinned unsigned IPA digest; use the [release list](https://github.com/triple6xseven/angel-touch/releases/latest) for newer downloads.
 
 - **Editing.** Local draft library, portable editable backups, ordered import, multi-lane timeline, ripple operations, one playback clock, clip mix and fade through black. Constant rates, editable velocity sections, Smooth Join, freeze frames, camera paths, effect keyframes and ordered picture effects are part of the baseline.
 - **Photo and picture.** Vision cutout and brush correction, Retouch, Fast Crop, Fast Markup, source framing, masks and static-camera background repair. The landscape workspace includes adjustable panels, compact controls and Quick Pocket.
 - **Review and output.** Highlight suggestions, quiet-gap review, Game Events, Motion picks, Beat Guide and supported on-device transcription. Clean or captioned MP4, SRT, M4A, clean PNG and a single background movie snapshot up to 1080p.
 
-**Physical iPhone compatibility: complete.** I use the installed editor regularly on my iPhone. On December 29 I reconfirmed smooth, responsive operation without noticeable lag, especially in the landscape workspace. New builds and quantitative benchmarks have their own acceptance checks.
+**Physical iPhone compatibility: complete.** I use the installed editor regularly on my iPhone. On December 29 I reconfirmed smooth, responsive operation without noticeable lag, especially in the landscape workspace. On December 30 I successfully queued five photos for background removal and sticker creation. These are hands-on observations; new builds and quantitative benchmarks have their own acceptance checks.
 
 **Simulator-qualified.** The [native checks](../scripts/capture-simulator.sh) exercise synthetic media and selected real encode/decode paths, including audio, speed, freeze, effects, privacy and backup restoration. Quantitative frame pacing, memory and thermal measurements, OCR accuracy across games and speech support across locales remain independent work.
 
@@ -18,10 +18,12 @@
 
 ## In review / next
 
-These proposals are outside build 161. Check the linked reviews and exact main commit before moving a feature to released status.
+These proposals are outside the verified build 246 baseline. Check the linked reviews and exact main commit before moving a feature to released status.
 
 | Area | Scope | Integration boundary |
 | --- | --- | --- |
+| [#86](https://github.com/triple6xseven/angel-touch/pull/86) | Photo Studio and Fast Photo stable layout during cutout and retouch; floating readable notices | Repeat the same mounted photo sequence; verify the exact native revision. |
+| [#87](https://github.com/triple6xseven/angel-touch/pull/87) | Optional Angel Glass appearance, precision rulers with optional haptics, and six original cinematic grades | Preserve both existing appearances and legacy slider layouts by default; native review before release. |
 | [#57](https://github.com/triple6xseven/angel-touch/pull/57) | Creative transitions, audio pitch policy, inspection preview and bounded reverse copy | Coordinate project decoding, playback and export together. |
 | [#54](https://github.com/triple6xseven/angel-touch/pull/54) | Director 2.0, local media analysis and speech, batch cutout | Keep suggestions reviewable and tied to the correct source. |
 | [#56](https://github.com/triple6xseven/angel-touch/pull/56) | Dynamic Captions 2.0, based on #54 | Verify saved projects, compositing and frame-level output after integration. |

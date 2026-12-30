@@ -403,7 +403,7 @@ struct PrivacyMaskPanel: View {
     private func control(_ title: String, value: Binding<Double>, bounds: ClosedRange<Double>) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack { Text(LocalizedStringKey(title)); Spacer(); Text("\(Int(value.wrappedValue * 100))%").monospacedDigit() }
-            Slider(value: value, in: bounds, step: 0.01)
+            AdjustmentRuler(value: value, range: bounds, step: 0.01, label: title)
                 .tint(palette.mint).accessibilityLabel(title)
                 .onChange(of: value.wrappedValue) { _, _ in
                     x = max(0, min(x, 1 - width)); y = max(0, min(y, 1 - height))
