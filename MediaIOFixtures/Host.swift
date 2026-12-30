@@ -37,11 +37,23 @@ private struct FixtureHost:View {
             details["photos"] = try await photoChecks(root)
             details["video"] = try await videoChecks(root)
             details["storage_fault"] = try await storageFaultChecks(root)
-            details["codec_seek"] = try await codecSeekChecks(root)
-            let interrupted=try await interruptedVideoChecks(root)
-            details["interrupted_video"]=interrupted
-            try check(interrupted["no_incomplete_publication"] as? Bool == true,"interrupted input produced an incomplete admitted output")
-            details["ok"]=true
+            var errors:[String]=[]
+            do {
+                let codecs=try await codecSeekChecks(root)
+                details["codec_seek"]=codecs
+                if codecs["all_passed"] as? Bool != true {errors.append("Codec diagnostic failed; see per-format results.")}
+            } catch is CancellationError {throw CancellationError()}
+            catch let failure as MediaIOStageRetirementFailure {throw failure}
+            catch {errors.append("Codec diagnostic: \(error.localizedDescription)")}
+            do {
+                let interrupted=try await interruptedVideoChecks(root)
+                details["interrupted_video"]=interrupted
+                if interrupted["no_incomplete_publication"] as? Bool != true {errors.append("Interrupted input produced an incomplete admitted output.")}
+            } catch is CancellationError {throw CancellationError()}
+            catch let failure as MediaIOStageRetirementFailure {throw failure}
+            catch {errors.append("Interrupted diagnostic: \(error.localizedDescription)")}
+            details["ok"]=errors.isEmpty
+            if !errors.isEmpty {details["errors"]=errors;details["error"]=errors.joined(separator:" | ")}
         } catch {details["ok"]=false;details["error"]=error.localizedDescription}
         return details
     }
@@ -323,17 +335,17 @@ private struct FixtureHost:View {
         ]
         let seekOrder=[70,12,43,82,29,30,31,59,60,61,0,89]
         let colors:[[Int]]=[[230,12,12],[12,230,12],[12,12,230],[230,230,12],[230,12,230],[12,230,230],[230,120,12],[120,12,230],[12,120,230]]
-        func verifyPixels(_ frame:Int,_ read:(Int,Int)throws->[Int]) throws {
+        func verifyPixels(_ frame:Int,lane:String,pts:CMTime,_ read:(Int,Int)throws->[Int]) throws {
             let expected=colors[frame/10],col=frame%10
-            let center=try read(80,48)
-            try check(zip(center,expected).allSatisfy{abs($0.0-$0.1)<=32},"codec center color mismatch at frame \(frame)")
-            let patch=try read(14+14*col,16)
-            try check(patch.allSatisfy{$0>=200},"codec moving patch missing at frame \(frame)")
-            let neighbor=try read(14+14*((col+1)%10),16)
-            try check(zip(neighbor,expected).allSatisfy{abs($0.0-$0.1)<=32},"codec stale patch at frame \(frame)")
+            let center=try read(80,48),patch=try read(14+14*col,16),neighbor=try read(14+14*((col+1)%10),16)
+            let detail="\(lane) frame \(frame) PTS \(pts.value)/\(pts.timescale); expected RGB \(expected), center \(center), patch \(patch), neighbor \(neighbor)"
+            try check(center.count==3 && zip(center,expected).allSatisfy{abs($0.0-$0.1)<=32},"codec center color mismatch: \(detail)")
+            try check(patch.count==3 && patch.allSatisfy{$0>=200},"codec moving patch missing: \(detail)")
+            try check(neighbor.count==3 && zip(neighbor,expected).allSatisfy{abs($0.0-$0.1)<=32},"codec stale patch: \(detail)")
         }
         let fm=FileManager.default
         var results:[[String:Any]]=[]
+        var allPassed=true
         for (name,hash) in specs {
             try Task.checkCancellation()
             let source=corpus.appendingPathComponent(name)
@@ -347,12 +359,13 @@ private struct FixtureHost:View {
                 // An admission failure on this runtime is an observation, not proof the codec
                 // is universally unsupported. The required H.264 control cannot be skipped.
                 let e=error as NSError
-                try check(name != "control-h264.mp4","required H.264 admission failed: \(e.domain)/\(e.code)")
+                if name == "control-h264.mp4" {allPassed=false}
                 try check(Set(try fm.contentsOfDirectory(atPath:root.path))==before,"refused codec left files")
                 try check(try digest(source)==hash,"refused codec original changed")
                 results.append(["file":name,"admission":"refused","domain":e.domain,"code":e.code,"detail":e.localizedDescription])
                 continue
             }
+            var phase="staged input",sequentialFrames=0,seekCount=0
             do {
                 try check(input.probe.kind == .video && input.probe.width==160 && input.probe.height==96,"codec staged dimensions")
                 try check(try digest(input.stage.file)==hash,"codec staged bytes changed")
@@ -361,6 +374,7 @@ private struct FixtureHost:View {
                 try check(asset.referenceRestrictions == .forbidAll,"codec asset restrictions")
                 let tracks=try await asset.load(.tracks)
                 try check(tracks.count==1 && tracks[0].mediaType == .video,"codec fixture track shape")
+                phase="sequential decode"
                 let reader=try AVAssetReader(asset:asset)
                 let output=AVAssetReaderTrackOutput(track:tracks[0],outputSettings:[kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA])
                 output.alwaysCopiesSampleData=false
@@ -386,14 +400,15 @@ private struct FixtureHost:View {
                         defer{CVPixelBufferUnlockBaseAddress(buffer,.readOnly)}
                         guard let base=CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to:UInt8.self) else{throw Failure(message:"codec decoded base")}
                         let stride=CVPixelBufferGetBytesPerRow(buffer)
-                        try verifyPixels(frame){x,y in
+                        try verifyPixels(frame,lane:"sequential",pts:time){x,y in
                             let i=y*stride+x*4
                             return [Int(base[i+2]),Int(base[i+1]),Int(base[i])]
                         }
                     }
-                    times.append(time)
+                    times.append(time);sequentialFrames=times.count
                 }
-                try check(reader.status == .completed && times.count==90,"codec sequential decode incomplete")
+                try check(reader.status == .completed && times.count==90,"codec sequential decode incomplete: \(times.count)/90; reader \(reader.status.rawValue)")
+                phase="same-session seek"
                 let generator=AVAssetImageGenerator(asset:asset)
                 generator.requestedTimeToleranceBefore = .zero
                 generator.requestedTimeToleranceAfter = .zero
@@ -402,10 +417,10 @@ private struct FixtureHost:View {
                     try Task.checkCancellation()
                     let requested=times[frame]
                     let image=try await generator.image(at:requested)
-                    try check(CMTimeCompare(image.actualTime,requested)==0,"codec seek wanted \(frame) but got another PTS")
+                    try check(CMTimeCompare(image.actualTime,requested)==0,"codec seek wanted \(frame) PTS \(requested.value)/\(requested.timescale), got \(image.actualTime.value)/\(image.actualTime.timescale)")
                     try check(image.image.width==160 && image.image.height==96,"codec seek dimensions")
-                    try verifyPixels(frame){x,y in try pixel(image.image,x:x,y:y).prefix(3).map{Int($0)}}
-                    seeks.append(["frame":frame,"requested_seconds":requested.seconds,"actual_seconds":image.actualTime.seconds])
+                    try verifyPixels(frame,lane:"same-session seek",pts:image.actualTime){x,y in try pixel(image.image,x:x,y:y).prefix(3).map{Int($0)}}
+                    seeks.append(["frame":frame,"requested_seconds":requested.seconds,"actual_seconds":image.actualTime.seconds]);seekCount=seeks.count
                 }
                 try input.stage.discardChecked()
                 try check(Set(try fm.contentsOfDirectory(atPath:root.path))==before,"codec test left files")
@@ -415,10 +430,14 @@ private struct FixtureHost:View {
                 let original=error
                 do {try input.stage.discardChecked()}
                 catch {throw Failure(message:"\(name): codec diagnostic cleanup failed: \(error.localizedDescription)")}
-                throw Failure(message:"\(name): admitted but codec decode/seek proof failed: \(original.localizedDescription)")
+                if original is CancellationError || original is MediaIOStageRetirementFailure {throw original}
+                try check(Set(try fm.contentsOfDirectory(atPath:root.path))==before,"failed codec diagnostic left files")
+                try check(try digest(source)==hash,"failed codec original changed")
+                allPassed=false
+                results.append(["file":name,"admission":"accepted_but_unqualified","phase":phase,"sequential_frames_verified":sequentialFrames,"seek_checks_verified":seekCount,"error":original.localizedDescription])
             }
         }
-        return ["results":results,"scope":"Local silent fixture; sequential AVAssetReader and same-session exact image-generator requests, not persistent AVPlayer playback, export, audio, or physical-device performance."]
+        return ["results":results,"all_passed":allPassed && results.count==specs.count,"scope":"Local silent fixture; sequential AVAssetReader and same-session exact image-generator requests, not persistent AVPlayer playback, export, audio, or physical-device performance."]
     }
 
     // Ordinary interrupted-copy pair, local original synthetic samples.
