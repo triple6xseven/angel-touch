@@ -185,6 +185,8 @@ with open(sys.argv[1]) as file:
     receipt = json.load(file)
 if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native highlight smoke test did not pass; see ZXC-highlight-receipt.json")
+if not any("ANALYSIS_CACHE_CLEAR_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native analysis cache clearing proof missing")
 print("Native highlight smoke receipt passed")
 PYTEST
 # This PNG is a decoded frame of the real captioned MP4, not a UI

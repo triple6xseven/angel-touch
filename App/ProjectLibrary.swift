@@ -95,6 +95,7 @@ struct ProjectLibrary: View {
                         }
                         ForEach(visible) { draft in row(draft) }
                     }
+                    PrivacyButton()
                     if let releases = URL(string: "https://github.com/triple6xseven/angel-touch/releases/latest") {
                         Link(destination: releases) {
                             Label("Check updates", systemImage: "arrow.down.app")
