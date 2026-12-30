@@ -74,7 +74,9 @@ struct PhotoStudio: View {
         .tint(palette.mint)
         .onAppear {
 #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo") {
+            if ProcessInfo.processInfo.arguments.contains("--angel-slider-ui-test") {
+                tool = .adjust
+            } else if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo") {
                 tool = ProcessInfo.processInfo.arguments.contains("--angel-crop-demo") ? .crop : .looks
             }
 #endif
@@ -164,10 +166,13 @@ struct PhotoStudio: View {
             if session.original != nil {
                 Button { latestRetouchNotice = nil; endComparison(); session.undo(redo: false) } label: {
                     Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
-                }.disabled(!session.canUndo).accessibilityLabel("Undo")
+                }.disabled(!session.canUndo).accessibilityLabel("Undo").accessibilityIdentifier("photo.undo")
+#if DEBUG
+                    .accessibilityValue(Text(ProcessInfo.processInfo.arguments.contains("--angel-slider-ui-test") ? palette.theme.rawValue : ""))
+#endif
                 Button { latestRetouchNotice = nil; endComparison(); session.undo(redo: true) } label: {
                     Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
-                }.disabled(!session.canRedo).accessibilityLabel("Redo")
+                }.disabled(!session.canRedo).accessibilityLabel("Redo").accessibilityIdentifier("photo.redo")
                 Button {
                     endComparison()
                     session.export()
