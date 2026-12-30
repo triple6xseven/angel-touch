@@ -204,6 +204,7 @@ struct MediaDetailsSheet: View {
         }
     }
 
+    @ViewBuilder
     private func information(_ input: MediaDetailsSource) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Label(origin.name, systemImage: origin.kind == .image ? "photo" : origin.kind == .audio ? "waveform" : "film")
