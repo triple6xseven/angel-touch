@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: MIT
+import XCTest
+@testable import EditingCore
+
+final class VisionWorkspaceLayoutTests: XCTestCase {
+    func testModeIsOptInAndIndependentOfProject() throws {
+        XCTAssertEqual(VisionInterfaceMode.read(nil), .og)
+        XCTAssertEqual(VisionInterfaceMode.read("old"), .og)
+        XCTAssertEqual(VisionInterfaceMode.read("og"), .og)
+        XCTAssertEqual(VisionInterfaceMode.read("vision"), .vision)
+        let asset = MediaAsset(filename: "owned.mov", kind: .video, durationTicks: 1200)
+        let project = Project(assets: [asset], clips: [Clip(assetID: asset.id, sourceDurationTicks: 1200)])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let before = try encoder.encode(project)
+        for mode in VisionInterfaceMode.allCases {
+            XCTAssertEqual(VisionInterfaceMode.read(mode.rawValue), mode)
+            XCTAssertEqual(try encoder.encode(project), before)
+        }
+    }
+
+    func testWideRegionsHaveReferenceRelationshipsAndNeverOverlap() throws {
+        for (width,height) in [(808.0,393.0),(896,414),(1024,600),(1180,800)] {
+            for surface in [VisionSurface.edit,.director,.color,.velocity] {
+                let layout = VisionWorkspaceLayout.make(surface:surface,width:width,height:height,accessibility:false)
+                XCTAssertEqual(layout.flow,.wide)
+                XCTAssertEqual(Set(layout.regions.keys),Set(surface.order))
+                let header = try XCTUnwrap(layout.regions[.header])
+                let preview = try XCTUnwrap(layout.regions[.preview])
+                let inspector = try XCTUnwrap(layout.regions[.inspector])
+                let timeline = try XCTUnwrap(layout.regions[.timeline])
+                let commands = try XCTUnwrap(layout.regions[.commands])
+                XCTAssertEqual(preview.y,inspector.y)
+                XCTAssertGreaterThan(inspector.x,preview.x)
+                XCTAssertLessThan(header.maxY,preview.y)
+                XCTAssertLessThan(timeline.maxY,commands.y)
+                XCTAssertEqual(header.width,commands.width)
+                let rects = Array(layout.regions.values)
+                for (i,a) in rects.enumerated() {
+                    XCTAssertGreaterThanOrEqual(a.width,44)
+                    XCTAssertGreaterThanOrEqual(a.height,44)
+                    XCTAssertLessThanOrEqual(a.maxX,width)
+                    XCTAssertLessThanOrEqual(a.maxY,height)
+                    for b in rects.dropFirst(i+1) { XCTAssertFalse(a.intersects(b)) }
+                }
+                if surface == .edit || surface == .velocity {
+                    XCTAssertEqual(timeline.width,header.width)
+                } else {
+                    XCTAssertLessThan(timeline.maxX,inspector.x)
+                }
+            }
+        }
+    }
+
+    func testCompactAndAccessibilityUseScrollableOrderNotCompressedHitAreas() {
+        for surface in VisionSurface.allCases {
+            for (w,h,ax) in [(414.0,896.0,false),(700,300,false),(896,414,true),
+                             (Double.nan,500,false),(900,Double.infinity,false)] {
+                let plan = VisionWorkspaceLayout.make(surface:surface,width:w,height:h,accessibility:ax)
+                XCTAssertEqual(plan.flow,.stacked)
+                XCTAssertTrue(plan.regions.isEmpty)
+                XCTAssertEqual(Set(plan.order).count,plan.order.count)
+            }
+        }
+        XCTAssertEqual(VisionWorkspaceLayout.make(surface:.captions,width:900,height:414,accessibility:false).flow,.stacked)
+        XCTAssertEqual(VisionWorkspaceLayout.make(surface:.library,width:900,height:414,accessibility:false).flow,.stacked)
+    }
+}
