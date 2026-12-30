@@ -1,0 +1,16 @@
+name: NLE Hunter isolated portable qualification
+on:
+  push:
+    branches: ['dot-b/nle-hunter-20261230']
+permissions:
+  contents: read
+jobs:
+  nle-hunter-portable:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: swift --version
+      - run: swift test
