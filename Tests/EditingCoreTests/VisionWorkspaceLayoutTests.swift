@@ -65,4 +65,21 @@ final class VisionWorkspaceLayoutTests: XCTestCase {
         XCTAssertEqual(VisionWorkspaceLayout.make(surface:.captions,width:900,height:414,accessibility:false).flow,.stacked)
         XCTAssertEqual(VisionWorkspaceLayout.make(surface:.library,width:900,height:414,accessibility:false).flow,.stacked)
     }
+    func testModePersistsWithoutOverwritingOGAppearanceOrWorkspacePreferences() throws {
+        let suite = "VisionWorkspaceLayoutTests."+UUID().uuidString
+        let first = try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer { first.removePersistentDomain(forName:suite) }
+        first.set("cuteAngel",forKey:"angel.appearance.v1")
+        first.set(0.61,forKey:"angel.workspace.landscapeSplit.v1")
+        XCTAssertEqual(VisionInterfaceMode.read(first.string(forKey:VisionInterfaceMode.storageKey)),.og)
+        first.set(VisionInterfaceMode.vision.rawValue,forKey:VisionInterfaceMode.storageKey)
+        let reopened = try XCTUnwrap(UserDefaults(suiteName:suite))
+        XCTAssertEqual(VisionInterfaceMode.read(reopened.string(forKey:VisionInterfaceMode.storageKey)),.vision)
+        XCTAssertEqual(reopened.string(forKey:"angel.appearance.v1"),"cuteAngel")
+        XCTAssertEqual(reopened.double(forKey:"angel.workspace.landscapeSplit.v1"),0.61,accuracy:0.0001)
+        reopened.set(VisionInterfaceMode.og.rawValue,forKey:VisionInterfaceMode.storageKey)
+        XCTAssertEqual(VisionInterfaceMode.read(first.string(forKey:VisionInterfaceMode.storageKey)),.og)
+        XCTAssertEqual(first.string(forKey:"angel.appearance.v1"),"cuteAngel")
+    }
+
 }

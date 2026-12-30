@@ -28,8 +28,9 @@ struct VisionVelocityPanel: View {
         return Double(p.sourceTicks)/Double(p.timelineTicks)
     }
     private var sampleTick: Int64 {
-        // Source sample only; not the host player's current or timeline tick.
-        clip.sourceStartTicks+min(max(0,cursor),max(0,clip.sourceDurationTicks-1))
+        // One stable representative sample, not the source cursor or
+        // player clock. Dragging the graph never schedules new media decodes.
+        clip.sourceStartTicks+max(0,(clip.sourceDurationTicks-1)/2)
     }
 
     var body: some View {
@@ -43,7 +44,7 @@ struct VisionVelocityPanel: View {
                 VStack(alignment:.leading,spacing:4) {
                     TimelineThumbnailView(asset:asset,sourceTick:sampleTick,purpose:.projectCover)
                         .aspectRatio(16.0/9.0,contentMode:.fit)
-                    Text("Source sample · "+seconds(cursor)).font(.caption.monospacedDigit())
+                    Text("Source midpoint sample").font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }.padding(6).modifier(VisionPanel())
             },

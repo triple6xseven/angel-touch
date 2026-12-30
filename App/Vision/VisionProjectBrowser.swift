@@ -161,7 +161,7 @@ struct VisionProjectBrowser<TaskControl: View>: View {
                 Spacer(minLength:0)
                 // Existing manager owns rename/copy/backup/deletion confirmations.
                 Button(action:manage) { Image(systemName:"ellipsis").frame(width:44,height:44) }
-                    .buttonStyle(.plain).accessibilityLabel("Manage project " + draft.title)
+                    .buttonStyle(.plain).accessibilityLabel("Open project management")
             }.padding(.horizontal,6).padding(.bottom,5)
         }.padding(6).modifier(VisionPanel())
     }
