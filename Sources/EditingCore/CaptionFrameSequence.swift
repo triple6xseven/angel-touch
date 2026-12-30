@@ -19,6 +19,17 @@ public struct CaptionFrameSequence: Equatable, Sendable {
 
     public var isComplete: Bool { acceptedCount == frameCount }
 
+    /// Only call after a successful reader EOF. A short omitted suffix
+    /// may be fetched from the original graph, one actual frame at a time.
+    /// No missing interior ticks or synthetic duplicates are accepted.
+    /// Six ticks (200 ms) is a hard work bound; never reconstruct an empty
+    /// long stream. A genuine one-frame movie is the sole empty-prefix case.
+    public var terminalRecoveryTick: Int64? {
+        let missing = frameCount - acceptedCount
+        guard (1...6).contains(missing), acceptedCount > 0 || frameCount == 1 else { return nil }
+        return acceptedCount * CaptionBurnPlan.frameTicks
+    }
+
     /// Accept only the next exact grid tick. Failed observations (negative,
     /// duplicate, skipped, out of order or extra) do not advance the cursor.
     public mutating func accept(tick: Int64) -> Bool {

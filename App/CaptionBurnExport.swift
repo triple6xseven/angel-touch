@@ -343,6 +343,9 @@ enum CaptionBurnExport {
             throw CaptionStreamIssue.invalidTimeline
         }
         var pendingVideo: CMSampleBuffer?
+        var recoveredFinal: CIImage?
+        var pictureReaderEnded = false
+        var tailGenerator: AVAssetImageGenerator?
         var pendingAudio: CMSampleBuffer?
         var videoFinished = false
         var audioFinished = audioOutput == nil
@@ -368,15 +371,47 @@ enum CaptionBurnExport {
                 videoFinished = true
                 videoInput.markAsFinished()
             }
-            if pendingVideo == nil, !videoFinished, let videoOutput, let reader {
-                pendingVideo = autoreleasepool { videoOutput.copyNextSampleBuffer() }
+            if pendingVideo == nil, recoveredFinal == nil, !videoFinished, let videoOutput, let reader {
+                if !pictureReaderEnded { pendingVideo = autoreleasepool { videoOutput.copyNextSampleBuffer() } }
                 try Task.checkCancellation()
                 if pendingVideo == nil {
                     guard reader.status == .reading || reader.status == .completed else {
                         throw reader.error ?? CaptionStreamIssue.cannotRead
                     }
-                    videoFinished = true
-                    videoInput.markAsFinished()
+                    pictureReaderEnded = true
+                    if audioTracks.isEmpty, let tick = cursor.terminalRecoveryTick {
+                        // Build 242 proved a missing 75th silent frame. The
+                        // native intermediate can omit several terminal
+                        // ticks, not just 149/150. Recover only the bounded
+                        // suffix from the ORIGINAL graph. Every actualTime
+                        // still has to match the next exact tick and no
+                        // frame is ever repeated to invent missing content.
+                        let time = CMTime(value: tick, timescale: Project.timescale)
+                        let generator: AVAssetImageGenerator
+                        if let existing = tailGenerator {
+                            generator = existing
+                        } else {
+                            generator = AVAssetImageGenerator(asset: input.composition)
+                            generator.videoComposition = input.visuals
+                            generator.requestedTimeToleranceBefore = .zero
+                            generator.requestedTimeToleranceAfter = .zero
+                            tailGenerator = generator
+                        }
+                        let result = try await withTaskCancellationHandler(operation: {
+                            try await generator.image(at: time)
+                        }, onCancel: { generator.cancelAllCGImageGeneration() })
+                        try Task.checkCancellation()
+                        var check = cursor
+                        guard result.actualTime.isNumeric, result.actualTime.epoch == 0,
+                              check.acceptNative(value: result.actualTime.value, timescale: result.actualTime.timescale) == tick,
+                              result.image.width == input.overlay.width, result.image.height == input.overlay.height else {
+                            throw CaptionStreamIssue.frameGrid("Exact terminal recovery failed at \(tick)/600; actual \(result.actualTime.value)/\(result.actualTime.timescale).")
+                        }
+                        recoveredFinal = CIImage(cgImage: result.image)
+                    } else {
+                        videoFinished = true
+                        videoInput.markAsFinished()
+                    }
                 }
             }
             if pendingAudio == nil, !audioFinished, let audioOutput, let audioReader {
@@ -391,7 +426,7 @@ enum CaptionBurnExport {
                 }
             }
             if videoFinished && audioFinished { break }
-            let videoReady = !videoFinished && (input.blackOnly || pendingVideo != nil) && videoInput.isReadyForMoreMediaData
+            let videoReady = !videoFinished && (input.blackOnly || pendingVideo != nil || recoveredFinal != nil) && videoInput.isReadyForMoreMediaData
             let audioReady = pendingAudio != nil && audioInput?.isReadyForMoreMediaData == true
             let preferAudio: Bool
             if videoReady, audioReady, let a = pendingAudio {
@@ -405,6 +440,9 @@ enum CaptionBurnExport {
                 var next = cursor
                 let tick: Int64
                 if input.blackOnly {
+                    tick = cursor.acceptedCount * CaptionBurnPlan.frameTicks
+                    guard next.accept(tick: tick) else { throw CaptionStreamIssue.invalidTimeline }
+                } else if recoveredFinal != nil {
                     tick = cursor.acceptedCount * CaptionBurnPlan.frameTicks
                     guard next.accept(tick: tick) else { throw CaptionStreamIssue.invalidTimeline }
                 } else {
@@ -424,7 +462,7 @@ enum CaptionBurnExport {
                 let appended: Bool
                 do {
                     appended = try autoreleasepool {
-                        try appendVideo(pendingVideo, blackOnly: input.blackOnly, time: time, tick: tick, overlay: input.overlay,
+                        try appendVideo(pendingVideo, recoveredFinal: recoveredFinal, blackOnly: input.blackOnly, time: time, tick: tick, overlay: input.overlay,
                                         adaptor: adaptor, pool: pool, poolLimit: poolLimit, context: ci, color: color,
                                         transfer: bufferTransfer)
                     }
@@ -434,6 +472,7 @@ enum CaptionBurnExport {
                 if appended {
                     cursor = next
                     pendingVideo = nil
+                    recoveredFinal = nil
                     progress = true
                 }
             }
@@ -487,14 +526,17 @@ enum CaptionBurnExport {
 
     /// Returns false only for temporary pool backpressure. Do not advance the
     /// timestamp cursor or remove the pending sample until writer append succeeds.
-    private nonisolated static func appendVideo(_ sample: CMSampleBuffer?, blackOnly: Bool, time: CMTime, tick: Int64,
+    private nonisolated static func appendVideo(_ sample: CMSampleBuffer?, recoveredFinal: CIImage? = nil, blackOnly: Bool, time: CMTime, tick: Int64,
                                                overlay: CaptionFrameOverlay, adaptor: AVAssetWriterInputPixelBufferAdaptor,
                                                pool: CVPixelBufferPool, poolLimit: CFDictionary,
                                                context: CIContext, color: CGColorSpace, transfer: CFString) throws -> Bool {
         try Task.checkCancellation()
         let bounds = CGRect(x: 0, y: 0, width: overlay.width, height: overlay.height)
         let frame: CIImage
-        if let sample {
+        if let recoveredFinal {
+            guard !blackOnly, sample == nil, recoveredFinal.extent == bounds else { throw CaptionStreamIssue.invalidBuffer }
+            frame = recoveredFinal
+        } else if let sample {
             guard !blackOnly, CMSampleBufferDataIsReady(sample), CMSampleBufferGetNumSamples(sample) == 1,
                   let source = CMSampleBufferGetImageBuffer(sample),
                   CVPixelBufferGetPixelFormatType(source) == kCVPixelFormatType_32BGRA,
