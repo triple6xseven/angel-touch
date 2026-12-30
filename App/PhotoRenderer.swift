@@ -103,7 +103,7 @@ final class PhotoRenderer: @unchecked Sendable {
         }
         let source = try RetouchRenderer.apply(retouches, to: CIImage(cgImage: image))
         let original = framed(source, edit: recipe, rect: rect)
-        var result = graded(original, edit: recipe)
+        var result = try graded(original, edit: recipe)
         if let mask {
             let scaled = try alignedMask(mask, to: image)
             let matte = framed(scaled, edit: recipe, rect: rect)
@@ -199,7 +199,7 @@ final class PhotoRenderer: @unchecked Sendable {
         return oriented.cropped(to: frame).transformed(by: CGAffineTransform(translationX: -x, y: -y))
     }
 
-    private func graded(_ image: CIImage, edit: PhotoEdit) -> CIImage {
+    private func graded(_ image: CIImage, edit: PhotoEdit) throws -> CIImage {
         var result = image
         if edit.exposure != 0 {
             result = result.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: edit.exposure])
@@ -212,7 +212,7 @@ final class PhotoRenderer: @unchecked Sendable {
         }
         if edit.warmth != 0 { result = tint(result, warmth: CGFloat(edit.warmth)) }
         if edit.look != .original, edit.intensity > 0 {
-            let effect = styled(result, look: edit.look)
+            let effect = try styled(result, look: edit.look)
             result = edit.intensity == 1 ? effect : result.applyingFilter("CIDissolveTransition", parameters: [
                 kCIInputTargetImageKey: effect, kCIInputTimeKey: edit.intensity
             ])
@@ -235,7 +235,7 @@ final class PhotoRenderer: @unchecked Sendable {
         ])
     }
 
-    private func styled(_ image: CIImage, look: PhotoLook) -> CIImage {
+    private func styled(_ image: CIImage, look: PhotoLook) throws -> CIImage {
         let short = min(image.extent.width, image.extent.height)
         switch look {
         case .original: return image
@@ -259,6 +259,12 @@ final class PhotoRenderer: @unchecked Sendable {
                 kCIInputRadiusKey: max(1, short * 0.013), kCIInputIntensityKey: 0.72
             ]).cropped(to: image.extent)
         case .comic: return image.applyingFilter("CIComicEffect").cropped(to: image.extent)
+        case .pineMist, .silverRain, .blueHour, .amberDusk, .moonshade, .cedarHaze:
+            guard let cinematic = look.cinematic else { throw Failure.render }
+            // Core Image's default working space is extended linear sRGB.
+            // Reuse the same affine SDR graph as the video renderer rather
+            // than applying an unrelated second photo-only approximation.
+            return try GradeFilter.apply(image, grade: cinematic.grade)
         }
     }
 
@@ -390,6 +396,55 @@ extension PhotoRenderer {
         let previews = try renderer.thumbnails(source, size: 64)
         guard previews.count == PhotoLook.allCases.count,
               previews.values.allSatisfy({ $0.width == 64 && $0.height == 64 }) else { throw Failure.render }
+        // Original cinematic recipes: actual native image graph, not UI
+        // swatch labels. Compare neutral, full and decoded PNG, plus alpha.
+        let lookBounds = CGRect(x: 0, y: 0, width: 120, height: 24)
+        let swatches: [CIColor] = [
+            CIColor(red: 0.15, green: 0.15, blue: 0.15),
+            CIColor(red: 0.46, green: 0.46, blue: 0.46),
+            CIColor(red: 0.86, green: 0.86, blue: 0.86),
+            CIColor(red: 0.7, green: 0.48, blue: 0.34),
+            CIColor(red: 0.24, green: 0.64, blue: 0.35),
+            CIColor(red: 0.35, green: 0.46, blue: 0.75)
+        ]
+        var strip = CIImage(color: .clear).cropped(to: lookBounds)
+        for (i, color) in swatches.enumerated() {
+            strip = CIImage(color: color).cropped(to: CGRect(x: i * 20, y: 0, width: 20, height: 24))
+                .composited(over: strip)
+        }
+        let lookSource = try renderer.rasterize(strip, in: lookBounds)
+        let baseline = try renderer.render(lookSource, edit: PhotoEdit())
+        let points = (0..<6).map { $0 * 20 + 10 }
+        func signature(_ image: CGImage) -> [UInt8] { points.flatMap { rgba(image, $0, 12) } }
+        let baselineSignature = signature(baseline)
+        var signatures: [[UInt8]] = []
+        for look in PhotoLook.allCases where look.cinematic != nil {
+            var recipe = PhotoEdit(); recipe.look = look; recipe.intensity = 0
+            let unchanged = try renderer.render(lookSource, edit: recipe)
+            guard signature(unchanged) == baselineSignature else { throw Failure.render }
+            recipe.intensity = 1
+            let fullLook = try renderer.render(lookSource, edit: recipe)
+            let sig = signature(fullLook)
+            guard fullLook.width == 120, fullLook.height == 24, sig != baselineSignature,
+                  sig.indices.filter({ $0 % 4 == 3 }).allSatisfy({ sig[$0] == 255 })
+            else { throw Failure.render }
+            let target = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+            defer { try? FileManager.default.removeItem(at: target) }
+            try renderer.writePNG(fullLook, to: target)
+            let decodedLook = try renderer.load(target)
+            guard zip(signature(decodedLook), sig).allSatisfy({ abs(Int($0.0) - Int($0.1)) <= 1 }) else {
+                throw Failure.render
+            }
+            signatures.append(sig)
+        }
+        guard signatures.count == CinematicLook.allCases.count else { throw Failure.render }
+        for i in signatures.indices {
+            for j in signatures.indices where j > i {
+                let difference = zip(signatures[i], signatures[j]).map { abs(Int($0.0) - Int($0.1)) }.max() ?? 0
+                guard difference >= 7 else { throw Failure.render }
+            }
+        }
+        let cinematicProof = "CINEMATIC_LOOKS_V1: six distinct native PNG grade recipes, exact zero strength, preserved dimensions and alpha."
         // A controlled high-frequency backdrop and independently known flat
         // subject. Both actual strength extremes must change ONLY the
         // intended background, and decoded PNG must preserve the result.
@@ -429,7 +484,7 @@ extension PhotoRenderer {
         let blurProof = "BACKGROUND_BLUR_V1: actual 0/50/100% contrast \(sharpContrast)/\(mediumContrast)/\(strongContrast), foreground and PNG unchanged."
         let retouch = try RetouchQualification.run(renderer: renderer)
         let reveal = try RetouchQualification.reveal(renderer: renderer)
-        return "Photo studio: rotated and mirrored mask, 200×200 PNG alpha, overwrite protection, Noir, white and center-cropped photo backgrounds free-corner PNG geometry/orientation and \(previews.count) thumbnails verified. | \(retouch) | \(reveal) | \(blurProof)"
+        return "Photo studio: rotated and mirrored mask, 200×200 PNG alpha, overwrite protection, Noir, white and center-cropped photo backgrounds free-corner PNG geometry/orientation and \(previews.count) thumbnails verified. | \(retouch) | \(reveal) | \(blurProof) | \(cinematicProof)"
     }
 }
 #endif

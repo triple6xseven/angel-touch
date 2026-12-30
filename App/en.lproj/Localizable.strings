@@ -768,7 +768,21 @@
 "Cancel drawing" = "Cancel drawing";
 "Drag a rectangle around what you want to cover." = "Drag a rectangle around what you want to cover.";
 
-/* First media import */
+/* Optional glass, precision rulers and cinematic looks */
+"Angel Glass" = "Angel Glass";
+"Responsive glass · optional" = "Responsive glass · optional";
+"Interaction" = "Interaction";
+"Adjustment haptics" = "Adjustment haptics";
+"Feel major ruler divisions while adjusting. Turn off to stop custom vibration." = "Feel major ruler divisions while adjusting. Turn off to stop custom vibration.";
+"Pine Mist" = "Pine Mist";
+"Silver Rain" = "Silver Rain";
+"Blue Hour" = "Blue Hour";
+"Amber Dusk" = "Amber Dusk";
+"Moonshade" = "Moonshade";
+"Cedar Haze" = "Cedar Haze";
+"Precision rulers" = "Precision rulers";
+"Off by default. Keep the existing sliders or try the new interactive rulers." = "Off by default. Keep the existing sliders or try the new interactive rulers.";
+
 "Adding media to timeline" = "Adding media to timeline";
 "Add to timeline · %lld" = "Add to timeline · %lld";
 "Discard import" = "Discard import";
@@ -777,7 +791,6 @@
 "Open video" = "Open video";
 "Add to timeline" = "Add to timeline";
 "Opening media…" = "Opening media…";
-
 "Workspace tasks" = "Workspace tasks";
 "No pending tasks" = "No pending tasks";
 "Open workspace tasks" = "Open workspace tasks";
