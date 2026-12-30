@@ -357,6 +357,8 @@ if receipt.get("ok") is not True:
     sys.exit("Nonmodal scan smoke failed: " + repr(receipt))
 if not any("SMART_CROP_BACKGROUND_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background crop qualification is missing")
+if not any("FRAMING_ADMISSION_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Framing conflict admission and Undo proof missing")
 if not any("BACKGROUND_MOVIE_SNAPSHOT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background movie snapshot native fixture missing")
 if not any("BACKGROUND_IMPORT_V1" in observation for observation in receipt.get("observations", [])):
@@ -365,6 +367,13 @@ if not any("FIRST_VIDEO_IMPORT_V1" in observation for observation in receipt.get
     sys.exit("First video import qualification missing")
 print("Nonmodal scan, crop, import and snapshot export smoke passed")
 PYSCANUI
+assert_alive
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-framing-ready"
+launch --angel-framing-demo
+wait_file "$DATA/tmp/angel-framing-ready" 60
+sleep 2
+screenshot "$OUT/32-framing-preview.png"
 assert_alive
 
 

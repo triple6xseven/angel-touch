@@ -79,7 +79,7 @@ private struct SectionLine: View {
 }
 
 private enum DeskError: LocalizedError {
-    case empty, cannotSplit, photosUnavailable, selectionChanged, invalidFraming, invalidHighlightSource, staleHighlights
+    case empty, cannotSplit, photosUnavailable, selectionChanged, invalidFraming, motionConflictsWithMultiView, invalidHighlightSource, staleHighlights
     case invalidCaptionSource, staleCaptionReview, noCaptions, captionDestinationExists
     case noBurnCaptions, movieDestinationExists
     case invalidBeatSource, staleBeatGuide, noNearbyBeat, seekInProgress
@@ -91,6 +91,7 @@ private enum DeskError: LocalizedError {
         case .photosUnavailable: return "Photos could not deliver this item. Try downloading it to your device or selecting it in Files."
         case .selectionChanged: return "The selected clip has changed. Open Framing again."
         case .invalidFraming: return "Choose valid source regions for a photo or video."
+        case .motionConflictsWithMultiView: return "Choose None in Motion before switching to MultiView."
         case .invalidHighlightSource: return "Select a forward-playing video clip to scan for highlights."
         case .staleHighlights: return "The selected source clip or canvas changed. Scan for highlights again."
         case .invalidCaptionSource: return "Select a forward-playing video or audio clip to generate captions."
@@ -1096,9 +1097,8 @@ private final class CutDesk: ObservableObject {
               let medium = asset(clip), medium.kind != .audio,
               let index = project.clips.firstIndex(where: { $0.id == clip.id })
         else { throw DeskError.selectionChanged }
-        if layout?.webcam != nil, clip.motion != nil {
-            note = "Choose None in Motion before switching to MultiView."
-            return
+        guard FramingInteraction.permits(layout:layout,hasMotion:clip.motion != nil) else {
+            throw DeskError.motionConflictsWithMultiView
         }
         var value = project
         value.clips[index].visualLayout = layout
@@ -1534,7 +1534,22 @@ private final class CutDesk: ObservableObject {
         await test.applyReviewedCrop(review, layout: review.layout)
         guard test.project == staleBaseline, test.project.clips.contains(a),
               try Data(contentsOf: url) == bytes else { throw DeskError.selectionChanged }
-        return "SMART_CROP_BACKGROUND_V1: actual local 320×180 photo, source A decoded while B selected; pending crop kept project unchanged until explicit Apply to A, original bytes and B unchanged, Undo exact; stale canvas rejected."
+        test.choose(a)
+        await test.applyMotion(a,preset:.pushIn)
+        guard let moving=test.selection,moving.motion != nil,
+              let sourceWithMotion=test.captureScanSource(forCrop:true) else {throw DeskError.invalidFraming}
+        await test.scanSmartCrop(source:sourceWithMotion)
+        guard let motionReview=test.takeCropReview(),
+              let blockedLayout=ClipVisualLayout(primary:motionReview.layout.primary,webcam:.full) else {throw DeskError.invalidFraming}
+        let motionBaseline=test.project
+        await test.applyReviewedCrop(motionReview,layout:blockedLayout)
+        guard test.project==motionBaseline,test.note==DeskError.motionConflictsWithMultiView.localizedDescription
+        else {throw DeskError.invalidFraming}
+        await test.applyReviewedCrop(motionReview,layout:motionReview.layout)
+        guard test.selection?.visualLayout==motionReview.layout,test.selection?.motion != nil else {throw DeskError.invalidFraming}
+        await test.undo(false)
+        guard test.project==motionBaseline,try Data(contentsOf:url)==bytes else {throw DeskError.selectionChanged}
+        return "SMART_CROP_BACKGROUND_V1: actual local 320×180 photo, source A decoded while B selected; pending crop kept project unchanged until explicit Apply to A, original bytes and B unchanged, Undo exact; stale canvas rejected. | FRAMING_ADMISSION_V1: actual reviewed photo with motion refused MultiView without false success or canvas mutation; single crop applied and Undo exact."
     }
 
     func debugBackgroundMovieExport() async throws -> String {
@@ -2327,6 +2342,11 @@ struct EditorView: View {
                 } catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
                 if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
             }
+            if ProcessInfo.processInfo.arguments.contains("--angel-framing-demo"),
+               let clip=desk.project.clips.first(where:{ desk.asset($0)?.kind == .video }),
+               let asset=desk.asset(clip) {
+                desk.choose(clip);framing=FramingSheet(clip:clip,asset:asset)
+            }
             if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo"),
                let asset = desk.project.assets.first(where: { $0.kind == .video && $0.filename.hasPrefix("Synthetic-Arcade-") }),
                let url = try? MediaPipeline.mediaURL(for: asset) {
@@ -2519,6 +2539,7 @@ struct EditorView: View {
         }
         .sheet(item: $framing) { request in
             RegionEditor(clip: request.clip, asset: request.asset,
+                         canvasSize: EditingSize(width:desk.project.canvasWidth,height:desk.project.canvasHeight),
                          initialLayout: request.cropReview?.layout) { layout in
                 Task {
                     if let review = request.cropReview { await desk.applyReviewedCrop(review, layout: layout) }

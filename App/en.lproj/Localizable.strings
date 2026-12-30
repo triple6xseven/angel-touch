@@ -800,3 +800,12 @@
 "Calculating size…" = "Calculating size…";
 "Size unavailable" = "Size unavailable";
 "Dismiss" = "Dismiss";
+
+"Precision edges" = "Precision edges";
+"Framing preview" = "Framing preview";
+"Framing preview before effects" = "Framing preview before effects";
+"Apply changes the entire project canvas to 9:16." = "Apply changes the entire project canvas to 9:16.";
+"Same source time; audio plays once." = "Same source time; audio plays once.";
+"Fits the selected crop into the current project canvas." = "Fits the selected crop into the current project canvas.";
+"Preview before motion and effects." = "Preview before motion and effects.";
+"Photo export uses a resized still proxy (up to 1920 px)." = "Photo export uses a resized still proxy (up to 1920 px).";

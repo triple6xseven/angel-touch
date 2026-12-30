@@ -800,3 +800,12 @@
 "Calculating size…" = "Вычисляем размер…";
 "Size unavailable" = "Размер неизвестен";
 "Dismiss" = "Закрыть";
+
+"Precision edges" = "Точные границы";
+"Framing preview" = "Предпросмотр кадрирования";
+"Framing preview before effects" = "Предпросмотр кадрирования до эффектов";
+"Apply changes the entire project canvas to 9:16." = "При применении холст всего проекта станет 9:16.";
+"Same source time; audio plays once." = "Общее время исходника; звук играет один раз.";
+"Fits the selected crop into the current project canvas." = "Выбранный фрагмент вписывается в текущий холст проекта.";
+"Preview before motion and effects." = "Предпросмотр без движения и эффектов.";
+"Photo export uses a resized still proxy (up to 1920 px)." = "При экспорте фото используется прокси до 1920 пикселей.";

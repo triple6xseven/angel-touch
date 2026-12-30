@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: MIT
+import Foundation
+
+/// Framing admission and direct manipulation use the same source grid as
+/// the precision controls. No display-space values are stored in a project.
+public enum FramingInteraction {
+    public static func permits(layout: ClipVisualLayout?, hasMotion: Bool) -> Bool {
+        layout?.webcam == nil || !hasMotion
+    }
+
+    /// On direct move, preserve the span (including a legacy off-grid span).
+    /// On resize, snap only the changed edge and keep the opposite pinned.
+    public static func magnetized(from original: UnitRegion, to proposed: UnitRegion,
+                                 size: EditingSize) -> UnitRegion {
+        func axis(_ a: Double, _ span: Double, _ b: Double, _ nextSpan: Double,
+                  count: Int, lower: CropEdge, upper: CropEdge) -> (Double, Double) {
+            let oldEnd = a + span, nextEnd = b + nextSpan
+            let movedLower = abs(b-a)>1e-12, movedUpper=abs(nextEnd-oldEnd)>1e-12
+            if !movedLower && !movedUpper { return (a,span) }
+            if movedLower && movedUpper && abs(span-nextSpan)<1e-12 {
+                let origin=min(1-span,max(0,(b*Double(count)).rounded()/Double(count)))
+                return (origin,span)
+            }
+            var lo=a, hi=oldEnd
+            if movedLower {
+                guard let x=CropMagnet.position(proposed:b,opposite:hi,edge:lower,pixelCount:count) else {return (a,span)}
+                lo=x
+            }
+            if movedUpper {
+                guard let x=CropMagnet.position(proposed:nextEnd,opposite:lo,edge:upper,pixelCount:count) else {return (a,span)}
+                hi=x
+            }
+            return (lo,hi-lo)
+        }
+        let x=axis(original.x,original.width,proposed.x,proposed.width,count:size.width,lower:.left,upper:.right)
+        let y=axis(original.y,original.height,proposed.y,proposed.height,count:size.height,lower:.top,upper:.bottom)
+        return UnitRegion(x:x.0,y:y.0,width:min(x.1,1-x.0),height:min(y.1,1-y.0)) ?? original
+    }
+}
