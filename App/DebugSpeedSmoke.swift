@@ -129,6 +129,7 @@ enum DebugSpeedSmoke {
         defer { try? MediaPipeline.discardUncommittedImport(audio) }
         let vOriginal = try MediaPipeline.mediaURL(for: video), aOriginal = try MediaPipeline.mediaURL(for: audio)
         let vBytes = try Data(contentsOf: vOriginal), aBytes = try Data(contentsOf: aOriginal)
+        try await DebugTerminalAudioDiagnostic.run(url: aOriginal, original: aBytes)
         guard video.durationTicks >= 1200, audio.durationTicks >= 1200 else {
             throw Failure(detail: "Source fixture is shorter than 2 seconds.")
         }

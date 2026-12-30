@@ -738,3 +738,32 @@
 "Stop after current photo" = "Stop after current photo";
 "Copy save stopped summary" = "Stopped after %d of %d copies. Originals unchanged.";
 "Copy save completed summary" = "Saved %d of %d copies. Originals unchanged.";
+
+"Cache size unavailable" = "Cache size unavailable";
+"Privacy and storage" = "Privacy and storage";
+"Analysis cache" = "Analysis cache";
+"Clear analysis cache" = "Clear analysis cache";
+"Couldn’t clear the cache." = "Couldn’t clear the cache.";
+"Project support on GitHub" = "Project support on GitHub";
+"privacy.processing" = "Angel Touch edits your files on this device. Subject detection and speech recognition run locally. If unavailable, the editor won’t send your media to a server. The app has no ads, tracking or analytics.";
+"privacy.providers" = "For offline editing, download originals from iCloud or other providers first. Some features depend on device capabilities and installed language models.";
+"privacy.retention" = "Drafts and imported video project media stay in the app and may be included in iOS backups. Removing a clip keeps its original. Deleting the app and its data removes local projects.";
+"privacy.exports" = "Exported copies stay where you save them. Portable project backups contain original media and an editable timeline; they are not encrypted by the app.";
+"privacy.analysis" = "Clears audio and motion measurements on disk and in this session. Projects and originals stay intact. Running scans may finish; only new scans refill the cache.";
+"privacy.permissions" = "Saving a new copy to Photos asks for add-only access. If you choose recent screenshots or reversible editing in Photos, those features need library access. Automatic captions request Speech Recognition permission. Change these in iOS Settings.";
+"privacy.links" = "Sharing destinations and GitHub links may use the internet. GitHub issues are public. Keep personal information and media out of your report.";
+"Analysis cache on disk" = "Analysis cache on disk";
+"Session cache entries" = "Session cache entries";
+
+"Original preview only. Your changes are preserved." = "Original preview only. Your changes are preserved.";
+"Back to edits" = "Back to edits";
+"Compare original" = "Compare original";
+"Find plates" = "Find plates";
+"Possible plate regions. Choose one and verify the whole plate is covered." = "Possible plate regions. Choose one and verify the whole plate is covered.";
+"Region %lld" = "Region %lld";
+"No reliable plate text found. Choose the region manually." = "No reliable plate text found. Choose the region manually.";
+"Local plate suggestions are unavailable. Choose the region manually." = "Local plate suggestions are unavailable. Choose the region manually.";
+"Track from this frame" = "Track from this frame";
+"Draw region" = "Draw region";
+"Cancel drawing" = "Cancel drawing";
+"Drag a rectangle around what you want to cover." = "Drag a rectangle around what you want to cover.";

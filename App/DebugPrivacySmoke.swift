@@ -2,6 +2,8 @@
 import Foundation
 @preconcurrency import AVFoundation
 import CoreGraphics
+import CoreImage
+import UIKit
 import ImageIO
 import UniformTypeIdentifiers
 import EditingCore
@@ -117,6 +119,74 @@ enum DebugPrivacySmoke {
         guard CGImageDestinationFinalize(destination) else { throw Failure(detail: "Could not finalize privacy proof PNG.") }
     }
 
+    /// Synthetic OCR controls only; no real registration or personal data.
+    private static func plateFixture(includePlate:Bool) throws -> CGImage {
+        let size=CGSize(width:960,height:540),format=UIGraphicsImageRendererFormat()
+        format.scale=1;format.opaque=true;format.preferredRange = .standard
+        let image=UIGraphicsImageRenderer(size:size,format:format).image { context in
+            context.cgContext.setFillColor(UIColor(red:0.12,green:0.20,blue:0.72,alpha:1).cgColor)
+            context.cgContext.fill(CGRect(origin:.zero,size:size))
+            func label(_ value:String,at box:CGRect) {
+                context.cgContext.setFillColor(UIColor.white.cgColor);context.cgContext.fill(box)
+                let text=NSAttributedString(string:value,attributes:[
+                    .font:UIFont.monospacedSystemFont(ofSize:50,weight:.bold),.foregroundColor:UIColor.black
+                ])
+                let d=text.size()
+                text.draw(at:CGPoint(x:box.midX-d.width/2,y:box.midY-d.height/2))
+            }
+            label("EXIT",at:CGRect(x:70,y:45,width:250,height:90))
+            label("12345678",at:CGRect(x:535,y:405,width:350,height:90))
+            if includePlate {label("ZX9274",at:CGRect(x:310,y:220,width:340,height:100))}
+        }
+        guard let cg=image.cgImage else{throw Failure(detail:"Could not create OCR fixture.")}
+        return cg
+    }
+
+    private static func qualifyPlateOCR() async throws -> String {
+        let positive=try plateFixture(includePlate:true),negative=try plateFixture(includePlate:false)
+        let result=try await PrivacyPlateOCR.scan(positive,orientation:.up)
+        let rejected=try await PrivacyPlateOCR.scan(negative,orientation:.up)
+        guard rejected.recognizedCount>=2,rejected.proposals.isEmpty,
+              result.recognizedCount>=3,result.proposals.count==1,let region=result.proposals.first?.region,
+              region.x<0.5,region.x+region.width>0.5,region.y<0.5,region.y+region.height>0.5
+        else{throw Failure(detail:"Local OCR did not recognize both negative controls and isolate the synthetic mixed-text region.")}
+        let context=CIContext(options:[.cacheIntermediates:false])
+        let rotated=CIImage(cgImage:positive).oriented(.left)
+        guard let raw=context.createCGImage(rotated,from:rotated.extent) else{throw Failure(detail:"Rotated OCR fixture unavailable.")}
+        let rotatedScan=try await PrivacyPlateOCR.scan(raw,orientation:.right)
+        guard rotatedScan.proposals.count==1,let rawRegion=rotatedScan.proposals.first?.region,
+              let expected=PrivacyPlateOrientation.right.rawRegion(region),
+              abs(rawRegion.x-expected.x)<0.035,abs(rawRegion.y-expected.y)<0.035,
+              abs(rawRegion.width-expected.width)<0.05,abs(rawRegion.height-expected.height)<0.05
+        else{throw Failure(detail:"Rotated OCR proposal did not map back to raw-source geometry.")}
+        let input=CIImage(cgImage:positive)
+        let output=try PrivacyFilter.apply(input,region:region,style:.cover)
+        guard let covered=context.createCGImage(output,from:input.extent) else{throw Failure(detail:"OCR mask output unavailable.")}
+        let x=Int((region.x+region.width*0.1)*Double(positive.width)),y=Int((region.y+region.height*0.15)*Double(positive.height))
+        let before=try pixel(positive,x:x,y:y),after=try pixel(covered,x:x,y:y)
+        guard (before.max() ?? 0)>80,after.allSatisfy({$0<12}),
+              try pixel(positive,x:20,y:20)==pixel(covered,x:20,y:20) else {
+            throw Failure(detail:"Explicit opaque cover did not preserve the outside control or cover proposed glyph region.")
+        }
+        // The direct drawing path must cover the chosen raw image
+        // geometry independent of gesture direction, without touching
+        // an outside control. This uses the production raster, not
+        // a claim that simulator gestures were automated.
+        guard let drawn=PrivacyRegionDrawing.region(startX:0.72,startY:0.64,endX:0.29,endY:0.38) else {
+            throw Failure(detail:"Direct privacy region geometry refused.")
+        }
+        let drawnOutput=try PrivacyFilter.apply(input,region:drawn,style:.cover)
+        guard let drawnImage=context.createCGImage(drawnOutput,from:input.extent),
+              try pixel(drawnImage,x:480,y:260).allSatisfy({$0<12}),
+              try pixel(drawnImage,x:20,y:20)==pixel(positive,x:20,y:20) else {
+            throw Failure(detail:"Direct region did not cover the raw target.")
+        }
+        try png(drawnImage,"Angel-privacy-drawn-cover.png")
+        try png(positive,"Angel-privacy-plate-source.png")
+        try png(covered,"Angel-privacy-plate-cover.png")
+        return "PLATE_OCR_PROPOSALS_V1: actual local Vision OCR readable synthetic positive and two readable negative controls; one candidate, raw cardinal mapping after rotation, opaque preview pixels and unchanged outside control. No real plate detection accuracy or anonymity claim. PRIVACY_DRAW_REGION_V1: reverse-direction raw-source geometry, decoded opaque cover and unchanged outside control."
+    }
+
     static func run() async throws -> String {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("PrivacySmoke-" + UUID().uuidString)
@@ -198,8 +268,44 @@ enum DebugPrivacySmoke {
             }
             if time == 1.5 { try png(decoded, "Angel-privacy-tracked-cover.png") }
         }
+        // Select the moving object's region on a reviewed middle frame,
+        // not at clip start. Both directions must independently cover the
+        // known moving target and survive the actual MP4 render.
+        let request=PrivacyMaskRequest(clip:clip,asset:asset)
+        let middle=try await PrivacyTracker.sampleFrame(request,offset:600,maximumDimension:1024)
+        guard let actual=middle.actual,
+              let midSeed=UnitRegion(x:62.0/320,y:64.0/180,width:68.0/320,height:52.0/180) else {
+            throw Failure(detail:"Middle-frame privacy seed unavailable.")
+        }
+        let middleSamples=try await PrivacyTracker.track(request,initial:midSeed,anchorOffset:600,reviewedTime:actual)
+        guard let middleTrack=PrivacyMask(style:.cover,region:midSeed,samples:middleSamples),
+              middleSamples.contains(where:{$0.tick==600 && $0.region==midSeed}),
+              middleTrack.covers(start:0,end:clip.sourceDurationTicks,assetEnd:asset.durationTicks)
+        else {throw Failure(detail:"Middle-anchor tracking was partial or altered the reviewed seed.")}
+        var midProject=base
+        try midProject.setPrivacyMask(clipID:clip.id,mask:middleTrack)
+        let midPrepared=try await MediaPipeline.prepare(midProject)
+        let midURL=root.appendingPathComponent("tracked-middle.mp4")
+        try await MediaPipeline.export(midPrepared,to:midURL)
+        let midOutput=AVURLAsset(url:midURL)
+        for (i,time) in [0.125,1.0,1.75].enumerated() {
+            let centerX=40+Int(time*Double(fps))+32
+            let decoded=try await frame(midOutput,time:time)
+            guard try pixel(decoded,x:centerX,y:90).allSatisfy({$0<25}),
+                  try pixel(decoded,x:250,y:90)[2]>100 else {
+                throw Failure(detail:"Middle-anchor mask did not cover known target at \(time).")
+            }
+            if i==0 {try png(decoded,"Angel-privacy-anchor-before.png")}
+            if i==2 {try png(decoded,"Angel-privacy-anchor-after.png")}
+        }
+        var mismatchedRefused=false
+        do {
+            _=try await PrivacyTracker.track(request,initial:midSeed,anchorOffset:0,reviewedTime:actual)
+        } catch { mismatchedRefused=true }
+        guard mismatchedRefused else {throw Failure(detail:"Unrelated reviewed source timestamp was accepted.")}
         guard try Data(contentsOf: rawURL) == original else { throw Failure(detail: "Privacy edit mutated the original.") }
-        return "Real 2s MP4: blur/pixelate reduced measured checkerboard detail; local Vision tracking \(samples.count) samples, decoded opaque mask covered known moving target across split/reopen; original unchanged. Synthetic target only, review real footage."
+        let plateProof=try await qualifyPlateOCR()
+        return plateProof + " | BIDIRECTIONAL_PRIVACY_V1: actual middle-frame OCR-independent seed, two Vision tracking directions, decoded opaque cover before and after the anchor, rejected unrelated source time. Synthetic fixture. | Real 2s MP4: blur/pixelate reduced measured checkerboard detail; local Vision tracking \(samples.count) samples, decoded opaque mask covered known moving target across split/reopen; original unchanged. Synthetic target only, review real footage."
     }
 }
 #endif
