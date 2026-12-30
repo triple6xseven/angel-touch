@@ -181,7 +181,7 @@ private struct FixtureHost:View {
         // guessed evenly-spaced time grid. These are stored source indices.
         let indices=[0,1,3,7,10,12,17,20,24,29,30,34,40,41,49,50,59,60,67,70,78,80,89]
         let colors=[[230,12,12],[12,230,12],[12,12,230],[230,230,12],[230,12,230],[12,230,230],[230,120,12],[120,12,230],[12,120,230]]
-        func inspect(_ url:URL) async throws -> (witness:[String:Any],transform:CGAffineTransform,audioStart:Double,audioDuration:Double,levels:[Double]) {
+        func inspect(_ url:URL,traceOpening:Bool=false) async throws -> (witness:[String:Any],transform:CGAffineTransform,audioStart:Double,audioDuration:Double,levels:[Double]) {
             let asset=AVURLAsset(url:url,options:[AVURLAssetPreferPreciseDurationAndTimingKey:true,
                 AVURLAssetReferenceRestrictionsKey:AVAssetReferenceRestrictions.forbidAll.rawValue])
             let videos=try await asset.loadTracks(withMediaType:.video),audios=try await asset.loadTracks(withMediaType:.audio)
@@ -232,12 +232,71 @@ private struct FixtureHost:View {
             try check(levels[0]>0.05 && levels[1]<0.025 && levels[2]<0.025 && levels[3]>0.05
                 && quiet.allSatisfy{$0<0.025},"VFR shifted stereo witness: \(levels), quiet \(quiet)")
             try check(range.start.seconds.isFinite && range.duration.seconds.isFinite && range.duration.seconds>0,"VFR audio range")
-            return (["frames":times.count,"source_indices":indices,"pts":times,"max_pts_error_ms":maxError*1000,
+            var witness:[String:Any]=["frames":times.count,"source_indices":indices,"pts":times,"max_pts_error_ms":maxError*1000,
                 "duration":duration,"display_width":Int(displayed.width),"display_height":Int(displayed.height),
                 "audio_start":range.start.seconds,"audio_duration":range.duration.seconds,
-                "active_LR_LR":levels,"quiet_LR_LR":quiet],transform,range.start.seconds,range.duration.seconds,levels)
+                "active_LR_LR":levels,"quiet_LR_LR":quiet]
+            if traceOpening {
+                // Source MP4 has a known 278 ms empty edit, followed by its
+                // real AAC interval; track.timeRange includes that empty edit.
+                // Independently replay the exact old guard, then read at the
+                // authored nonempty edit start, without using the new helper.
+                let segments=try await audio.load(.segments)
+                try check(segments.count<=32,"VFR fixture segment bound")
+                let mappings=segments.map { segment -> [String:Any] in
+                    let target=segment.timeMapping.target
+                    return ["empty":segment.isEmpty,"start":target.start.seconds,"duration":target.duration.seconds]
+                }
+                func attempt(_ selected:CMTimeRange)throws->[String:Any] {
+                    let pcmReader=try AVAssetReader(asset:asset)
+                    let pcm=AVAssetReaderTrackOutput(track:audio,outputSettings:[AVFormatIDKey:kAudioFormatLinearPCM])
+                    pcm.alwaysCopiesSampleData=false
+                    try check(pcmReader.canAdd(pcm),"VFR opening PCM reader")
+                    pcmReader.add(pcm);pcmReader.timeRange=selected
+                    defer{pcmReader.cancelReading()}
+                    let began=pcmReader.startReading()
+                    let sample=began ? pcm.copyNextSampleBuffer():nil
+                    try Task.checkCancellation()
+                    let n=sample.map{CMSampleBufferGetNumSamples($0)} ?? 0
+                    let block=sample.flatMap{CMSampleBufferGetDataBuffer($0)} != nil
+                    var channels=0
+                    if let sample,let description=CMSampleBufferGetFormatDescription(sample),
+                       let asbd=CMAudioFormatDescriptionGetStreamBasicDescription(description){
+                        channels=Int(asbd.pointee.mChannelsPerFrame)
+                    }
+                    var result:[String:Any]=["start":selected.start.seconds,"duration":selected.duration.seconds,
+                        "began":began,"sample_count":n,"data_block":block,"channels":channels,
+                        "status":pcmReader.status.rawValue,"ok":began && n>0 && block && channels==2]
+                    if let sample {
+                        let pts=CMSampleBufferGetPresentationTimeStamp(sample).seconds
+                        if pts.isFinite{result["sample_pts"]=pts}
+                    }
+                    if let error=pcmReader.error {let e=error as NSError;result["domain"]=e.domain;result["code"]=e.code}
+                    return result
+                }
+                let old=try attempt(CMTimeRange(start:range.start,duration:CMTimeMinimum(range.duration,CMTime(value:1,timescale:5))))
+                let authored=try attempt(CMTimeRange(start:CMTime(value:278,timescale:1000),duration:CMTime(value:1,timescale:5)))
+                let leading=segments.contains{segment in
+                    segment.isEmpty && abs(segment.timeMapping.target.start.seconds)<=0.001 &&
+                    abs(segment.timeMapping.target.duration.seconds-0.278)<=0.001
+                }
+                let real=segments.contains{segment in
+                    !segment.isEmpty && abs(segment.timeMapping.target.start.seconds-0.278)<=0.001 &&
+                    segment.timeMapping.target.duration.seconds>0.2
+                }
+                let noEarlyMapping=segments.filter{!$0.isEmpty}.allSatisfy{segment in
+                    segment.timeMapping.target.start.seconds>=0.2
+                }
+                witness["opening_probe"]=["mappings":mappings,"explicit_empty_edit":leading,
+                    "no_early_nonempty_mapping":noEarlyMapping,"old_200ms":old,"authored_200ms":authored,
+                    "ok":noEarlyMapping && real && (old["ok"] as? Bool == false) && (authored["ok"] as? Bool == true)]
+            }
+            return (witness,transform,range.start.seconds,range.duration.seconds,levels)
         }
-        let base=try await inspect(src)
+        let base=try await inspect(src,traceOpening:true)
+        guard let opening=base.witness["opening_probe"] as? [String:Any],opening["ok"] as? Bool == true else{
+            return ["ok":false,"source":base.witness,"stage":"source_probe","detail":"Old refusal / positive authored edit probe did not reproduce."]
+        }
         let fm=FileManager.default,before=Set(try fm.contentsOfDirectory(atPath:root.path))
         let input:MediaIOInput
         do {input=try await MediaIOConverter.open(src,in:root)}
