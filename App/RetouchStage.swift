@@ -337,10 +337,6 @@ struct RetouchControls: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let notice = session.retouchNotice {
-                Text(notice).font(.caption).foregroundStyle(.secondary)
-                    .accessibilityLabel(notice)
-            }
             Text("Samples always use the original photo, not replacement backgrounds or prior retouch spots.")
                 .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
