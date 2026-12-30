@@ -51,18 +51,19 @@ enum TimelineThumbnails {
     /// A stable source tick, not the current playback time. Exposed for the
     /// simulator fixture as well as the timeline thumbnails.
     static func load(asset: MediaAsset, sourceTick: Int64, purpose: Purpose = .timeline) async -> Outcome {
-        guard !Task.isCancelled, asset.kind != .audio,
-              sourceTick >= 0, sourceTick < asset.durationTicks,
+        guard !Task.isCancelled,
+              let cacheTick = ThumbnailSourceClock.cacheTick(kind: asset.kind, durationTicks: asset.durationTicks,
+                                                               requestedTick: sourceTick),
               let url = try? MediaPipeline.mediaURL(for: asset),
               let identity = EvidenceCache.key(for: url, assetID: asset.id,
-                                                startTicks: sourceTick, durationTicks: 1)
+                                                startTicks: cacheTick, durationTicks: 1)
         else { return .unavailable }
         let key = Key(identity: identity, kind: asset.kind.rawValue, purpose: purpose)
 
         func isCurrent() -> Bool {
             !Task.isCancelled &&
             EvidenceCache.key(for: url, assetID: asset.id,
-                              startTicks: sourceTick, durationTicks: 1) == identity
+                              startTicks: cacheTick, durationTicks: 1) == identity
         }
 
         // A changed source identity must not return an older cached image.
@@ -85,7 +86,7 @@ enum TimelineThumbnails {
 
         let kind = asset.kind
         let worker = Task.detached(priority: .utility) {
-            try await decode(url: url, kind: kind, sourceTick: sourceTick, purpose: purpose)
+            try await decode(url: url, kind: kind, sourceTick: cacheTick, purpose: purpose)
         }
         do {
             let frame = try await withTaskCancellationHandler(operation: {

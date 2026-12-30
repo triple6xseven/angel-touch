@@ -118,6 +118,21 @@ enum DebugWorkspaceSmoke {
               fineDark.r < 70, fineDark.g < 70, fineDark.b < 70 else {
             throw Failure(detail: "Project cover lost its fine-detail stripe fixture.")
         }
+        // A still's source time is virtual. Forty different valid split
+        // positions must reuse the same already decoded image per purpose,
+        // without allowing the exclusive endpoint or conflating cover size.
+        for i in 0..<40 {
+            let tick=Int64(i)*(still.durationTicks-1)/39
+            guard case let .image(reused)=await TimelineThumbnails.load(asset:still,sourceTick:tick),
+                  ObjectIdentifier(reused)==ObjectIdentifier(portrait) else {
+                throw Failure(detail:"Still thumbnail was decoded again for a virtual source tick.")
+            }
+        }
+        guard case let .image(reusedCover)=await TimelineThumbnails.load(asset:still,sourceTick:still.durationTicks-1,purpose:.projectCover),
+              ObjectIdentifier(reusedCover)==ObjectIdentifier(portraitCover),
+              case .unavailable=await TimelineThumbnails.load(asset:still,sourceTick:still.durationTicks) else {
+            throw Failure(detail:"Still cover purpose/endpoint cache contract failed.")
+        }
         let noImage = await TimelineThumbnails.load(asset: audio, sourceTick: 0)
         guard case .unavailable = noImage else {
             throw Failure(detail: "Audio-only track supplied a fake image thumbnail.")
