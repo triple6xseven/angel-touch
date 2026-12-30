@@ -250,7 +250,13 @@ enum DebugSpeedSmoke {
         else { throw Failure(detail: "Variable rate/caption persisted incorrectly.") }
         let varPrepared = try await MediaPipeline.prepare(v8)
         let varMovie = root.appendingPathComponent("velocity.mp4")
-        try await MediaPipeline.export(varPrepared, to: varMovie)
+        do {
+            try await MediaPipeline.export(varPrepared, to: varMovie)
+        } catch {
+            // Preserve a second independent read at the actual failing phase.
+            try? await DebugTerminalAudioDiagnostic.run(url: aOriginal, original: aBytes, phase: "after-variable-export-error")
+            throw error
+        }
         let varAsset = AVURLAsset(url: varMovie)
         let varDuration = try await varAsset.load(.duration).seconds
         let varPlayer = varPrepared.makePlayerItem()
@@ -274,8 +280,14 @@ enum DebugSpeedSmoke {
         let tailEnd:Int64=132000,tailStart:Int64=131856
         let halfTracks=try await varPlayer.asset.loadTracks(withMediaType:.audio)
         let unityTracks=try await neutralPlayer.asset.loadTracks(withMediaType:.audio)
-        let recoveredHalf=try await TimelinePCMExport.recoverUnitySuffix(tracks:halfTracks,mix:varPlayer.audioMix,start:tailStart,end:tailEnd)
-        let recoveredUnity=try await TimelinePCMExport.recoverUnitySuffix(tracks:unityTracks,mix:neutralPlayer.audioMix,start:tailStart,end:tailEnd)
+        let recoveredHalf: [CMSampleBuffer], recoveredUnity: [CMSampleBuffer]
+        do {
+            recoveredHalf=try await TimelinePCMExport.recoverUnitySuffix(tracks:halfTracks,mix:varPlayer.audioMix,start:tailStart,end:tailEnd)
+            recoveredUnity=try await TimelinePCMExport.recoverUnitySuffix(tracks:unityTracks,mix:neutralPlayer.audioMix,start:tailStart,end:tailEnd)
+        } catch {
+            try? await DebugTerminalAudioDiagnostic.run(url: aOriginal, original: aBytes, phase: "after-forced-suffix-error")
+            throw error
+        }
         let halfTail=try terminalRMS(recoveredHalf,expected:144)
         let unityTail=try terminalRMS(recoveredUnity,expected:144)
         let tailRatio=halfTail/unityTail

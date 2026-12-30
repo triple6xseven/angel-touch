@@ -206,8 +206,20 @@ enum TimelinePCMExport {
         defer { if read.status == .reading { read.cancelReading() }; withExtendedLifetime(source) {} }
         var buffers: [CMSampleBuffer] = []
         var cursor = sourceWindow.lowerBound
+        #if DEBUG
+        let isSyntheticSpeedTest = ProcessInfo.processInfo.arguments.contains("--angel-speed-smoke")
+        var observed: [[String: Int64]] = []
+        #endif
         while let sample = autoreleasepool(invoking: { output.copyNextSampleBuffer() }) {
             try Task.checkCancellation()
+            #if DEBUG
+            if isSyntheticSpeedTest, observed.count < 64 {
+                let t = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+                let d = CMSampleBufferGetOutputDuration(sample)
+                observed.append(["start": (try? index(t)) ?? -1, "end": (try? index(t + d)) ?? -1,
+                                 "count": Int64(CMSampleBufferGetNumSamples(sample))])
+            }
+            #endif
             guard let (buffer,span) = try normalized(sample, timelineEnd: sourceWindow.upperBound, previousEnd: nil) else { continue }
             if span.end <= sourceWindow.lowerBound { continue }
             let low = max(span.start, sourceWindow.lowerBound)
@@ -252,6 +264,16 @@ enum TimelinePCMExport {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
         guard read.status == .completed, cursor == sourceWindow.upperBound, !buffers.isEmpty else {
+            #if DEBUG
+            if isSyntheticSpeedTest {
+                let diagnostic: [String: Any] = ["schema": "DIRECT_RECOVERY_PHASE_V1", "sourceStart": sourceWindow.lowerBound,
+                    "sourceEnd": sourceWindow.upperBound, "preroll": preroll, "cursor": cursor,
+                    "status": read.status.rawValue, "observed": observed]
+                if let data = try? JSONSerialization.data(withJSONObject: diagnostic, options: [.prettyPrinted, .sortedKeys]) {
+                    try? data.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("Angel-terminal-recovery-phase.json"), options: .atomic)
+                }
+            }
+            #endif
             throw read.error ?? TimingError(detail: "Direct terminal source incomplete: \(cursor)..<\(sourceWindow.upperBound).")
         }
         return buffers

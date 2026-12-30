@@ -14,9 +14,9 @@ enum DebugTerminalAudioDiagnostic {
         var errorDescription: String? { detail }
     }
 
-    static func run(url: URL, original: Data) async throws {
+    static func run(url: URL, original: Data, phase: String = "before-export") async throws {
         let destination = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Angel-terminal-audio-diagnostic.json")
+            .appendingPathComponent(phase == "before-export" ? "Angel-terminal-audio-diagnostic.json" : "Angel-terminal-audio-diagnostic-post.json")
         var probes: [[String: Any]] = []
         func record(_ name: String, _ detail: [String: Any]) throws {
             var row = detail
@@ -24,6 +24,7 @@ enum DebugTerminalAudioDiagnostic {
             probes.append(row)
             let data = try JSONSerialization.data(withJSONObject: [
                 "schema": "TERMINAL_SOURCE_DIAGNOSTIC_V1",
+                "phase": phase,
                 "sourceNativeFrames": 32_000,
                 "sourceTailNative": [31_952, 32_000],
                 "sourceTailOutput": [95_856, 96_000],
@@ -73,6 +74,8 @@ enum DebugTerminalAudioDiagnostic {
         // Test an independent, explicitly flushed conversion on a bounded
         // 4096-frame window ending exactly at the source's final frame. Report
         // output extent and last 144 values; do not make a recovery decision.
+        var convertedTails: [String: [Float]] = [:]
+        for (primeName, primeMethod) in [("none", AVAudioConverterPrimeMethod.none), ("normal", AVAudioConverterPrimeMethod.normal)] {
         do {
             let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
             let inputFormat = file.processingFormat
@@ -89,7 +92,7 @@ enum DebugTerminalAudioDiagnostic {
             guard input.frameLength == 4096, let source = input.floatChannelData?[0] else {
                 throw Failure(detail: "Native converter input incomplete.")
             }
-            converter.primeMethod = .none
+            converter.primeMethod = primeMethod
             var consumed = 0, converted: [Float] = [], statuses: [Int] = []
             for _ in 0..<8 {
                 try Task.checkCancellation()
@@ -124,13 +127,26 @@ enum DebugTerminalAudioDiagnostic {
                 if status == .endOfStream { break }
             }
             let tail = Array(converted.suffix(144))
-            try record("avAudioConverter-tail", [
+            let exact = converted.count >= 12_288 ? Array(converted[12_144..<12_288]) : []
+            convertedTails[primeName] = exact
+            // Compare original native positions against resampled positions at
+            // several offsets. A frame count alone cannot establish phase.
+            let offsets = [0, 32, 96, 109, 128]
+            let alignment = offsets.compactMap { offset -> [String: Any]? in
+                guard 3500 * 3 + offset < converted.count else { return nil }
+                let diffs = (512..<3500).map { i in Double(converted[i * 3 + offset] - source[i]) }
+                return ["offset": offset, "rmsError": rms(diffs)]
+            }
+            try record("avAudioConverter-tail-\(primeName)", [
+                "primeLeading": converter.primeInfo.leadingFrames, "primeTrailing": converter.primeInfo.trailingFrames,
+                "alignment": alignment, "exactWindowCount": exact.count, "exactWindowRMS": rms(exact.map(Double.init)),
                 "inputCount": consumed, "outputCount": converted.count, "expectedOutputCount": 12_288,
                 "statusSequence": statuses, "tailCount": tail.count,
                 "tailRMS": rms(tail.map(Double.init)), "tailNonzero": tail.filter { abs($0) > 0.00001 }.count,
                 "finite": converted.allSatisfy(\.isFinite)
             ])
-        } catch { try record("avAudioConverter-tail", ["error": error.localizedDescription]) }
+        } catch { try record("avAudioConverter-tail-\(primeName)", ["error": error.localizedDescription]) }
+        }
 
         // Same source, two requested output formats and two read intervals.
         // The bounded 48 kHz read matches the previously failed recovery path.
@@ -194,9 +210,18 @@ enum DebugTerminalAudioDiagnostic {
                             tailValues.append(contentsOf: pcm.map { Double(Int16(littleEndian: $0)) / 32_768 })
                         }
                     }
+                    var comparison: [[String: Any]] = []
+                    if rate == 48_000, bounded, tailValues.count == 288 {
+                        let reference = stride(from: 0, to: 288, by: 2).map { tailValues[$0] }
+                        for (primeName, samples) in convertedTails.sorted(by: { $0.key < $1.key }) where samples.count == 144 {
+                            let errors = zip(reference, samples).map { abs($0 - Double($1)) }
+                            comparison.append(["prime": primeName, "rmsError": rms(errors), "maxAbsError": errors.max() ?? 0])
+                        }
+                    }
                     try record(name, ["status": reader.status.rawValue, "error": reader.error?.localizedDescription ?? "",
                         "buffers": rows.count, "first": rows.first ?? [:], "last": Array(rows.suffix(4)),
-                        "totalFrames": total, "tailSampleValues": tailValues.count, "tailRMS": rms(tailValues)])
+                        "totalFrames": total, "tailSampleValues": tailValues.count, "tailRMS": rms(tailValues),
+                        "converterComparison": comparison])
                 } catch { try record(name, ["error": error.localizedDescription]) }
             }
         }

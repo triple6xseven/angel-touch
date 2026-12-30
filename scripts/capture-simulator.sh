@@ -43,9 +43,9 @@ cleanup() {
   # Preserve bounded, synthetic-only failure evidence before deleting the VM.
   # Never turn an absent/failed receipt into a passing job.
   if [[ "$status" -ne 0 && -n "${DATA:-}" ]]; then
-    if [[ -s "$DATA/tmp/Angel-terminal-audio-diagnostic.json" ]]; then
-      cp "$DATA/tmp/Angel-terminal-audio-diagnostic.json" "$OUT/Angel-terminal-audio-diagnostic.json" || true
-    fi
+    for diagnostic in Angel-terminal-audio-diagnostic.json Angel-terminal-audio-diagnostic-post.json Angel-terminal-recovery-phase.json; do
+      if [[ -s "$DATA/tmp/$diagnostic" ]]; then cp "$DATA/tmp/$diagnostic" "$OUT/$diagnostic" || true; fi
+    done
     if [[ -s "$DATA/tmp/Angel-preview-inspection.json" ]]; then
       cp "$DATA/tmp/Angel-preview-inspection.json" "$OUT/Angel-preview-inspection.json" || true
     fi
