@@ -23,6 +23,8 @@ struct TimelineWorkspace: View {
     @State private var trimmingEdge = false
     @State private var movingTrack: Int?
     @State private var contextClipID: UUID?
+    @State private var adjustmentsOpen=false
+    @State private var selectedActionsOpen=false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -50,18 +52,6 @@ struct TimelineWorkspace: View {
         VStack(alignment: .leading, spacing: compact ? 3 : 9) {
             if duration > 0, !tracks.isEmpty {
                 controls
-                if let entry = selectedEntry,
-                   let viewport = TimelineViewport(durationTicks: duration, viewportWidth: measuredWidth, zoom: zoom),
-                   viewport.x(forTick: entry.range.upperBound) - viewport.x(forTick: entry.range.lowerBound) < 88,
-                   let leading = DirectTrimPlan(project: project, clipID: entry.id, edge: .leading),
-                   let trailing = DirectTrimPlan(project: project, clipID: entry.id, edge: .trailing) {
-                    HStack(spacing: 4) {
-                        directHandle(leading, viewport: viewport, rail: true)
-                        Text("Drag to trim").font(.caption2.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                        directHandle(trailing, viewport: viewport, rail: true)
-                    }.background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
-                }
                 GeometryReader { proxy in
                     let width = max(1, Double(proxy.size.width - labelWidth))
                     if let viewport = TimelineViewport(durationTicks: duration, viewportWidth: width, zoom: zoom) {
@@ -117,6 +107,29 @@ struct TimelineWorkspace: View {
                     tool("list.bullet.rectangle", "Clips and gaps", "list", disabled: seekPending) {
                         showGaps = false
                         showList = true
+                    }
+                    adjustmentButton
+                    Button {selectedActionsOpen=true} label:{
+                        Image(systemName:"ellipsis.circle").font(.callout.weight(.medium))
+                            .frame(width:44,height:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                        .accessibilityLabel("Selected clip actions")
+                        .accessibilityIdentifier("timeline.selected.actions")
+                        .disabled(selectedEntry==nil || seekPending)
+                        .popover(isPresented:$selectedActionsOpen) {
+                            if let entry=selectedEntry {
+                                VStack(alignment:.leading,spacing:2){clipCommands(entry.clip)}
+                                    .buttonStyle(.bordered).padding(8)
+                                    .presentationCompactAdaptation(.popover)
+                            }
+                        }
+                    if let entry=selectedEntry,
+                       let viewport=TimelineViewport(durationTicks:duration,viewportWidth:measuredWidth,zoom:zoom),
+                       !TimelineControlGeometry.inlineTrimHandles(width:viewport.x(forTick:entry.range.upperBound)-viewport.x(forTick:entry.range.lowerBound)),
+                       let leading=DirectTrimPlan(project:project,clipID:entry.id,edge:.leading),
+                       let trailing=DirectTrimPlan(project:project,clipID:entry.id,edge:.trailing) {
+                        directHandle(leading,viewport:viewport,rail:true).frame(width:44,height:44)
+                        directHandle(trailing,viewport:viewport,rail:true).frame(width:44,height:44)
                     }
                     tool("minus.magnifyingglass", "Zoom out", "zoomOut", disabled: zoom <= 1) {
                         setZoom(zoom / 2)
@@ -183,6 +196,75 @@ struct TimelineWorkspace: View {
         .accessibilityIdentifier("timeline." + key)
     }
 
+    private var adjustmentButton:some View {
+        let count=selectedEntry?.adjustments.count ?? 0
+        return Button {adjustmentsOpen=true} label:{
+            VStack(spacing:1){
+                Image(systemName:"slider.horizontal.3").font(.caption.weight(.semibold))
+                Text(count.formatted()).font(.caption2.monospacedDigit().weight(.medium))
+            }.foregroundStyle(count>0 ? palette.mint : Color.secondary)
+                .frame(width:44,height:44).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .disabled(selectedEntry==nil)
+            .accessibilityLabel("Applied edits")
+            .accessibilityValue(Text(count.formatted()))
+            .accessibilityIdentifier("timeline.adjustments")
+            .popover(isPresented:$adjustmentsOpen) {
+                ScrollView {
+                    VStack(alignment:.leading,spacing:8) {
+                        if let entry=selectedEntry {
+                            Text(index.assets[entry.clip.assetID]?.filename ?? "Clip").font(.headline).lineLimit(2)
+                            Text("Applied edits · \(entry.adjustments.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            if entry.adjustments.isEmpty {
+                                Text("No editable effects or adjustments").font(.subheadline)
+                            } else {
+                                ForEach(Array(entry.adjustments.enumerated()),id:\.offset){item in
+                                    Label(adjustmentTitle(item.element),systemImage:"checkmark.circle.fill")
+                                        .font(.subheadline).foregroundStyle(palette.mint)
+                                }
+                            }
+                            Text("Only editable clip settings are counted. Effects already baked into imported media are not included.")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Button("Done"){adjustmentsOpen=false}
+                            .frame(maxWidth:.infinity,minHeight:44)
+                    }.padding(12)
+                }.frame(width:260).frame(maxHeight:320)
+                    .presentationCompactAdaptation(.popover)
+                    .accessibilityIdentifier("timeline.adjustments.panel")
+            }
+    }
+
+    private func adjustmentTitle(_ edit:ClipAdjustment)->LocalizedStringKey {
+        switch edit {
+        case .trim:return "Trim"
+        case .crop:return "Crop"
+        case .multiView:return "MultiView"
+        case .colorGrade:return "Color grade"
+        case .chromaKey:return "Green screen"
+        case .cameraMotion:return "Motion"
+        case .privacyMask:return "Privacy mask"
+        case .backgroundRepair:return "Background repair"
+        case .subjectCutout:return "Subject cutout"
+        case .audioMix:return "Audio mix"
+        case .speed:return "Speed"
+        case .velocity:return "Velocity"
+        case .reverse:return "Reverse"
+        case .transitionIn:return "Incoming transition"
+        case .transitionOut:return "Outgoing transition"
+        case .picture(let style):
+            switch style {
+            case .cinematicGlow:return "Cinematic glow"
+            case .rgbSplit:return "RGB split"
+            case .cameraShake:return "Camera shake"
+            case .cameraMotionBlur:return "Camera motion blur"
+            case .filmGrain:return "Film grain"
+            case .lensVignette:return "Lens vignette"
+            case .tiltShift:return "Tilt shift"
+            }
+        }
+    }
+
     private var browser: some View {
         NavigationStack {
             List {
@@ -237,6 +319,9 @@ struct TimelineWorkspace: View {
                     Text(asset?.filename ?? "Clip").lineLimit(2)
                     Text(intervalLabel(entry.range)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
+                Spacer(minLength:4)
+                Text("Edits \(entry.adjustments.count)").font(.caption2.monospacedDigit())
+                    .foregroundStyle(entry.adjustments.isEmpty ? Color.secondary : palette.mint)
             }.frame(minHeight: 44)
         }
         .accessibilityIdentifier("timeline.pick.\(entry.range.lowerBound)")
@@ -515,7 +600,7 @@ struct TimelineWorkspace: View {
             if let entry = selectedEntry, entry.clip.track == lane.track {
                 let left = viewport.x(forTick: entry.range.lowerBound)
                 let right = viewport.x(forTick: entry.range.upperBound)
-                if right - left >= 88 {
+                if TimelineControlGeometry.inlineTrimHandles(width:right-left) {
                     if left >= lower - 44, left <= upper,
                        let plan = DirectTrimPlan(project: project, clipID: entry.id, edge: .leading) {
                         directHandle(plan, viewport: viewport, rail: false)
@@ -544,8 +629,9 @@ struct TimelineWorkspace: View {
     private func clipBlock(_ clip: Clip, asset: MediaAsset?, width: CGFloat, thumbnail: Bool, viewport: TimelineViewport) -> some View {
         let selected = clip.id == selectedID
         let accent = asset?.kind == .audio ? palette.lavender : palette.mint
+        let count=index[clip.id]?.adjustments.count ?? 0
         let block = TimelineClipBlock(clip: clip, asset: asset, selected: selected, accent: accent,
-                                      width: width, height: laneHeight, thumbnail: thumbnail)
+                                      width: width, height: laneHeight, thumbnail: thumbnail,adjustmentCount:count)
         if width >= 44 {
             Button {
                 if selected { contextClipID = clip.id }
@@ -556,7 +642,8 @@ struct TimelineWorkspace: View {
                 .accessibilityLabel("\(asset?.filename ?? "Clip"), track \(clip.track), start \(workspaceTime(clip.timelineStartTicks)), duration \(workspaceTime(clip.timelineDurationTicks, details: true))")
                 .accessibilityIdentifier("timeline.clip." + clip.id.uuidString)
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityHint("Select clip and move playhead to its start")
+                .accessibilityValue(Text("Applied edits · \(count)"))
+                .accessibilityHint(selected ? "Tap for clip actions" : "Select clip and move playhead to its start")
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: selected)
                 .modifier(DirectMoveInteraction(project: project, clipID: clip.id,
                     pointsPerTick: viewport.contentWidth / Double(max(1, viewport.durationTicks)),
@@ -573,28 +660,34 @@ struct TimelineWorkspace: View {
             // Exact narrow interval is also tappable. Do not inflate into
             // neighboring clips; the list remains a 44pt accessibility fallback.
             block.contentShape(Rectangle()).onTapGesture {
-                if !seekPending { select(clip) }
+                if !seekPending {if selected{contextClipID=clip.id}else{select(clip)}}
             }.modifier(DirectMoveInteraction(project: project, clipID: clip.id,
                 pointsPerTick: viewport.contentWidth / Double(max(1, viewport.durationTicks)),
                 laneStride: laneHeight + rowSpacing, magnet: trimMagnet, disabled: editsLocked || seekPending,
                 active: { movingTrack = $0 ? clip.track : nil; trimmingEdge = $0 }, commit: moveClip))
+                .popover(isPresented:Binding(get:{contextClipID==clip.id},set:{if !$0 && contextClipID==clip.id{contextClipID=nil}})) {
+                    VStack(alignment:.leading,spacing:2){clipCommands(clip)}
+                        .buttonStyle(.bordered).padding(8)
+                        .presentationCompactAdaptation(.popover)
+                }
                 .accessibilityHidden(true)
         }
     }
 
     @ViewBuilder private func clipCommands(_ clip: Clip) -> some View {
         Button("Duplicate", systemImage: "plus.square.on.square") {
-            contextClipID = nil; clipAction(clip, .duplicate)
+            contextClipID = nil; selectedActionsOpen=false; clipAction(clip, .duplicate)
         }.disabled(editsLocked)
         Button("Split at playhead", systemImage: "scissors") {
-            contextClipID = nil; clipAction(clip, .split(playhead))
+            contextClipID = nil; selectedActionsOpen=false; clipAction(clip, .split(playhead))
         }.disabled(editsLocked || seekPending || playhead <= clip.timelineStartTicks ||
                    playhead >= clip.timelineStartTicks + clip.timelineDurationTicks)
-        Button("Trim", systemImage: "arrow.left.and.right") {
-            contextClipID = nil; clipAction(clip, .trim)
+        Button(LocalizedStringKey(index.assets[clip.assetID]?.kind == .image ? "Duration" : "Trim"),
+               systemImage:index.assets[clip.assetID]?.kind == .image ? "timer" : "arrow.left.and.right") {
+            contextClipID = nil; selectedActionsOpen=false; clipAction(clip, .trim)
         }.disabled(editsLocked)
         Button(role: .destructive) {
-            contextClipID = nil; clipAction(clip, .delete)
+            contextClipID = nil; selectedActionsOpen=false; clipAction(clip, .delete)
         } label: { Label("Delete", systemImage: "trash") }.disabled(editsLocked)
     }
 }
@@ -715,6 +808,7 @@ private struct TimelineClipBlock: View {
     let width: CGFloat
     let height: CGFloat
     let thumbnail: Bool
+    let adjustmentCount:Int
 
     var body: some View {
         ZStack(alignment: .leading) {
@@ -741,8 +835,14 @@ private struct TimelineClipBlock: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(asset?.filename ?? "Clip").font(.caption2.weight(.semibold)).lineLimit(1)
                             .foregroundStyle(.primary)
-                        Text(workspaceTime(clip.timelineDurationTicks, details: true))
-                            .font(.caption2.monospacedDigit()).lineLimit(1).foregroundStyle(accent)
+                        HStack(spacing:3) {
+                            if adjustmentCount>0 {
+                                Text("FX \(adjustmentCount)").font(.caption2.monospacedDigit().weight(.semibold))
+                                    .fixedSize().foregroundStyle(accent)
+                            }
+                            Text(workspaceTime(clip.timelineDurationTicks, details: true))
+                                .font(.caption2.monospacedDigit()).lineLimit(1).foregroundStyle(accent)
+                        }
                         if clip.reversed, width >= 90, height >= 58 {
                             Image(systemName: "arrow.left.arrow.right").font(.caption2).foregroundStyle(.secondary)
                         }
@@ -752,6 +852,10 @@ private struct TimelineClipBlock: View {
                 .padding(.horizontal, width >= 62 ? 7 : 4)
                 .padding(.vertical, 4)
                 .clipped()
+            } else if adjustmentCount>0,width>=20 {
+                Text(adjustmentCount.formatted()).font(.caption2.monospacedDigit().bold())
+                    .foregroundStyle(accent).frame(maxWidth:.infinity)
+                    .allowsHitTesting(false).accessibilityHidden(true)
             }
             // The stroke stays inside the true duration's rectangle.
             RoundedRectangle(cornerRadius: min(6, width / 2))

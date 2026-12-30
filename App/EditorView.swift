@@ -1662,8 +1662,12 @@ private final class CutDesk: ObservableObject {
         var keepAsset = false
         defer { if !keepAsset { try? MediaPipeline.discardUncommittedImport(asset) } }
         guard asset.durationTicks >= 1800 else { throw DeskError.empty }
+        let grade=ProcessInfo.processInfo.arguments.contains("--angel-adjustment-demo")
+            ? ClipColorGrade(exposureQuarterStops:1,contrastPercent:100,saturationPercent:100,warmthPercent:0)
+            : nil
         let a = Clip(id: UUID(uuidString: "80000000-0000-0000-0000-000000000001")!,
-                     assetID: asset.id, sourceStartTicks: 300, sourceDurationTicks: 600, timelineStartTicks: 600)
+                     assetID: asset.id, sourceStartTicks: 300, sourceDurationTicks: 600, timelineStartTicks: 600,
+                     colorGrade:grade)
         let b = Clip(id: UUID(uuidString: "80000000-0000-0000-0000-000000000002")!,
                      assetID: asset.id, sourceDurationTicks: 600, timelineStartTicks: 1500)
         let c = Clip(id: UUID(uuidString: "80000000-0000-0000-0000-000000000003")!,
@@ -4362,7 +4366,10 @@ struct EditorView: View {
                                       let epoch = desk.workspaceEpoch
                                       guard desk.busy == nil, desk.project.clips.contains(clip) else { return }
                                       if case .trim = action {
-                                          desk.choose(clip); trimming = clip
+                                          desk.choose(clip)
+                                          if desk.asset(clip)?.kind == .image {
+                                              if compact {openInlineDuration(clip)} else {durationPhoto=clip}
+                                          } else {trimming=clip}
                                       } else {
                                           Task { await desk.applyTimelineAction(action, clip: clip, epoch: epoch) }
                                       }

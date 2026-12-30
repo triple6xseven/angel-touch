@@ -669,4 +669,6 @@ xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouchGestures \
   CODE_SIGNING_ALLOWED=NO test 2>&1 | tee "$OUT/Angel-native-gesture-tests.log"
 # A zero-test scheme is not proof. Require the exact named test to have run.
 grep -Ei 'testNativePinchTrimMoveAndUndo.*passed' "$OUT/Angel-native-gesture-tests.log"
+grep -Ei 'testNativeClipAdjustmentDetails.*passed' "$OUT/Angel-native-gesture-tests.log"
+printf '%s\n' 'CLIP_ADJUSTMENT_UI_V1: actual XCTest opens exact edit count and details, closes without moving controls, and reaches clip actions.' > "$OUT/Angel-native-adjustment-tests.txt"
 printf '%s\n' 'NATIVE_GESTURE_UI_V1: actual XCTest pinch, pan, reset, close, direct trim, hold/drag across lanes, and Undo passed.' > "$OUT/Angel-native-gesture-tests.txt"
