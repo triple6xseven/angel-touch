@@ -160,6 +160,7 @@ struct PreparedMedia {
     fileprivate let composition: AVMutableComposition
     fileprivate let visuals: AVMutableVideoComposition
     fileprivate let audioMix: AVAudioMix?
+    let timePitch: AVAudioTimePitchAlgorithm?
     fileprivate let duration: CMTime
     fileprivate let hasAudio: Bool
     fileprivate let hasPicture: Bool
@@ -179,6 +180,7 @@ struct PreparedMedia {
             item.videoComposition = preview
         } else { item.videoComposition = visuals }
         item.audioMix = audioMix
+        if let timePitch { item.audioTimePitchAlgorithm = timePitch }
         return item
     }
 }
@@ -540,9 +542,10 @@ enum MediaPipeline {
         }
         guard let resolution = CanvasResolution(width: project.canvasWidth, height: project.canvasHeight)
         else { throw PipelineIssue.unsupported("Use even dimensions within the 7680 × 4320 UHD 8K pixel budget.") }
-        let hasGradeCandidate = project.clips.contains { ($0.colorGrade.map { !$0.isNeutral } ?? false) || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlate != nil || $0.hasPictureEffects }
+        let creativeTransitions=project.transitions.contains{$0.style != .black}
+        let hasGradeCandidate = creativeTransitions || project.clips.contains { ($0.colorGrade.map { !$0.isNeutral } ?? false) || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlate != nil || $0.hasPictureEffects }
         if hasGradeCandidate, resolution.exceedsUHD {
-            throw PipelineIssue.unsupported("Color grade, green screen, privacy masks and background repair currently support up to 4K. Choose a smaller canvas; effects are never silently removed.")
+            throw PipelineIssue.unsupported("Color grade, green screen, privacy masks, background repair and creative transitions currently support up to 4K. Choose a smaller canvas; effects are never silently removed.")
         }
         let preflight = fullResolutionStills && resolution.exceedsUHD
         if preflight { try await requireHighResolutionEncoder(resolution) }
@@ -553,6 +556,7 @@ enum MediaPipeline {
         var temporaryFiles: RenderTemporaryFiles?
         var videoLanes: [PictureLane: AVMutableCompositionTrack] = [:]
         var audioLanes: [AudioLane: AVMutableCompositionTrack] = [:]
+        var hasScaledAudio = false
         var hasScaledPicture = false
         let evaluateAudioEnvelopes = project.clips.contains { clip in
             guard let envelope = clip.audioEnvelope else { return false }
@@ -690,6 +694,7 @@ enum MediaPipeline {
                           CMTimeCompare(position - span.at, scaledOffset) == 0,
                           position + outputDuration <= span.at + span.output else { throw PipelineIssue.invalidTime }
                     if type == .audio {
+                        hasScaledAudio = hasScaledAudio || outputDuration != portion.duration
                         var adjusted: AudioSegment?
                         if evaluateAudioEnvelopes, clip.audioEnvelope != nil {
                             guard CMTimeCompare(span.source.start + offset, portion.start) == 0
@@ -770,7 +775,7 @@ enum MediaPipeline {
                 }
             }
         }
-        let useGradeCompositor = layers.contains { $0.grade != nil || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlatePatch != nil || !$0.pictureEffects.isEmpty }
+        let useGradeCompositor = creativeTransitions || layers.contains { $0.grade != nil || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlatePatch != nil || !$0.pictureEffects.isEmpty }
         if useGradeCompositor, !layers.allSatisfy({ $0.supportsGradeGeometry }) {
             // Every currently visible source (graded or not) will use the
             // custom compositor. Reject ambiguous source coordinates instead
@@ -902,6 +907,11 @@ enum MediaPipeline {
             }
             visuals.instructions = instructions
         }
+        // Explicitly share one policy across preview, offline video and audio-only
+        // rendering. Apple spectral covers the full supported edit-rate range;
+        // ordinary 1× compositions keep the native defaults.
+        let timePitch: AVAudioTimePitchAlgorithm? = hasScaledAudio
+            ? (project.audioPitch == .preserve ? .spectral : .varispeed) : nil
         let audioMix: AVAudioMix?
         if evaluateAudioEnvelopes || !explicitVariableRates.isEmpty {
             audioMix = try buildAudioMix(lanes: audioLanes, segments: audioSegments,
@@ -924,7 +934,7 @@ enum MediaPipeline {
                 throw PipelineIssue.unsupported("Native retimed composition duration \(actualDuration.seconds)s differs from timeline \(end.seconds)s; " + details.joined(separator: ", "))
             }
         }
-        return PreparedMedia(composition: comp, visuals: visuals, audioMix: audioMix, duration: end,
+        return PreparedMedia(composition: comp, visuals: visuals, audioMix: audioMix, timePitch: timePitch, duration: end,
                              hasAudio: !audioLanes.isEmpty, hasPicture: !layers.isEmpty, hasScaledPicture: hasScaledPicture, sources: Array(opened.values) + [backgroundAsset], temporaryFiles: temporaryFiles, highResolutionPreflight: preflight)
     }
 
@@ -965,7 +975,7 @@ enum MediaPipeline {
         let ready = VTCompressionSessionPrepareToEncodeFrames(session)
         VTCompressionSessionInvalidate(session)
         guard ready == noErr else { return "Exact HEVC smoke: encoder preparation unavailable (status \(ready))." }
-        try await ExactHEVCExporter.export(asset: prepared.composition, composition: prepared.visuals, audioMix: prepared.audioMix,
+        try await ExactHEVCExporter.export(asset: prepared.composition, composition: prepared.visuals, audioMix: prepared.audioMix, timePitch: prepared.timePitch,
                                            duration: prepared.duration, size: resolution, to: destination)
         let encoded = AVURLAsset(url: destination)
         let tracks = try await encoded.loadTracks(withMediaType: .video)
@@ -1056,24 +1066,30 @@ enum MediaPipeline {
             // request cannot silently produce a clean MP4.
             defer { withExtendedLifetime(overlay) {} }
             try await CaptionBurnExport.export(composition: prepared.composition,
-                                               visuals: prepared.visuals, audioMix: prepared.audioMix,
+                                               visuals: prepared.visuals, audioMix: prepared.audioMix, timePitch: prepared.timePitch,
                                                duration: prepared.duration, overlay: overlay, blackOnly: !prepared.hasPicture, to: scratch)
             guard prepared.visuals.animationTool == nil else { throw PipelineIssue.cannotRender }
-        } else if prepared.hasScaledPicture, !prepared.hasAudio, !resolution.exceedsUHD,
+        } else if (prepared.timePitch != nil || (prepared.hasScaledPicture && !prepared.hasAudio)), !resolution.exceedsUHD,
                   let durationTicks = exactProjectTicks(prepared.duration),
+                  CMTimeCompare(tick(durationTicks), prepared.duration) == 0,
                   CaptionFrameSequence(durationTicks: durationTicks) != nil {
-            // The native MP4 preset can omit the last retimed picture even
-            // when its container duration is correct. Use the existing exact
-            // picture writer only for silent bounded retimed movies, with no
-            // subtitle overlay. Audio-bearing/unscaled export is unchanged.
+            // The native MP4 preset silently discarded terminal spectral
+            // audio (4.966687s of a 5s composition) and one video frame.
+            // Route this bounded class through the same independent picture
+            // clock and full-graph PCM writer as captioned export. The clean
+            // overlay has no caption textures; source files are unchanged.
+            // Silent retimed picture graphs also lost the final
+            // tick (74/75) even without a reframe; route that bounded class
+            // here independently of audio pitch. Ordinary stills and
+            // unscaled movies retain the original one-encode path.
             let overlay = CaptionFrameOverlay.clean(width: width, height: height, durationTicks: durationTicks)
-            try await CaptionBurnExport.export(composition: prepared.composition, visuals: prepared.visuals,
-                                               audioMix: prepared.audioMix, duration: prepared.duration,
-                                               overlay: overlay, blackOnly: !prepared.hasPicture, to: scratch)
+            try await CaptionBurnExport.export(composition: prepared.composition,
+                                               visuals: prepared.visuals, audioMix: prepared.audioMix, timePitch: prepared.timePitch,
+                                               duration: prepared.duration, overlay: overlay, blackOnly: !prepared.hasPicture, to: scratch)
         } else if resolution.exceedsUHD {
             // iOS 18 lacks Apple's iOS 26 8K preset. Explicit reader/writer
             // keeps the exact composition size instead of trusting a preset.
-            try await ExactHEVCExporter.export(asset: prepared.composition, composition: prepared.visuals, audioMix: prepared.audioMix,
+            try await ExactHEVCExporter.export(asset: prepared.composition, composition: prepared.visuals, audioMix: prepared.audioMix, timePitch: prepared.timePitch,
                                                duration: prepared.duration, size: resolution, to: scratch)
         } else {
             let preset = resolution.maximumDimension > 1920
@@ -1082,6 +1098,7 @@ enum MediaPipeline {
                   session.supportedFileTypes.contains(.mp4) else { throw PipelineIssue.cannotRender }
             session.videoComposition = prepared.visuals
             session.audioMix = prepared.audioMix
+            if let timePitch = prepared.timePitch { session.audioTimePitchAlgorithm = timePitch }
             // The project clock defines the requested range, not the native
             // exporter's inference from the last (possibly sparse or scaled)
             // source sample. The decoded output is still validated below.

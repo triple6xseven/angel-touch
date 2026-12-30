@@ -176,14 +176,16 @@ struct EditorTransport: View {
     let seekPending: Bool
     let compact: Bool
     let seek: (Int64) -> Void
+    let supplementalMenu: AnyView?
 
     init(player: AVPlayer, durationTicks: Int64, seekPending: Bool,
-         compact: Bool = false, seek: @escaping (Int64) -> Void) {
+         compact: Bool = false, supplementalMenu: AnyView? = nil, seek: @escaping (Int64) -> Void) {
         self.player = player
         self.durationTicks = durationTicks
         self.seekPending = seekPending
         self.compact = compact
         self.seek = seek
+        self.supplementalMenu = supplementalMenu
     }
 
     @StateObject private var clock = TransportClock()
@@ -312,11 +314,15 @@ struct EditorTransport: View {
             Button { jump(by: 5 * Int64(Project.timescale)) } label: { Label("Forward five seconds", systemImage: "goforward.5") }
                 .disabled(actual == nil)
             Button { move(to: durationTicks) } label: { Label("Timeline end", systemImage: "forward.end") }
+            if let supplementalMenu {
+                Divider()
+                supplementalMenu
+            }
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold))
                 .frame(width: 44, height: 44)
                 .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
-        }.disabled(controlsDisabled).accessibilityLabel("Transport jump commands")
+        }.disabled(controlsDisabled).accessibilityLabel(supplementalMenu == nil ? "Transport jump commands" : "Transport and preview commands")
     }
 
     private var scrubValue: Binding<Double> {

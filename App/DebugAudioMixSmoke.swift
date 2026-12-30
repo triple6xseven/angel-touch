@@ -429,7 +429,7 @@ enum DebugAudioMixSmoke {
     }
 
     static func writeDiagnosticWave(_ path: URL, frequency: Double,
-                                            early: Double, later: Double, length: Int) throws {
+                                            early: Double, later: Double, length: Int, pitchTailWitness: Bool = false) throws {
         let count = rate * length
         var data = Data()
         data.reserveCapacity(44 + count * 2)
@@ -448,8 +448,12 @@ enum DebugAudioMixSmoke {
         text("data"); u32(UInt32(count * 2))
         for i in 0..<count {
             if i.isMultiple(of: rate) { try Task.checkCancellation() }
-            let gain = i < rate ? early : later
-            let sample = Int16((sin(Double(i) / Double(rate) * 2 * .pi * frequency)
+            let seconds = Double(i) / Double(rate)
+            let marker = pitchTailWitness && seconds >= 1.65
+            let silent = pitchTailWitness && seconds >= 1.45 && seconds < 1.60
+            let gain = silent ? 0 : (i < rate ? early : later)
+            let tone = pitchTailWitness && seconds >= 1.88 ? 990.0 : (marker ? 660.0 : frequency)
+            let sample = Int16((sin(seconds * 2 * .pi * tone)
                                 * gain * Double(Int16.max)).rounded())
             u16(UInt16(bitPattern: sample))
         }

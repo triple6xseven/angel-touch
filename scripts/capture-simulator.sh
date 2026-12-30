@@ -43,6 +43,12 @@ cleanup() {
   # Preserve bounded, synthetic-only failure evidence before deleting the VM.
   # Never turn an absent/failed receipt into a passing job.
   if [[ "$status" -ne 0 && -n "${DATA:-}" ]]; then
+    for diagnostic in Angel-terminal-audio-diagnostic.json Angel-terminal-audio-diagnostic-post.json Angel-terminal-recovery-phase.json Angel-terminal-phase-witness.json Angel-silent-split-receipt.json Angel-silent-split.mp4 Angel-silent-split-native-control.mp4 Angel-scaled-pcm-diagnostic.json Angel-scaled-pcm-probe-error.json Angel-scaled-recovery-attempts.json Angel-deterministic-pcm-receipt.json Angel-deterministic-preserve-receipt.json Angel-deterministic-gap.wav Angel-deterministic-gap.m4a Angel-deterministic-preserve.wav Angel-deterministic-preserve.m4a Angel-exact-gap.m4a Angel-exact-preserve.m4a Angel-exact-gap-receipt.json Angel-exact-preserve-receipt.json; do
+      if [[ -s "$DATA/tmp/$diagnostic" ]]; then cp "$DATA/tmp/$diagnostic" "$OUT/$diagnostic" || true; fi
+    done
+    if [[ -s "$DATA/tmp/Angel-preview-inspection.json" ]]; then
+      cp "$DATA/tmp/Angel-preview-inspection.json" "$OUT/Angel-preview-inspection.json" || true
+    fi
     if [[ -s "$DATA/tmp/zxc-smoke-stage" ]]; then
       cp "$DATA/tmp/zxc-smoke-stage" "$OUT/ZXC-smoke-stage.txt" || true
     fi
@@ -135,6 +141,69 @@ DATA=$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE_ID" data)
 wait_file "$DATA/tmp/zxc-empty-ready" 60
 sleep 2
 screenshot "$OUT/01-empty.png"
+# Fail fast on the newest speed/pitch/reverse gate before costly Vision OCR.
+# Constant-rate composition, independently decoded picture/audio clock.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-speed-smoke
+speed="$DATA/tmp/angel-speed-receipt.json"
+wait_file "$speed" 600
+cp "$speed" "$OUT/Angel-speed-receipt.json"
+test -s "$DATA/tmp/Angel-terminal-audio-diagnostic.json"
+cp "$DATA/tmp/Angel-terminal-audio-diagnostic.json" "$OUT/Angel-terminal-audio-diagnostic.json"
+for fixture in Angel-speed-tail.mp4 Angel-silent-split.mp4 Angel-silent-split-native-control.mp4 Angel-deterministic-gap.wav Angel-deterministic-gap.m4a Angel-deterministic-preserve.wav Angel-deterministic-preserve.m4a Angel-deterministic-pcm-receipt.json Angel-deterministic-preserve-receipt.json Angel-exact-gap.m4a Angel-exact-preserve.m4a Angel-exact-gap-receipt.json Angel-exact-preserve-receipt.json Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4 Angel-pitch-preserve.mp4 Angel-pitch-preserve.m4a Angel-pitch-follow.mp4 Angel-pitch-follow.m4a Angel-pitch-captioned.mp4 Angel-pitch-gaps.m4a Angel-pitch-gaps.mp4 Angel-pitch-gaps-clean.mp4 Angel-reverse-copy.mp4 Angel-reverse-portrait.mp4; do
+  if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
+done
+python3 - "$OUT" <<'PYEXACTAAC'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+for name, schema in [
+    ("Angel-deterministic-pcm-receipt.json", "DETERMINISTIC_PCM_GAP_V1"),
+    ("Angel-deterministic-preserve-receipt.json", "DETERMINISTIC_PCM_PRESERVE_V1"),
+    ("Angel-exact-gap-receipt.json", "EXACT_AAC_CLOCK_V1"),
+    ("Angel-exact-preserve-receipt.json", "EXACT_AAC_CLOCK_V1"),
+]:
+    path = root / name
+    if not path.is_file():
+        sys.exit("Missing independent PCM/AAC receipt: " + name)
+    receipt = json.loads(path.read_text())
+    if receipt.get("schema") != schema or receipt.get("ok") is not True:
+        sys.exit("Independent PCM/AAC qualification failed: " + name)
+PYEXACTAAC
+python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
+import json, sys
+with open(sys.argv[1]) as file:
+    receipt = json.load(file)
+if not isinstance(receipt, dict) or receipt.get("ok") is not True:
+    sys.exit("Native speed smoke did not pass; see Angel-speed-receipt.json")
+if not any("VIDEO_TERMINAL_GRID_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Terminal 405-frame native grid witness missing")
+if not any("SILENT_SPLIT_GRID_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Silent split picture grid witness missing")
+if not any("NATIVE_MONO_PHASE_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native mono source phase witness missing")
+if not any("AUDIO_TERMINAL_SOURCE_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Exact active terminal source audio proof missing")
+if not any("VELOCITY_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Variable-rate native smoke marker missing")
+if not any("VELOCITY_SMOOTH_JOIN_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Smooth join native smoke marker missing")
+if not any("FREEZE_FRAME_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Freeze frame native smoke marker missing")
+if not any("AUDIO_PITCH_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Audio pitch native smoke marker missing")
+if not any("REVERSE_COPY_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Reverse copy native smoke marker missing")
+if not any("PITCH_EDITOR_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Editor audio pitch invalidation smoke marker missing")
+if not any("REVERSE_EDITOR_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Reverse editor transaction smoke marker missing")
+print("Native speed, freeze, audio pitch and reverse copy smoke receipt passed")
+PYSPEED
+test -s "$OUT/Angel-speed-tail.mp4"
+test -s "$OUT/Angel-reverse-copy.mp4"
+test -s "$OUT/Angel-reverse-portrait.mp4"
+assert_alive
+
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 launch --zxc-demo --zxc-smoke --zxc-highlight-smoke
 # Import readiness is written atomically by the DEBUG editor, after its real
@@ -222,7 +291,7 @@ assert_alive
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 launch --zxc-grade-smoke --zxc-grade-demo
 grade="$DATA/tmp/zxc-color-grade-receipt.json"
-wait_file "$grade" 670
+wait_file "$grade" 730
 cp "$grade" "$OUT/ZXC-color-grade-receipt.json"
 python3 - "$OUT/ZXC-color-grade-receipt.json" <<'PYGRADE'
 import json, sys
@@ -244,13 +313,15 @@ if not any("EFFECT_KEYFRAMES_V1" in observation for observation in receipt.get("
     sys.exit("Native free keyframe receipt missing")
 if not any("FILM_GRAIN_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native film grain receipt missing")
+if not any("CREATIVE_TRANSITIONS_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Creative transition native receipt missing")
 if not any("LENS_EFFECTS_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native lens effect receipt missing")
 if not any("EFFECT_STACK_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native effect stack receipt missing")
 print("Native color grade and timed picture effect receipts passed")
 PYGRADE
-for name in ZXC-grade-baseline.png ZXC-grade-result.png ZXC-effect-start.png ZXC-effect-peak.png ZXC-rgb-preview.png ZXC-rgb-export.png ZXC-shake-left.png ZXC-shake-right.png ZXC-blur-sharp.png ZXC-blur-trail.png ZXC-curve-trough.png ZXC-curve-peak.png ZXC-keys-trough.png ZXC-keys-peak.png ZXC-grain-off.png ZXC-grain-on.png ZXC-stack-single.png ZXC-stack-combined.png ZXC-lens-off.png ZXC-lens-vignette.png ZXC-lens-tilt.png; do
+for name in ZXC-grade-baseline.png ZXC-grade-result.png ZXC-effect-start.png ZXC-effect-peak.png ZXC-rgb-preview.png ZXC-rgb-export.png ZXC-shake-left.png ZXC-shake-right.png ZXC-blur-sharp.png ZXC-blur-trail.png ZXC-curve-trough.png ZXC-curve-peak.png ZXC-keys-trough.png ZXC-keys-peak.png ZXC-grain-off.png ZXC-grain-on.png ZXC-stack-single.png ZXC-stack-combined.png ZXC-lens-off.png ZXC-lens-vignette.png ZXC-lens-tilt.png ZXC-transition-white.png ZXC-transition-blur.png ZXC-transition-base.png ZXC-transition-zoom.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   image_size=$(stat -f '%z' "$actual")
@@ -414,33 +485,6 @@ for name in Angel-repair-before.png Angel-repair-after.png; do
 done
 assert_alive
 
-# Constant-rate composition, independently decoded picture/audio clock.
-xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
-launch --angel-speed-smoke
-speed="$DATA/tmp/angel-speed-receipt.json"
-wait_file "$speed" 420
-cp "$speed" "$OUT/Angel-speed-receipt.json"
-for fixture in Angel-silent-split.mp4 Angel-silent-split-native-control.mp4 Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4; do
-  if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
-done
-python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
-import json, sys
-with open(sys.argv[1]) as file:
-    receipt = json.load(file)
-if not isinstance(receipt, dict) or receipt.get("ok") is not True:
-    sys.exit("Native speed smoke did not pass; see Angel-speed-receipt.json")
-if not any("SILENT_SPLIT_GRID_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Silent split picture grid witness missing")
-if not any("VELOCITY_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Variable-rate native smoke marker missing")
-if not any("VELOCITY_SMOOTH_JOIN_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Smooth join native smoke marker missing")
-if not any("FREEZE_FRAME_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Freeze frame native smoke marker missing")
-print("Native playback speed, velocity and freeze frame smoke receipt passed")
-PYSPEED
-assert_alive
-
 # Cold-start privacy must be measured with an existing valid project.
 # These two launches intentionally do not use the DEBUG demo bypass.
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
@@ -520,6 +564,29 @@ for path in sys.argv[1:]:
     hashes.append(hashlib.sha256(data).digest())
 assert hashes[0] != hashes[1], "Timeline and tools captures are identical"
 PYLAND
+
+# Same process: inspection zoom survives actual scene rotation, and the
+# restore control has a disjoint 44pt rectangle outside the player.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+rm -f "$DATA/tmp/angel-preview-"*-ready "$DATA/tmp/angel-preview-"*-request "$DATA/tmp/Angel-preview-inspection.json"
+launch --angel-preview-inspection-demo
+capture_landscape "$DATA/tmp/angel-preview-focus-ready" "$OUT/26-inspection-focus.png"
+touch "$DATA/tmp/angel-preview-portrait-request"
+wait_file "$DATA/tmp/angel-preview-portrait-ready" 60
+screenshot "$OUT/27-inspection-portrait.png"
+touch "$DATA/tmp/angel-preview-landscape-request"
+capture_landscape "$DATA/tmp/angel-preview-return-ready" "$OUT/28-inspection-return.png"
+touch "$DATA/tmp/angel-preview-restore-request"
+capture_landscape "$DATA/tmp/angel-preview-workspace-ready" "$OUT/29-inspection-workspace.png"
+cp "$DATA/tmp/Angel-preview-inspection.json" "$OUT/Angel-preview-inspection.json"
+python3 - "$OUT/Angel-preview-inspection.json" <<'PYINSPECTION'
+import json,sys
+with open(sys.argv[1]) as file:
+    receipt=json.load(file)
+assert receipt.get("ok") is True
+assert any("PREVIEW_INSPECTION_V1" in line for line in receipt.get("observations",[]))
+PYINSPECTION
+assert_alive
 
 # Floating tools use the actual editor and one shared AVPlayer. Relaunch the
 # app with no new placement values to prove preferences survive the process.

@@ -106,11 +106,30 @@ The following entries preserve earlier proposals, build checkpoints and experime
   supports adding and joining sections, precise rate choices, actual output
   duration and one Apply/Undo. Caption, beat and motion projections share
   the same clock. Native preview and MP4 checks are mandatory; continuous
-  speed curves, pitch preservation, optical flow and reverse/hold combinations
+  speed curves, optical flow and reverse/hold combinations
   remain separate qualification work. Smooth Join candidate: local 4–8-step
   monotonic acceleration transition across two editable sections, exact original
   source extent and output duration, rejects overshoot/invalid grids. Actual
   native video/audio qualification is required; not continuous motion interpolation.
+  Audio Pitch candidate: project-wide Preserve pitch (default spectral on
+  retimed audio only) or creative Pitch follows speed (varispeed), persisted
+  with undo and the same preview/MP4/captioned/HEVC/M4A export policy.
+  Native PCM frequency gates compare 440 Hz at 2× and 0.5× versus 880/220 Hz,
+  unchanged duration, original and M4A/MP4; actual device listening/performance
+  and musical transient quality remain separate tests. v12 only for explicit
+  follow-speed, old project formats preserved; no external DSP dependency.
+  Reverse Copy candidate: replace a selected forward opaque base video with
+  an ordinary rendered local copy, 30 fps grid, up to 10 seconds/1080p,
+  preserving clip ID, exact timeline extent, neighbors, transition and Undo.
+  Current visual effects, privacy, speed and audio gain are baked; original
+  remains available. Refuse intersecting captions, overlapping pictures/transparent overlays,
+  unsupported SDR/geometry or missing decoded samples. Decode video in
+  descending six-frame NV12 chunks (32 MiB retained-data limit), reverse
+  original mixed stereo PCM frames with gap/trim handling (1.92 MB at 10s),
+  stream AAC/H.264, verify actual frame indices and track dimensions.
+  Native proof requires trimmed reverse picture and stereo landmark order,
+  preserved privacy cover, silent portrait canvas, actual editor Undo/Redo and unchanged source bytes.
+  Not arbitrary long/HDR reversal, no external server or model.
   Freeze Frame candidate: capture a clean, privacy-preserving composited canvas
   at the 30fps playhead, insert a 0.5–3s editable still with global ripple of
   all tracks, silence/caption gap during the hold, one Undo. Up to 1920px per
@@ -702,3 +721,29 @@ test. Back up important drafts before applying newer effects.
   sliders with decorative ruler ticks. Remove orphan landscape divider.
   Native proof uses synthetic media; actual finger targets and dwell must be
   verified on a real device.
+
+### Creative transitions (2026-12-29)
+
+- Edit a bounded symmetric window at adjacent picture cuts: legacy black
+  fade, white flash, blur cut and zoom cut. No overlap or source retiming,
+  audio is untouched; duration slider respects neighbor windows. Creative
+  modes reuse the grade compositor and are limited to supported 4K canvases.
+  Format v11 rejects unsupported old readers; black-only edits retain old
+  encodings. Native 4-second decoded output and independent PCM required.
+  These are stylized cuts, not an overlapping crossfade.
+
+### Inspection viewport / compact project navigation
+
+- User-feedback candidate: render the existing AVPlayer with AVPlayerLayer
+  instead of the duplicate AVKit controller. Restore Workspace, mute preview
+  and exact transport occupy separate accessible controls outside the frame.
+- Display-only two-finger pinch and pan, 1–6×, normalized picture center
+  retained through rotation, divider resizing and focus changes. Captions
+  move with the preview, Fit resets, no project/history/export changes.
+- MP4 size explicitly refers to the project output dimensions; regular export
+  checks encoded dimensions and background export remains limited to 1080p.
+- Projects header removes oversized glass panel; individual Home/Settings
+  controls remain accessible, version and build retained beside updates.
+- Native fixture checks actual control bounds and same-process rotation,
+  image/clock/mute invariance and scripted restoration. Real touch on-device
+  remains a separate validation.

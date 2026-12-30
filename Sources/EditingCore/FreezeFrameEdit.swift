@@ -62,7 +62,7 @@ public struct FreezeFrameInsertion: Sendable {
             let (start, so) = old.start.addingReportingOverflow(shift)
             let (cut, co) = old.cut.addingReportingOverflow(shift)
             let (end, eo) = old.end.addingReportingOverflow(shift)
-            guard !so, !co, !eo, new.start == start, new.cut == cut, new.end == end else {
+            guard !so, !co, !eo, new.start == start, new.cut == cut, new.end == end, new.style == old.style else {
                 throw FreezeFrameError.transition
             }
         }

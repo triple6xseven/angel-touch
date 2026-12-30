@@ -10,7 +10,7 @@ import EditingCore
 
 private enum CaptionStreamIssue: LocalizedError {
     case invalidTimeline, existingDestination, unsupportedVideo, unsupportedAudio
-    case cannotRead, cannotWrite, frameGrid(String), invalidBuffer, audioTiming, stalled
+    case cannotRead, cannotWrite, frameGrid(String), invalidBuffer, audioTiming(String), stalled
 
     var errorDescription: String? {
         switch self {
@@ -22,7 +22,7 @@ private enum CaptionStreamIssue: LocalizedError {
         case .cannotWrite: return "The captioned video could not be encoded."
         case .frameGrid(let detail): return "The composed video did not provide the exact expected 30 fps frames. " + detail
         case .invalidBuffer: return "Caption export received an unsupported frame buffer."
-        case .audioTiming: return "The composed audio did not match the selected timeline's timing."
+        case .audioTiming(let detail): return "The composed audio did not match the selected timeline's timing. " + detail
         case .stalled: return "Caption export stopped making progress. No partial video was published."
         }
     }
@@ -35,6 +35,7 @@ private struct CaptionStreamInputs: @unchecked Sendable {
     let composition: AVMutableComposition
     let visuals: AVMutableVideoComposition
     let audioMix: AVAudioMix?
+    let timePitch: AVAudioTimePitchAlgorithm?
     let duration: CMTime
     let overlay: CaptionFrameOverlay
     let blackOnly: Bool
@@ -82,7 +83,7 @@ private final class CaptionReadCancellation: @unchecked Sendable {
 @MainActor
 enum CaptionBurnExport {
     static func export(composition: AVMutableComposition, visuals: AVMutableVideoComposition,
-                       audioMix: AVAudioMix?, duration: CMTime, overlay: CaptionFrameOverlay,
+                       audioMix: AVAudioMix?, timePitch: AVAudioTimePitchAlgorithm? = nil, duration: CMTime, overlay: CaptionFrameOverlay,
                        blackOnly: Bool, to destination: URL) async throws {
         let expected = CMTime(value: overlay.durationTicks, timescale: Project.timescale)
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4",
@@ -96,7 +97,7 @@ enum CaptionBurnExport {
             throw CaptionStreamIssue.invalidTimeline
         }
         try Task.checkCancellation()
-        let input = CaptionStreamInputs(composition: composition, visuals: visuals, audioMix: audioMix,
+        let input = CaptionStreamInputs(composition: composition, visuals: visuals, audioMix: audioMix, timePitch: timePitch,
                            duration: duration, overlay: overlay, blackOnly: blackOnly, destination: destination)
         let cancellation = CaptionReadCancellation()
         let worker = Task.detached(priority: .userInitiated) {
@@ -234,10 +235,19 @@ enum CaptionBurnExport {
             videoOutput = actualOutput
             retainedPicture = pictureAsset
         }
+        let scaledAudioEnd: Int64? = input.timePitch == nil ? nil : try TimelinePCMExport.index(input.duration)
+        let expectedScaledAudio = try scaledAudioEnd.map {
+            try TimelinePCMExport.expectedRanges(tracks: audioTracks, timelineEnd: $0)
+        } ?? []
         let audioReader: AVAssetReader?
         if audioTracks.isEmpty { audioReader = nil } else {
             let original = try AVAssetReader(asset: input.composition)
-            original.timeRange = CMTimeRange(start: .zero, duration: input.duration)
+            // Native range-limited time stretching can discard the filter tail.
+            // Use the entire graph, then normalize valid PCM against the
+            // authored sample clock. Ordinary unscaled export is unchanged.
+            if input.timePitch == nil {
+                original.timeRange = CMTimeRange(start: .zero, duration: input.duration)
+            }
             cancellation.register(original)
             audioReader = original
         }
@@ -257,6 +267,7 @@ enum CaptionBurnExport {
                 AVLinearPCMIsNonInterleaved: false
             ])
             output.audioMix = input.audioMix
+            if let timePitch = input.timePitch { output.audioTimePitchAlgorithm = timePitch }
             output.alwaysCopiesSampleData = false
             guard audioReader.canAdd(output) else { throw CaptionStreamIssue.unsupportedAudio }
             audioReader.add(output)
@@ -347,6 +358,9 @@ enum CaptionBurnExport {
         var pictureReaderEnded = false
         var tailGenerator: AVAssetImageGenerator?
         var pendingAudio: CMSampleBuffer?
+        var audioReaderEnded = false
+        var recoveredAudio:[CMSampleBuffer] = []
+        var lastAudioFormat: CMFormatDescription?
         var videoFinished = false
         var audioFinished = audioOutput == nil
         var audioCount = 0
@@ -379,8 +393,9 @@ enum CaptionBurnExport {
                         throw reader.error ?? CaptionStreamIssue.cannotRead
                     }
                     pictureReaderEnded = true
-                    if audioTracks.isEmpty, let tick = cursor.terminalRecoveryTick {
-                        // Build 242 proved a missing 75th silent frame. The
+                    if (audioTracks.isEmpty || input.timePitch != nil), let tick = cursor.terminalRecoveryTick {
+                        // Build 244 proved the silent repair; scaled audio/picture
+                        // qualification remains separate in this draft. The
                         // native intermediate can omit several terminal
                         // ticks, not just 149/150. Recover only the bounded
                         // suffix from the ORIGINAL graph. Every actualTime
@@ -415,14 +430,33 @@ enum CaptionBurnExport {
                 }
             }
             if pendingAudio == nil, !audioFinished, let audioOutput, let audioReader {
-                pendingAudio = autoreleasepool { audioOutput.copyNextSampleBuffer() }
+                if !audioReaderEnded { pendingAudio = autoreleasepool { audioOutput.copyNextSampleBuffer() } }
                 try Task.checkCancellation()
                 if pendingAudio == nil {
                     guard audioReader.status == .reading || audioReader.status == .completed else {
                         throw audioReader.error ?? CaptionStreamIssue.cannotRead
                     }
-                    audioFinished = true
-                    audioInput?.markAsFinished()
+                    audioReaderEnded = true
+                    if let end = scaledAudioEnd, let previousAudioEnd, let lastAudioFormat {
+                        let prior = try TimelinePCMExport.index(previousAudioEnd)
+                        if prior < end {
+                            if !recoveredAudio.isEmpty {
+                                pendingAudio=recoveredAudio.removeFirst()
+                            } else if expectedScaledAudio.contains(where:{max(prior,$0.lowerBound)<min(end,$0.upperBound)}) {
+                                // The native mixer truncated an authored unity
+                                // suffix. Independently reread that lane only;
+                                // exact source coverage is required, not silence.
+                                recoveredAudio=try await TimelinePCMExport.recoverUnitySuffix(tracks:audioTracks,mix:input.audioMix,start:prior,end:end)
+                                pendingAudio=recoveredAudio.removeFirst()
+                            } else {
+                                pendingAudio = try TimelinePCMExport.silence(format: lastAudioFormat, start: prior, end: end).0
+                            }
+                        }
+                    }
+                    if pendingAudio == nil {
+                        audioFinished = true
+                        audioInput?.markAsFinished()
+                    }
                 }
             }
             if videoFinished && audioFinished { break }
@@ -432,7 +466,8 @@ enum CaptionBurnExport {
             if videoReady, audioReady, let a = pendingAudio {
                 let v = pendingVideo.map { CMSampleBufferGetOutputPresentationTimeStamp($0) }
                     ?? CMTime(value: cursor.acceptedCount * CaptionBurnPlan.frameTicks, timescale: Project.timescale)
-                preferAudio = CMTimeCompare(CMSampleBufferGetOutputPresentationTimeStamp(a), v) <= 0
+                let audioPTS = scaledAudioEnd == nil ? CMSampleBufferGetOutputPresentationTimeStamp(a) : (previousAudioEnd ?? .zero)
+                preferAudio = CMTimeCompare(audioPTS, v) <= 0
             } else { preferAudio = audioReady && !videoReady }
 
             var progress = false
@@ -477,13 +512,38 @@ enum CaptionBurnExport {
                 }
             }
             if !progress, audioReady, let sample = pendingAudio, let track = audioInput {
-                let timing = try validateAudio(sample, duration: input.duration,
-                                               previousPTS: previousAudioPTS, previousEnd: previousAudioEnd)
-                guard track.append(sample) else { throw writer.error ?? CaptionStreamIssue.cannotWrite }
-                previousAudioPTS = timing.pts
-                previousAudioEnd = timing.end
-                audioCount += 1
-                pendingAudio = nil
+                var consumeAudio = true
+                if let end = scaledAudioEnd {
+                    let prior = try previousAudioEnd.map { try TimelinePCMExport.index($0) }
+                    if let (buffer, span) = try TimelinePCMExport.normalized(sample, timelineEnd: end, previousEnd: prior) {
+                        let start = prior ?? 0
+                        guard let format = CMSampleBufferGetFormatDescription(buffer) else { throw CaptionStreamIssue.unsupportedAudio }
+                        lastAudioFormat = format
+                        if start < span.start {
+                            try TimelinePCMExport.requireNoMissingSource(start..<span.start, expected: expectedScaledAudio)
+                            let (silence, next) = try TimelinePCMExport.silence(format: format, start: start, end: span.start)
+                            guard track.append(silence) else { throw writer.error ?? CaptionStreamIssue.cannotWrite }
+                            previousAudioPTS = CMTime(value: start, timescale: TimelinePCMExport.rate)
+                            previousAudioEnd = CMTime(value: next, timescale: TimelinePCMExport.rate)
+                            // Retain original pending PCM until every legal gap
+                            // sample is written; never skip or re-time source.
+                            consumeAudio = false
+                        } else {
+                            guard track.append(buffer) else { throw writer.error ?? CaptionStreamIssue.cannotWrite }
+                            previousAudioPTS = CMTime(value: span.start, timescale: TimelinePCMExport.rate)
+                            previousAudioEnd = CMTime(value: span.end, timescale: TimelinePCMExport.rate)
+                            audioCount += 1
+                        }
+                    }
+                } else {
+                    let timing = try validateAudio(sample, duration: input.duration,
+                                                   previousPTS: previousAudioPTS, previousEnd: previousAudioEnd)
+                    guard track.append(sample) else { throw writer.error ?? CaptionStreamIssue.cannotWrite }
+                    previousAudioPTS = timing.pts
+                    previousAudioEnd = timing.end
+                    audioCount += 1
+                }
+                if consumeAudio { pendingAudio = nil }
                 progress = true
             }
             if progress {
@@ -497,7 +557,11 @@ enum CaptionBurnExport {
         }
         try Task.checkCancellation()
         guard cursor.isComplete else { throw CaptionStreamIssue.frameGrid("Reader ended after \(cursor.acceptedCount) of \(cursor.frameCount) expected frames.") }
-        guard audioOutput == nil || audioCount > 0 else { throw CaptionStreamIssue.audioTiming }
+        if let end = scaledAudioEnd, audioOutput != nil {
+            let previous = try previousAudioEnd.map { try TimelinePCMExport.index($0) } ?? 0
+            try TimelinePCMExport.requireNoMissingSource(previous..<end, expected: expectedScaledAudio)
+        }
+        guard audioOutput == nil || audioCount > 0 else { throw CaptionStreamIssue.audioTiming("No PCM buffers were emitted.") }
         let readerDeadline = ProcessInfo.processInfo.systemUptime + 30
         while reader?.status == .reading || audioReader?.status == .reading {
             try Task.checkCancellation()
@@ -601,7 +665,20 @@ enum CaptionBurnExport {
         guard pts.isNumeric, start.isNumeric, length.isNumeric, length > .zero, end.isNumeric,
               start >= .zero, start < duration, end > start, end <= duration + oneSample,
               previousPTS.map({ pts > $0 }) ?? true,
-              previousEnd.map({ start + oneSample >= $0 }) ?? true else { throw CaptionStreamIssue.audioTiming }
+              previousEnd.map({ start + oneSample >= $0 }) ?? true else {
+            // Keep the existing acceptance rule exactly. A rational witness is
+            // needed to distinguish an SDK trim/rounding issue from a real gap,
+            // overlapping PCM or an invalid source timeline.
+            func stamp(_ value: CMTime?) -> String {
+                guard let value else { return "none" }
+                return "\(value.value)/\(value.timescale) e\(value.epoch) flags=\(value.flags.rawValue)"
+            }
+            throw CaptionStreamIssue.audioTiming(
+                "rawPTS=\(stamp(pts)), rawDuration=\(stamp(CMSampleBufferGetDuration(sample))), " +
+                "outputStart=\(stamp(start)), outputDuration=\(stamp(length)), outputEnd=\(stamp(end)), " +
+                "previousPTS=\(stamp(previousPTS)), previousEnd=\(stamp(previousEnd)), " +
+                "timelineEnd=\(stamp(duration)), frames=\(CMSampleBufferGetNumSamples(sample)).")
+        }
         return (pts, end)
     }
 }

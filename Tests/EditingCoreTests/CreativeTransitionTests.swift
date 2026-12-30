@@ -1,0 +1,59 @@
+import Foundation
+import XCTest
+@testable import EditingCore
+
+final class CreativeTransitionTests:XCTestCase {
+    private func fixture()->Project {
+        let photo=MediaAsset(filename:"c.png",kind:.image,durationTicks:1800)
+        return Project(assets:[photo],clips:(0..<4).map {Clip(assetID:photo.id,sourceDurationTicks:600,timelineStartTicks:Int64($0)*600)})
+    }
+
+    private func version(_ p:Project)throws->Int {
+        let object=try XCTUnwrap(try JSONSerialization.jsonObject(with:JSONEncoder().encode(p)) as? [String:Any])
+        return try XCTUnwrap(object["version"] as? Int)
+    }
+
+    func testStyleSchemaLegacyAndNoTimelineChange()throws {
+        var p=fixture();let original=p;let id=p.clips[1].id
+        try p.setDip(into:id,durationTicks:240)
+        XCTAssertEqual(try version(p),2)
+        for style in ClipTransition.Style.allCases where style != .black {
+            try p.setTransition(into:id,durationTicks:240,style:style)
+            XCTAssertEqual(try version(p),11)
+            XCTAssertEqual(p.clips,original.clips)
+            XCTAssertEqual(p.assets,original.assets)
+            let window=try XCTUnwrap(p.transitionWindows().first)
+            XCTAssertEqual(window.style,style)
+            XCTAssertEqual(window.amount(at:Double(window.start)),0)
+            XCTAssertEqual(window.amount(at:Double(window.cut)),1)
+            XCTAssertEqual(window.amount(at:Double(window.end)),0)
+            XCTAssertEqual(try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(p)),p)
+            var object=try XCTUnwrap(try JSONSerialization.jsonObject(with:JSONEncoder().encode(p)) as? [String:Any])
+            object["version"]=2
+            XCTAssertThrowsError(try JSONDecoder().decode(Project.self,from:JSONSerialization.data(withJSONObject:object)))
+        }
+        try p.setTransition(into:id,durationTicks:nil,style:.white)
+        XCTAssertEqual(p,original)
+    }
+
+    func testNeighborBoundAndStackSchema()throws {
+        var p=fixture()
+        let id=p.clips[1].id,second=p.clips[2].id
+        try p.setTransition(into:id,durationTicks:600,style:.white)
+        XCTAssertEqual(p.maximumTransitionDuration(into:second),600)
+        let before=p
+        XCTAssertThrowsError(try p.setTransition(into:second,durationTicks:602,style:.zoom))
+        XCTAssertEqual(p,before)
+        try p.setTransition(into:second,durationTicks:600,style:.zoom)
+        let a=try XCTUnwrap(TimedPictureEffect(style:.cinematicGlow,intensityPercent:50,envelope:.steady,sourceStart:0,sourceDuration:600))
+        let b=try XCTUnwrap(TimedPictureEffect(style:.filmGrain,intensityPercent:50,envelope:.steady,sourceStart:0,sourceDuration:600))
+        try p.setPictureEffects(clipID:id,effects:[a,b])
+        XCTAssertEqual(try version(p),11)
+        XCTAssertEqual(try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(p)),p)
+        let windows=try p.transitionWindows()
+        XCTAssertEqual(windows.map(\.style),[.white,.zoom])
+        try p.setTransition(into:id,durationTicks:nil,style:.black)
+        try p.setTransition(into:second,durationTicks:nil,style:.black)
+        XCTAssertEqual(try version(p),10)
+    }
+}

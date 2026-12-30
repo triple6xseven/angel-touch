@@ -488,6 +488,7 @@ private final class CutDesk: ObservableObject {
             }
         let mediaChanged = sourcesChanged || value.clips != project.clips || value.transitions != project.transitions ||
             value.canvasWidth != project.canvasWidth || value.canvasHeight != project.canvasHeight ||
+            value.audioPitch != project.audioPitch ||
             (!value.clips.isEmpty && prepared == nil)
         let next: PreparedMedia?
         if mediaChanged {
@@ -905,6 +906,32 @@ private final class CutDesk: ObservableObject {
         }
     }
 
+    func reverseCopy(_ clip:Clip) async {
+        guard !backgroundRenderActive else {note="Finish or cancel the background export first.";return}
+        await run("Rendering reverse copy") { [self] in
+            guard selection==clip,let previous=prepared else {throw DeskError.selectionChanged}
+            let baseline=project,epoch=workspaceEpoch,at=player.currentTime()
+            let playhead=playheadTick()
+            // Verify limits before releasing the current thumbnail/player.
+            _ = try ReverseCopyPlan(project:baseline,selectedClipID:clip.id)
+            player.pause();player.replaceCurrentItem(with:nil)
+            defer {
+                if workspaceEpoch==epoch,player.currentItem==nil,isProjectOpen {
+                    player.replaceCurrentItem(with:previous.makePlayerItem())
+                    if at.isNumeric {player.seek(to:at)}
+                }
+            }
+            let copy=try await ReverseCopyMedia.create(project:baseline,selectedClipID:clip.id)
+            do {
+                guard workspaceEpoch==epoch,project==baseline,selection==clip else {throw DeskError.selectionChanged}
+                try await commit(copy.project,selecting:clip.id,preservingPlayhead:playhead)
+            } catch {
+                try? MediaPipeline.discardUncommittedImport(copy.imported)
+                throw error
+            }
+        }
+    }
+
     func freezeFrame(_ clip: Clip, duration: Int64) async {
         guard !backgroundRenderActive else { note = "Finish or cancel the background export first."; return }
         await run("Creating freeze frame") { [self] in
@@ -920,6 +947,14 @@ private final class CutDesk: ObservableObject {
                 try? MediaPipeline.discardUncommittedImport(result.imported)
                 throw error
             }
+        }
+    }
+
+    func setAudioPitch(_ mode: TimelineAudioPitch) async {
+        await run("Preparing audio pitch") { [self] in
+            var value = project
+            value.audioPitch = mode
+            try await commit(value, selecting: selectedID, preservingPlayhead: playheadTick())
         }
     }
 
@@ -941,32 +976,15 @@ private final class CutDesk: ObservableObject {
         }
     }
 
-    func toggleDip() async {
-        guard let clip = selection else { return }
+    func applyTransition(_ clip:Clip,style:ClipTransition.Style,duration:Int64?) async {
         await run("Preparing transition") { [self] in
-            var value = project
-            if value.transitions.contains(where: { $0.toClipID == clip.id }) {
-                try value.setDip(into: clip.id, durationTicks: nil)
-            } else {
-                guard let previous = value.previousPicture(before: clip.id) else {
-                    note = "Select the second picture clip at an adjacent cut on the primary timeline."
-                    return
-                }
-                let half = min(180, previous.timelineDurationTicks / 2, clip.timelineDurationTicks / 2)
-                guard half >= 40 else {
-                    note = "The adjacent clips are too short for a transition."
-                    return
-                }
-                do { try value.setDip(into: clip.id, durationTicks: half * 2) }
-                catch {
-                    note = "This fade would overlap another transition. Remove it or lengthen the clips."
-                    return
-                }
-            }
-            try await commit(value, selecting: clip.id)
-            // Show the beginning of the transition rather than its black midpoint.
-            if let t = value.transitions.first(where: { $0.toClipID == clip.id }),
-               let w = value.dipWindow(t) { seek(to: w.start) }
+            guard selection==clip else {throw DeskError.selectionChanged}
+            var value=project
+            do {try value.setTransition(into:clip.id,durationTicks:duration,style:style)}
+            catch {note="Choose adjacent picture clips and a shorter transition.";return}
+            try await commit(value,selecting:clip.id)
+            if let transition=value.transitions.first(where:{$0.toClipID==clip.id}),
+               let window=value.dipWindow(transition) {seek(to:window.start)}
         }
     }
 
@@ -1550,6 +1568,73 @@ private final class CutDesk: ObservableObject {
         return "BACKGROUND_MOVIE_SNAPSHOT_V1: actual independent 320×180 MP4 rendered while a real editor canvas edit to 360×200 succeeded, earlier snapshot receipt classified correctly, source bytes unchanged. No preview item replaced by export."
     }
 
+    func debugReverseEditor() async throws -> String {
+        let test=CutDesk(recordsLastProject:false)
+        await test.newProject(persistEmpty:false)
+        guard test.isProjectOpen else {throw DeskError.empty}
+        let id=test.projectID
+        let fixture=FileManager.default.temporaryDirectory.appendingPathComponent("Angel-reverse-editor-"+UUID().uuidString+".mov")
+        var owned:[MediaAsset]=[]
+        defer {
+            test.closeProject()
+            do {
+                try WorkspaceProjects.remove(id)
+                for asset in owned {try? MediaPipeline.discardUncommittedImport(asset)}
+            } catch {}
+            try? FileManager.default.removeItem(at:fixture)
+        }
+        try await DebugPrivacySmoke.writeFixture(fixture,showUntil:24)
+        await test.importFiles([fixture])
+        owned=test.project.assets
+        await test.setCanvas(width:320,height:180)
+        guard let clip=test.selection,let source=test.asset(clip) else {throw DeskError.empty}
+        let before=test.project, bytes=try Data(contentsOf:MediaPipeline.mediaURL(for:source))
+        await test.reverseCopy(clip)
+        owned=test.project.assets
+        guard owned.count==2,test.selection?.id==clip.id,test.selection?.assetID != source.id,
+              test.player.currentItem != nil,test.canUndo else {
+            throw NSError(domain:"Angel.ReverseEditor",code:1,userInfo:[NSLocalizedDescriptionKey:test.note ?? "Reverse editor transaction failed."])
+        }
+        let after=test.project,derived=owned[1],url=try MediaPipeline.mediaURL(for:derived)
+        await test.undo(false)
+        guard test.project==before,FileManager.default.fileExists(atPath:url.path) else {throw DeskError.selectionChanged}
+        await test.undo(true)
+        guard test.project==after,FileManager.default.fileExists(atPath:url.path),
+              try Data(contentsOf:MediaPipeline.mediaURL(for:source))==bytes else {throw DeskError.selectionChanged}
+        return "REVERSE_EDITOR_V1: actual CutDesk transaction, native graph, one Undo/Redo, original and derived file retained."
+    }
+
+    func debugPitchEditor() async throws -> String {
+        let test=CutDesk(recordsLastProject:false)
+        await test.newProject(persistEmpty:false)
+        guard test.isProjectOpen else {throw DeskError.empty}
+        let id=test.projectID
+        let fixture=FileManager.default.temporaryDirectory.appendingPathComponent("Angel-pitch-editor-"+UUID().uuidString+".wav")
+        var owned:MediaAsset?
+        defer {
+            test.closeProject()
+            do {
+                try WorkspaceProjects.remove(id)
+                if let owned {try? MediaPipeline.discardUncommittedImport(owned)}
+            } catch {}
+            try? FileManager.default.removeItem(at:fixture)
+        }
+        try DebugAudioMixSmoke.writeDiagnosticWave(fixture,frequency:440,early:0.1,later:0.2,length:2)
+        await test.importFiles([fixture])
+        owned=test.project.assets.first
+        guard let clip=test.selection else {throw DeskError.empty}
+        await test.playbackSpeed(clip,speed:.half)
+        guard test.project.clips.first?.playbackSpeed == .half,
+              test.player.currentItem?.audioTimePitchAlgorithm == .spectral else {throw DeskError.selectionChanged}
+        let before=test.project,item=test.player.currentItem
+        await test.setAudioPitch(.followSpeed)
+        guard test.project.audioPitch == .followSpeed,test.player.currentItem !== item,
+              test.player.currentItem?.audioTimePitchAlgorithm == .varispeed else {throw DeskError.selectionChanged}
+        await test.undo(false)
+        guard test.project==before,test.player.currentItem?.audioTimePitchAlgorithm == .spectral else {throw DeskError.selectionChanged}
+        return "PITCH_EDITOR_V1: actual CutDesk mode change rebuilt preview and Undo restored spectral."
+    }
+
     func debugBackgroundImport() async throws -> String {
         let test = CutDesk(recordsLastProject: false)
         test.closeProject()
@@ -1954,6 +2039,11 @@ struct EditorView: View {
     @AppStorage("angel.workspace.previewOnRight.v1") private var previewOnRight = false
     @AppStorage("angel.workspace.inspectorTab.v1") private var landscapeInspectorTab = "timeline"
     @State private var landscapeFocusPreview = false
+    @State private var previewViewport = InspectionViewport()
+    @State private var previewMuted = false
+#if DEBUG
+    @State private var inspectionFrames:[PreviewLayoutRole:CGRect]=[:]
+#endif
     @AppStorage("angel.workspace.floatingTools.v1") private var floatingTools = false
     @AppStorage("angel.workspace.magneticDock.v1") private var magneticDock = true
     @State private var floatingWindowMode: FloatingWindowMode = .normal
@@ -2031,7 +2121,7 @@ struct EditorView: View {
                         .frame(maxWidth: .infinity)
                     } else {
                         VStack(spacing: 12) {
-                            previewWorkspace(height: portraitHeight, compactTransport: !typeSize.isAccessibilitySize, canResizePreview: multiLaneCompact)
+                            previewWorkspace(height: portraitHeight, compactTransport: !typeSize.isAccessibilitySize, canResizePreview: multiLaneCompact, availableWidth:proxy.size.width-24)
                             timelineCard
                             if !pinned, desk.selection != nil { toolShelf() }
                         }.frame(maxWidth: 700)
@@ -2050,6 +2140,14 @@ struct EditorView: View {
             .disabled(desk.busy != nil)
             }
         }
+        .modifier(PreviewLayoutMeasurement(role:.workspace))
+#if DEBUG
+        .onPreferenceChange(PreviewLayoutPreferenceKey.self) { frames in
+            if ProcessInfo.processInfo.arguments.contains("--angel-preview-inspection-demo") {
+                inspectionFrames=frames
+            }
+        }
+#endif
         .background(palette.ground.ignoresSafeArea())
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
@@ -2133,6 +2231,9 @@ struct EditorView: View {
 
             await desk.loadDemoIfRequested()
             desk.markEmptyLaunchIfNeeded()
+            if startupTest.contains("--angel-preview-inspection-demo") {
+                await qualifyPreviewInspection()
+            }
             if ProcessInfo.processInfo.arguments.contains("--angel-projects-demo") {
                 openProjects()
                 let marker = FileManager.default.temporaryDirectory.appendingPathComponent("angel-projects-ready")
@@ -2274,7 +2375,7 @@ struct EditorView: View {
             if ProcessInfo.processInfo.arguments.contains("--angel-speed-smoke") {
                 let receiptPath = FileManager.default.temporaryDirectory.appendingPathComponent("angel-speed-receipt.json")
                 let receipt: DebugHighlightSmoke.Receipt
-                do { receipt = .init(ok: true, observations: [try await DebugSpeedSmoke.run()]) }
+                do { receipt = .init(ok: true, observations: [try await DebugSpeedSmoke.run(),try await desk.debugPitchEditor(),try await desk.debugReverseEditor()]) }
                 catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
                 if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
             }
@@ -2375,6 +2476,10 @@ struct EditorView: View {
             if backgroundMovie.running {
                 backgroundMovie.cancel(reason:"Background export stopped to protect available memory. Use regular Export to retry.")
             }
+        }
+        .onChange(of: desk.workspaceEpoch) { _, _ in
+            previewViewport=InspectionViewport(); previewMuted=false; desk.player.isMuted=false
+            landscapeFocusPreview=false
         }
         .onChange(of: desk.isProjectOpen) { _, open in
             if !open {
@@ -2620,13 +2725,7 @@ struct EditorView: View {
                                         widthFraction: floatingWidth, heightFraction: floatingHeight) : nil
             ZStack {
                 if landscapeFocusPreview {
-                    landscapePreview(available: area.size)
-                        .overlay(alignment: .topTrailing) {
-                            Button { landscapeFocusPreview = false } label: {
-                                Image(systemName: "rectangle.split.2x1").frame(width: 44, height: 44)
-                                    .modifier(EditorGlass(radius: 9))
-                            }.buttonStyle(.plain).accessibilityLabel("Restore workspace")
-                        }
+                    landscapePreview(available: area.size, restoreWorkspace: true)
                 } else {
                     LandscapeDock(fraction: $landscapeSplit, previewOnRight: previewOnRight) { size in
                         landscapePreview(available: size)
@@ -2720,6 +2819,82 @@ struct EditorView: View {
     }
 
 #if DEBUG
+    /// Actual geometry and same-process rotation; the zoom seed and restore
+    /// command are programmatic, not a claim of simulated pinch or tap input.
+    @MainActor
+    private func qualifyPreviewInspection() async {
+        let root=FileManager.default.temporaryDirectory
+        let receiptURL=root.appendingPathComponent("Angel-preview-inspection.json")
+        var notes:[String]=[]
+        func write(_ ok:Bool) {
+            let receipt=DebugHighlightSmoke.Receipt(ok:ok,observations:notes)
+            if let bytes=try? JSONEncoder().encode(receipt) {try? bytes.write(to:receiptURL,options:.atomic)}
+        }
+        func wait(_ condition: () -> Bool) async -> Bool {
+            for _ in 0..<450 {
+                if Task.isCancelled {return false}
+                if condition() {return true}
+                try? await Task.sleep(nanoseconds:100_000_000)
+            }
+            return false
+        }
+        func requested(_ name:String) -> Bool { FileManager.default.fileExists(atPath:root.appendingPathComponent(name).path) }
+        guard await wait({ desk.isProjectOpen && count>0 && desk.player.currentItem?.status == .readyToPlay && !desk.seekPending }),
+              let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene}).first(where:{$0.activationState == .foregroundActive}) else {
+            notes.append("Preview fixture unavailable.");write(false);return
+        }
+        desk.player.pause()
+        let baseline=desk.project, item=desk.player.currentItem, mute=desk.player.isMuted
+        let time=desk.player.currentTime()
+        let target=InspectionViewport(zoom:2.5,centerX:0.60,centerY:0.40)
+        func unchanged() -> Bool {
+            desk.project==baseline && desk.player.currentItem===item && desk.player.isMuted==mute &&
+            desk.player.rate==0 && abs((desk.player.currentTime()-time).seconds)<0.035 && previewViewport==target &&
+            DebugInspectionSurface.readyPlayerCount(desk.player,scene:scene)==1
+        }
+        func focusedGeometry() -> Bool {
+            guard let picture=inspectionFrames[.picture],let restore=inspectionFrames[.restore],
+                  let area=inspectionFrames[.workspace],area.width>area.height else {return false}
+            return restore.width>=44-0.01 && restore.height>=44-0.01 && !picture.intersects(restore) && area.contains(restore)
+        }
+        func rotate(_ orientation:UIInterfaceOrientationMask) {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations:orientation)) { _ in }
+        }
+        func mark(_ name:String) async {
+            if let size=inspectionFrames[.workspace]?.size { await markLandscapeReady(name,size:size) }
+        }
+        previewViewport=target
+        floatingTools=false;landscapeFocusPreview=true;landscapeInspectorTab="timeline"
+        rotate(.landscapeRight)
+        guard await wait({scene.interfaceOrientation == .landscapeRight && focusedGeometry() && unchanged()}) else {
+            notes.append("Focus controls overlap, geometry unavailable or state changed: \(inspectionFrames).");write(false);return
+        }
+        notes.append("Focus: actual preview \(inspectionFrames[.picture]!), restore \(inspectionFrames[.restore]!), disjoint 44pt target.")
+        await mark("angel-preview-focus-ready")
+        guard await wait({requested("angel-preview-portrait-request")}) else {notes.append("Missing portrait request.");write(false);return}
+        rotate(.portrait)
+        guard await wait({scene.interfaceOrientation == .portrait && inspectionFrames[.workspace].map{$0.height>$0.width} == true &&
+            inspectionFrames[.picture] != nil && inspectionFrames[.restore]==nil && unchanged()}) else {
+            notes.append("Portrait rotation lost state.");write(false);return
+        }
+        notes.append("Portrait retained same 2.5× normalized anchor; clock/project/mute unchanged.")
+        try? Data("ready".utf8).write(to:root.appendingPathComponent("angel-preview-portrait-ready"),options:.atomic)
+        guard await wait({requested("angel-preview-landscape-request")}) else {notes.append("Missing return request.");write(false);return}
+        rotate(.landscapeRight)
+        guard await wait({scene.interfaceOrientation == .landscapeRight && focusedGeometry() && unchanged()}) else {
+            notes.append("Landscape return lost state.");write(false);return
+        }
+        await mark("angel-preview-return-ready")
+        guard await wait({requested("angel-preview-restore-request")}) else {notes.append("Missing restoration request.");write(false);return}
+        restorePreviewWorkspace()
+        guard await wait({!landscapeFocusPreview && inspectionFrames[.restore]==nil && inspectionFrames[.picture] != nil && unchanged()}) else {
+            notes.append("Workspace restore changed player or project.");write(false);return
+        }
+        notes.append("PREVIEW_INSPECTION_V1: actual same-process rotation and separate restore geometry; one ready AVPlayerLayer; scripted restoration preserved project, native item, mute, playhead and zoom. Physical touch not claimed.")
+        write(true)
+        await mark("angel-preview-workspace-ready")
+    }
+
     /// The actual UIKit scene and the visible workspace must agree before
     /// simctl's physical display raster can be normalized.
     private func markLandscapeReady(_ name: String, size: CGSize) async {
@@ -2739,12 +2914,12 @@ struct EditorView: View {
     }
 #endif
 
-    private func landscapePreview(available: CGSize) -> some View {
+    private func landscapePreview(available: CGSize, restoreWorkspace: Bool = false) -> some View {
         // The global command bar owns Add/Canvas. Keep playback and scrubbing
         // inside this independent pane; never scroll them away with the timeline.
         ScrollView {
             previewWorkspace(height: max(72, available.height - 100),
-                             compactTransport: true, showControls: false, showCaptionControls: false)
+                             compactTransport: true, availableWidth:available.width, showControls: false, showCaptionControls: false, restoreWorkspace: restoreWorkspace)
         }
         .scrollIndicators(.hidden)
     }
@@ -2964,6 +3139,19 @@ struct EditorView: View {
         inlineDurationPhoto = clip
         landscapeInspectorTab = "timeline"
         floatingTools = false; toolsDockedBesideTimeline = false
+    }
+
+    private var audioPitchMenu: some View {
+        Menu("Audio pitch · project", systemImage: "waveform") {
+            ForEach(TimelineAudioPitch.allCases, id: \.self) { mode in
+                Button { Task { await desk.setAudioPitch(mode) } } label: {
+                    Label(mode.label, systemImage: desk.project.audioPitch == mode ? "checkmark" : "waveform")
+                }
+            }
+        }
+        .accessibilityHint(desk.project.hasRetimedClips
+            ? "Choose how every retimed audio clip sounds."
+            : "Set how audio will sound when clip speeds change.")
     }
 
     private func velocityPlan(for clip: Clip) -> VelocityPlan? {
@@ -3391,7 +3579,7 @@ struct EditorView: View {
     }
 
     private func previewWorkspace(height: CGFloat, compactTransport: Bool, canResizePreview: Bool = false,
-                                  showControls: Bool = true, showCaptionControls: Bool = true) -> some View {
+                                  availableWidth:CGFloat?=nil, showControls: Bool = true, showCaptionControls: Bool = true, restoreWorkspace: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if showControls {
             HStack {
@@ -3429,33 +3617,112 @@ struct EditorView: View {
             ZStack {
                 Color.black
                 if count > 0 {
-                    VideoPlayer(player: desk.player) {
-                        if showCaptions, !desk.captionTimeline.isEmpty {
-                            CaptionOverlay(player: desk.player, timeline: desk.captionTimeline, style: captionStyle)
-                        }
-                    }
+                    InspectionPreview(player: desk.player,
+                        canvas: CGSize(width:desk.project.canvasWidth,height:desk.project.canvasHeight),
+                        showCaptions:showCaptions,captions:desk.captionTimeline,style:captionStyle,
+                        viewport:$previewViewport)
                 } else {
                     emptyPreview
                 }
             }.frame(height: height)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.hairline) }
+                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.hairline).allowsHitTesting(false) }
+                .modifier(PreviewLayoutMeasurement(role: .picture))
 
-            if count > 0 {
-                EditorTransport(player: desk.player, durationTicks: desk.length,
-                                seekPending: desk.seekPending, compact: compactTransport,
-                                seek: { seekTimeline($0) })
+            if count > 0 || restoreWorkspace {
+                let combined=compactTransport && !typeSize.isAccessibilitySize &&
+                    (availableWidth.map{$0<320} ?? false)
+                let layout=typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.trailing,spacing:4)) : AnyLayout(HStackLayout(spacing:4))
+                layout {
+                    if count > 0 {
+                        EditorTransport(player: desk.player, durationTicks: desk.length,
+                                        seekPending: desk.seekPending, compact: compactTransport,
+                                        supplementalMenu:combined ? AnyView(Menu("Preview zoom and sound",systemImage:"magnifyingglass"){previewViewCommands}) : nil,
+                                        seek: { seekTimeline($0) })
+                        if !combined { previewViewMenu }
+                    }
+                    if restoreWorkspace { restoreWorkspaceButton }
+                }
             }
             if showCaptionControls && !desk.captionTimeline.isEmpty { captionControls }
         }
         .padding(9)
         .background(palette.panel, in: RoundedRectangle(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.hairline) }
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.hairline).allowsHitTesting(false) }
+    }
+
+    private func restorePreviewWorkspace() { landscapeFocusPreview=false }
+
+    private var restoreWorkspaceButton: some View {
+        Button(action:restorePreviewWorkspace) {
+            Image(systemName: "rectangle.split.2x1")
+                .font(.system(size:18,weight:.semibold))
+                .frame(width:44,height:44)
+                .foregroundStyle(palette.mint)
+                .modifier(EditorGlass(radius:12))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Restore workspace")
+        .accessibilityHint("Show timeline and editing tools.")
+        .accessibilityIdentifier("workspace.restore")
+        .modifier(PreviewLayoutMeasurement(role: .restore))
+    }
+
+    @ViewBuilder private var previewViewCommands: some View {
+            Section("Preview only · export unchanged") {
+                ForEach([1.0,1.5,2.0,3.0,4.0,6.0],id:\.self) { scale in
+                    Button {
+                        previewViewport=InspectionViewport(zoom:scale,centerX:previewViewport.centerX,centerY:previewViewport.centerY)
+                    } label: {
+                        Label(scale == 1 ? "Fit" : String(format:"%.1f×",scale),
+                              systemImage: abs(previewViewport.zoom-scale)<0.001 ? "checkmark" : "magnifyingglass")
+                    }
+                }
+            }
+            Button {
+                previewMuted.toggle()
+                desk.player.isMuted=previewMuted
+            } label: {
+                Label(previewMuted ? "Unmute preview" : "Mute preview",systemImage:previewMuted ? "speaker.wave.2" : "speaker.slash")
+            }
+    }
+
+    private var previewViewMenu: some View {
+        Menu {
+            previewViewCommands
+        } label: {
+            VStack(spacing:2) {
+                Image(systemName:"magnifyingglass")
+                    .font(.system(size:15,weight:.semibold))
+                Text(String(format:"%.1f×",previewViewport.zoom))
+                    .font(.system(size:10,weight:.semibold,design:.monospaced))
+            }
+            .foregroundStyle(previewViewport.zoom>1 ? palette.mint : Color.primary)
+            .frame(width:44,height:44)
+            .modifier(EditorGlass(radius:12))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Preview zoom and sound")
+        .accessibilityValue(String(format:"%.1f×",previewViewport.zoom))
+        .accessibilityHint("Pinch or pan with two fingers; Fit resets the view, not the export.")
+        .accessibilityIdentifier("preview.controls")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                previewViewport=InspectionViewport(zoom:previewViewport.zoom+0.5,centerX:previewViewport.centerX,centerY:previewViewport.centerY)
+            case .decrement:
+                previewViewport=InspectionViewport(zoom:previewViewport.zoom-0.5,centerX:previewViewport.centerX,centerY:previewViewport.centerY)
+            @unknown default: break
+            }
+        }
     }
 
     private var canvasMenu: some View {
         Menu {
-            Button("Original · selected photo/video") { Task { await desk.matchSourceCanvas() } }
+            Section("MP4 frame · entire project") {
+            Button("Match selected photo/video") { Task { await desk.matchSourceCanvas() } }
                 .disabled(desk.selection == nil || desk.selection.flatMap { desk.asset($0) }?.kind == .audio)
             Menu("Landscape 16:9") {
                 ForEach([720, 1080, 1440, 2160, 4320], id: \.self) { short in
@@ -3477,15 +3744,25 @@ struct EditorView: View {
             }
             Button("Square · 1080 × 1080") { Task { await desk.setCanvas(width: 1080, height: 1080) } }
             Button("Square · 2160 × 2160") { Task { await desk.setCanvas(width: 2160, height: 2160) } }
+            }
+            Section("Preview zoom is separate") {
+                Text("Background export: up to 1080p")
+            }
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "viewfinder").font(.caption)
-                Text("\(desk.project.canvasWidth) × \(desk.project.canvasHeight)")
-                    .font(.caption.monospacedDigit().weight(.medium))
+                VStack(alignment:.leading,spacing:1) {
+                    Text("MP4 size").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    Text("\(desk.project.canvasWidth) × \(desk.project.canvasHeight)")
+                        .font(.caption.monospacedDigit().weight(.medium))
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                }
                 Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
             }.padding(.horizontal, 9).frame(minHeight: 44)
                 .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
-        }.buttonStyle(.plain).accessibilityLabel("Canvas size")
+        }.buttonStyle(.plain).accessibilityLabel("MP4 size")
+            .accessibilityValue("\(desk.project.canvasWidth) by \(desk.project.canvasHeight) pixels")
+            .accessibilityHint("Changes the whole project export size, not preview zoom.")
     }
 
     private var emptyPreview: some View {
@@ -3886,6 +4163,7 @@ struct EditorView: View {
                         }.disabled(speed.duration(forSourceTicks: clip.sourceDurationTicks) == nil)
                     }
                     Button("Edit velocity", systemImage: "waveform.path") { openVelocity(clip, inline: inlineControls) }
+                    audioPitchMenu
                     Section("Stepped velocity") {
                         ForEach(VelocityPreset.allCases, id: \.self) { preset in
                             Button(preset.label, systemImage: "waveform.path") {
@@ -3924,11 +4202,17 @@ struct EditorView: View {
                         }
                     }
                     Text("Clean picture only; captions and audio pause during the hold.")
+                    Section("Reverse · rendered copy") {
+                        Button("Reverse picture and sound",systemImage:"backward.end") {
+                            Task { await desk.reverseCopy(clip) }
+                        }
+                        Text("Up to 10 seconds, 1080p. Bakes current edits; Undo restores the original.")
+                    }
                 } label: {
-                    ShelfTile(title: "Freeze", icon: "pause.rectangle", accent: palette.mint)
+                    ShelfTile(title: "Freeze / Reverse", icon: "pause.rectangle", accent: palette.mint)
                 }.buttonStyle(.plain)
                     .disabled(desk.seekPending)
-                    .accessibilityHint("Insert a silent freeze frame and shift all later tracks equally. Undo restores the timeline.")
+                    .accessibilityHint("Freeze the playhead or create a reverse copy. Original media stays intact.")
             }
             tool("Duplicate", icon: "plus.square.on.square") { Task { await desk.duplicate() } }
             if desk.project.containsGaps(on: clip.track) {
@@ -3936,11 +4220,9 @@ struct EditorView: View {
                     .frame(minWidth: typeSize.isAccessibilitySize ? nil : 100)
             }
             if desk.asset(clip)?.kind != .audio && clip.track == 0 {
-                let applied = desk.project.transitions.contains { $0.toClipID == clip.id }
-                tool(applied ? "Remove fade" : "Fade through black", icon: "circle.lefthalf.filled",
-                     accent: applied ? palette.mint : palette.lavender) {
-                    Task { await desk.toggleDip() }
-                }.accessibilityHint("Picture-only transition at the incoming cut; duration and sound stay unchanged")
+                TransitionTile(project:desk.project,clip:clip) { style,duration in
+                    Task {await desk.applyTransition(clip,style:style,duration:duration)}
+                }
             }
             tool("Remove", icon: "minus.circle", accent: Color(red: 1, green: 0.52, blue: 0.54)) {
                 Task { await desk.remove() }
