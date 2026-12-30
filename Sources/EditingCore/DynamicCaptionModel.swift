@@ -186,6 +186,12 @@ public struct DynamicCaptionPayload: Codable, Equatable, Sendable {
         self.groups = groups; self.style = style
     }
     public var displayText: String { groups.map(\.text).joined(separator: " ") }
+    /// A page can span an inactive gap. Only groups whose effective source
+    /// intervals intersect the selected slice may appear in its projection.
+    func groups(intersecting range: Range<Int64>) -> [DynamicCaptionGroup] {
+        groups.filter { $0.startTicks < range.upperBound && range.lowerBound < $0.endTicks }
+    }
+
     /// Promoting a legacy cue for styling need not rewrite its plain/SRT
     /// fallback whitespace. Its single legacy group uses normalized layout
     /// text; a human text correction creates a new explicit fallback.
@@ -286,8 +292,12 @@ public extension Project {
         return clips.contains { clip in
             guard let map = clip.timeMap else { return false }
             return assets[clip.assetID]?.captionCues?.contains { cue in
-                guard cue.dynamic != nil, let end = try? cue.checkedEndTicks() else { return false }
-                return cue.startTicks < map.sourceEnd && map.sourceStart < end
+                guard let payload = cue.dynamic, let end = try? cue.checkedEndTicks() else { return false }
+                let left = max(cue.startTicks, map.sourceStart), right = min(end, map.sourceEnd)
+                guard left < right else { return false }
+                // A source-intersecting group must still select dynamic burn
+                // even if its projection collapses; burn-in refuses that loss.
+                return !payload.groups(intersecting: left..<right).isEmpty
             } ?? false
         }
     }

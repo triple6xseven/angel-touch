@@ -172,10 +172,22 @@ public enum CaptionTimeline {
                 guard right > left else { continue }
                 guard !clip.reversed else { throw CaptionTimelineError.reversedCaption }
                 guard let range = map.timelineRange(forSourceRange: left..<right) else { continue }
+                let text: String
+                if let payload = cue.dynamic {
+                    // Plain preview/SRT and the dynamic renderer must agree
+                    // about which groups survived a trim or Velocity mapping.
+                    // Preserve page timing (including an internal quiet gap),
+                    // but do not print text from a wholly excluded group.
+                    let visible = payload.groups(intersecting: left..<right).filter {
+                        map.timelineRange(forSourceRange: $0.startTicks..<$0.endTicks) != nil
+                    }
+                    guard !visible.isEmpty else { continue }
+                    text = visible.count == payload.groups.count ? cue.text : visible.map(\.text).joined(separator: " ")
+                } else { text = cue.text }
                 guard result.count < limit else { throw CaptionTimelineError.tooManyCaptions }
                 result.append(.init(startTicks: range.lowerBound,
                                     durationTicks: range.upperBound - range.lowerBound,
-                                    text: cue.text, track: clip.track))
+                                    text: text, track: clip.track))
             }
         }
         return result.sorted(by: chronological)

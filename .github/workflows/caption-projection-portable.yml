@@ -1,0 +1,36 @@
+name: Dynamic caption projection isolated portable qualification
+on:
+  push:
+    branches: ['dot-b/caption-projection-20261230']
+permissions:
+  contents: read
+jobs:
+  caption-projection-portable:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: swift --version
+      - name: Reproduce old projection with the new regression fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          restore() {
+            for path in Sources/EditingCore/{CaptionTimeline,DynamicCaptionModel,DynamicCaptionTimeline}.swift; do
+              git show "HEAD:$path" > "$path"
+            done
+          }
+          trap restore EXIT
+          for path in Sources/EditingCore/{CaptionTimeline,DynamicCaptionModel,DynamicCaptionTimeline}.swift; do
+            git show "HEAD^:$path" > "$path"
+          done
+          if swift test --filter DynamicCaptionTests.testTrimmedDynamicPagePlainProjectionMatchesRenderedGroups > /tmp/caption-projection-before.log 2>&1; then
+            cat /tmp/caption-projection-before.log
+            exit 1
+          fi
+          cat /tmp/caption-projection-before.log
+          grep -F 'XCTAssertEqual failed' /tmp/caption-projection-before.log | grep -F 'FIRST SECOND' | grep -F 'SECOND'
+      - run: git diff --exit-code && swift test

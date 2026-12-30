@@ -217,4 +217,73 @@ final class DynamicCaptionTests: XCTestCase {
         XCTAssertEqual(plan.style,.minimal)
     }
 
+    func testTrimmedDynamicPagePlainProjectionMatchesRenderedGroups() throws {
+        let first = DynamicCaptionGroup(text: "FIRST", startTicks: 100, endTicks: 200, origin: .manual)
+        let second = DynamicCaptionGroup(text: "SECOND", startTicks: 500, endTicks: 700, origin: .manual)
+        let cue = CaptionCue(startTicks: 100, durationTicks: 600, text: "FIRST SECOND",
+                             dynamic: .init(groups: [first, second], style: .init()))
+        let asset = MediaAsset(filename: "trim.mov", kind: .video, durationTicks: 1200, captionCues: [cue])
+        let clip = Clip(assetID: asset.id, sourceStartTicks: 400, sourceDurationTicks: 400)
+        let project = Project(assets: [asset], clips: [clip])
+        let plain = try CaptionTimeline.projected(project: project)
+        let rendered = try DynamicCaptionTimeline.prepare(project: project)
+        XCTAssertEqual(plain.map(\.text), ["SECOND"])
+        XCTAssertEqual(rendered.pages.first?.groups.map { $0.group.text }, ["SECOND"])
+        XCTAssertEqual(plain.first?.startTicks, rendered.pages.first?.timeline.lowerBound)
+        XCTAssertEqual(plain.first?.durationTicks, 300)
+        let srt = try CaptionTimeline.srt(project: project)
+        XCTAssertTrue(srt.contains("SECOND"))
+        XCTAssertFalse(srt.contains("FIRST"))
+        let burn = try XCTUnwrap(CaptionBurnPlan.make(project: project, style: .classic))
+        XCTAssertEqual(burn.intervals.map(\.text), ["SECOND"])
+        XCTAssertNotNil(burn.dynamic)
+        // The untrimmed source retains both words as one page, with the
+        // original gap and exact group timing unchanged.
+        let full = Project(assets: [asset], clips: [Clip(assetID: asset.id, sourceDurationTicks: 1200)])
+        XCTAssertEqual(try CaptionTimeline.projected(project: full).map(\.text), ["FIRST SECOND"])
+        XCTAssertEqual(try DynamicCaptionTimeline.prepare(project: full).pages.first?.groups.map(\.timeline),
+                       [100..<200, 500..<700])
+    }
+
+    func testDynamicPageGapDoesNotCreateGhostTextOrChangeLegacyBurn() throws {
+        let first = DynamicCaptionGroup(text: "FIRST", startTicks: 100, endTicks: 200, origin: .manual)
+        let second = DynamicCaptionGroup(text: "SECOND", startTicks: 500, endTicks: 700, origin: .manual)
+        let asset = MediaAsset(filename: "gap.mov", kind: .video, durationTicks: 1200, captionCues: [
+            CaptionCue(startTicks: 100, durationTicks: 600, text: "FIRST SECOND",
+                       dynamic: .init(groups: [first, second], style: .init()))])
+        let gap = Clip(assetID: asset.id, sourceStartTicks: 200, sourceDurationTicks: 300)
+        let project = Project(assets: [asset], clips: [gap])
+        XCTAssertTrue(project.requiresDynamicCaptionFormat)
+        XCTAssertFalse(project.hasProjectedDynamicCaptions)
+        XCTAssertTrue(try CaptionTimeline.projected(project: project).isEmpty)
+        XCTAssertTrue(try DynamicCaptionTimeline.prepare(project: project).pages.isEmpty)
+        XCTAssertNil(try CaptionBurnPlan.make(project: project, style: .classic))
+        let legacy = MediaAsset(filename: "legacy.mov", kind: .video, durationTicks: 600, captionCues: [
+            CaptionCue(startTicks: 0, durationTicks: 600, text: "LEGACY")])
+        let mixed = Project(assets: [asset, legacy], clips: [gap,
+            Clip(assetID: legacy.id, sourceDurationTicks: 600, timelineStartTicks: 300)])
+        let plan = try XCTUnwrap(CaptionBurnPlan.make(project: mixed, style: .minimal))
+        XCTAssertNil(plan.dynamic)
+        XCTAssertEqual(plan.style, .minimal)
+        XCTAssertEqual(plan.intervals.map(\.text), ["LEGACY"])
+        XCTAssertFalse(try CaptionTimeline.srt(project: mixed).contains("FIRST"))
+        XCTAssertFalse(try CaptionTimeline.srt(project: mixed).contains("SECOND"))
+    }
+
+    func testCollapsedGroupStillRefusesBurnWithoutInventingPlainText() throws {
+        let group = DynamicCaptionGroup(text: "TINY", startTicks: 1, endTicks: 2, origin: .manual)
+        let asset = MediaAsset(filename: "fast.mov", kind: .video, durationTicks: 1200, captionCues: [
+            CaptionCue(startTicks: 0, durationTicks: 120, text: "TINY",
+                       dynamic: .init(groups: [group], style: .init()))])
+        let clip = Clip(assetID: asset.id, sourceDurationTicks: 1200, playbackSpeed: .quadruple)
+        let project = Project(assets: [asset], clips: [clip])
+        XCTAssertTrue(project.hasProjectedDynamicCaptions)
+        XCTAssertTrue(try CaptionTimeline.projected(project: project).isEmpty)
+        let dynamic = try DynamicCaptionTimeline.prepare(project: project)
+        XCTAssertEqual(dynamic.collapsedGroups.map(\.groupID), [group.id])
+        XCTAssertThrowsError(try CaptionBurnPlan.make(project: project, style: .classic)) {
+            XCTAssertEqual($0 as? CaptionBurnPlanError, .unrepresentableInterval)
+        }
+    }
+
 }

@@ -108,9 +108,8 @@ public struct DynamicCaptionTimeline: Equatable, Sendable {
                 guard !clip.reversed else { throw CaptionTimelineError.reversedCaption }
                 let payload = try cue.resolvedDynamicPayload(style:fallback)
                 var groups: [DynamicCaptionProjectedGroup] = []
-                for group in payload.groups {
+                for group in payload.groups(intersecting: a..<b) {
                     let l = max(a, group.startTicks), r = min(b, group.endTicks)
-                    guard l < r else { continue }
                     let identity = DynamicCaptionOccurrence(clipID: clip.id, cueID: cue.id, groupID: group.id)
                     totalGroups += 1
                     guard totalGroups <= maximumGroups else { throw DynamicCaptionTimelineError.tooComplex }
