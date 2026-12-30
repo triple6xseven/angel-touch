@@ -155,7 +155,8 @@ private struct ReframeFixtureView:View {
         let expectedFrames=75 // 600 source ticks at 2x + 600 at 0.5x = 1500/20
         let assetDuration=try await asset.load(.duration)
         let trackRange=try await track.load(.timeRange)
-        var count=0
+        var count=0,markerChecks=0,markerFailures=0
+        var failureWitnesses:[[String:Any]]=[],tailWitnesses:[[String:Any]]=[]
         var lastPTS:CMTime?
         while true {
             try Task.checkCancellation()
@@ -178,26 +179,59 @@ private struct ReframeFixtureView:View {
                 }
                 let stride=CVPixelBufferGetBytesPerRow(buffer)
                 try check(stride>=360*4,"decoded BGRA row stride")
+                func matches(_ x:Int,_ y:Int,_ color:[Int])->Bool {
+                    let offset=y*stride+x*4
+                    return abs(Int(bytes[offset+2])-color[0])<55 &&
+                        abs(Int(bytes[offset+1])-color[1])<55 && abs(Int(bytes[offset])-color[2])<55
+                }
+                // Preserve spatial/color evidence on the last two pictures,
+                // or on the first few failures. Never retain full frame data.
+                func locate(_ rgb:[Int])->[String:Any] {
+                    var n=0,sx=0,sy=0,minX=360,minY=640,maxX = -1,maxY = -1
+                    for y in 0..<640 { for x in 0..<360 where matches(x,y,rgb) {
+                        n+=1;sx+=x;sy+=y;minX=min(minX,x);minY=min(minY,y);maxX=max(maxX,x);maxY=max(maxY,y)
+                    }}
+                    return ["matching_pixels":n,"bounds":[minX,minY,maxX,maxY],
+                            "centroid":n>0 ? [Double(sx)/Double(n),Double(sy)/Double(n)] : []]
+                }
+                var expectedPixels:[[Int]]=[],present:[Bool]=[]
                 if let plan { for (j,m) in try expectedMarkers(at:tick,project:project,plan:plan).enumerated() {
                     let px=Int(m.0*360),py=Int(m.1*640),color=markerColors[j]
                     var found=false
                     for dy in [-8,0,8] {for dx in [-8,0,8] {
                         let x=px+dx,y=py+dy
                         guard x>=0,x<360,y>=0,y<640 else{continue}
-                        let offset=y*stride+x*4
-                        if abs(Int(bytes[offset+2])-color[0])<55 &&
-                            abs(Int(bytes[offset+1])-color[1])<55 &&
-                            abs(Int(bytes[offset])-color[2])<55 {found=true}
+                        if matches(x,y,color){found=true}
                     }}
-                    try check(found,"sequential MP4 lost marker \(j) at \(tick)")
+                    expectedPixels.append([px,py]);present.append(found)
+                    markerChecks+=1
+                    if !found {
+                        markerFailures+=1
+                        if failureWitnesses.count<8 {
+                            var actual:[Int]=[]
+                            if px>=0,px<360,py>=0,py<640 {
+                                let offset=py*stride+px*4
+                                actual=[Int(bytes[offset+2]),Int(bytes[offset+1]),Int(bytes[offset])]
+                            }
+                            failureWitnesses.append(["tick":tick,"marker":j,"expected_pixel":[px,py],
+                                "expected_rgb":color,"actual_rgb":actual,"location":locate(color)])
+                        }
+                    }
                 }}
+                if count>=expectedFrames-2 {
+                    tailWitnesses.append(["tick":tick,"expected_pixels":expectedPixels,"present":present,
+                                          "marker_locations":markerColors.map{locate($0)}])
+                }
                 lastPTS=pts
                 return true
             }
             if !hasFrame{break}
             count+=1
         }
-        return ["complete":reader.status == .completed && count==expectedFrames,
+        let gridComplete=reader.status == .completed && count==expectedFrames
+        return ["complete":gridComplete && markerFailures==0,"grid_complete":gridComplete,
+                "marker_checks":markerChecks,"marker_failures":markerFailures,
+                "marker_failure_witnesses":failureWitnesses,"tail_markers":tailWitnesses,
                 "frames":count,"expected_frames":expectedFrames,"reader_status":reader.status.rawValue,
                 "reader_error":reader.error?.localizedDescription ?? "",
                 "last_pts_value":lastPTS?.value ?? -1,"last_pts_timescale":lastPTS?.timescale ?? 0,
@@ -507,11 +541,60 @@ private struct ReframeFixtureView:View {
                     }
                 }
             }
+            receipt["preview_export_interior_checks"]=checks
             let witness=try await checkCompleteExport(out,project:reopened,plan:plan)
             receipt["motion_export_witness"]=witness
             var failures:[String]=[]
+            // Compare exact terminal ticks of the original composed graph
+            // against the final MP4 seek, independently of sequential BGRA.
+            // A missing marker is still a failure, even with all 75 PTS.
+            var tailSeeks:[[String:Any]]=[]
+            for name in ["original_graph","fresh_original_graph","exported_mp4"] {
+                for tick in [Int64(1460),1480] {
+                    let gen:AVAssetImageGenerator
+                    if name=="fresh_original_graph" {
+                        gen=AVAssetImageGenerator(asset:item.asset);gen.videoComposition=item.videoComposition
+                        gen.requestedTimeToleranceBefore = .zero;gen.requestedTimeToleranceAfter = .zero
+                    } else {gen=name=="original_graph" ? preview:exported}
+                    do {
+                        let requested=CMTime(value:tick,timescale:600)
+                        let frame=try await gen.image(at:requested)
+                        let exact=CMTimeCompare(frame.actualTime,requested)==0
+                        let expected=try expectedMarkers(at:tick,project:reopened,plan:plan)
+                        let found=try expected.enumerated().map { j,m in
+                            try markerPresent(frame.image,x:m.0,y:m.1,color:markerColors[j])
+                        }
+                        let valid=exact && frame.image.width==360 && frame.image.height==640 && found.allSatisfy{$0}
+                        tailSeeks.append(["lane":name,"tick":tick,"exact":exact,"actual_pts_value":frame.actualTime.value,
+                            "actual_pts_timescale":frame.actualTime.timescale,"dimensions":[frame.image.width,frame.image.height],
+                            "expected_pixels":expected.map{[Int($0.0*360),Int($0.1*640)]},"marker_present":found])
+                        if !valid {failures.append("Terminal seek \(name) at \(tick) failed geometry, PTS or marker check")}
+                    } catch is CancellationError {throw CancellationError()}
+                    catch {
+                        tailSeeks.append(["lane":name,"tick":tick,"error":error.localizedDescription])
+                        failures.append("Terminal seek \(name) at \(tick) failed: \(error.localizedDescription)")
+                    }
+                }
+            }
+            receipt["terminal_seek_witnesses"]=tailSeeks
             if witness["complete"] as? Bool != true {
-                failures.append("Motion: complete 75-frame export required; actual \(witness["frames"] ?? "unknown")")
+                failures.append("Motion: 75 exact frames and all markers required; frames \(witness["frames"] ?? "unknown"), marker failures \(witness["marker_failures"] ?? "unknown")")
+            }
+            if !failures.isEmpty {
+                // Verify authored terminal source independently of graph/export.
+                do {
+                    let gen=AVAssetImageGenerator(asset:AVURLAsset(url:original))
+                    gen.requestedTimeToleranceBefore = .zero;gen.requestedTimeToleranceAfter = .zero
+                    let requested=CMTime(value:1180,timescale:600)
+                    let frame=try await gen.image(at:requested)
+                    let found=try markers(59).enumerated().map { j,m in
+                        try markerPresent(frame.image,x:m.0,y:m.1,color:markerColors[j])
+                    }
+                    receipt["authored_terminal_source"]=["exact":CMTimeCompare(frame.actualTime,requested)==0,
+                        "actual_pts_value":frame.actualTime.value,"actual_pts_timescale":frame.actualTime.timescale,
+                        "marker_present":found,"dimensions":[frame.image.width,frame.image.height]]
+                } catch is CancellationError {throw CancellationError()}
+                catch {receipt["authored_terminal_source_error"]=error.localizedDescription}
                 // Same timing and split, no reframe layout or CameraCurve.
                 // A failed control distinguishes a shared export limitation
                 // from the new planner without weakening the motion gate.
@@ -529,7 +612,8 @@ private struct ReframeFixtureView:View {
             let sequentialFrames=witness["frames"] as? Int ?? 0
             try check(try hash(original)==digest,"original changed")
             receipt["graph"]=["decoded_marker_checks":checks,"sequential_export_frames":sequentialFrames,
-                              "sequential_export_marker_checks":sequentialFrames*4,"velocity_split_reopen":true,"original_unchanged":true,
+                              "sequential_export_marker_checks":witness["marker_checks"] as? Int ?? 0,
+                              "sequential_export_marker_failures":witness["marker_failures"] as? Int ?? -1,"velocity_split_reopen":true,"original_unchanged":true,
                               "gold_observations_injected":true,"native_render_with_existing_graph":true]
             do {let rotated=try await checkOrientation(folder,name:"rotate-90",transform:CGAffineTransform(a:0,b:1,c:-1,d:0,tx:CGFloat(height),ty:0),
                 displayWidth:height,displayHeight:width,orientation:"0,1,-1,0",expected:[160,32,230,90])
