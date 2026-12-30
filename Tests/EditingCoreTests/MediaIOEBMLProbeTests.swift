@@ -31,6 +31,49 @@ final class MediaIOEBMLProbeTests: XCTestCase {
         }
     }
 
+    func testOwnedStagedPrefixNeverReadsTailOrChangesOriginal() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let original = root.appendingPathComponent("original.webm")
+        let expected = doc(tracks(track()))
+        try expected.write(to: original)
+        let stage = try MediaIOOwnedStage.create(in: root, filename: "misleading.mp4")
+        try fm.copyItem(at: original, to: stage.file)
+        let small = try MediaIOEBMLProbe.inspect(staged: stage)
+        XCTAssertEqual(small.bytesRead, expected.count)
+        XCTAssertEqual(small.evidence, MediaIOEBMLProbe.inspect(prefix: expected))
+        // Sparse 128 MiB regular stage. Complete metadata precedes the tail;
+        // the result reports actual bytes read, not whole-file byte length.
+        let output = try FileHandle(forWritingTo: stage.file)
+        try output.truncate(atOffset: 128 * 1024 * 1024)
+        try output.close()
+        let large = try MediaIOEBMLProbe.inspect(staged: stage)
+        XCTAssertEqual(large.bytesRead, MediaIOEBMLProbe.maximumPrefixBytes)
+        XCTAssertEqual(large.evidence, small.evidence)
+        XCTAssertEqual(try stage.verifiedBytes(), 128 * 1024 * 1024)
+        XCTAssertEqual(try Data(contentsOf: original), expected)
+        let cancelled = await Task.detached {
+            withUnsafeCurrentTask { $0?.cancel() }
+            do { _ = try MediaIOEBMLProbe.inspect(staged: stage); return false }
+            catch is CancellationError { return true }
+            catch { return false }
+        }.value
+        XCTAssertTrue(cancelled)
+        try stage.discardChecked()
+        let alias = try MediaIOOwnedStage.create(in: root, filename: "alias.webm")
+        try fm.createSymbolicLink(at: alias.file, withDestinationURL: original)
+        XCTAssertThrowsError(try MediaIOEBMLProbe.inspect(staged: alias))
+        try alias.discardChecked()
+        let empty = try MediaIOOwnedStage.create(in: root, filename: "empty.webm")
+        try Data().write(to: empty.file)
+        XCTAssertThrowsError(try MediaIOEBMLProbe.inspect(staged: empty))
+        try empty.discardChecked()
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path), ["original.webm"])
+        XCTAssertEqual(try Data(contentsOf: original), expected)
+    }
+
     private func element(_ id: [UInt8], _ payload: [UInt8]) -> [UInt8] {
         precondition(payload.count < 16_383)
         let size: [UInt8] = payload.count < 127 ? [0x80 | UInt8(payload.count)]

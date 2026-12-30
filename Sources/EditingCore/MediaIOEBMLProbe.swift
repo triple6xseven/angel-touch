@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: MIT
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 /// Bounded local header evidence for unsupported Matroska/WebM media.
 /// CodecID is a declaration in container metadata. It is not proof of an
 /// actual bitstream, native decoding capability, playability, or duration.
-/// No decoding, external references, file IO, or network access occurs here.
+/// No decoding, external references or network access occurs here. The
+/// optional staged-file adapter reads only a bounded local prefix.
 public enum MediaIOEBMLProbe {
     public static let maximumPrefixBytes = 64 * 1024
     public static let maximumTracks = 32
@@ -28,6 +34,55 @@ public enum MediaIOEBMLProbe {
         /// Nil means a complete, bounded Tracks element was not verified.
         /// Never publish a partial list from a truncated or malformed element.
         public let tracks: [Track]?
+    }
+
+    public struct StagedInspection: Equatable, Sendable {
+        public let evidence: Evidence?
+        public let bytesRead: Int
+    }
+
+    /// Use only after the privately staged input has been refused by native
+    /// admission. Never reopen the borrowed provider URL or read the tail.
+    /// A diagnostic failure must not replace the original admission error.
+    public static func inspect(staged: MediaIOOwnedStage) throws -> StagedInspection {
+        try Task.checkCancellation()
+        let length = try staged.verifiedBytes()
+        let count = Int(min(Int64(maximumPrefixBytes), length))
+        let fd = staged.file.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        }
+        guard fd >= 0 else { throw MediaIOIssue.badPath }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var before = stat()
+        guard fstat(fd, &before) == 0, (before.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
+              Int64(before.st_size) == length else { throw MediaIOIssue.failedVerification }
+        var prefix = Data()
+        while prefix.count < count {
+            try Task.checkCancellation()
+            guard let chunk = try handle.read(upToCount: count - prefix.count), !chunk.isEmpty else {
+                throw MediaIOIssue.failedVerification
+            }
+            prefix.append(chunk)
+        }
+        try Task.checkCancellation()
+        // Path belongs to a serialized private stage. Ensure it still names
+        // the opened file and that the bounded read did not see a size change.
+        var after = stat(), named = stat()
+        let namedStatus = staged.file.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return lstat(path, &named)
+        }
+        guard fstat(fd, &after) == 0, namedStatus == 0,
+              before.st_dev == after.st_dev, before.st_ino == after.st_ino,
+              after.st_dev == named.st_dev, after.st_ino == named.st_ino,
+              before.st_size == after.st_size, after.st_size == named.st_size,
+              (named.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else {
+            throw MediaIOIssue.failedVerification
+        }
+        try Task.checkCancellation()
+        return StagedInspection(evidence: inspect(prefix: prefix), bytesRead: prefix.count)
     }
 
     /// The caller supplies only the prefix of a staged local original. A
