@@ -50,6 +50,7 @@ struct DirectTrimHandle: View {
         }
         .overlay(alignment: .top) {
             if let draft, let tick {
+                let ruler=TrimRulerWindow(center:tick,bounds:plan.bounds,pointsPerTick:pointsPerTick,fine:draft.fine)
                 VStack(spacing: 2) {
                     Text(String(format: "%.3f s", Double(tick) / Double(Project.timescale)))
                         .font(.caption2.monospacedDigit().weight(.bold))
@@ -62,9 +63,13 @@ struct DirectTrimHandle: View {
                     HStack(alignment: .top, spacing: 5) {
                         ForEach(0..<9) { i in
                             Capsule().fill(i == 4 ? palette.mint : Color.secondary)
+                                .opacity(ruler.marks[i] == nil ? 0.18 : 1)
                                 .frame(width: i == 4 ? 2 : 1, height: i % 4 == 0 ? 10 : 5)
                         }
                     }
+                    Text(String(format:"±%.1f ms",ruler.halfSpanMilliseconds))
+                        .font(.system(size:9,weight:.medium,design:.monospaced))
+                        .foregroundStyle(.secondary)
                 }.padding(7).fixedSize().background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 9))
                     .offset(y: -24).allowsHitTesting(false)
                     .accessibilityHidden(true)

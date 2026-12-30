@@ -37,6 +37,10 @@ public struct DirectTrimPlan: Equatable, Sendable {
             sourceLower = max(sourceLower, first.tick)
             sourceUpper = min(sourceUpper, last.tick)
         }
+        if let matte = clip.subjectMatte {
+            sourceLower = max(sourceLower, matte.sourceStartTicks)
+            sourceUpper = min(sourceUpper, matte.sourceStartTicks + matte.sourceDurationTicks)
+        }
         let availableBefore = clip.reversed ? sourceUpper - sourceEnd : clip.sourceStartTicks - sourceLower
         let availableAfter = clip.reversed ? clip.sourceStartTicks - sourceLower : sourceUpper - sourceEnd
         let others = project.clips.filter { $0.id != clipID }
@@ -148,5 +152,26 @@ public struct PrecisionTrimDrag: Sendable {
                                   held: heldMagnet, magnet: magnet)
         heldMagnet = result.snapped
         return result.tick
+    }
+}
+
+/// Local ruler reflects actual editable ticks rather than decorative marks.
+/// Fine mode shows the precise 600 Hz source clock without changing layout.
+public struct TrimRulerWindow:Equatable,Sendable {
+    public let strideTicks:Int64
+    public let marks:[Int64?]
+    public var halfSpanMilliseconds:Double { 4 * Double(strideTicks) * 1000 / Double(Project.timescale) }
+
+    public init(center:Int64,bounds:ClosedRange<Int64>,pointsPerTick:Double,fine:Bool) {
+        let target = pointsPerTick.isFinite && pointsPerTick>0 ? min(6_000_000,max(1,5/pointsPerTick)) : 1
+        let power=pow(10,floor(log10(target)))
+        let ratio=target/power
+        let quantized=(ratio<1.5 ? 1 : ratio<3.5 ? 2 : ratio<7.5 ? 5 : 10)*power
+        strideTicks=fine ? 1 : max(1,Int64(quantized))
+        let step=strideTicks
+        marks=(-4...4).map { offset in
+            let (tick,overflow)=center.addingReportingOverflow(Int64(offset)*step)
+            return !overflow && bounds.contains(tick) ? tick : nil
+        }
     }
 }

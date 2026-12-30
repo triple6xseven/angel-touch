@@ -114,3 +114,40 @@ struct BeatGuidePanel: View {
         .accessibilityHint("Pause and move to the \(title.lowercased()) beat marker")
     }
 }
+
+/// Reuses one review panel from the compact timeline rail and the Audio shelf.
+/// A completed scan never inserts a new layout row; opening the guide is an
+/// explicit action. Closing or clearing the popover keeps the workspace fixed.
+struct BeatGuideAccess<LabelContent:View,PanelContent:View>:View {
+    let hasGuide:Bool
+    let canScan:Bool
+    let scan:()->Void
+    @ViewBuilder let label:()->LabelContent
+    @ViewBuilder let panel:()->PanelContent
+    @State private var presented=false
+
+    var body:some View {
+        Button {
+            if hasGuide {presented=true}
+            else if canScan {scan()}
+        } label: {label()}
+            .buttonStyle(.plain)
+            .disabled(!hasGuide && !canScan)
+            .popover(isPresented:$presented) {
+                ScrollView {
+                    VStack(alignment:.leading,spacing:8) {
+                        panel()
+                        Button("Find beats for selected clip",systemImage:"waveform.path") {
+                            presented=false;scan()
+                        }.frame(minHeight:44)
+                            .disabled(!canScan)
+                        Button("Close"){presented=false}
+                            .frame(maxWidth:.infinity,minHeight:44)
+                    }.padding(8)
+                }.frame(width:280).frame(maxHeight:320)
+                    .presentationCompactAdaptation(.popover)
+                    .accessibilityIdentifier("beat.guide.panel")
+            }
+            .onChange(of:hasGuide) {_,available in if !available {presented=false}}
+    }
+}

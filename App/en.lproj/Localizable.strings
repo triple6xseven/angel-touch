@@ -857,3 +857,5 @@
 "Add a new lower clip, or keep the current lower tracks." = "Add a new lower clip, or keep the current lower tracks.";
 "Adding another background creates another lower clip. Removing the subject cutout keeps the separate background tracks." = "Adding another background creates another lower clip. Removing the subject cutout keeps the separate background tracks.";
 "Applying subject cutout" = "Applying subject cutout";
+"Find beats for selected clip" = "Find beats for selected clip";
+"Open measured beat markers and timeline actions" = "Open measured beat markers and timeline actions";

@@ -857,3 +857,5 @@
 "Add a new lower clip, or keep the current lower tracks." = "Добавьте новый клип снизу или сохраните текущие нижние дорожки.";
 "Adding another background creates another lower clip. Removing the subject cutout keeps the separate background tracks." = "Другой фон создаст ещё один нижний клип. Удаление маски объекта сохраняет отдельные фоновые дорожки.";
 "Applying subject cutout" = "Применение маски объекта";
+"Find beats for selected clip" = "Найти ритм выбранного клипа";
+"Open measured beat markers and timeline actions" = "Открыть измеренные метки ритма и действия таймлайна";

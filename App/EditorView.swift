@@ -4299,6 +4299,7 @@ struct EditorView: View {
                     }
                 }
             }
+            if desk.beatGuide != nil {beatGuideAccess(iconOnly:true)}
             Button {
                 showSequenceDialog(.create, title: "Sequence \(desk.sequences.count + 1)")
             } label: {
@@ -4330,6 +4331,7 @@ struct EditorView: View {
                     Spacer(minLength: 4)
                     (Text("Clips · \(count)") + Text(" · " + timeLabel(Double(desk.length) / scale)))
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    if desk.sequences.count <= 1,desk.beatGuide != nil {beatGuideAccess(iconOnly:true)}
                     if desk.sequences.count <= 1 {
                         Menu {
                             Button("New sequence", systemImage: "plus") {
@@ -4373,17 +4375,7 @@ struct EditorView: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
-            if !compact, let guide = desk.beatGuide {
-                BeatGuidePanel(guide: guide,
-                               observationCount: desk.beatResult?.observationCount ?? 0,
-                               sourceName: desk.asset(guide.sourceClip)?.filename ?? "Source clip",
-                               selected: desk.selection,
-                               waitingForSeek: desk.seekPending,
-                               previous: { desk.navigateBeat(forward: false) },
-                               next: { desk.navigateBeat(forward: true) },
-                               split: { Task { await desk.splitOnBeat() } },
-                               clear: { desk.clearBeatGuide() })
-            }
+
         }.padding(compact ? 4 : 11).background(palette.panel, in: RoundedRectangle(cornerRadius: 16))
             .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.hairline) }
     }
@@ -4412,6 +4404,35 @@ struct EditorView: View {
             await desk.autoCaptions(localeIdentifier: localeIdentifier, source: source)
             captionTask = nil
         }
+    }
+
+    private func beatGuideAccess(iconOnly:Bool)->some View {
+        let hasGuide=desk.beatGuide != nil
+        let canScan=desk.busy==nil && desk.scanStatus==nil && !desk.backgroundRenderActive &&
+            (desk.selection.map { clip in !clip.reversed && desk.asset(clip).map{$0.kind == .video || $0.kind == .audio} == true } ?? false)
+        return BeatGuideAccess(hasGuide:hasGuide,canScan:canScan,scan:{startBeatScan()},label:{
+            if iconOnly {
+                Image(systemName:"metronome")
+                    .foregroundStyle(palette.mint)
+                    .frame(width:44,height:44)
+                    .contentShape(Rectangle())
+                    .accessibilityLabel("Beat guide")
+            } else {
+                ShelfTile(title:hasGuide ? "Beat guide" : "Find beats",icon:"metronome",accent:hasGuide ? palette.mint : palette.lavender)
+            }
+        },panel:{
+            if let guide=desk.beatGuide {
+                BeatGuidePanel(guide:guide,observationCount:desk.beatResult?.observationCount ?? 0,
+                    sourceName:desk.asset(guide.sourceClip)?.filename ?? "Source clip",
+                    selected:desk.selection,waitingForSeek:desk.seekPending,
+                    previous:{desk.navigateBeat(forward:false)},next:{desk.navigateBeat(forward:true)},
+                    split:{Task{await desk.splitOnBeat()}},clear:{desk.clearBeatGuide()})
+                if let notice=desk.beatNotice {
+                    Text(notice).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }).accessibilityIdentifier(iconOnly ? "beat.guide.timeline" : "beat.guide.shelf")
+            .accessibilityHint(hasGuide ? "Open measured beat markers and timeline actions" : "Create a non-destructive local beat guide from the selected video or audio")
     }
 
     private func startBeatScan() {
@@ -4770,8 +4791,7 @@ struct EditorView: View {
                 }
             }.accessibilityHint("Set volume, mute and clip-relative fades. Changes apply after review.")
             captionMenu
-            tool("Find beats", icon: "metronome", accent: palette.lavender) { startBeatScan() }
-                .accessibilityHint("Create a non-destructive local beat guide from the selected video or audio")
+            beatGuideAccess(iconOnly:false)
         }
     }
 

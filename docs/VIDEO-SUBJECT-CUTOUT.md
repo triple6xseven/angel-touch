@@ -23,6 +23,9 @@ must match a decoded presentation frame. A missing, ambiguous or grouped
 subject stops the entire operation; no partial matte is applied and no
 original background is silently substituted. Local inference does not
 guarantee arbitrary-object segmentation or identity through occlusions.
+After a matte is applied, direct trim snaps and clamps to its verified source
+coverage; it cannot extend into an unanalysed frame. Fine trim shows the
+actual 600 Hz timeline ticks and dims marks outside legal bounds.
 Review the exported result. The application does not promise realtime
 Vision inference.
 
