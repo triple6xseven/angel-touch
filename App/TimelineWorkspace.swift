@@ -1111,6 +1111,7 @@ struct TimelineWorkspace: View {
         Button {
             contextClipID = nil; selectedActionsOpen = false; clipAction(clip, .duplicate)
         } label: { actionLabel("Duplicate", icon: "plus.square.on.square") }
+            .accessibilityIdentifier("timeline.actions.duplicate")
             .disabled(editsLocked || seekPending)
         Button {
             contextClipID = nil; selectedActionsOpen = false; clipAction(clip, .split(playhead))
@@ -1125,7 +1126,7 @@ struct TimelineWorkspace: View {
             } else {
                 actionLabel("Trim", icon: "arrow.left.and.right")
             }
-        }.disabled(editsLocked || seekPending)
+        }.accessibilityIdentifier("timeline.actions.trim").disabled(editsLocked || seekPending)
         Button(role: .destructive) {
             contextClipID = nil; selectedActionsOpen = false; clipAction(clip, .delete)
         } label: { actionLabel("Delete", icon: "trash") }

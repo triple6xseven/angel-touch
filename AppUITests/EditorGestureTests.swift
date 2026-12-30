@@ -130,9 +130,9 @@ final class EditorGestureTests: XCTestCase {
         let actions=app.buttons["timeline.selected.actions"]
         guard actions.exists && actions.isHittable else{XCTFail("Selected clip actions unavailable");return}
         actions.tap()
-        guard wait("Selected clip action menu did not open",{app.buttons["Duplicate"].exists && app.buttons["Trim"].exists}) else{return}
-        XCTAssertGreaterThanOrEqual(app.buttons["Duplicate"].frame.height,44)
-        XCTAssertGreaterThanOrEqual(app.buttons["Trim"].frame.height,44)
+        guard wait("Selected clip action menu did not open",{app.buttons["timeline.actions.duplicate"].exists && app.buttons["timeline.actions.trim"].exists}) else{return}
+        XCTAssertGreaterThanOrEqual(app.buttons["timeline.actions.duplicate"].frame.height,44)
+        XCTAssertGreaterThanOrEqual(app.buttons["timeline.actions.trim"].frame.height,44)
         let menuDone=app.buttons["timeline.actions.done"]
         guard wait("Clip action menu has no explicit escape",{menuDone.exists && menuDone.isHittable}) else{return}
         menuDone.tap()

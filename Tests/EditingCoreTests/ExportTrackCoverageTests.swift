@@ -83,6 +83,30 @@ final class ExportTrackCoverageTests: XCTestCase {
         XCTAssertEqual(stream.spans, [0..<10 * second])
     }
 
+    func testLeadingZeroTimeVideoPreambleCannotContributeCoverage() throws {
+        var admission = ExportTrackCoverage.PacketAdmission()
+        XCTAssertEqual(admission.classify(samples: 0, bytes: 0, ready: true, atZero: true,
+                                          zeroDuration: true, video: true), .leadingZeroTimePreamble)
+        XCTAssertEqual(admission.classify(samples: 0, bytes: 0, ready: true, atZero: true,
+                                          zeroDuration: true, video: true), .invalid)
+        var valid = ExportTrackCoverage.PacketAdmission()
+        XCTAssertEqual(valid.classify(samples: 1, bytes: 16, ready: true, atZero: true,
+                                      zeroDuration: false, video: true), .media)
+        XCTAssertEqual(valid.classify(samples: 0, bytes: 0, ready: true, atZero: true,
+                                      zeroDuration: true, video: true), .invalid)
+        for (samples, bytes, ready, zero, duration, video) in
+            [(1,0,true,true,true,true),(0,1,true,true,true,true),
+             (0,0,false,true,true,true),(0,0,true,false,true,true),
+             (0,0,true,true,false,true),(0,0,true,true,true,false)] {
+            var counterexample = ExportTrackCoverage.PacketAdmission()
+            XCTAssertEqual(counterexample.classify(samples: samples, bytes: bytes, ready: ready,
+                                                   atZero: zero, zeroDuration: duration, video: video), .invalid)
+        }
+        let required = try proof([0..<second])
+        let empty = try proof()
+        XCTAssertEqual(try empty.firstMissing(in: required, tolerance: ExportTrackCoverage.frameTolerance), 0..<second)
+    }
+
     func testInvalidTimelineAndClockInputs() throws {
         XCTAssertThrowsError(try ExportTrackCoverage(expectedTicks: 0))
         XCTAssertThrowsError(try ExportTrackCoverage(expectedTicks: .max))

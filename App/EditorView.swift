@@ -3828,7 +3828,7 @@ struct EditorView: View {
                                     if toolsFloating { dockFloatingTools() }
                                     else { toolsDockedBesideTimeline = false; landscapeInspectorTab = "tools" }
                                 },
-                                importControl: { workspaceImportButton })
+                                importControl: { workspaceImportButton(identifier: "workspace.add.quickPocket") })
             }
         }
     }
@@ -4110,14 +4110,16 @@ struct EditorView: View {
         desk.scanStatus != nil || backgroundMovie.activityStatus.isWorking || fastCrop.running || fastCrop.saving
     }
 
-    private var workspaceImportButton: some View {
+    private var workspaceImportButton: some View { workspaceImportButton(identifier: "workspace.add.persistent") }
+
+    private func workspaceImportButton(identifier: String) -> some View {
         Menu { importOptions } label: {
             Image(systemName: "plus.circle.fill").font(.title3.weight(.semibold))
                 .foregroundStyle(palette.mint)
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }.buttonStyle(.plain)
             .accessibilityLabel("Add media from Photos, Files or Photo studio")
-            .accessibilityIdentifier("workspace.add.persistent")
+            .accessibilityIdentifier(identifier)
     }
 
     /// The badge is always the same size, even if a scan finishes, a
@@ -5141,7 +5143,7 @@ struct EditorView: View {
                     Spacer(minLength: 3)
                     Text(timeLabel(Double(clip.timelineDurationTicks) / scale))
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    workspaceImportButton
+                    workspaceImportButton(identifier: "workspace.add.tools")
                     if collapsible {
                         Button(action: toggleCompactTools) {
                             Image(systemName: compactToolsOpen ? "chevron.down" : "chevron.up")

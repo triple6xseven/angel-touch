@@ -308,12 +308,12 @@ struct StudioControls: View {
             Text(LocalizedStringKey(label)).font(.caption.weight(.semibold)).frame(minWidth: 66, alignment: .leading)
             if precisionRulers {
                 AdjustmentRuler(value: binding, range: range, neutral: reset, label: label) { active in
-                    if active { session.startGesture() } else { session.endGesture() }
+                    if active { session.beginControlGesture() } else { session.endGesture() }
                 }
             } else {
                 VStack(spacing:0) {
                     Slider(value: binding, in: range, onEditingChanged: { active in
-                        if active { session.startGesture() } else { session.endGesture() }
+                        if active { session.beginControlGesture() } else { session.endGesture() }
                     }).accessibilityLabel(Text(LocalizedStringKey(label)))
                         .accessibilityIdentifier("photo.adjustment."+label).frame(minHeight:33)
                     Canvas { context,size in

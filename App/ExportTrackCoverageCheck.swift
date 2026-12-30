@@ -112,11 +112,12 @@ enum ExportTrackCoverageCheck {
         defer { if reader.status == .reading { reader.cancelReading() } }
 
         var packets = try ExportTrackCoverage(expectedTicks: expectedTicks)
+        var admission = ExportTrackCoverage.PacketAdmission()
         while true {
             try Task.checkCancellation()
             let consumed = try autoreleasepool { () throws -> Bool in
                 guard let sample = stream.copyNextSampleBuffer() else { return false }
-                try recordPackets(sample,kind:kind,into:&packets)
+                try recordPackets(sample,kind:kind,admission:&admission,into:&packets)
                 return true
             }
             if !consumed { break }
@@ -131,15 +132,22 @@ enum ExportTrackCoverageCheck {
         try check(packets)
     }
 
-    private static func recordPackets(_ sample: CMSampleBuffer,kind:Stream,into proof: inout ExportTrackCoverage) throws {
+    private static func recordPackets(_ sample: CMSampleBuffer,kind:Stream,admission: inout ExportTrackCoverage.PacketAdmission,into proof: inout ExportTrackCoverage) throws {
         let count=CMSampleBufferGetNumSamples(sample)
         let ready=CMSampleBufferDataIsReady(sample)
         let bytes=CMSampleBufferGetTotalSampleSize(sample)
-        guard count>0,ready,bytes>0 else {
-            // Preserve strict admission. The previous failure conflated
-            // three possible causes and did not reveal which track failed.
-            let pts=CMSampleBufferGetOutputPresentationTimeStamp(sample)
-            let duration=CMSampleBufferGetOutputDuration(sample)
+        let pts=CMSampleBufferGetOutputPresentationTimeStamp(sample)
+        let duration=CMSampleBufferGetOutputDuration(sample)
+        switch admission.classify(samples: count, bytes: bytes, ready: ready,
+                                  atZero: pts.isNumeric && pts.epoch == 0 && pts == .zero,
+                                  zeroDuration: duration.isNumeric && duration == .zero,
+                                  video: kind == .video) {
+        case .leadingZeroTimePreamble:
+            // No sample, no bytes and zero time: record no interval.
+            // Independent complete packet coverage remains mandatory.
+            return
+        case .media: break
+        case .invalid:
             let marker="track=\(kind.rawValue) samples=\(count) ready=\(ready) bytes=\(bytes) pts=\(pts.value)/\(pts.timescale) duration=\(duration.value)/\(duration.timescale)"
             throw Failure("The export contains an empty or unreadable packet. "+marker)
         }
@@ -169,7 +177,6 @@ enum ExportTrackCoverageCheck {
         }
         // A single timing entry describes contiguous samples. Use the complete
         // buffer's output timing so AAC priming and trailing trim are excluded.
-        let duration = CMSampleBufferGetOutputDuration(sample)
         if duration == .zero { return }
         let start = CMSampleBufferGetOutputPresentationTimeStamp(sample)
         try record(CMTimeRange(start: start, duration: duration), into: &proof)

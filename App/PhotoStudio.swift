@@ -108,9 +108,10 @@ struct PhotoStudio: View {
 
     private var observingContent: some View {
         lifecycleContent
-        .onChange(of: tool) { _, _ in session.invalidateMarkupGesture(); updateRevealPreference() }
+        .onChange(of: tool) { _, _ in session.endGesture(); session.invalidateMarkupGesture(); updateRevealPreference() }
         .onChange(of: brush) { _, _ in updateRevealPreference() }
         .onChange(of: retouching) { _, active in
+            session.endGesture()
             session.invalidateMarkupGesture()
             updateRevealPreference()
             if !active { latestRetouchNotice = nil }
@@ -216,22 +217,26 @@ struct PhotoStudio: View {
 
     private var stage: some View {
         VStack(spacing: 3) {
-            Group {
-                if retouching {
-                    RetouchStage(session: session, mode: $retouchMode, donor: $retouchDonor,
-                                 zoom: $retouchZoom, pan: $retouchPan, selection: $selectedRetouch,
-                                 radius: retouchRadius, softness: retouchSoftness,
-                                 selectedRadius: editRetouchRadius, matchLighting: retouchMatchLighting,
-                                 comparing: comparing)
-                } else if tool == .markup && !comparing {
-                    StudioMarkupStage(session: session, viewport: $markupViewport,
-                                      tool: markupKind, color: markupColor, width: markupWidth)
-                } else {
-                    PhotoStage(session: session, tool: tool, brush: brush, brushSize: brushSize, comparing: comparing)
+            GeometryReader { available in
+                ZStack {
+                    Color.clear.accessibilityHidden(true)
+                    if retouching {
+                        RetouchStage(session: session, mode: $retouchMode, donor: $retouchDonor,
+                                     zoom: $retouchZoom, pan: $retouchPan, selection: $selectedRetouch,
+                                     radius: retouchRadius, softness: retouchSoftness,
+                                     selectedRadius: editRetouchRadius, matchLighting: retouchMatchLighting,
+                                     comparing: comparing)
+                    } else if tool == .markup && !comparing {
+                        StudioMarkupStage(session: session, viewport: $markupViewport,
+                                          tool: markupKind, color: markupColor, width: markupWidth)
+                    } else {
+                        PhotoStage(session: session, tool: tool, brush: brush, brushSize: brushSize, comparing: comparing)
+                    }
                 }
+                .frame(width: available.size.width, height: available.size.height)
+                .clipped()
             }.padding(.horizontal, 10)
                 .modifier(PhotoFloatingStatus { studioStatus })
-                .accessibilityElement(children:.contain)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("photo.preview.stage")
             HStack(spacing: 8) {

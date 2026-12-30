@@ -69,7 +69,7 @@ final class StudioSession: ObservableObject {
     private var exportSource = UUID()
     private var cached: (source: UUID, recipe: StudioRecipe, file: StudioResult)?
 
-    var canUndo: Bool { !back.isEmpty }
+    var canUndo: Bool { !back.isEmpty || gestureStart.map { $0 != recipe } == true }
     var canRedo: Bool { !forward.isEmpty }
     var changed: Bool { recipe != StudioRecipe() }
     var edit: PhotoEdit { recipe.edit }
@@ -240,6 +240,18 @@ final class StudioSession: ObservableObject {
                                   radius: 0.035, softness: 0.7),
               let c = RetouchSpot(donor: CGPoint(x: 0.6, y: 0.5), target: CGPoint(x: 0.7, y: 0.5),
                                   radius: 0.02, softness: 0.4) else { throw StudioIssue.input }
+        // A native slider may deliver its value but lose the editing-ended
+        // callback. Undo must still be enabled and finalize the group once.
+        beginControlGesture()
+        change { $0.edit.exposure = 0.3 }
+        change { $0.edit.exposure = 0.6 }
+        try RetouchQualification.require(canUndo, "pending control gesture must be undoable")
+        undo(redo: false)
+        try RetouchQualification.require(edit.exposure == 0, "missing slider end: one undo")
+        undo(redo: true)
+        try RetouchQualification.require(edit.exposure == 0.6, "missing slider end: redo")
+        undo(redo: false)
+        back.removeAll(); forward.removeAll()
         // A grouped brush and individual edits use the actual shared
         // session history. One undo removes the whole stroke.
         commitRetouches([a, b, c])
@@ -587,6 +599,13 @@ final class StudioSession: ObservableObject {
         recipe = next
         synchronizeReadyExport()
         refresh(reveal: reveal)
+    }
+
+    /// A discrete slider/ruler starts once per interaction. If UIKit or
+    /// SwiftUI dropped the previous end callback, finish that edit now.
+    func beginControlGesture() {
+        endGesture()
+        startGesture()
     }
 
     func startGesture() {

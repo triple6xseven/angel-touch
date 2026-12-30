@@ -23,6 +23,24 @@ public struct ExportTrackCoverage: Sendable {
         return Int64(Double(timescale) * Double(frames) / sampleRate)
     }
 
+    /// One observed AVAssetReader video preamble contains no media and
+    /// spans zero time. It contributes no coverage and cannot satisfy a
+    /// required interval. All unreadable/empty media packets still fail.
+    public struct PacketAdmission: Sendable {
+        public enum Kind: Equatable, Sendable { case media, leadingZeroTimePreamble, invalid }
+        private var isFirst = true
+        public init() {}
+        public mutating func classify(samples: Int, bytes: Int, ready: Bool,
+                                      atZero: Bool, zeroDuration: Bool, video: Bool) -> Kind {
+            defer { isFirst = false }
+            if ready && samples > 0 && bytes > 0 { return .media }
+            if isFirst && video && ready && samples == 0 && bytes == 0 && atZero && zeroDuration {
+                return .leadingZeroTimePreamble
+            }
+            return .invalid
+        }
+    }
+
     public let end: Int64
     public var isEmpty: Bool { spans.isEmpty }
     private(set) var spans: [Range<Int64>] = []
