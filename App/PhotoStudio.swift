@@ -40,6 +40,23 @@ struct PhotoStudio: View {
     @State private var latestRetouchNotice: String?
 
     var body: some View {
+        observingContent
+        .alert("Photo studio", isPresented: Binding(get: { session.issue != nil }, set: { if !$0 { session.issue = nil } })) {
+            Button("OK") { session.issue = nil }
+        } message: { Text(NSLocalizedString(session.issue ?? "", comment: "")) }
+        .confirmationDialog("Close photo studio?", isPresented: $confirmClose, titleVisibility: .visible) {
+            Button("Close studio", role: .destructive) { dismiss() }
+            Button("Keep editing", role: .cancel) {}
+        } message: { Text("Photo edits are temporary. Save or share a PNG to keep a copy.") }
+        .sheet(item: $session.result, onDismiss: { if addedToTimeline { dismiss() } }) { result in
+            StudioShare(result: result, append: addToTimeline) {
+                addedToTimeline = true
+                session.result = nil
+            }.presentationDetents([.large])
+        }
+    }
+
+    private var lifecycleContent: some View {
         VStack(spacing: 0) {
             header
             if session.original == nil {
@@ -87,6 +104,10 @@ struct PhotoStudio: View {
             session.leaveRetouch()
             session.releaseAlternatePreview()
         }
+    }
+
+    private var observingContent: some View {
+        lifecycleContent
         .onChange(of: tool) { _, _ in session.invalidateMarkupGesture(); updateRevealPreference() }
         .onChange(of: brush) { _, _ in updateRevealPreference() }
         .onChange(of: retouching) { _, active in
@@ -116,19 +137,6 @@ struct PhotoStudio: View {
             case .failure(let error):
                 if (error as NSError).code != NSUserCancelledError { session.issue = error.localizedDescription }
             }
-        }
-        .alert("Photo studio", isPresented: Binding(get: { session.issue != nil }, set: { if !$0 { session.issue = nil } })) {
-            Button("OK") { session.issue = nil }
-        } message: { Text(NSLocalizedString(session.issue ?? "", comment: "")) }
-        .confirmationDialog("Close photo studio?", isPresented: $confirmClose, titleVisibility: .visible) {
-            Button("Close studio", role: .destructive) { dismiss() }
-            Button("Keep editing", role: .cancel) {}
-        } message: { Text("Photo edits are temporary. Save or share a PNG to keep a copy.") }
-        .sheet(item: $session.result, onDismiss: { if addedToTimeline { dismiss() } }) { result in
-            StudioShare(result: result, append: addToTimeline) {
-                addedToTimeline = true
-                session.result = nil
-            }.presentationDetents([.large])
         }
     }
 

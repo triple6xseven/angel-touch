@@ -69,7 +69,7 @@ enum VideoSubjectMatte {
         let range=CMTimeRange(start:CMTime(value:clip.sourceStartTicks,timescale:Project.timescale),
                               duration:CMTime(value:clip.sourceDurationTicks,timescale:Project.timescale))
         let actual=try await track.load(.timeRange)
-        guard CMTimeRangeEqual(CMTimeRangeGetIntersection(actual,range),range) else{throw Issue.source}
+        guard CMTimeRangeEqual(CMTimeRangeGetIntersection(actual, otherRange: range),range) else{throw Issue.source}
         let reader=try AVAssetReader(asset:asset)
         reader.timeRange=range
         let output=AVAssetReaderTrackOutput(track:track,outputSettings:[kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA])

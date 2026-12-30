@@ -677,7 +677,7 @@ enum MediaPipeline {
                 var sourceMatte:(AVAssetTrack,CMTimeRange,CGSize)?
                 if type == .video,let matte=clip.subjectMatte {
                     guard let matteAsset=assets[matte.assetID],matteAsset.kind == .subjectMatte,
-                          CMTimeRangeEqual(CMTimeRangeGetIntersection(actual,source),source) else{throw PipelineIssue.malformed}
+                          CMTimeRangeEqual(CMTimeRangeGetIntersection(actual, otherRange: source),source) else{throw PipelineIssue.malformed}
                     let avMatte:AVURLAsset
                     if let cached=opened[matteAsset.id] {avMatte=cached}
                     else {
@@ -780,7 +780,7 @@ enum MediaPipeline {
                     if let matte=clip.subjectMatte {
                         guard let (matteTrack,range,maskSize)=sourceMatte else{throw PipelineIssue.malformed}
                         let maskRange=CMTimeRange(start:portion.start-tick(matte.sourceStartTicks),duration:portion.duration)
-                        guard CMTimeRangeEqual(CMTimeRangeGetIntersection(range,maskRange),maskRange) else{throw PipelineIssue.malformed}
+                        guard CMTimeRangeEqual(CMTimeRangeGetIntersection(range, otherRange: maskRange),maskRange) else{throw PipelineIssue.malformed}
                         let dest=try lane(clip.track,.video,in:&matteLanes)
                         try append(maskRange,of:matteTrack,to:dest,at:position,outputDuration:outputDuration)
                         admittedMatte=GradeSubjectMatteSource(trackID:dest.trackID,size:maskSize)

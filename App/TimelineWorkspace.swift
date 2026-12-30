@@ -1039,7 +1039,7 @@ struct TimelineWorkspace: View {
         let count=index[clip.id]?.adjustments.count ?? 0
         let block = TimelineClipBlock(clip: clip, asset: asset, selected: selected, accent: accent,
                                       width: width, height: laneHeight, thumbnail: thumbnail,
-                                      visibleTicks: showWaveforms ? visibleTicks : nil, adjustmentCount: count)
+                                      adjustmentCount: count, visibleTicks: showWaveforms ? visibleTicks : nil)
         if width >= 44 {
             let revision = cache.revision
             Button {
