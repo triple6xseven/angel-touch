@@ -36,9 +36,7 @@ jobs:
       - name: Verify release-source identity contract
         run: python3 -m unittest discover -s scripts -p "test_*.py"
       - name: Generate project
-        run: |
-          brew install xcodegen
-          xcodegen generate
+        run: bash scripts/generate-xcode-project.sh
       - name: Build unsigned physical iPhone app
         run: |
           set -o pipefail
