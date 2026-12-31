@@ -165,3 +165,28 @@ Velocity now applies the 2× rate on the authored 600-tick clip, witnesses
 the draft output cursor at 150 ticks and timeline edge 1200 → 900, then
 undoes to 1200 through the real editor. These are native test requirements,
 not a claim that the latest native test has executed.
+
+## Pending PR 94 compatibility review (not a qualified release)
+
+Reviewed owner head `14e6219e7c17abfd75be2f836614506e0511625e` with
+Vision candidate `0c2329abfe36accc1a81c880e4089ee1c9d2105c`. New MultiZone
+has up to three upper cells plus the main cell. The old representative
+sample called the two-cell portrait helper even for a four-cell layout.
+It also proposed 1080 × 1920 when adding a stack to an existing
+720 × 1280 portrait sequence, although the host now preserves that size.
+The review calls the host's canonical `stackedViews` and
+`FramingInteraction.outputCanvas` instead. Three pending XCTest cases
+cover the 107/107/106 pixel partition and reorder, existing portrait
+resolution, and three upper cells that cannot fit a two-pixel canvas.
+The independent arithmetic oracle confirms these counterexamples;
+Swift compilation and native screenshot execution remain required.
+
+The disposable host patch also preserves PR 94's source switcher, extra
+window editing and existing canvas accessibility value. The original host
+patch failed at EditorView and RegionEditor; the updated patch passes
+`git apply --check` against this exact review tree, and the six shared
+files remain unchanged outside the patch. PR 94's native compile failed
+at a duplicate fixture-local audio declaration; the owner retains that
+repair. Do not mount or dispatch this review until the current main is
+qualified, the Mac lane clears and the host patch is rechecked against
+the final base. No production integration, release or native proof.

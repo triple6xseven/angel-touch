@@ -27,59 +27,6 @@ private struct EditorPlayerSurface: UIViewRepresentable {
     }
 }
 
-/// Pure presentation viewport. Store focus as a normalized coordinate of the
-/// fitted image so a rotation or resizing preserves the same viewed subject.
-struct PlayerViewportZoom: Equatable {
-    var scale: CGFloat = 1
-    var focusX: CGFloat = 0.5
-    var focusY: CGFloat = 0.5
-
-    static func fitted(_ media: CGSize, in size: CGSize) -> CGSize {
-        guard media.width > 0, media.height > 0, size.width > 0, size.height > 0 else { return size }
-        let fit = min(size.width / media.width, size.height / media.height)
-        return CGSize(width: media.width * fit, height: media.height * fit)
-    }
-
-    mutating func clamp(media: CGSize, viewport: CGSize) {
-        scale = min(8, max(1, scale))
-        let fit = Self.fitted(media, in: viewport)
-        let halfX = fit.width > 0 ? min(0.5, viewport.width / (2 * fit.width * scale)) : 0.5
-        let halfY = fit.height > 0 ? min(0.5, viewport.height / (2 * fit.height * scale)) : 0.5
-        focusX = min(1-halfX, max(halfX, focusX))
-        focusY = min(1-halfY, max(halfY, focusY))
-    }
-
-    func offset(media: CGSize, viewport: CGSize) -> CGSize {
-        let fit = Self.fitted(media, in: viewport)
-        return CGSize(width: (0.5-focusX) * fit.width * scale,
-                      height: (0.5-focusY) * fit.height * scale)
-    }
-
-    mutating func magnify(from original: Self, by magnification: CGFloat, anchor: UnitPoint,
-                         media: CGSize, viewport: CGSize) {
-        guard magnification.isFinite, magnification > 0 else { return }
-        let fit = Self.fitted(media, in: viewport)
-        scale = min(8, max(1, original.scale * magnification))
-        // Preserve the pixel underneath the pinch centroid, not always the center.
-        if fit.width > 0, fit.height > 0 {
-            let ax = (anchor.x - 0.5) * viewport.width / fit.width
-            let ay = (anchor.y - 0.5) * viewport.height / fit.height
-            focusX = original.focusX + ax / original.scale - ax / scale
-            focusY = original.focusY + ay / original.scale - ay / scale
-        }
-        clamp(media: media, viewport: viewport)
-    }
-
-    mutating func pan(from original: Self, translation: CGSize, media: CGSize, viewport: CGSize) {
-        let fit = Self.fitted(media, in: viewport)
-        if fit.width > 0, fit.height > 0 {
-            focusX = original.focusX - translation.width / (fit.width * scale)
-            focusY = original.focusY - translation.height / (fit.height * scale)
-        }
-        clamp(media: media, viewport: viewport)
-    }
-}
-
 struct ZoomableEditorPlayer: View {
     let player: AVPlayer
     let aspect: CGSize
@@ -90,20 +37,21 @@ struct ZoomableEditorPlayer: View {
     @State private var panOrigin: PlayerViewportZoom?
     @GestureState private var pinching = false
 
-    private var accessibleZoom: String {
+    private func accessibleZoom(_ displayed: PlayerViewportZoom) -> String {
 #if DEBUG
         // The UI test inspects the actual mounted viewport after pinch/pan.
         if ProcessInfo.processInfo.arguments.contains("--angel-gesture-ui-test") {
-            return String(format: "%.4f;%.4f;%.4f", viewport.scale, viewport.focusX, viewport.focusY)
+            return String(format: "%.4f;%.4f;%.4f", displayed.scale, displayed.focusX, displayed.focusY)
         }
 #endif
-        return String(format: "%.1f×", viewport.scale)
+        return String(format: "%.1f×", displayed.scale)
     }
 
     var body: some View {
         GeometryReader { proxy in
             let size = proxy.size
             let fit = PlayerViewportZoom.fitted(aspect, in: size)
+            let displayed = viewport.displayed(media: aspect, viewport: size)
             ZStack {
                 Color.black
                 ZStack {
@@ -113,8 +61,8 @@ struct ZoomableEditorPlayer: View {
                     }
                 }
                 .frame(width: fit.width, height: fit.height)
-                .scaleEffect(viewport.scale)
-                .offset(viewport.offset(media: aspect, viewport: size))
+                .scaleEffect(displayed.scale)
+                .offset(displayed.offset(media: aspect, viewport: size))
             }
             .frame(width: size.width, height: size.height)
             .clipped()
@@ -122,9 +70,9 @@ struct ZoomableEditorPlayer: View {
             .gesture(MagnifyGesture()
                 .updating($pinching) { _, flag, _ in flag = true }
                 .onChanged { value in
-                    if pinchOrigin == nil { pinchOrigin = viewport; panOrigin = nil }
+                    if pinchOrigin == nil { pinchOrigin = displayed; panOrigin = nil }
                     if let original = pinchOrigin {
-                        viewport.magnify(from: original, by: value.magnification, anchor: value.startAnchor,
+                        viewport.magnify(from: original, by: value.magnification, anchor: CGPoint(x: value.startAnchor.x, y: value.startAnchor.y),
                                          media: aspect, viewport: size)
                     }
                 }
@@ -132,7 +80,7 @@ struct ZoomableEditorPlayer: View {
             .simultaneousGesture(DragGesture(minimumDistance: 7)
                 .onChanged { value in
                     guard !pinching, pinchOrigin == nil, viewport.scale > 1 else { panOrigin = nil; return }
-                    if panOrigin == nil { panOrigin = viewport }
+                    if panOrigin == nil { panOrigin = displayed }
                     if let original = panOrigin {
                         viewport.pan(from: original, translation: value.translation, media: aspect, viewport: size)
                     }
@@ -140,24 +88,28 @@ struct ZoomableEditorPlayer: View {
                 including: viewport.scale > 1 ? .all : .none)
             .onTapGesture(count: 2) { viewport = .init() }
             .onChange(of: pinching) { _, active in if !active { pinchOrigin = nil } }
-            .onChange(of: size) { _, value in
+            .onChange(of: size) { _, _ in
+                // Cancel old gesture geometry, but never commit a passive clamp.
                 pinchOrigin = nil; panOrigin = nil
-                viewport.clamp(media: aspect, viewport: value)
             }
-            .onChange(of: aspect) { _, _ in viewport.clamp(media: aspect, viewport: size) }
-            .onAppear { viewport.clamp(media: aspect, viewport: size) }
+            .onChange(of: aspect) { _, _ in
+                pinchOrigin = nil; panOrigin = nil
+                viewport.clamp(media: aspect, viewport: size)
+            }
             .accessibilityElement(children: .ignore)
             .accessibilityIdentifier("preview.zoom.surface")
             .accessibilityLabel("Video preview")
-            .accessibilityValue(Text(accessibleZoom))
+            .accessibilityValue(Text(accessibleZoom(displayed)))
             .accessibilityHint("Pinch to zoom, drag to move, double tap to reset")
             .accessibilityAdjustableAction { direction in
+                var next = displayed
                 switch direction {
-                case .increment: viewport.scale *= 1.25
-                case .decrement: viewport.scale /= 1.25
+                case .increment: next.scale *= 1.25
+                case .decrement: next.scale /= 1.25
                 @unknown default: return
                 }
-                viewport.clamp(media: aspect, viewport: size)
+                next.clamp(media: aspect, viewport: size)
+                viewport = next
             }
         }
     }
@@ -211,13 +163,17 @@ extension PlayerViewportZoom {
         let portrait = CGSize(width: 390, height: 844)
         let landscape = CGSize(width: 844, height: 390)
         var zoom = Self()
-        zoom.magnify(from: zoom, by: 4, anchor: UnitPoint(x: 0.65, y: 0.5), media: media, viewport: portrait)
+        zoom.magnify(from: zoom, by: 4, anchor: CGPoint(x: 0.65, y: 0.5), media: media, viewport: portrait)
         let original = zoom
         zoom.pan(from: original, translation: CGSize(width: -25, height: 0), media: media, viewport: portrait)
         let focused = zoom.focusX
         zoom.clamp(media: media, viewport: landscape)
         let offset = zoom.offset(media: media, viewport: landscape)
-        return zoom.scale == 4 && focused > original.focusX &&
+        let landscapeFocus = Self(scale: 2, focusX: 0.5, focusY: 0.30)
+        let portraitDisplay = landscapeFocus.displayed(media: media, viewport: portrait)
+        let restored = landscapeFocus.displayed(media: media, viewport: landscape)
+        return portraitDisplay.focusY == 0.5 && restored.focusY == landscapeFocus.focusY &&
+            zoom.scale == 4 && focused > original.focusX &&
             abs(focused - zoom.focusX) < 0.0001 && offset.width.isFinite &&
             abs(Self.fitted(media, in: landscape).height - 390) < 0.0001
     }

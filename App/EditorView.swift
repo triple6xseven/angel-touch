@@ -510,6 +510,10 @@ private final class CutDesk: ObservableObject {
         let canvasWidth: Int
         let canvasHeight: Int
         let pinOffset: Int64
+        var framingContext: FramingEditContext {
+            FramingEditContext(clip:clip,asset:asset,epoch:epoch,
+                               canvasWidth:canvasWidth,canvasHeight:canvasHeight)
+        }
     }
 
     struct CropReview {
@@ -1261,32 +1265,15 @@ private final class CutDesk: ObservableObject {
         }
     }
 
-    func toggleDip() async {
-        guard let clip = selection else { return }
+    func applyTransition(_ clip:Clip,style:ClipTransition.Style,duration:Int64?,expected:Project,epoch:UUID) async {
         await run("Preparing transition") { [self] in
-            var value = project
-            if value.transitions.contains(where: { $0.toClipID == clip.id }) {
-                try value.setDip(into: clip.id, durationTicks: nil)
-            } else {
-                guard let previous = value.previousPicture(before: clip.id) else {
-                    note = "Select the second picture clip at an adjacent cut on the primary timeline."
-                    return
-                }
-                let half = min(180, previous.timelineDurationTicks / 2, clip.timelineDurationTicks / 2)
-                guard half >= 40 else {
-                    note = "The adjacent clips are too short for a transition."
-                    return
-                }
-                do { try value.setDip(into: clip.id, durationTicks: half * 2) }
-                catch {
-                    note = "This fade would overlap another transition. Remove it or lengthen the clips."
-                    return
-                }
-            }
-            try await commit(value, selecting: clip.id)
-            // Show the beginning of the transition rather than its black midpoint.
-            if let t = value.transitions.first(where: { $0.toClipID == clip.id }),
-               let w = value.dipWindow(t) { seek(to: w.start) }
+            guard workspaceEpoch == epoch, project == expected, selection == clip else { throw DeskError.selectionChanged }
+            var value=project
+            do {try value.setTransition(into:clip.id,durationTicks:duration,style:style)}
+            catch {note="Choose adjacent picture clips and a shorter transition.";return}
+            try await commit(value,selecting:clip.id)
+            if let transition=value.transitions.first(where:{$0.toClipID==clip.id}),
+               let window=value.dipWindow(transition) {seek(to:window.start)}
         }
     }
 
@@ -1386,8 +1373,10 @@ private final class CutDesk: ObservableObject {
         var value = project
         value.clips[index].visualLayout = layout
         // Switching canvas and framing is one undoable edit, not two.
-        if switchToPortrait, clip.visualLayout?.webcam == nil, layout?.webcam != nil {
-            value.canvasWidth = 1080; value.canvasHeight = 1920
+        if let current = EditingSize(width: value.canvasWidth, height: value.canvasHeight) {
+            let output = FramingInteraction.outputCanvas(current: current,
+                enteringStack: switchToPortrait && clip.visualLayout?.webcam == nil && layout?.webcam != nil)
+            value.canvasWidth = output.width; value.canvasHeight = output.height
         }
         try await commit(value, selecting: clip.id)
     }
@@ -1538,17 +1527,20 @@ private final class CutDesk: ObservableObject {
         }
     }
 
-    func applyFraming(_ clip: Clip, layout: ClipVisualLayout?) async {
+    func applyFraming(_ source: ScanSource, layout: ClipVisualLayout?) async {
         await run("Preparing framed clip") { [self] in
-            try await frameEdit(clip: clip, layout: layout, switchToPortrait: true)
+            guard cropIsCurrent(source,requireSelection:true) else { throw DeskError.selectionChanged }
+            try await frameEdit(clip:source.clip,layout:layout,switchToPortrait:true)
         }
     }
-    private func cropIsCurrent(_ source: ScanSource) -> Bool {
-        guard source.epoch == workspaceEpoch, isProjectOpen,
-              project.clips.contains(source.clip), project.assets.contains(source.asset),
-              let key = source.key, sourceKey(source.clip, source.asset, wholeFile: true) == key
+
+    private func cropIsCurrent(_ source: ScanSource, requireSelection: Bool = false) -> Bool {
+        guard isProjectOpen,
+              source.framingContext.matches(project:project,epoch:workspaceEpoch,
+                                            selected:selection,requireSelection:requireSelection),
+              let key = source.key, sourceKey(source.clip, source.asset, wholeFile:true) == key
         else { return false }
-        return source.canvasWidth == project.canvasWidth && source.canvasHeight == project.canvasHeight
+        return true
     }
 
     /// Reading pixels does not lock the timeline. Only an explicit reviewed
@@ -1571,7 +1563,7 @@ private final class CutDesk: ObservableObject {
             }
             let old = source.clip.visualLayout
             guard let next = ClipVisualLayout(primary: region, webcam: old?.webcam,
-                                              cameraFraction: old?.cameraFraction ?? 0.30)
+                                              cameraFraction: old?.cameraFraction ?? 0.30, extraWindows: old?.extraWindows ?? [])
             else { throw DeskError.invalidFraming }
             guard next != old else {
                 scanNotice = "This crop already matches the selected clip."
@@ -2174,6 +2166,49 @@ private final class CutDesk: ObservableObject {
         guard test.project == staleBaseline, test.project.clips.contains(a),
               try Data(contentsOf: url) == bytes else { throw DeskError.selectionChanged }
         test.choose(a)
+        test.note=nil
+        await test.applyFraming(captured,layout:review.layout)
+        guard test.project==staleBaseline,test.note==DeskError.selectionChanged.localizedDescription,
+              let direct=test.captureScanSource(forCrop:true) else {throw DeskError.selectionChanged}
+        test.choose(b)
+        test.note=nil
+        await test.applyFraming(direct,layout:review.layout)
+        guard test.project==staleBaseline,test.note==DeskError.selectionChanged.localizedDescription
+        else {throw DeskError.selectionChanged}
+        test.choose(a)
+        await test.applyFraming(direct,layout:review.layout)
+        guard test.selection?.visualLayout==review.layout else {throw DeskError.invalidFraming}
+        await test.undo(false)
+        guard test.project==staleBaseline,let priorSession=test.captureScanSource(forCrop:true),
+              priorSession.clip==a
+        else {throw DeskError.selectionChanged}
+        test.closeProject()
+        await test.openProject(id)
+        test.choose(a)
+        guard test.project==staleBaseline,test.selection==a,test.workspaceEpoch != priorSession.epoch
+        else {throw DeskError.selectionChanged}
+        test.note=nil
+        await test.applyFraming(priorSession,layout:review.layout)
+        guard test.project==staleBaseline,test.note==DeskError.selectionChanged.localizedDescription,
+              try Data(contentsOf:url)==bytes else {throw DeskError.selectionChanged}
+        // A first stack on either clip must preserve the already chosen
+        // portrait canvas, and undo only that layout on the active sequence.
+        guard let stack = ClipVisualLayout(primary: review.layout.primary, webcam: .full),
+              let firstStack = test.captureScanSource(forCrop: true) else { throw DeskError.invalidFraming }
+        await test.applyFraming(firstStack, layout: stack)
+        guard test.project.canvasWidth == 720, test.project.canvasHeight == 1280,
+              test.selection?.visualLayout == stack else { throw DeskError.invalidFraming }
+        let oneStack = test.project
+        test.choose(b)
+        guard let secondStack = test.captureScanSource(forCrop: true) else { throw DeskError.invalidFraming }
+        await test.applyFraming(secondStack, layout: stack)
+        guard test.project.canvasWidth == 720, test.project.canvasHeight == 1280,
+              test.selection?.visualLayout == stack else { throw DeskError.invalidFraming }
+        await test.undo(false)
+        guard test.project == oneStack else { throw DeskError.selectionChanged }
+        await test.undo(false)
+        guard test.project == staleBaseline, try Data(contentsOf: url) == bytes else { throw DeskError.selectionChanged }
+        test.choose(a)
         await test.applyMotion(a,preset:.pushIn)
         guard let moving=test.selection,moving.motion != nil,
               let sourceWithMotion=test.captureScanSource(forCrop:true) else {throw DeskError.invalidFraming}
@@ -2188,7 +2223,7 @@ private final class CutDesk: ObservableObject {
         guard test.selection?.visualLayout==motionReview.layout,test.selection?.motion != nil else {throw DeskError.invalidFraming}
         await test.undo(false)
         guard test.project==motionBaseline,try Data(contentsOf:url)==bytes else {throw DeskError.selectionChanged}
-        return "SMART_CROP_BACKGROUND_V1: actual local 320×180 photo, source A decoded while B selected; pending crop kept project unchanged until explicit Apply to A, original bytes and B unchanged, Undo exact; stale canvas rejected. | FRAMING_ADMISSION_V1: actual reviewed photo with motion refused MultiView without false success or canvas mutation; single crop applied and Undo exact."
+        return "SMART_CROP_BACKGROUND_V1: actual local 320×180 photo, source A decoded while B selected; pending crop kept project unchanged until explicit Apply to A, original bytes and B unchanged, Undo exact; stale canvas rejected. | FRAMING_ADMISSION_V1: actual reviewed photo with motion refused MultiView without false success or canvas mutation; single crop applied and Undo exact. FRAMING_SNAPSHOT_V1: actual direct framing refuses stale canvas, changed selection and reopened workspace; fresh request applies once, Undo restores exact project and original bytes. FRAMING_CANVAS_PRESERVATION_V1: actual two consecutive stacked edits retain 720×1280 and independent one-step Undos, original bytes unchanged."
     }
 
     func debugBackgroundMovieExport() async throws -> String {
@@ -2645,9 +2680,10 @@ private struct PhotoDurationPanel: View {
     }
 }
 private struct FramingSheet: Identifiable {
-    let clip: Clip
-    let asset: MediaAsset
+    let source: CutDesk.ScanSource
     var cropReview: CutDesk.CropReview? = nil
+    var clip: Clip { source.clip }
+    var asset: MediaAsset { source.asset }
     var id: UUID { clip.id }
 }
 
@@ -3078,7 +3114,7 @@ struct EditorView: View {
             if ProcessInfo.processInfo.arguments.contains("--angel-framing-demo"),
                let clip=desk.project.clips.first(where:{ desk.asset($0)?.kind == .video }),
                let asset=desk.asset(clip) {
-                desk.choose(clip);framing=FramingSheet(clip:clip,asset:asset)
+                desk.choose(clip); openFraming(clip,asset:asset)
             }
             if ProcessInfo.processInfo.arguments.contains("--angel-slider-ui-test") {
                 do {
@@ -3376,11 +3412,11 @@ struct EditorView: View {
         }
         .sheet(item: $framing) { request in
             RegionEditor(clip: request.clip, asset: request.asset,
-                         canvasSize: EditingSize(width:desk.project.canvasWidth,height:desk.project.canvasHeight),
+                         canvasSize: EditingSize(width:request.source.canvasWidth,height:request.source.canvasHeight),
                          initialLayout: request.cropReview?.layout) { layout in
                 Task {
                     if let review = request.cropReview { await desk.applyReviewedCrop(review, layout: layout) }
-                    else { await desk.applyFraming(request.clip, layout: layout) }
+                    else { await desk.applyFraming(request.source, layout: layout) }
                 }
             }.preferredColorScheme(.dark)
         }
@@ -3887,7 +3923,7 @@ struct EditorView: View {
         case .duplicate: Task { await desk.duplicate() }
         case .smartCrop: startSmartCrop()
         case .framing:
-            desk.player.pause(); framing = FramingSheet(clip: clip, asset: asset)
+            openFraming(clip,asset:asset)
         case .colorGrade:
             desk.player.pause(); colorGradeRequest = ColorGradeRequest(clip: clip, asset: asset)
         case .videoEffects:
@@ -4687,6 +4723,8 @@ struct EditorView: View {
             }.padding(.horizontal, 9).frame(minHeight: 44)
                 .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
         }.buttonStyle(.plain).accessibilityLabel("Canvas size")
+            .accessibilityValue(Text("\(desk.project.canvasWidth) × \(desk.project.canvasHeight)"))
+            .accessibilityIdentifier("workspace.canvas.size")
     }
 
     private var emptyPreview: some View {
@@ -5102,10 +5140,20 @@ struct EditorView: View {
         }
     }
 
+    private func openFraming(_ clip:Clip,asset:MediaAsset) {
+        guard let source=desk.captureScanSource(forCrop:true),source.clip==clip,
+              source.asset==asset,source.key != nil else {
+            desk.note=DeskError.selectionChanged.localizedDescription
+            return
+        }
+        desk.player.pause()
+        framing=FramingSheet(source:source)
+    }
+
     private func openCropReview() {
         guard let review = desk.takeCropReview() else { return }
         desk.player.pause()
-        framing = FramingSheet(clip: review.source.clip, asset: review.source.asset, cropReview: review)
+        framing = FramingSheet(source:review.source,cropReview:review)
     }
 
     private var captionMenu: some View {
@@ -5327,11 +5375,9 @@ struct EditorView: View {
                     .frame(minWidth: typeSize.isAccessibilitySize ? nil : 100)
             }
             if desk.asset(clip)?.kind != .audio && clip.track == 0 {
-                let applied = desk.project.transitions.contains { $0.toClipID == clip.id }
-                tool(applied ? "Remove fade" : "Fade through black", icon: "circle.lefthalf.filled",
-                     accent: applied ? palette.mint : palette.lavender) {
-                    Task { await desk.toggleDip() }
-                }.accessibilityHint("Picture-only transition at the incoming cut; duration and sound stay unchanged")
+                TransitionTile(project:desk.project,clip:clip,epoch:desk.workspaceEpoch) { selected,style,duration,expected,epoch in
+                    Task { await desk.applyTransition(selected,style:style,duration:duration,expected:expected,epoch:epoch) }
+                }
             }
             tool("Remove", icon: "minus.circle", accent: Color(red: 1, green: 0.52, blue: 0.54)) {
                 Task { await desk.remove() }
@@ -5398,12 +5444,17 @@ struct EditorView: View {
             }
             tool("Framing", icon: "rectangle.split.1x2") {
                 if let asset = desk.asset(clip) {
-                    desk.player.pause(); framing = FramingSheet(clip: clip, asset: asset)
+                    openFraming(clip,asset:asset)
                 }
             }
             if clip.visualLayout != nil {
                 tool("Reset frame", icon: "arrow.counterclockwise") {
-                    Task { await desk.applyFraming(clip, layout: nil) }
+                    guard let source=desk.captureScanSource(forCrop:true),source.clip==clip,
+                          source.key != nil else {
+                        desk.note=DeskError.selectionChanged.localizedDescription
+                        return
+                    }
+                    Task { await desk.applyFraming(source,layout:nil) }
                 }
             }
         case .ai:

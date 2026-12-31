@@ -1,42 +1,160 @@
---- a/App/ZXCApp.swift
-+++ b/App/ZXCApp.swift
-@@ -4,8 +4,14 @@
- @main
- struct ZXCApp: App {
-     @AppStorage(EditorTheme.storageKey) private var appearance = EditorTheme.classic.rawValue
-+    @AppStorage(VisionInterfaceMode.storageKey) private var interfaceMode = VisionInterfaceMode.og.rawValue
-     init() {
- #if DEBUG
-+        if ProcessInfo.processInfo.arguments.contains("--angel-vision-ui-reset") {
-+            UserDefaults.standard.set(VisionInterfaceMode.og.rawValue,forKey:VisionInterfaceMode.storageKey)
-+        } else if ProcessInfo.processInfo.arguments.contains("--angel-vision-ui-start") {
-+            UserDefaults.standard.set(VisionInterfaceMode.vision.rawValue,forKey:VisionInterfaceMode.storageKey)
+diff --git a/App/CaptionReview.swift b/App/CaptionReview.swift
+index 1e6c101..655576e 100644
+--- a/App/CaptionReview.swift
++++ b/App/CaptionReview.swift
+@@ -28,6 +28,8 @@ struct CaptionReviewRequest: Identifiable {
+ /// workspace. Only Apply returns the resulting selection to the controller.
+ struct CaptionReview: View {
+     @Environment(\.editorPalette) private var palette
++    @AppStorage(VisionInterfaceMode.storageKey) private var visionStored = VisionInterfaceMode.og.rawValue
++    @State private var visionSelectedDraft:UUID?
+     private static let maximumTextBytes = CaptionCue.maximumTextUTF8Bytes
+     private static let maximumCues = CaptionCue.maximumCountPerAsset
+
+@@ -138,6 +140,9 @@ struct CaptionReview: View {
+     var body: some View {
+         let valid = reviewed != nil
+         NavigationStack {
++            Group {
++            if VisionInterfaceMode.read(visionStored) == .vision { visionCaptionWorkspace }
++            else {
+             ScrollView {
+                 LazyVStack(alignment: .leading, spacing: 12) {
+                     summary
+@@ -158,6 +163,8 @@ struct CaptionReview: View {
+                         .padding(.top, 4)
+                 }.padding(16).frame(maxWidth: 760).frame(maxWidth: .infinity)
+             }
++            }
++            }
+             .background(palette.ground)
+             .scrollDismissesKeyboard(.interactively)
+             .navigationTitle("Review captions")
+@@ -185,6 +192,53 @@ struct CaptionReview: View {
+         .presentationDetents([.large])
+     }
+
++    private var visionCaptionWorkspace: some View {
++        ScrollViewReader { proxy in
++        VisionCaptionsWorkspace(
++            header:.init(.header) { _ in Label("Review captions",systemImage:"captions.bubble").font(.headline) },
++            preview:.init(.preview) { _ in
++                VStack(alignment:.leading,spacing:4) {
++                    TimelineThumbnailView(asset:request.asset,sourceTick:request.original.sourceStartTicks,purpose:.projectCover)
++                        .aspectRatio(16.0/9.0,contentMode:.fit)
++                    Text("Source sample · cue-level recognition").font(.caption).foregroundStyle(.secondary)
++                }.padding(8).modifier(VisionPanel())
++            },
++            timeline:.init(.timeline) { _ in
++                VisionCaptionStrip(drafts:drafts.map { VisionCueDraft(id:$0.id,text:$0.text,
++                    start:$0.cue.startTicks,duration:$0.cue.durationTicks) },
++                    sourceRange:selectedRange.map { $0.start..<$0.end },selected:$visionSelectedDraft)
++            },
++            transcript:.init(.inspector) { _ in
++                VStack(spacing:8) {
++                    summary
++                    if drafts.isEmpty { emptyState } else {
++                        ForEach($drafts) { draft in
++                            row(draft).id(draft.wrappedValue.id)
++                                .overlay { RoundedRectangle(cornerRadius:13)
++                                    .strokeBorder(visionSelectedDraft == draft.wrappedValue.id ? VisionChrome.accent : .clear,lineWidth:2)
++                                    .allowsHitTesting(false) }
++                                .accessibilityAddTraits(visionSelectedDraft == draft.wrappedValue.id ? .isSelected : [])
++                        }
++                    }
++                }
++            },
++            correction:.init(.commands) { _ in
++                Button(drafts.isEmpty ? "Apply empty":"Apply") { submit() }
++                    .disabled(reviewed == nil).frame(maxWidth:.infinity,minHeight:44)
++            },
++            style:.init(.secondary) { _ in
++                Text("Choose existing cue styles in the editor after Apply. Dynamic group timing and four animated presets require the qualified #56 integration.")
++                    .font(.caption).foregroundStyle(.secondary).padding(8).modifier(VisionPanel())
++            })
++            .onChange(of:visionSelectedDraft) { _,id in
++                if let id { proxy.scrollTo(id,anchor:.center) }
++            }
++            .onChange(of:drafts.map(\.id)) { _,ids in
++                if let id=visionSelectedDraft,!ids.contains(id) { visionSelectedDraft=nil }
++            }
 +        }
-         if ProcessInfo.processInfo.arguments.contains("--angel-precision-rulers") {
-             UserDefaults.standard.set(true, forKey: AdjustmentRulerPreference.storageKey)
-         } else if ProcessInfo.processInfo.arguments.contains("--angel-theme-demo") ||
-@@ -23,13 +29,16 @@
-     }
-
-     private var theme: EditorTheme { EditorTheme(rawValue: appearance) ?? .classic }
-+    private var presentationPalette: EditorPalette {
-+        VisionInterfaceMode.read(interfaceMode) == .vision ? VisionChrome.palette : theme.palette
 +    }
++
+     private var summary: some View {
+         VStack(alignment: .leading, spacing: 7) {
+             Label("On-device speech", systemImage: "waveform")
+diff --git a/App/ColorGradePanel.swift b/App/ColorGradePanel.swift
+index 12a5f4d..2b56116 100644
+--- a/App/ColorGradePanel.swift
++++ b/App/ColorGradePanel.swift
+@@ -53,6 +53,8 @@ private actor GradeSampleRenderer {
 
-     var body: some Scene {
-         WindowGroup {
-             EditorView()
-                 .preferredColorScheme(.dark)
--                .environment(\.editorPalette, theme.palette)
--                .tint(theme.palette.mint)
-+                .environment(\.editorPalette, presentationPalette)
-+                .tint(presentationPalette.mint)
-         }
+ struct ColorGradePanel: View {
+     @Environment(\.editorPalette) private var palette
++    @AppStorage(VisionInterfaceMode.storageKey) private var visionStored = VisionInterfaceMode.og.rawValue
++    @State private var visionWipe = 0.5
+     private struct SampleKey: Equatable {
+         let ready: Bool
+         let grade: ClipColorGrade?
+@@ -149,6 +151,10 @@ struct ColorGradePanel: View {
+
+     var body: some View {
+         NavigationStack {
++            Group {
++            if VisionInterfaceMode.read(visionStored) == .vision {
++                visionColorWorkspace
++            } else {
+             ScrollView {
+                 VStack(alignment: .leading, spacing: 12) {
+                     sourceHeader
+@@ -163,6 +169,8 @@ struct ColorGradePanel: View {
+                     Text("This is an editable grade, not a change to the original file. The editor preview and MP4 renderer apply it after you tap Apply.")
+                         .font(.caption).foregroundStyle(.secondary)
+                 }.padding(16).frame(maxWidth: 700).frame(maxWidth: .infinity)
++            }
++            }
+             }.background(palette.ground)
+                 .navigationTitle("Color grade").navigationBarTitleDisplayMode(.inline)
+                 .toolbar {
+@@ -181,6 +189,32 @@ struct ColorGradePanel: View {
+         .presentationDetents([.large])
      }
- }
+
++    private var visionColorWorkspace: some View {
++        VisionColorWorkspace(
++            header:.init(.header) { _ in
++                HStack { VisionWingMark(); Text("Color grade").font(.headline); Spacer() }
++                    .frame(minHeight:44).padding(.horizontal,8)
++            },
++            sample:.init(.preview,scrolls:true) { _ in
++                VStack(alignment:.leading,spacing:4) {
++                    Text("Source sample").font(.caption.weight(.medium))
++                    VisionSampleWipe(before:currentImage,after:sampledGrade == draft ? draftImage:nil,
++                                     beforeLabel:"Current",afterLabel:"Draft",fraction:$visionWipe)
++                }.padding(8).modifier(VisionPanel())
++            },
++            looks:.init(.secondary,scrolls:true) { _ in presetPanel },
++            controls:.init(.inspector,scrolls:true) { _ in
++                VStack(alignment:.leading,spacing:8) { sourceHeader; controlsPanel }
++            },
++            curves:.init(.timeline,scrolls:true) { _ in
++                VisionLumaScope(image:sampledGrade == draft ? draftImage:nil).padding(8).modifier(VisionPanel())
++            },
++            commands:.init(.commands) { _ in
++                Button("Reset to Natural") { setDraft(.neutral) }.frame(maxWidth:.infinity,minHeight:44)
++                    .disabled(draft?.isNeutral == true)
++            })
++    }
++
+     private var sourceHeader: some View {
+         VStack(alignment: .leading, spacing: 5) {
+             Label(request.asset.filename, systemImage: request.asset.kind == .image ? "photo" : "film")
+diff --git a/App/EditorTheme.swift b/App/EditorTheme.swift
+index ae620e9..7371ba6 100644
 --- a/App/EditorTheme.swift
 +++ b/App/EditorTheme.swift
-@@ -128,6 +128,7 @@
+@@ -128,6 +128,7 @@ struct PixelAngelMark: View {
  }
 
  struct EditorSettings: View {
@@ -44,7 +162,7 @@
      @Environment(\.dismiss) private var dismiss
      @Environment(\.dynamicTypeSize) private var typeSize
      @AppStorage(EditorTheme.storageKey) private var selected = EditorTheme.classic.rawValue
-@@ -144,6 +145,7 @@
+@@ -144,6 +145,7 @@ struct EditorSettings: View {
          NavigationStack {
              ScrollView {
                  VStack(alignment: .leading, spacing: 14) {
@@ -52,9 +170,11 @@
                      Text("Appearance").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                      Text("A personal look for Angel Touch. Your exported media stays the same.")
                          .font(.subheadline).foregroundStyle(.secondary)
+diff --git a/App/EditorView.swift b/App/EditorView.swift
+index 213bead..bfd8bb5 100644
 --- a/App/EditorView.swift
 +++ b/App/EditorView.swift
-@@ -193,6 +193,7 @@
+@@ -193,6 +193,7 @@ private struct MovieExport: Identifiable {
  private final class CutDesk: ObservableObject {
      @Published private(set) var project = Project()
      @Published private(set) var isProjectOpen = false
@@ -62,7 +182,7 @@
      @Published private(set) var workspaceEpoch = UUID()
      @Published private(set) var drafts: [WorkspaceDraft] = []
      @Published private(set) var backupReceipt: URL?
-@@ -2691,6 +2692,9 @@
+@@ -2735,6 +2736,9 @@ struct ShelfTile: View {
 
  struct EditorView: View {
      @Environment(\.editorPalette) private var palette
@@ -72,7 +192,7 @@
      @StateObject private var desk = CutDesk()
      @StateObject private var fastCrop = FastCropController()
      @StateObject private var backgroundMovie = BackgroundMovieQueue()
-@@ -2798,11 +2802,14 @@
+@@ -2842,11 +2846,14 @@ struct EditorView: View {
                  if showHomeWhenClosed {
                      startHome
                  } else {
@@ -88,7 +208,7 @@
              } else {
              VStack(spacing: 0) {
                  if !phoneLandscape { header }
-@@ -2898,6 +2905,15 @@
+@@ -2952,6 +2959,15 @@ struct EditorView: View {
                  do { try await desk.debugInstallGestureFixture() }
                  catch { desk.note = "Gesture fixture failed: " + error.localizedDescription }
              }
@@ -104,7 +224,7 @@
              if ProcessInfo.processInfo.arguments.contains("--angel-fullscreen-demo") {
                  let path = FileManager.default.temporaryDirectory.appendingPathComponent("angel-fullscreen-ready")
                  let ok = desk.player.currentItem != nil && !desk.project.clips.isEmpty && PlayerViewportZoom.qualify()
-@@ -3248,7 +3264,7 @@
+@@ -3311,7 +3327,7 @@ struct EditorView: View {
              }.presentationDetents([.medium,.large])
          }
          .sheet(isPresented: $showSettings) {
@@ -113,7 +233,7 @@
          }
          .fullScreenCover(isPresented: $showFullscreenPreview) {
              FullScreenEditorPlayer(player: desk.player, aspect: previewAspect, duration: desk.length,
-@@ -3377,15 +3393,21 @@
+@@ -3440,15 +3456,21 @@ struct EditorView: View {
          .sheet(item: $sheetVelocity) { clip in
              let epoch = desk.workspaceEpoch
              if let plan = velocityPlan(for: clip) {
@@ -144,7 +264,7 @@
              }
          }
          .sheet(item: $audioMixRequest) { request in
-@@ -3852,8 +3874,9 @@
+@@ -3915,8 +3937,9 @@ struct EditorView: View {
          switch item {
          case .trimDuration:
              desk.player.pause()
@@ -156,7 +276,7 @@
          case .split:
              guard !desk.seekPending else { return }
              Task { await desk.split() }
-@@ -3869,6 +3892,7 @@
+@@ -3932,6 +3955,7 @@ struct EditorView: View {
              if asset.kind == .image || !desk.seekPending { studio = desk.studioRequest(for: clip) }
          case .audioMix:
              desk.player.pause()
@@ -164,7 +284,7 @@
              inlineDurationPhoto = nil
              inlineVelocity = nil
              inlineAudioMix = AudioMixRequest(clip: clip, asset: asset)
-@@ -3899,7 +3923,7 @@
+@@ -3962,7 +3986,7 @@ struct EditorView: View {
      private func openVelocity(_ clip: Clip, inline: Bool) {
          guard desk.selection == clip, velocityPlan(for: clip) != nil else { return }
          desk.player.pause()
@@ -173,7 +293,7 @@
              inlineDurationPhoto = nil; inlineAudioMix = nil
              inlineVelocity = clip
              landscapeInspectorTab = "timeline"; floatingTools = false; toolsDockedBesideTimeline = false
-@@ -4361,14 +4385,105 @@
+@@ -4444,14 +4468,105 @@ struct EditorView: View {
 
      private func openProjects() {
          showHomeWhenClosed = false
@@ -280,173 +400,19 @@
                         settings: { showSettings = true },
                         delete: { id in Task { await desk.deleteProject(id) } },
                         open: { id in Task { await desk.openProject(id) } },
-@@ -4640,6 +4755,7 @@
-             }.padding(.horizontal, 9).frame(minHeight: 44)
-                 .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
-         }.buttonStyle(.plain).accessibilityLabel("Canvas size")
-+            .accessibilityValue("\(desk.project.canvasWidth) × \(desk.project.canvasHeight)")
-     }
-
-     private var emptyPreview: some View {
---- a/App/ColorGradePanel.swift
-+++ b/App/ColorGradePanel.swift
-@@ -53,6 +53,8 @@
-
- struct ColorGradePanel: View {
-     @Environment(\.editorPalette) private var palette
-+    @AppStorage(VisionInterfaceMode.storageKey) private var visionStored = VisionInterfaceMode.og.rawValue
-+    @State private var visionWipe = 0.5
-     private struct SampleKey: Equatable {
-         let ready: Bool
-         let grade: ClipColorGrade?
-@@ -149,6 +151,10 @@
-
-     var body: some View {
-         NavigationStack {
-+            Group {
-+            if VisionInterfaceMode.read(visionStored) == .vision {
-+                visionColorWorkspace
-+            } else {
-             ScrollView {
-                 VStack(alignment: .leading, spacing: 12) {
-                     sourceHeader
-@@ -163,6 +169,8 @@
-                     Text("This is an editable grade, not a change to the original file. The editor preview and MP4 renderer apply it after you tap Apply.")
-                         .font(.caption).foregroundStyle(.secondary)
-                 }.padding(16).frame(maxWidth: 700).frame(maxWidth: .infinity)
-+            }
-+            }
-             }.background(palette.ground)
-                 .navigationTitle("Color grade").navigationBarTitleDisplayMode(.inline)
-                 .toolbar {
-@@ -181,6 +189,32 @@
-         .presentationDetents([.large])
-     }
-
-+    private var visionColorWorkspace: some View {
-+        VisionColorWorkspace(
-+            header:.init(.header) { _ in
-+                HStack { VisionWingMark(); Text("Color grade").font(.headline); Spacer() }
-+                    .frame(minHeight:44).padding(.horizontal,8)
-+            },
-+            sample:.init(.preview,scrolls:true) { _ in
-+                VStack(alignment:.leading,spacing:4) {
-+                    Text("Source sample").font(.caption.weight(.medium))
-+                    VisionSampleWipe(before:currentImage,after:sampledGrade == draft ? draftImage:nil,
-+                                     beforeLabel:"Current",afterLabel:"Draft",fraction:$visionWipe)
-+                }.padding(8).modifier(VisionPanel())
-+            },
-+            looks:.init(.secondary,scrolls:true) { _ in presetPanel },
-+            controls:.init(.inspector,scrolls:true) { _ in
-+                VStack(alignment:.leading,spacing:8) { sourceHeader; controlsPanel }
-+            },
-+            curves:.init(.timeline,scrolls:true) { _ in
-+                VisionLumaScope(image:sampledGrade == draft ? draftImage:nil).padding(8).modifier(VisionPanel())
-+            },
-+            commands:.init(.commands) { _ in
-+                Button("Reset to Natural") { setDraft(.neutral) }.frame(maxWidth:.infinity,minHeight:44)
-+                    .disabled(draft?.isNeutral == true)
-+            })
-+    }
-+
-     private var sourceHeader: some View {
-         VStack(alignment: .leading, spacing: 5) {
-             Label(request.asset.filename, systemImage: request.asset.kind == .image ? "photo" : "film")
---- a/App/CaptionReview.swift
-+++ b/App/CaptionReview.swift
-@@ -28,6 +28,8 @@
- /// workspace. Only Apply returns the resulting selection to the controller.
- struct CaptionReview: View {
-     @Environment(\.editorPalette) private var palette
-+    @AppStorage(VisionInterfaceMode.storageKey) private var visionStored = VisionInterfaceMode.og.rawValue
-+    @State private var visionSelectedDraft:UUID?
-     private static let maximumTextBytes = CaptionCue.maximumTextUTF8Bytes
-     private static let maximumCues = CaptionCue.maximumCountPerAsset
-
-@@ -138,6 +140,9 @@
-     var body: some View {
-         let valid = reviewed != nil
-         NavigationStack {
-+            Group {
-+            if VisionInterfaceMode.read(visionStored) == .vision { visionCaptionWorkspace }
-+            else {
-             ScrollView {
-                 LazyVStack(alignment: .leading, spacing: 12) {
-                     summary
-@@ -158,6 +163,8 @@
-                         .padding(.top, 4)
-                 }.padding(16).frame(maxWidth: 760).frame(maxWidth: .infinity)
-             }
-+            }
-+            }
-             .background(palette.ground)
-             .scrollDismissesKeyboard(.interactively)
-             .navigationTitle("Review captions")
-@@ -185,6 +192,53 @@
-         .presentationDetents([.large])
-     }
-
-+    private var visionCaptionWorkspace: some View {
-+        ScrollViewReader { proxy in
-+        VisionCaptionsWorkspace(
-+            header:.init(.header) { _ in Label("Review captions",systemImage:"captions.bubble").font(.headline) },
-+            preview:.init(.preview) { _ in
-+                VStack(alignment:.leading,spacing:4) {
-+                    TimelineThumbnailView(asset:request.asset,sourceTick:request.original.sourceStartTicks,purpose:.projectCover)
-+                        .aspectRatio(16.0/9.0,contentMode:.fit)
-+                    Text("Source sample · cue-level recognition").font(.caption).foregroundStyle(.secondary)
-+                }.padding(8).modifier(VisionPanel())
-+            },
-+            timeline:.init(.timeline) { _ in
-+                VisionCaptionStrip(drafts:drafts.map { VisionCueDraft(id:$0.id,text:$0.text,
-+                    start:$0.cue.startTicks,duration:$0.cue.durationTicks) },
-+                    sourceRange:selectedRange.map { $0.start..<$0.end },selected:$visionSelectedDraft)
-+            },
-+            transcript:.init(.inspector) { _ in
-+                VStack(spacing:8) {
-+                    summary
-+                    if drafts.isEmpty { emptyState } else {
-+                        ForEach($drafts) { draft in
-+                            row(draft).id(draft.wrappedValue.id)
-+                                .overlay { RoundedRectangle(cornerRadius:13)
-+                                    .strokeBorder(visionSelectedDraft == draft.wrappedValue.id ? VisionChrome.accent : .clear,lineWidth:2)
-+                                    .allowsHitTesting(false) }
-+                                .accessibilityAddTraits(visionSelectedDraft == draft.wrappedValue.id ? .isSelected : [])
-+                        }
-+                    }
-+                }
-+            },
-+            correction:.init(.commands) { _ in
-+                Button(drafts.isEmpty ? "Apply empty":"Apply") { submit() }
-+                    .disabled(reviewed == nil).frame(maxWidth:.infinity,minHeight:44)
-+            },
-+            style:.init(.secondary) { _ in
-+                Text("Choose existing cue styles in the editor after Apply. Dynamic group timing and four animated presets require the qualified #56 integration.")
-+                    .font(.caption).foregroundStyle(.secondary).padding(8).modifier(VisionPanel())
-+            })
-+            .onChange(of:visionSelectedDraft) { _,id in
-+                if let id { proxy.scrollTo(id,anchor:.center) }
-+            }
-+            .onChange(of:drafts.map(\.id)) { _,ids in
-+                if let id=visionSelectedDraft,!ids.contains(id) { visionSelectedDraft=nil }
-+            }
-+        }
-+    }
-+
-     private var summary: some View {
-         VStack(alignment: .leading, spacing: 7) {
-             Label("On-device speech", systemImage: "waveform")
+diff --git a/App/RegionEditor.swift b/App/RegionEditor.swift
+index 31d133f..4e1df3c 100644
 --- a/App/RegionEditor.swift
 +++ b/App/RegionEditor.swift
-@@ -90,6 +90,7 @@
+@@ -98,6 +98,7 @@ private struct RegionEdges: Equatable {
 
  struct RegionEditor: View {
      @Environment(\.editorPalette) private var palette
 +    @AppStorage(VisionInterfaceMode.storageKey) private var visionStored = VisionInterfaceMode.og.rawValue
      private enum Mode: Hashable { case single, dual }
-     private enum Focus: Hashable { case primary, webcam }
+     private enum Focus: Hashable { case primary, webcam, extra(Int) }
      let clip: Clip
-@@ -222,6 +223,9 @@
+@@ -352,6 +353,9 @@ struct RegionEditor: View {
 
      var body: some View {
          NavigationStack {
@@ -456,7 +422,7 @@
              GeometryReader { proxy in
                  let landscape=proxy.size.width > 600 && proxy.size.width > proxy.size.height * 1.25
                  VStack(spacing:8) {
-@@ -246,6 +250,8 @@
+@@ -379,6 +383,8 @@ struct RegionEditor: View {
                      }
                  }.padding(12).frame(maxWidth:900).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
              }
@@ -465,7 +431,7 @@
              .background(palette.ground)
              .navigationTitle("Framing")
              .navigationBarTitleDisplayMode(.inline)
-@@ -291,7 +297,39 @@
+@@ -425,7 +431,40 @@ struct RegionEditor: View {
          .presentationDetents([.large])
      }
 
@@ -489,6 +455,7 @@
 +                        Text("Single crop").tag(Mode.single)
 +                        Text("MultiView").tag(Mode.dual)
 +                    }.pickerStyle(.segmented)
++                    if mode == .dual { sourceSwitcher }
 +                    framingControls(showReset:false)
 +                    Text("Manual review. Subject confidence and automated camera path require the qualified Smart Reframe host.")
 +                        .font(.caption).foregroundStyle(.secondary)
@@ -505,8 +472,8 @@
 +    private func framingControls(showReset:Bool = true) -> some View {
          VStack(alignment:.leading,spacing:10) {
              if mode == .dual {
-                 Picker("Active source window", selection: $focus) {
-@@ -310,7 +348,9 @@
+                 if blocked {
+@@ -440,8 +479,10 @@ struct RegionEditor: View {
                  Label("Precision edges",systemImage:"ruler").font(.subheadline.weight(.semibold))
                      .frame(minHeight:44)
              }.padding(.horizontal,12).background(palette.panel,in:RoundedRectangle(cornerRadius:14))
@@ -518,3 +485,42 @@
 +            }
          }
      }
+
+diff --git a/App/ZXCApp.swift b/App/ZXCApp.swift
+index 2f494d6..89cd267 100644
+--- a/App/ZXCApp.swift
++++ b/App/ZXCApp.swift
+@@ -4,8 +4,14 @@ import EditingCore
+ @main
+ struct ZXCApp: App {
+     @AppStorage(EditorTheme.storageKey) private var appearance = EditorTheme.classic.rawValue
++    @AppStorage(VisionInterfaceMode.storageKey) private var interfaceMode = VisionInterfaceMode.og.rawValue
+     init() {
+ #if DEBUG
++        if ProcessInfo.processInfo.arguments.contains("--angel-vision-ui-reset") {
++            UserDefaults.standard.set(VisionInterfaceMode.og.rawValue,forKey:VisionInterfaceMode.storageKey)
++        } else if ProcessInfo.processInfo.arguments.contains("--angel-vision-ui-start") {
++            UserDefaults.standard.set(VisionInterfaceMode.vision.rawValue,forKey:VisionInterfaceMode.storageKey)
++        }
+         if ProcessInfo.processInfo.arguments.contains("--angel-precision-rulers") {
+             UserDefaults.standard.set(true, forKey: AdjustmentRulerPreference.storageKey)
+         } else if ProcessInfo.processInfo.arguments.contains("--angel-theme-demo") ||
+@@ -23,13 +29,16 @@ struct ZXCApp: App {
+     }
+
+     private var theme: EditorTheme { EditorTheme(rawValue: appearance) ?? .classic }
++    private var presentationPalette: EditorPalette {
++        VisionInterfaceMode.read(interfaceMode) == .vision ? VisionChrome.palette : theme.palette
++    }
+
+     var body: some Scene {
+         WindowGroup {
+             EditorView()
+                 .preferredColorScheme(.dark)
+-                .environment(\.editorPalette, theme.palette)
+-                .tint(theme.palette.mint)
++                .environment(\.editorPalette, presentationPalette)
++                .tint(presentationPalette.mint)
+         }
+     }
+ }

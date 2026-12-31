@@ -117,7 +117,28 @@ public enum FloatingWindowMode: Equatable, Sendable {
     public var toggledMaximize: Self { self == .maximized ? .normal : .maximized }
 }
 
+/// A single drag resolution drives both the live docking outline and release.
+/// Outer-edge snapping is applied only when the inspector divider did not win.
+public struct FloatingInspectorMove: Equatable, Sendable {
+    public let preview: FloatingInspectorLayout
+    public let resting: FloatingInspectorLayout
+    public let docks: Bool
+}
+
 public extension FloatingInspectorLayout {
+    func resolveMove(dx: Double, dy: Double, magnet: Bool, mode: FloatingWindowMode,
+                     divider: Double?, inspectorOnRight: Bool) -> FloatingInspectorMove {
+        guard dx.isFinite, dy.isFinite, mode != .maximized else {
+            return FloatingInspectorMove(preview:self,resting:self,docks:false)
+        }
+        let preview = moved(dx:dx,dy:dy)
+        let docks = preview.shouldDock(magnet:magnet,mode:mode,horizontalDrag:dx,
+                                       divider:divider,inspectorOnRight:inspectorOnRight)
+        return FloatingInspectorMove(preview:preview,
+            resting:docks ? preview : moved(dx:dx,dy:dy,snap:magnet),
+            docks:docks)
+    }
+
     /// A window joins its neighboring inspector only if its edge actually
     /// reaches the panel boundary. Free movement and other edges remain legal.
     func shouldDock(magnet: Bool, mode: FloatingWindowMode, horizontalDrag: Double,
