@@ -118,6 +118,33 @@ final class ExportTrackCoverageTests: XCTestCase {
         XCTAssertNotNil(try shortDecoded.firstMissing(in:required,tolerance:ExportTrackCoverage.frameTolerance))
     }
 
+    func testTimedVideoControlEventsDoNotContributeCoverage() throws {
+        typealias Admission = ExportTrackCoverage.PacketAdmission
+        func clock(_ value: Int64, _ scale: Int32 = 600, epoch: Int64 = 0,
+                   valid: Bool = true, numeric: Bool = true) -> Admission.Clock {
+            Admission.clock(value: value, scale: scale, epoch: epoch,
+                            valid: valid, numeric: numeric, expectedTicks: 1_800)
+        }
+        // Build 274 emitted a zero-payload, zero-duration video event at 3s.
+        for stamp in [clock(1_800), clock(900), clock(3, 1)] {
+            var admission = Admission()
+            XCTAssertEqual(admission.classify(samples:0,bytes:0,ready:true,clock:stamp,
+                                              zeroDuration:true,video:true,payload:false,droppedFrame:false), .videoControlCandidate)
+            XCTAssertTrue(admission.requiresDecodedProof)
+        }
+        for stamp in [clock(-1), clock(1_801), clock(3_000_001, 1_000_000),
+                      clock(.max, 1), clock(900, epoch:1), clock(900, numeric:false),
+                      clock(900, 0), clock(900, valid:false)] {
+            var admission = Admission()
+            XCTAssertEqual(admission.classify(samples:0,bytes:0,ready:true,clock:stamp,
+                                              zeroDuration:true,video:true,payload:false,droppedFrame:false), .invalid)
+        }
+        let required = try proof([0..<3 * second])
+        let missing = try proof([0..<2 * second])
+        XCTAssertEqual(try missing.firstMissing(in:required,tolerance:ExportTrackCoverage.frameTolerance),
+                       2 * second..<3 * second)
+    }
+
     func testInvalidTimelineAndClockInputs() throws {
         XCTAssertThrowsError(try ExportTrackCoverage(expectedTicks: 0))
         XCTAssertThrowsError(try ExportTrackCoverage(expectedTicks: .max))

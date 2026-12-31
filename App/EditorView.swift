@@ -1554,7 +1554,7 @@ private final class CutDesk: ObservableObject {
             }
             let old = source.clip.visualLayout
             guard let next = ClipVisualLayout(primary: region, webcam: old?.webcam,
-                                              cameraFraction: old?.cameraFraction ?? 0.30)
+                                              cameraFraction: old?.cameraFraction ?? 0.30, extraWindows: old?.extraWindows ?? [])
             else { throw DeskError.invalidFraming }
             guard next != old else {
                 scanNotice = "This crop already matches the selected clip."

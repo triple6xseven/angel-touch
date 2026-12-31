@@ -976,3 +976,12 @@
 "Remove transition" = "Remove transition";
 "Choose adjacent picture clips and a shorter transition." = "Choose adjacent picture clips and a shorter transition.";
 "Color grade, green screen, privacy masks, subject cutout, background repair and creative transitions currently support up to 4K. Choose a smaller canvas; effects are never silently removed." = "Color grade, green screen, privacy masks, subject cutout, background repair and creative transitions currently support up to 4K. Choose a smaller canvas; effects are never silently removed.";
+
+"Zone %lld" = "Zone %lld";
+"Add source" = "Add source";
+"Remove source" = "Remove source";
+"Additional source" = "Additional source";
+"Additional source edges" = "Additional source edges";
+"Upper row height" = "Upper row height";
+"Upper row output height" = "Upper row output height";
+"Preview uses a reduced-size source; export can use the original photo." = "Preview uses a reduced-size source; export can use the original photo.";

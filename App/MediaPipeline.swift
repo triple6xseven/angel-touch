@@ -234,7 +234,7 @@ enum MediaPipeline {
         }
     }
 
-    // A logical timeline lane may need two simultaneous pictures, so the
+    // A logical timeline lane may need up to four simultaneous pictures, so the
     // AVFoundation track identity includes the picture index. Audio has its
     // own map and is inserted only once even when the picture is duplicated.
     private struct PictureLane: Hashable {
@@ -628,8 +628,7 @@ enum MediaPipeline {
                     // intermediate simply because the still is large.
                     let regions = project.clips.filter { $0.assetID == asset.id }.compactMap(\.visualLayout)
                     let fractions = regions.flatMap { layout in
-                        [layout.primary.width, layout.primary.height] +
-                        (layout.webcam.map { [$0.width, $0.height] } ?? [])
+                        layout.sourceRegions.flatMap { [$0.width, $0.height] }
                     }
                     let fraction = max(0.01, fractions.min() ?? 1)
                     let wanted = min(Double(maxEdge), Double(resolution.maximumDimension) / fraction)
@@ -754,7 +753,7 @@ enum MediaPipeline {
                         let geometry = try ClipGeometry.layers(layout: clip.visualLayout,
                             naturalSize: info.naturalSize, preferredTransform: info.preferredTransform,
                             canvasSize: canvas)
-                        guard !geometry.isEmpty, geometry.count <= 2 else { throw PipelineIssue.malformed }
+                        guard !geometry.isEmpty, geometry.count <= 2 + ClipVisualLayout.maximumExtraWindows else { throw PipelineIssue.malformed }
                         if geometry.contains(where: { $0.sourceCrop != nil }), !info.supportsPixelCrop {
                             throw PipelineIssue.unsupported("Cropping requires a video with stable square-pixel dimensions.")
                         }
@@ -787,7 +786,7 @@ enum MediaPipeline {
                         admittedMatte=GradeSubjectMatteSource(trackID:dest.trackID,size:maskSize)
                     } else {admittedMatte=nil}
                     let grade: ClipColorGrade? = clip.colorGrade.flatMap { $0.isNeutral ? nil : $0 }
-                    // Both views use exactly the same source interval and grade;
+                    // All views use exactly the same source interval and grade;
                     // splitting the visual never advances, repeats or doubles sound.
                     for (index, picture) in geometry.enumerated() {
                         let key = PictureLane(track: clip.track, layer: index)

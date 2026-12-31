@@ -720,3 +720,7 @@ test. Back up important drafts before applying newer effects.
 - Adjacent picture cuts support bounded black, white, blur and zoom transitions without retiming or overlap. Audio and captions retain the authored clock. Creative modes use the existing grade compositor on supported canvases up to 4K.
 - Version 12 distinguishes creative styles from subject-matte version 11, including sequence duplication and shared-asset documents. Older black-only projects retain their original encoding.
 - Native decoded picture, preview and PCM qualification `CREATIVE_TRANSITIONS_V1` is required before release. These are stylized cuts, not overlapping crossfades.
+
+### MultiZone source windows
+
+- Candidate expands the same synchronized source to up to four regions: one primary view and up to three equally spaced upper windows. Preview and export share the pixel-grid placement, keep the same clock, preserve the original source and do not duplicate audio. Native MP4 and PNG qualification is required before release. Legacy one/two-window projects retain their encoding and geometry.

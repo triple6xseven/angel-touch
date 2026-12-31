@@ -976,3 +976,12 @@
 "Remove transition" = "Удалить переход";
 "Choose adjacent picture clips and a shorter transition." = "Выберите соседние визуальные клипы и более короткий переход.";
 "Color grade, green screen, privacy masks, subject cutout, background repair and creative transitions currently support up to 4K. Choose a smaller canvas; effects are never silently removed." = "Цвет, хромакей, маски, вырезание объекта, восстановление фона и переходы поддерживают до 4K. Выберите меньший холст; эффекты не будут отключены автоматически.";
+
+"Zone %lld" = "Зона %lld";
+"Add source" = "Добавить область";
+"Remove source" = "Удалить область";
+"Additional source" = "Дополнительная область";
+"Additional source edges" = "Границы дополнительной области";
+"Upper row height" = "Высота верхнего ряда";
+"Upper row output height" = "Высота верхнего ряда";
+"Preview uses a reduced-size source; export can use the original photo." = "Предпросмотр использует уменьшенную копию; экспорт может использовать оригинал фото.";

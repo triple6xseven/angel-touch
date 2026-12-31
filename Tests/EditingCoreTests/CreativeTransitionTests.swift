@@ -82,4 +82,18 @@ final class CreativeTransitionTests:XCTestCase {
         try p.setTransition(into:second,durationTicks:nil,style:.black)
         XCTAssertEqual(try version(p),10)
     }
+    func testMultiZoneAndCreativeTransitionPersistAcrossSequenceCopy() throws {
+        var p=fixture()
+        let layout=try XCTUnwrap(ClipVisualLayout(webcam:.full,extraWindows:[.full,.full]))
+        p.clips[0].visualLayout=layout
+        try p.setTransition(into:p.clips[1].id,durationTicks:240,style:.white)
+        XCTAssertEqual(try version(p),13)
+        XCTAssertEqual(try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(p)),p)
+        var document=try ProjectDocument(legacy:p)
+        _=try document.duplicate(document.activeSequenceID,title:"Multi")
+        XCTAssertEqual(document.activeProject.clips[0].visualLayout,layout)
+        XCTAssertEqual(document.activeProject.transitions.first?.style,.white)
+        XCTAssertEqual(try JSONDecoder().decode(ProjectDocument.self,from:JSONEncoder().encode(document)),document)
+    }
+
 }
