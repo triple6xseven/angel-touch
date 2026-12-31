@@ -28,6 +28,10 @@ def ticks(time, rate):
 
 def verify(timeline, rate):
     assert isinstance(timeline, otio.schema.Timeline)
+    if rate == 600:
+        assert timeline.global_start_time is None
+    else:
+        assert ticks(timeline.global_start_time, rate) == 0
     assert len(timeline.tracks) == 1
     track = timeline.tracks[0]
     assert track.kind == otio.schema.TrackKind.Video

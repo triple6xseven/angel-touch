@@ -175,3 +175,22 @@ stage or share the local alias map, and do not cache/share a previous naked
 Data value after another edit. This does not inspect source file bytes,
 create a share sheet, manage temporary files, or prove another NLE's import.
 The mounted host integration remains a separate qualification.
+
+### Explicit frame-rate origin and Blender 5.3
+
+A real Blender 5.3.0 Linux import (build 02f0899d78e3) of the original
+25 fps witness demonstrated that missing references give three warnings
+and no strips. Even after test-only prelinking, a null global start selected
+24 fps and rounded the third source in-point from 22 to 21 frames; the strip
+extended past the scene's final frame. A zero-valued RationalTime at the chosen
+explicit frame conform fixes that importer behavior. The 600 Hz project-clock
+mode retains a null global start rather than claiming 600 fps playback.
+
+`Qualification/NLEHunter/verify-blender-otio.py` exercises the official
+Blender 5.3.0 binary against exact Swift CI witness bytes, with a separate
+OTIO test copy referencing two generated silent 25 fps MP4s and a
+null-origin counterexample. Check 3 strips, 2 gaps, exact trim and placement,
+repeated-source identity, scene frame range and no audio strips. The private
+offline file remains unchanged and is expected to produce no imported
+strips in this Blender version. This is not a production relink feature or
+an import-ready file, nor evidence for other NLEs.

@@ -120,11 +120,18 @@ public enum PictureCutListOTIO {
         track["kind"]="Video";track["children"]=children
         var stack=item("Stack.1",name:"tracks",range:NSNull())
         stack["children"]=[track]
+        // For an explicit frame conform, declare the editorial zero
+        // and its rate. Leaving this null can make an importing NLE use
+        // its default FPS and round source offsets. The 600 Hz project
+        // clock is deliberately NOT advertised as playback frame rate.
+        let globalStart: Any
+        if rate == .projectClock { globalStart = NSNull() }
+        else { globalStart = ["OTIO_SCHEMA":"RationalTime.1","rate":Double(rate.rawValue),"value":0.0] as [String:Any] }
         let top: [String:Any] = [
             "OTIO_SCHEMA":"Timeline.1",
             "metadata":["angel_touch":["scope":"picture_timing_only_with_offline_sources",
                 "source_frame_rate":"unknown","clock_ticks_per_second":600]],
-            "name":"Angel Touch Picture Cut List","global_start_time":NSNull(),"tracks":stack
+            "name":"Angel Touch Picture Cut List","global_start_time":globalStart,"tracks":stack
         ]
         try Task.checkCancellation()
         let bytes = try JSONSerialization.data(withJSONObject:top,options:[.sortedKeys])

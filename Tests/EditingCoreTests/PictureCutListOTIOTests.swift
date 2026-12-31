@@ -43,6 +43,14 @@ final class PictureCutListOTIOTests: XCTestCase {
             XCTAssertEqual(result.localBindings.map(\.assetID),[project.clips[1].assetID,project.clips[2].assetID])
             let top=try dictionary(result.data), kids=try children(top)
             XCTAssertEqual(top["OTIO_SCHEMA"] as? String,"Timeline.1")
+            if rate == .projectClock {
+                XCTAssertTrue(top["global_start_time"] is NSNull)
+            } else {
+                let origin = try XCTUnwrap(top["global_start_time"] as? [String:Any])
+                XCTAssertEqual(origin["OTIO_SCHEMA"] as? String,"RationalTime.1")
+                XCTAssertEqual(origin["rate"] as? Double,Double(rate.rawValue))
+                XCTAssertEqual(origin["value"] as? Double,0)
+            }
             XCTAssertEqual(kids.compactMap{$0["OTIO_SCHEMA"] as? String},["Gap.1","Clip.2","Gap.1","Clip.2","Clip.2"])
             XCTAssertEqual(try kids.map{try time($0,"duration",rate:rate.rawValue)},[48,72,24,48,120].map{Int64($0)/rate.ticksPerUnit})
             XCTAssertEqual(try kids.map{try time($0,"start_time",rate:rate.rawValue)},[0,240,0,96,528].map{Int64($0)/rate.ticksPerUnit})
@@ -92,7 +100,15 @@ final class PictureCutListOTIOTests: XCTestCase {
             let u=rate.ticksPerUnit
             let clip=Clip(assetID:asset.id,sourceStartTicks:2*u,sourceDurationTicks:3*u,timelineStartTicks:4*u)
             let p=Project(assets:[asset],clips:[clip])
-            XCTAssertEqual(try PictureCutListOTIO.export(p,scope:scope,rate:rate).timelineDurationTicks,7*u)
+            let result=try PictureCutListOTIO.export(p,scope:scope,rate:rate)
+            XCTAssertEqual(result.timelineDurationTicks,7*u)
+            let top=try dictionary(result.data)
+            if rate == .projectClock { XCTAssertTrue(top["global_start_time"] is NSNull) }
+            else {
+                let origin=try XCTUnwrap(top["global_start_time"] as? [String:Any])
+                XCTAssertEqual(origin["rate"] as? Double,Double(rate.rawValue))
+                XCTAssertEqual(origin["value"] as? Double,0)
+            }
             if u>1 {
                 var bad=p;bad.clips[0].sourceStartTicks += 1
                 XCTAssertThrowsError(try PictureCutListOTIO.export(bad,scope:scope,rate:rate)) { XCTAssertEqual($0 as? PictureCutListOTIO.Issue,.nonconformingTime) }
