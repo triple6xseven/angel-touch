@@ -1093,8 +1093,37 @@ enum MediaPipeline {
                                               expectedAudioEnd:expectedAudioEnd,audioEnd:audioEnd)
     }
 
+    /// Only private, not-yet-pinned output is eligible. A confirmed missing
+    /// video span triggers a single alternate picture/audio render from the
+    /// unchanged prepared graph. Both candidates face the original coverage
+    /// gate; no gap is filled by relabelling timestamps or repeating pixels.
+    @discardableResult
+    static func recoverQueuedVideoCandidate(_ prepared: PreparedMedia, at scratch: URL,
+                                             nativeCandidate: Bool) async throws -> Bool {
+        guard let ticks = exactProjectTicks(prepared.duration) else { throw PipelineIssue.invalidTime }
+        let size = prepared.visuals.renderSize
+        guard let width = Int(exactly: Double(size.width)), let height = Int(exactly: Double(size.height)),
+              let resolution = CanvasResolution(width: width, height: height) else { throw PipelineIssue.cannotRender }
+        guard ExportTrackCoverage.permitsVideoRetry(durationTicks: ticks, withinUHD: !resolution.exceedsUHD,
+                                                    nativeCandidate: nativeCandidate, videoGap: true) else { return false }
+        do {
+            try await ExportTrackCoverageCheck.verify(original: prepared.composition, output: scratch, expectedTicks: ticks)
+            return false
+        } catch let gap as ExportTrackCoverageCheck.Gap where gap.kind == .video {
+            try Task.checkCancellation()
+            try FileManager.default.removeItem(at: scratch)
+            let overlay = CaptionFrameOverlay.clean(width: width, height: height, durationTicks: ticks)
+            try await CaptionBurnExport.export(composition: prepared.composition, visuals: prepared.visuals,
+                audioMix: prepared.audioMix, duration: prepared.duration, overlay: overlay,
+                blackOnly: !prepared.hasPicture, to: scratch)
+            try await ExportTrackCoverageCheck.verify(original: prepared.composition, output: scratch,
+                                                      expectedTicks: ticks, forceDecodedVideo: true, forceDecodedAudio: true)
+            return true
+        }
+    }
+
     static func export(_ prepared: PreparedMedia, to destination: URL,
-                       captionPlan: CaptionBurnPlan? = nil) async throws {
+                       captionPlan: CaptionBurnPlan? = nil, queuedCoverageRecovery: Bool = false) async throws {
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4" else {
             throw PipelineIssue.unsupported("Choose a local MP4 export destination.")
         }
@@ -1121,6 +1150,7 @@ enum MediaPipeline {
             try await requireHighResolutionEncoder(resolution)
         }
         try Task.checkCancellation()
+        var nativeCandidate = false
         if let plan = captionPlan {
             let overlay = try captionOverlayForExport(prepared, plan: plan)
             // Captioned MP4s use the streaming frame reader/writer. There is
@@ -1160,6 +1190,7 @@ enum MediaPipeline {
             session.timeRange = CMTimeRange(start: .zero, duration: prepared.duration)
             session.shouldOptimizeForNetworkUse = true
             try await session.export(to: scratch, as: .mp4)
+            nativeCandidate = true
             if prepared.hasScaledPicture, prepared.hasAudio, !resolution.exceedsUHD,
                let durationTicks = exactProjectTicks(prepared.duration),
                CaptionFrameSequence(durationTicks: durationTicks) != nil,
@@ -1170,6 +1201,7 @@ enum MediaPipeline {
                 // Keep the successful one-pass fast path for normal exports.
                 try Task.checkCancellation()
                 try fm.removeItem(at:scratch)
+                nativeCandidate = false
                 let overlay = CaptionFrameOverlay.clean(width:width,height:height,durationTicks:durationTicks)
                 try await CaptionBurnExport.export(composition:prepared.composition,visuals:prepared.visuals,
                     audioMix:prepared.audioMix,duration:prepared.duration,overlay:overlay,
@@ -1185,6 +1217,9 @@ enum MediaPipeline {
             }
         }
         try Task.checkCancellation()
+        if queuedCoverageRecovery {
+            try await recoverQueuedVideoCandidate(prepared, at: scratch, nativeCandidate: nativeCandidate)
+        }
         // Re-open our temporary output; a successful callback alone does not
         // prove a muxed video and any expected audio survived the round trip.
         let encoded = AVURLAsset(url: scratch, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])

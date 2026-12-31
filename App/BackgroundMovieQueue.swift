@@ -505,7 +505,7 @@ final class BackgroundMovieQueue: ObservableObject {
             phase = .rendering
             let url = try files.create(job)
             created = true
-            try await MediaPipeline.export(render, to: url, captionPlan: caption)
+            try await MediaPipeline.export(render, to: url, captionPlan: caption, queuedCoverageRecovery: true)
             try files.pinOutput(job)
             try Task.checkCancellation()
             try state.advance(job.id, to: .checking)

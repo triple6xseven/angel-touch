@@ -68,6 +68,28 @@ final class ExportTrackCoverageTests: XCTestCase {
         XCTAssertNotNil(try short.firstMissing(in: required, tolerance: frame))
     }
 
+    func testObservedTwoSecondVideoTailRequiresBoundedAlternateEncoder() throws {
+        var required = try ExportTrackCoverage(expectedTicks: 1_200)
+        try required.record(start: 0, end: required.end)
+        var candidate = try ExportTrackCoverage(expectedTicks: 1_200)
+        let observedEnd = 41 * ExportTrackCoverage.frameTolerance
+        try candidate.record(start: 0, end: observedEnd)
+        XCTAssertEqual(try candidate.firstMissing(in: required, tolerance: ExportTrackCoverage.frameTolerance),
+                       observedEnd..<required.end)
+        XCTAssertTrue(ExportTrackCoverage.permitsVideoRetry(durationTicks: 1_200, withinUHD: true,
+                                                            nativeCandidate: true, videoGap: true))
+        XCTAssertFalse(ExportTrackCoverage.permitsVideoRetry(durationTicks: 1_200, withinUHD: true,
+                                                             nativeCandidate: false, videoGap: true))
+        XCTAssertFalse(ExportTrackCoverage.permitsVideoRetry(durationTicks: 1_200, withinUHD: true,
+                                                             nativeCandidate: true, videoGap: false))
+        XCTAssertFalse(ExportTrackCoverage.permitsVideoRetry(durationTicks: 36_001, withinUHD: true,
+                                                             nativeCandidate: true, videoGap: true))
+        XCTAssertFalse(ExportTrackCoverage.permitsVideoRetry(durationTicks: 1_200, withinUHD: false,
+                                                             nativeCandidate: true, videoGap: true))
+        XCTAssertFalse(ExportTrackCoverage.permitsVideoRetry(durationTicks: 0, withinUHD: true,
+                                                             nativeCandidate: true, videoGap: true))
+    }
+
     func testPrimingPaddingAndLongContiguousStreams() throws {
         var stream = try proof()
         let stride = second / 48_000

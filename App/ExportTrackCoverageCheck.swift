@@ -14,13 +14,19 @@ enum ExportTrackCoverageCheck {
     struct Gap: LocalizedError {
         let kind: Stream
         let interval: Range<Int64>
+        let stage: String
 
         var errorDescription: String? {
             let scale = Double(ExportTrackCoverage.timescale)
             let key = kind == .audio
                 ? "Audio is incomplete from %.3f to %.3f s. Retry this export."
                 : "Video is incomplete from %.3f to %.3f s. Retry this export."
-            return ExportStudioText.format(key, Double(interval.lowerBound) / scale, Double(interval.upperBound) / scale)
+            let message = ExportStudioText.format(key, Double(interval.lowerBound) / scale, Double(interval.upperBound) / scale)
+#if DEBUG
+            return message + " [" + stage + "]"
+#else
+            return message
+#endif
         }
     }
 
@@ -91,18 +97,18 @@ enum ExportTrackCoverageCheck {
                                     required: ExportTrackCoverage, expectedTicks: Int64,
                                     tolerance: Int64, forceDecodedVideo: Bool = false,
                                     forceDecodedAudio: Bool = false) async throws {
-        func check(_ actual: ExportTrackCoverage) throws {
+        func check(_ actual: ExportTrackCoverage, stage: String) throws {
             if let gap = try actual.firstMissing(in: required, tolerance: tolerance) {
-                throw Gap(kind: kind, interval: gap)
+                throw Gap(kind: kind, interval: gap, stage: stage)
             }
         }
 
         var range = try ExportTrackCoverage(expectedTicks: expectedTicks)
         try record(try await track.load(.timeRange), into: &range, context: kind.rawValue + " output range")
-        try check(range)
+        try check(range, stage: "range")
         var edits = try ExportTrackCoverage(expectedTicks: expectedTicks)
         try await recordEdits(track, into: &edits)
-        try check(edits)
+        try check(edits, stage: "edits")
 
         // No decoder, pixel buffer or waveform. Read one track at a time,
         // retaining only the union of presentation intervals, never the movie.
@@ -133,19 +139,19 @@ enum ExportTrackCoverageCheck {
         }
         try Task.checkCancellation()
         guard reader.status == .completed else { throw reader.error ?? Failure("Exported track read failed.") }
-        try check(packets)
+        try check(packets, stage: "compressed")
         if kind == .video && (admission.requiresDecodedProof || forceDecodedVideo) {
             // An empty/untimed control event is not evidence of media.
             // Retain every compressed interval requirement AND enumerate
             // actual decoded pixel buffers independently when ambiguous.
             let decoded = try await decodedVideoCoverage(track, in: movie, expectedTicks: expectedTicks,
                                                          exerciseMissingDuration: forceDecodedVideo)
-            try check(decoded)
+            try check(decoded, stage: "decoded")
         } else if kind == .audio && (admission.requiresDecodedProof || forceDecodedAudio) {
             // Audio controls are not samples. Independent actual PCM coverage
             // must corroborate the original compressed proof and edit span.
             let decoded = try await decodedAudioCoverage(track,in:movie,expectedTicks:expectedTicks)
-            try check(decoded)
+            try check(decoded, stage: "decoded")
         }
     }
 

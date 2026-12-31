@@ -23,6 +23,15 @@ public struct ExportTrackCoverage: Sendable {
         return Int64(Double(timescale) * Double(frames) / sampleRate)
     }
 
+    /// One alternate encoder attempt for an objectively incomplete video
+    /// candidate. Keep ordinary long/8K edits and non-video failures out of
+    /// this bounded recovery path; never accept an incomplete candidate.
+    public static func permitsVideoRetry(durationTicks: Int64, withinUHD: Bool,
+                                         nativeCandidate: Bool, videoGap: Bool) -> Bool {
+        withinUHD && nativeCandidate && videoGap &&
+            (1...Int64(Project.timescale) * 60).contains(durationTicks)
+    }
+
     /// CoreMedia can emit buffer-only control events without samples.
     /// Observed untimed and presentation-boundary events contribute no coverage. The native caller
     /// must corroborate the compressed interval proof with decoded pictures

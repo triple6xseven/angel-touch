@@ -2,6 +2,7 @@
 #if DEBUG
 @preconcurrency import AVFoundation
 import CryptoKit
+import CoreGraphics
 import EditingCore
 import Foundation
 
@@ -53,6 +54,72 @@ enum DebugExportCoverageSmoke {
             return
         }
         throw Failure("An MP4 with truncated audio was accepted as the complete timeline.")
+    }
+
+    /// Reproduce the observed missing 19-frame tail with an actual MP4
+    /// containing complete sound. Recover from the immutable original graph,
+    /// not from the broken file. The same candidate is rejected before the
+    /// alternate writer is allowed, and the repaired tail is decoded.
+    static func checkVideoRetry(_ file: URL, project: Project, root: URL) async throws {
+        let input = AVURLAsset(url: file, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let composition = AVMutableComposition()
+        guard let picture = try await input.loadTracks(withMediaType: .video).first,
+              let sound = try await input.loadTracks(withMediaType: .audio).first,
+              let video = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
+              let audio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+        else { throw Failure("Expected picture and sound for truncated-video control.") }
+        let short = CMTimeRange(start: .zero, duration: CMTime(value: 820, timescale: 600))
+        let soundRange = try await sound.load(.timeRange)
+        try video.insertTimeRange(short, of: picture, at: .zero)
+        try audio.insertTimeRange(soundRange, of: sound, at: soundRange.start)
+        let candidate = root.appendingPathComponent("missing-picture-tail.mp4")
+        guard let writer = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough)
+        else { throw Failure("Cannot prepare the missing-picture-tail control.") }
+        try await writer.export(to: candidate, as: .mp4)
+        let before = try SHA256.hash(data: Data(contentsOf: candidate))
+        let required = try await MediaPipeline.prepare(project, fullResolutionStills: true)
+        do {
+            try await ExportTrackCoverageCheck.verify(original: required.makePlayerItem().asset,
+                                                      output: candidate, expectedTicks: 1_200)
+            throw Failure("Truncated picture unexpectedly passed before alternate render.")
+        } catch let failure as ExportTrackCoverageCheck.Gap where failure.kind == .video {
+            guard failure.interval.upperBound == Int64(ExportTrackCoverage.timescale) * 2,
+                  failure.interval.lowerBound <= 42 * ExportTrackCoverage.frameTolerance else {
+                throw Failure("Truncated-video control did not reproduce the missing tail: " + failure.localizedDescription)
+            }
+        }
+        guard try await MediaPipeline.recoverQueuedVideoCandidate(required, at: candidate, nativeCandidate: true) else {
+            throw Failure("The confirmed incomplete native candidate was not replaced.")
+        }
+        guard try SHA256.hash(data: Data(contentsOf: candidate)) != before else {
+            throw Failure("The incomplete native candidate survived alternate rendering.")
+        }
+        let decoder = AVAssetImageGenerator(asset: AVURLAsset(url: candidate))
+        decoder.requestedTimeToleranceBefore = .zero
+        decoder.requestedTimeToleranceAfter = .zero
+        let tick = CMTime(value: 1_140, timescale: 600)
+        let result = try await decoder.image(at: tick)
+        func rgb(_ x: Int) throws -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: 4)
+            guard let image = result.image.cropping(to: CGRect(x: x, y: 90, width: 1, height: 1)) else {
+                throw Failure("Cannot inspect the recovered terminal picture.")
+            }
+            try bytes.withUnsafeMutableBytes { raw in
+                guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                      let context = CGContext(data: raw.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                          bytesPerRow: 4, space: space, bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue |
+                          CGImageAlphaInfo.premultipliedLast.rawValue) else {
+                    throw Failure("Cannot rasterize the recovered terminal picture.")
+                }
+                context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            }
+            return bytes
+        }
+        guard result.actualTime == tick, result.image.width == 320, result.image.height == 180,
+              try rgb(80)[0] > 135, try rgb(240)[1] > 135,
+              try await DebugAudioMixSmoke.rms(candidate, start: 1.75) > 0.04 else {
+            throw Failure("The alternate render did not preserve the actual terminal picture and audio.")
+        }
     }
 
     /// Change the persisted edit without changing the attempt, sources,
