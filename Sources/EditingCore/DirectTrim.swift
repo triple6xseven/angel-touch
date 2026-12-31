@@ -12,16 +12,26 @@ public struct DirectTrimPlan: Equatable, Sendable {
     public let origin: Int64
     public let bounds: ClosedRange<Int64>
     public let magnets: [Int64]
+    /// The smallest exact boundary stride on the timeline clock.
+    public let gridStep: Int64
+    private let sourceStep: Int64
 
-    /// The first direct-trim contract covers clips with a unit-rate source
-    /// clock (including reverse). Retimed clips use their existing explicit
-    /// editor until boundary extension has a defined time-map contract.
+    /// A constant rational rate, including a one-piece Velocity plan, keeps
+    /// the identical slope for both inward trims and legal source extension.
+    /// Variable curves still use their explicit editor: no edge extrapolation.
     public init?(project: Project, clipID: UUID, edge: DirectTrimEdge) {
         guard (try? project.validate()) != nil,
               let clip = project.clips.first(where: { $0.id == clipID }),
-              let asset = project.assets.first(where: { $0.id == clip.assetID }),
-              clip.playbackSpeed == nil, clip.velocityPlan == nil else { return nil }
+              let asset = project.assets.first(where: { $0.id == clip.assetID }) else { return nil }
+        let sourceUnit: Int64, timelineUnit: Int64
+        if let plan = clip.velocityPlan {
+            guard plan.pieces.count == 1, let piece = plan.pieces.first else { return nil }
+            sourceUnit = piece.sourceUnit; timelineUnit = piece.timelineUnit
+        } else if let speed = clip.playbackSpeed {
+            sourceUnit = Int64(speed.sourceUnits); timelineUnit = Int64(speed.timelineUnits)
+        } else { sourceUnit = 1; timelineUnit = 1 }
         let start = clip.timelineStartTicks, end = start + clip.timelineDurationTicks
+        let anchor = edge == .leading ? start : end
         let sourceEnd = clip.sourceStartTicks + clip.sourceDurationTicks
         var sourceLower: Int64 = 0, sourceUpper = asset.durationTicks
         // Never silently remove, stretch or extrapolate an anchored effect.
@@ -37,25 +47,40 @@ public struct DirectTrimPlan: Equatable, Sendable {
             sourceLower = max(sourceLower, first.tick)
             sourceUpper = min(sourceUpper, last.tick)
         }
-        let availableBefore = clip.reversed ? sourceUpper - sourceEnd : clip.sourceStartTicks - sourceLower
-        let availableAfter = clip.reversed ? clip.sourceStartTicks - sourceLower : sourceUpper - sourceEnd
+        if let matte = clip.subjectMatte {
+            sourceLower = max(sourceLower, matte.sourceStartTicks)
+            sourceUpper = min(sourceUpper, matte.sourceStartTicks + matte.sourceDurationTicks)
+        }
+        // Whole rational groups only. A source coverage boundary not on
+        // this grid may limit extension but must not round outward.
+        func timelineCapacity(_ sourceTicks: Int64) -> Int64 {
+            let (ticks, overflow) = (max(0,sourceTicks) / sourceUnit).multipliedReportingOverflow(by: timelineUnit)
+            return overflow ? Int64.max : ticks
+        }
+        let availableBefore = timelineCapacity(clip.reversed ? sourceUpper - sourceEnd : clip.sourceStartTicks - sourceLower)
+        let availableAfter = timelineCapacity(clip.reversed ? clip.sourceStartTicks - sourceLower : sourceUpper - sourceEnd)
         let others = project.clips.filter { $0.id != clipID }
         let prior = others.filter { $0.track == clip.track && $0.timelineStartTicks < start }
             .map { $0.timelineStartTicks + $0.timelineDurationTicks }.max() ?? 0
         let next = others.filter { $0.track == clip.track && $0.timelineStartTicks >= end }
             .map(\.timelineStartTicks).min() ?? Int64.max
-        let allowed: ClosedRange<Int64>
+        let low: Int64, high: Int64
         switch edge {
         case .leading:
-            allowed = max(prior, start - min(start, availableBefore))...(end - 1)
+            low = max(prior, start - min(start, availableBefore)); high = end - timelineUnit
         case .trailing:
-            allowed = (start + 1)...min(next, end + min(availableAfter, Int64.max - end))
+            low = start + timelineUnit; high = min(next, end + min(availableAfter, Int64.max - end))
         }
+        guard low <= anchor, anchor <= high else { return nil }
+        let lower = anchor - (anchor - low) / timelineUnit * timelineUnit
+        let upper = anchor + (high - anchor) / timelineUnit * timelineUnit
+        let allowed = lower...upper
         self.clip = clip; self.edge = edge
-        origin = edge == .leading ? start : end
+        origin = anchor; gridStep = timelineUnit; sourceStep = sourceUnit
         bounds = allowed
         magnets = Array(Set(others.flatMap { [$0.timelineStartTicks, $0.timelineStartTicks + $0.timelineDurationTicks] }
-            .filter { allowed.contains($0) } + [origin, allowed.lowerBound, allowed.upperBound])).sorted()
+            .filter { allowed.contains($0) && ($0 - anchor).isMultiple(of: timelineUnit) }
+            + [anchor, allowed.lowerBound, allowed.upperBound])).sorted()
     }
 
     /// Nearest legal edge, with deterministic tie breaking and a wider
@@ -64,7 +89,11 @@ public struct DirectTrimPlan: Equatable, Sendable {
     public func resolve(proposed: Int64, pointsPerTick: Double, held: Int64? = nil,
                         magnet: Bool = true) -> (tick: Int64, snapped: Int64?) {
         let clamped = min(bounds.upperBound, max(bounds.lowerBound, proposed))
-        guard magnet, pointsPerTick.isFinite, pointsPerTick > 0 else { return (clamped, nil) }
+        let floor = bounds.lowerBound + (clamped - bounds.lowerBound) / gridStep * gridStep
+        let rounded: Int64
+        if floor < bounds.upperBound, clamped-floor > gridStep-(clamped-floor) { rounded = floor+gridStep }
+        else { rounded = floor }
+        guard magnet, pointsPerTick.isFinite, pointsPerTick > 0 else { return (rounded, nil) }
         func distance(_ tick: Int64) -> Double { Double(tick >= clamped ? tick - clamped : clamped - tick) * pointsPerTick }
         if let held, magnets.contains(held), distance(held) <= 12 { return (held, held) }
         // Sorted binary search limits work to two possible nearest neighbors
@@ -77,13 +106,16 @@ public struct DirectTrimPlan: Equatable, Sendable {
         let nearby = [lo - 1, lo].filter { magnets.indices.contains($0) }.map { magnets[$0] }
         if let best = nearby.min(by: { distance($0) == distance($1) ? $0 < $1 : distance($0) < distance($1) }),
            distance(best) <= 7 { return (best, best) }
-        return (clamped, nil)
+        return (rounded, nil)
     }
 
     public func changedClip(at tick: Int64) -> Clip? {
-        guard bounds.contains(tick) else { return nil }
+        guard bounds.contains(tick), (tick-origin).isMultiple(of: gridStep) else { return nil }
+        if tick == origin { return clip }
         var result = clip
-        let delta = tick - origin
+        let timelineDelta = tick - origin
+        let (delta,overflow) = (timelineDelta / gridStep).multipliedReportingOverflow(by: sourceStep)
+        guard !overflow else { return nil }
         switch edge {
         case .leading:
             result.timelineStartTicks = tick
@@ -92,6 +124,14 @@ public struct DirectTrimPlan: Equatable, Sendable {
         case .trailing:
             result.sourceDurationTicks += delta
             if clip.reversed { result.sourceStartTicks -= delta }
+        }
+        if clip.velocityPlan != nil {
+            let nextTimelineDuration = edge == .leading
+                ? clip.timelineDurationTicks - timelineDelta : clip.timelineDurationTicks + timelineDelta
+            guard let piece = VelocityPiece(sourceTicks: result.sourceDurationTicks, timelineTicks: nextTimelineDuration),
+                  let plan = VelocityPlan(pieces: [piece]),
+                  piece.sourceUnit == sourceStep, piece.timelineUnit == gridStep else { return nil }
+            result.velocityPlan = plan
         }
         return result
     }
@@ -148,5 +188,29 @@ public struct PrecisionTrimDrag: Sendable {
                                   held: heldMagnet, magnet: magnet)
         heldMagnet = result.snapped
         return result.tick
+    }
+}
+
+/// Local ruler reflects actual editable ticks rather than decorative marks.
+/// Fine mode shows the precise 600 Hz source clock without changing layout.
+public struct TrimRulerWindow:Equatable,Sendable {
+    public let strideTicks:Int64
+    public let marks:[Int64?]
+    public var halfSpanMilliseconds:Double { 4 * Double(strideTicks) * 1000 / Double(Project.timescale) }
+
+    public init(center:Int64,bounds:ClosedRange<Int64>,pointsPerTick:Double,fine:Bool,gridStep:Int64=1) {
+        let target = pointsPerTick.isFinite && pointsPerTick>0 ? min(6_000_000,max(1,5/pointsPerTick)) : 1
+        let power=pow(10,floor(log10(target)))
+        let ratio=target/power
+        let quantized=(ratio<1.5 ? 1 : ratio<3.5 ? 2 : ratio<7.5 ? 5 : 10)*power
+        let grid=max(1,gridStep)
+        strideTicks=fine ? grid : max(grid,Int64(quantized)/grid*grid)
+        let step=strideTicks
+        marks=(-4...4).map { offset in
+            let (delta,deltaOverflow)=Int64(offset).multipliedReportingOverflow(by:step)
+            guard !deltaOverflow else{return nil}
+            let (tick,overflow)=center.addingReportingOverflow(delta)
+            return !overflow && bounds.contains(tick) ? tick : nil
+        }
     }
 }

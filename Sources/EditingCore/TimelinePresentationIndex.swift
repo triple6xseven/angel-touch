@@ -7,6 +7,7 @@ public struct TimelinePresentationIndex: Sendable {
     public struct Entry: Identifiable, Sendable {
         public let clip: Clip
         public let range: Range<Int64>
+        public let adjustments:[ClipAdjustment]
         public var id: UUID { clip.id }
     }
 
@@ -52,10 +53,17 @@ public struct TimelinePresentationIndex: Sendable {
         var boundaries: [Int64] = []
         boundaries.reserveCapacity(project.clips.count * 2)
         var length: Int64 = 0
+        var transitionEdits:[UUID:[ClipAdjustment]]=[:]
+        for transition in project.transitions {
+            transitionEdits[transition.fromClipID,default:[]].append(.transitionOut)
+            transitionEdits[transition.toClipID,default:[]].append(.transitionIn)
+        }
         for clip in project.clips {
             guard let map = clip.timeMap, map.timelineStart >= 0, map.timelineEnd > map.timelineStart,
                   lookup[clip.id] == nil else { continue }
-            let item = Entry(clip: clip, range: map.timelineStart..<map.timelineEnd)
+            let item = Entry(clip: clip, range: map.timelineStart..<map.timelineEnd,
+                             adjustments:ClipAdjustment.active(in:clip,asset:media[clip.assetID],
+                                transitions:transitionEdits[clip.id,default:[]]))
             grouped[clip.track, default: []].append(item)
             lookup[item.id] = item
             boundaries.append(map.timelineStart)

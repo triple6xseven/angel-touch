@@ -19,7 +19,13 @@ enum DebugPrivacySmoke {
 
     /// A textured, slowly moving synthetic object and a blue background.
     /// No actual person or identifying number is included in the test.
-    static func writeFixture(_ url: URL, showUntil: Int? = nil) async throws {
+    private static func longTargetX(_ frame: Int) -> Int {
+        let phase=frame % 64
+        return 40 + min(phase,64-phase)
+    }
+
+    static func writeFixture(_ url: URL, showUntil: Int? = nil,
+                             frameCount: Int = 48, boundedMotion: Bool = false) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: w, AVVideoHeightKey: h
@@ -38,7 +44,7 @@ enum DebugPrivacySmoke {
         var finished = false
         defer { if !finished, writer.status == .writing { writer.cancelWriting() } }
         guard let pool = adaptor.pixelBufferPool else { throw Failure(detail: "No fixture buffer pool.") }
-        for i in 0..<frames {
+        for i in 0..<frameCount {
             let deadline = Date().addingTimeInterval(30)
             while !input.isReadyForMoreMediaData {
                 try Task.checkCancellation()
@@ -57,7 +63,7 @@ enum DebugPrivacySmoke {
                 context.setFillColor(red: 0.12, green: 0.20, blue: 0.72, alpha: 1)
                 context.fill(CGRect(x: 0, y: 0, width: w, height: h))
                 if let showUntil, i >= showUntil { return true }
-                let x = 40 + i
+                let x = boundedMotion ? longTargetX(i) : 40 + i
                 for row in 0..<6 {
                     for col in 0..<8 {
                         let light = (row + col).isMultiple(of: 2)
@@ -75,7 +81,7 @@ enum DebugPrivacySmoke {
                 throw Failure(detail: "Cannot append privacy fixture.")
             }
         }
-        writer.endSession(atSourceTime: CMTime(value: Int64(frames), timescale: Int32(fps)))
+        writer.endSession(atSourceTime: CMTime(value: Int64(frameCount), timescale: Int32(fps)))
         input.markAsFinished()
         await writer.finishWriting()
         guard writer.status == .completed else { throw Failure(detail: "Privacy fixture writer failed.") }
@@ -178,6 +184,47 @@ enum DebugPrivacySmoke {
         try png(positive,"Angel-privacy-plate-source.png")
         try png(covered,"Angel-privacy-plate-cover.png")
         return "PLATE_OCR_PROPOSALS_V1: actual local Vision OCR readable synthetic positive and two readable negative controls; one candidate, raw cardinal mapping after rotation, opaque preview pixels and unchanged outside control. No real plate detection accuracy or anonymity claim. PRIVACY_DRAW_REGION_V1: reverse-direction raw-source geometry, decoded opaque cover and unchanged outside control."
+    }
+
+    private static func qualifyLongTrack(_ root: URL) async throws -> String {
+        let source=root.appendingPathComponent("privacy-long.mov")
+        let seconds=32
+        try await writeFixture(source,frameCount:seconds*fps,boundedMotion:true)
+        let asset=try await MediaPipeline.importFile(source)
+        defer {try? MediaPipeline.discardUncommittedImport(asset)}
+        let rawURL=try MediaPipeline.mediaURL(for:asset)
+        let original=try Data(contentsOf:rawURL)
+        let clip=Clip(assetID:asset.id,sourceDurationTicks:asset.durationTicks)
+        let anchorOffset=Int64(16*Project.timescale)
+        let request=PrivacyMaskRequest(clip:clip,asset:asset)
+        let reviewed=try await PrivacyTracker.sampleFrame(request,offset:anchorOffset)
+        guard asset.durationTicks>30*Int64(Project.timescale),let actual=reviewed.actual,
+              let seed=UnitRegion(x:Double(longTargetX(16*fps)-2)/320,y:64.0/180,width:68.0/320,height:52.0/180)
+        else {throw Failure(detail:"Long privacy fixture or anchor invalid.")}
+        let samples=try await PrivacyTracker.track(request,initial:seed,anchorOffset:anchorOffset,reviewedTime:actual)
+        guard let mask=PrivacyMask(style:.cover,region:seed,samples:samples),
+              samples.first?.tick==0,samples.last?.tick==asset.durationTicks,
+              samples.count>180,mask.covers(start:0,end:asset.durationTicks,assetEnd:asset.durationTicks)
+        else {throw Failure(detail:"Long track did not cover the full source.")}
+        var project=Project(assets:[asset],clips:[clip],canvasWidth:320,canvasHeight:180)
+        try project.setPrivacyMask(clipID:clip.id,mask:mask)
+        let reopened=try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(project))
+        guard reopened==project else {throw Failure(detail:"Long privacy track failed reopen.")}
+        let prepared=try await MediaPipeline.prepare(reopened)
+        let url=root.appendingPathComponent("privacy-long-cover.mp4")
+        try await MediaPipeline.export(prepared,to:url)
+        let output=AVURLAsset(url:url)
+        for t in [0.5,15.5,16.0,30.5,31.5] {
+            let decoded=try await frame(output,time:t)
+            let x=longTargetX(Int(t*Double(fps)))+32
+            guard try pixel(decoded,x:x,y:90).allSatisfy({$0<25}),
+                  try pixel(decoded,x:250,y:90)[2]>100 else {
+                throw Failure(detail:"Long tracked cover exposed selected target or affected control at \(t).")
+            }
+            if t==31.5 {try png(decoded,"Angel-privacy-long-tail.png")}
+        }
+        guard try Data(contentsOf:rawURL)==original else {throw Failure(detail:"Long privacy edit mutated source.")}
+        return "LONG_PRIVACY_TRACK_V1: actual 32-second source, \(samples.count) Vision observations from reviewed middle anchor, exact full coverage/reopen, real exported opaque pixels including after 30 seconds; original unchanged. Synthetic fixture, not real-world anonymity."
     }
 
     static func run() async throws -> String {
@@ -298,7 +345,8 @@ enum DebugPrivacySmoke {
         guard mismatchedRefused else {throw Failure(detail:"Unrelated reviewed source timestamp was accepted.")}
         guard try Data(contentsOf: rawURL) == original else { throw Failure(detail: "Privacy edit mutated the original.") }
         let plateProof=try await qualifyPlateOCR()
-        return plateProof + " | BIDIRECTIONAL_PRIVACY_V1: actual middle-frame OCR-independent seed, two Vision tracking directions, decoded opaque cover before and after the anchor, rejected unrelated source time. Synthetic fixture. | Real 2s MP4: blur/pixelate reduced measured checkerboard detail; local Vision tracking \(samples.count) samples, decoded opaque mask covered known moving target across split/reopen; original unchanged. Synthetic target only, review real footage."
+        let longProof=try await qualifyLongTrack(root)
+        return longProof + " | " + plateProof + " | BIDIRECTIONAL_PRIVACY_V1: actual middle-frame OCR-independent seed, two Vision tracking directions, decoded opaque cover before and after the anchor, rejected unrelated source time. Synthetic fixture. | Real 2s MP4: blur/pixelate reduced measured checkerboard detail; local Vision tracking \(samples.count) samples, decoded opaque mask covered known moving target across split/reopen; original unchanged. Synthetic target only, review real footage."
     }
 }
 #endif

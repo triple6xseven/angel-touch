@@ -43,7 +43,7 @@ enum MediaAnalysis {
             case .video:
                 return try await analyzeVideo(url, start: clip.sourceStartTicks, duration: clip.sourceDurationTicks,
                                               progress: progress)
-            case .audio:
+            case .audio, .subjectMatte:
                 return nil
             }
         }

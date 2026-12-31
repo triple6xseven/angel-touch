@@ -109,4 +109,38 @@ final class EditorGestureTests: XCTestCase {
         undo.tap()
         guard wait("Undo did not restore the original lane and time", { first.label == oldLabel }) else { return }
     }
+    func testNativeClipAdjustmentDetails() {
+        continueAfterFailure=false
+        XCUIDevice.shared.orientation = .portrait
+        let app=XCUIApplication()
+        app.launchArguments=["--angel-gesture-ui-test","--angel-adjustment-demo","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch()
+        let fullscreen=app.buttons["preview.fullscreen"]
+        guard wait("Adjustment fixture not mounted",timeout:100,{fullscreen.exists && fullscreen.value as? String=="gesture-fixture"}) else{return}
+        let badge=app.buttons["timeline.adjustments"]
+        guard reveal(badge,in:app),wait("Trim and grade must count as two edits",{badge.value as? String=="2"}) else{return}
+        let before=badge.frame
+        badge.tap()
+        let done=app.buttons["Done"]
+        guard wait("Adjustment details did not open",{done.exists && app.staticTexts["Color grade"].exists && app.staticTexts["Trim"].exists}) else{return}
+        let attachment=XCTAttachment(screenshot:app.screenshot());attachment.name="Actual clip adjustment details";attachment.lifetime = .keepAlways;add(attachment)
+        done.tap()
+        guard wait("Adjustment details did not dismiss",{!done.exists && badge.exists && badge.isHittable}) else{return}
+        XCTAssertEqual(badge.frame.minY,before.minY,accuracy:1)
+        let actions=app.buttons["timeline.selected.actions"]
+        guard actions.exists && actions.isHittable else{XCTFail("Selected clip actions unavailable");return}
+        actions.tap()
+        guard wait("Selected clip action menu did not open",{app.buttons["timeline.actions.duplicate"].exists && app.buttons["timeline.actions.trim"].exists}) else{return}
+        XCTAssertGreaterThanOrEqual(app.buttons["timeline.actions.duplicate"].frame.height,44)
+        XCTAssertGreaterThanOrEqual(app.buttons["timeline.actions.trim"].frame.height,44)
+        let menuDone=app.buttons["timeline.actions.done"]
+        guard wait("Clip action menu has no explicit escape",{menuDone.exists && menuDone.isHittable}) else{return}
+        menuDone.tap()
+        guard wait("Clip actions did not return to the timeline",{!menuDone.exists && actions.exists && actions.isHittable}) else{return}
+        actions.tap()
+        guard wait("Clip actions cannot reopen after closing",{menuDone.exists && menuDone.isHittable}) else{return}
+        menuDone.tap()
+        guard wait("Second dismissal did not restore the editor",{!menuDone.exists && badge.exists && badge.isHittable}) else{return}
+    }
+
 }

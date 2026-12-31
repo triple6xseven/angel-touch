@@ -11,7 +11,11 @@ public struct PrivacyMask: Codable, Equatable, Sendable {
         public init(tick: Int64, region: UnitRegion) { self.tick = tick; self.region = region }
     }
 
-    public static let maximumSamples = 302
+    // Both directions can each round up one endpoint. Keep a strict
+    // bounded decode budget without reducing the original sampling cadence.
+    public static let maximumSamples = Int(PrivacyTrackingPlan.maximumDuration / PrivacyTrackingPlan.step) + 3
+    /// Older builds fail closed when decoding paths above this count.
+    public static let legacyMaximumSamples = 302
     public static let maximumGapTicks: Int64 = 120
     public let style: Style
     public let region: UnitRegion
@@ -27,6 +31,16 @@ public struct PrivacyMask: Codable, Equatable, Sendable {
                   }) else { return nil }
         }
         self.style = style; self.region = region; self.samples = samples
+    }
+
+    // Only style changes; this immutable path was validated at admission.
+    // Avoid revalidating thousands of samples for every preview update.
+    public func restyled(_ newStyle: Style) -> Self {
+        Self(validatedRegion: region, samples: samples, style: newStyle)
+    }
+
+    private init(validatedRegion: UnitRegion, samples: [Sample], style: Style) {
+        self.region = validatedRegion; self.samples = samples; self.style = style
     }
 
     private enum CodingKeys: String, CodingKey { case style, region, samples }
@@ -49,6 +63,7 @@ public struct PrivacyMask: Codable, Equatable, Sendable {
     }
 
     public var isTracked: Bool { !samples.isEmpty }
+    public var exceedsLegacySampleLimit: Bool { samples.count > Self.legacyMaximumSamples }
 
     public func covers(start: Int64, end: Int64, assetEnd: Int64) -> Bool {
         guard start >= 0, end > start, end <= assetEnd else { return false }
