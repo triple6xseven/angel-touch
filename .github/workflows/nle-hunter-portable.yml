@@ -14,3 +14,4 @@ jobs:
           persist-credentials: false
       - run: swift --version
       - run: swift test
+      - run: swiftc -frontend -parse App/AudioSyncNativeScan.swift Qualification/NLEHunter/AudioSyncHost/Host.swift Qualification/NLEHunter/AudioSyncTests/AudioSyncNativeTests.swift

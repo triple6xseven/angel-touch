@@ -1,0 +1,42 @@
+name: AudioSyncFixture
+options:
+  bundleIdPrefix: io.github.triple6xseven.fixture
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  ZXCEditing:
+    path: .
+settings:
+  base:
+    GENERATE_INFOPLIST_FILE: YES
+    SWIFT_VERSION: "5.0"
+targets:
+  AudioSyncFixture:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes: [ZXCApp.swift]
+      - path: Qualification/NLEHunter/AudioSyncHost
+    dependencies:
+      - package: ZXCEditing
+        product: EditingCore
+    settings:
+      base:
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+  AudioSyncNativeTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Qualification/NLEHunter/AudioSyncTests]
+    dependencies:
+      - target: AudioSyncFixture
+      - package: ZXCEditing
+        product: EditingCore
+schemes:
+  AudioSyncFixture:
+    build:
+      targets:
+        AudioSyncFixture: all
+    test:
+      targets: [AudioSyncNativeTests]

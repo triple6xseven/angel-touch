@@ -111,3 +111,46 @@ sequence's immutable, validated Project, with explicit picture-only scope.
   ranges, parent placement, two gaps, repeated aliases, total 312 ticks and
   roundtrip. No application import, relink, export UI or physical iPhone test
   is implied.
+
+## Audio Sync native bridge and placement review
+
+The native adapter `AudioSyncNativeScan` uses existing first-track PCM
+`AudioEvidence.beatSamples` sequentially, with exact source-range roundtrip
+to the existing 600 kHz reader clock. Both staged-original stat keys are
+captured before the first await and checked between reads, after correlation,
+and before consumption; nil keys are refused, not compared as nil==nil.
+Metadata is ordinary replacement detection, not a byte digest. There are no
+new persisted buffers, cache writes or UI state, and the host must admit the
+pair through the existing single scan lane.
+
+`AudioSyncReview` binds two distinct, normal-forward clips and explicit
+16–300s source subranges to the complete Project snapshot plus project ID,
+sequence, workspace epoch, caller-issued edit revision and request token.
+It computes a read-only proposed timeline start using both canonical
+ClipTimeMap boundaries and the measured relative offset, never changing
+source trims. A trial graph is validated for lane overlap or transition
+loss; negative/overflow/stale/mismatched placements refuse, exact touching
+and no-op are permitted. No automatic apply or new undo entry is created.
+The host must issue fresh revision/request identity on edit/undo/reopen,
+use the Result-specific native placement method (which checks both file
+identities and its own review), never cache/re-associate a bare proposal,
+and use its existing user-confirmed edit pipeline if a move is desired.
+
+The isolated `audio-sync-fixture.yml` is an opt-in hosted XCTest, NOT a new
+automatic Mac workflow. On an assigned idle native runner, generate the
+spec and run the AudioSyncFixture scheme in a disposable iOS Simulator:
+`xcodegen generate --spec audio-sync-fixture.yml` then
+`xcodebuild -project AudioSyncFixture.xcodeproj -scheme AudioSyncFixture
+-destination 'platform=iOS Simulator,id=<assigned-UDID>' -parallel-testing-enabled NO
+-resultBundlePath <fresh-path>.xcresult test`. It builds the production
+sources and uses a separate minimal host; no production workspace opens.
+The fixture creates original diagnostic mono PCM16 WAVs (32s, 48kHz),
+asserts authored SHA-256, imports both into the fixture's own container,
+checks measured RMS and the selected +17 bin lag (different trimmed
+origins), exact proposed start 756, source hashes and pre-cancel.
+Synchronous phase callbacks replace each owned source atomically at the
+other scan's boundary; both stale pairs must refuse, even with identical
+bytes and path. Clean up only the fixture imports. Native typecheck, actual
+XCTest and physical-device timing are still required; isolated Linux
+parse only does not constitute a native receipt. Do not run a new native
+job until the shared Mac queue permits it.
