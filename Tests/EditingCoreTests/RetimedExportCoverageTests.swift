@@ -2,6 +2,25 @@ import XCTest
 @testable import EditingCore
 
 final class RetimedExportCoverageTests: XCTestCase {
+    func testNativeBuild284DecodeFailureAdmitsOnlyBoundedRetimedGraph() {
+        func admits(_ domain: String = "AVFoundationErrorDomain", _ code: Int = -11821,
+                    duration: Int64 = 8100, scaled: Bool = true, audio: Bool = true,
+                    uhd: Bool = true) -> Bool {
+            RetimedExportCoverage.permitsDecodeRecovery(domain: domain, code: code,
+                durationTicks: duration, hasScaledPicture: scaled, hasAudio: audio, withinUHD: uhd)
+        }
+        XCTAssertTrue(admits())
+        XCTAssertTrue(admits(duration: 36_000))
+        XCTAssertFalse(admits("NSOSStatusErrorDomain", -11821))
+        XCTAssertFalse(admits("AVFoundationErrorDomain", -11800))
+        XCTAssertFalse(admits("NSCocoaErrorDomain", 640))
+        XCTAssertFalse(admits(duration: 36_001))
+        XCTAssertFalse(admits(duration: 0))
+        XCTAssertFalse(admits(scaled: false))
+        XCTAssertFalse(admits(audio: false))
+        XCTAssertFalse(admits(uhd: false))
+    }
+
     func testNativeBuild269TerminalPCMOverrunCopiesOnlyAuthoredSamples() {
         // Observed 48 kHz, 13.5 s timeline: 4895 samples begin at 647168.
         // Exactly 832 original samples belong inside [0, 648000).
