@@ -64,8 +64,10 @@ enum DebugSpeedSmoke {
         guard reader.startReading() else { throw reader.error ?? Failure(detail: "Cannot start native mix reader.") }
         defer { if reader.status == .reading { reader.cancelReading() } }
         var squares = 0.0, count = 0
+        var terminalRangeVerified = false
         while let sample = output.copyNextSampleBuffer() {
             try Task.checkCancellation()
+            if !terminalRangeVerified { terminalRangeVerified = try CaptionBurnExport.debugTerminalPCMRange(sample) }
             guard let block = CMSampleBufferGetDataBuffer(sample) else { throw Failure(detail: "Mixed PCM lacks data.") }
             let bytes = CMBlockBufferGetDataLength(block)
             guard bytes > 0, bytes <= 2 * 1024 * 1024, bytes.isMultiple(of: 2)
@@ -84,6 +86,7 @@ enum DebugSpeedSmoke {
         }
         guard reader.status == .completed, (19_200...33_600).contains(count)
         else { throw Failure(detail: "Native mixed PCM coverage failed: \(count) samples.") }
+        guard terminalRangeVerified else { throw Failure(detail: "Native terminal PCM range-copy witness unavailable.") }
         return sqrt(squares / Double(count))
     }
 
@@ -304,7 +307,7 @@ enum DebugSpeedSmoke {
                                                   originalVideo: vOriginal, originalAudio: aOriginal)
         let curveProof = " | VELOCITY_V1: actual single-clip three-rate MP4 2.75s, source caption 1200→1650, preview/decoded visual step, gain and A/V source energy step, v8 roundtrip and unchanged original; RMS \(varQuiet)→\(varLoud), 50% gain/control ratios \(quietRatio), \(middleRatio), \(loudRatio); independent pre-encode PCM ratio \(preRatio); three exact separate native source/target mappings."
         let silentSplitProof = try await qualifySilentSplit(root: root)
-        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud), terminal quarter-rate \(terminalLoud). RETIMED_AUDIO_EXTENT_V1. No pitch or optical-flow guarantee." + curveProof + smoothProof + freezeProof + silentSplitProof
+        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud), terminal quarter-rate \(terminalLoud). RETIMED_AUDIO_EXTENT_V1. TERMINAL_PCM_PREFIX_V1. No pitch or optical-flow guarantee." + curveProof + smoothProof + freezeProof + silentSplitProof
     }
 
     /// Reproduce the separate no-reframe control: 60 source frames at
@@ -513,17 +516,37 @@ enum DebugSpeedSmoke {
         let early = try contrast(await frame(decoded, at: 0.4))
         let later = try contrast(await frame(decoded, at: 2.2))
         let preview = try contrast(await frame(player.asset, at: 0.4, composition: player.videoComposition))
+        // Preserve the actual deficient candidate, before any assertion.
+        let proof = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-velocity-smooth.mp4")
+        if FileManager.default.fileExists(atPath: proof.path) { try FileManager.default.removeItem(at: proof) }
+        try FileManager.default.copyItem(at: movie, to: proof)
         let quiet = try await DebugAudioMixSmoke.rms(movie,start: 0.2)
         let middle = try await DebugAudioMixSmoke.rms(movie,start: 1.1)
         let loud = try await DebugAudioMixSmoke.rms(movie,start: 2.1)
         guard abs(duration-2.5) < 0.08, later-early > 1200,
               abs(early-present) < 650, abs(later-absent) < 650, abs(preview-early) < 650,
               quiet > 0.01, middle > 0.006, loud > quiet*1.6 else {
-            throw Failure(detail: "Smooth join actual MP4 failed: duration \(duration), contrasts \(early)/\(later), PCM \(quiet)/\(middle)/\(loud).")
+            // Compare the same physical time windows in the native graph
+            // and the independent writer. Neither diagnostic waives the
+            // original shipping-output assertion.
+            var evidence = [String]()
+            for start in [0.2, 1.1, 2.1] {
+                do { let value = try await mixRMS(player,start:start); evidence.append("preencode \(start)=\(value)") }
+                catch { evidence.append("preencode \(start) failed: " + error.localizedDescription) }
+            }
+            let alternative = root.appendingPathComponent("smooth-alternative.mp4")
+            do {
+                try await MediaPipeline.debugExactRender(prepared,to:alternative)
+                let retained = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-velocity-smooth-alternative.mp4")
+                if FileManager.default.fileExists(atPath: retained.path) { try FileManager.default.removeItem(at: retained) }
+                try FileManager.default.copyItem(at: alternative,to:retained)
+                for start in [0.2, 1.1, 2.1] {
+                    let value = try await DebugAudioMixSmoke.rms(alternative,start:start)
+                    evidence.append("exact \(start)=\(value)")
+                }
+            } catch { evidence.append("exact writer failed: " + error.localizedDescription) }
+            throw Failure(detail: "Smooth join actual MP4 failed: duration \(duration), contrasts \(early)/\(later), source \(present)/\(absent), preview \(preview), PCM \(quiet)/\(middle)/\(loud). " + evidence.joined(separator:" | "))
         }
-        let proof = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-velocity-smooth.mp4")
-        if FileManager.default.fileExists(atPath: proof.path) { try FileManager.default.removeItem(at: proof) }
-        try FileManager.default.copyItem(at: movie, to: proof)
         return " | VELOCITY_SMOOTH_JOIN_V1: eight eased native rational steps, \(mappings.count) exact audio mappings in \(tracks.count) lanes, 2.5s unchanged, caption at \(late), decoded and preview picture parity; PCM \(quiet)/\(middle)/\(loud). No continuous interpolation or pitch claim."
     }
 

@@ -169,6 +169,62 @@ public struct PhotoEdit: Equatable, Sendable {
         setFreeCrop(displayRegion: next)
     }
 
+    public struct CropContactDelta: Equatable, Sendable {
+        public let handle: CropHandle
+        public let dx: Double
+        public let dy: Double
+        public init(handle: CropHandle, dx: Double, dy: Double) {
+            self.handle = handle; self.dx = dx; self.dy = dy
+        }
+    }
+
+    /// Simultaneous corner input is evaluated once from the same oriented
+    /// baseline. Contacts on a shared edge contribute their average; the
+    /// rectangle never crosses, flips, or shrinks below one source pixel.
+    public mutating func adjustCrop(contacts: [CropContactDelta], width: Int, height: Int) {
+        guard !contacts.isEmpty, contacts.count <= 4,
+              contacts.allSatisfy({ $0.dx.isFinite && $0.dy.isFinite }),
+              CropHandle.allCases.allSatisfy({ handle in contacts.filter { $0.handle == handle }.count <= 1 }),
+              contacts.contains(where: { $0.dx != 0 || $0.dy != 0 }),
+              let (w, h, _) = geometry(width, height),
+              let region = cropRegion(width: width, height: height) else { return }
+        if contacts.count == 1, let contact = contacts.first {
+            adjustCrop(contact.handle, dx: contact.dx, dy: contact.dy, width: width, height: height)
+            return
+        }
+        guard !contacts.contains(where: { $0.handle == .move }) else { return }
+        // Canonical corner order prevents contact-delivery order from
+        // changing floating-point sums or the resulting source rectangle.
+        let ordered = CropHandle.allCases.compactMap { handle in contacts.first { $0.handle == handle } }
+        func mean(_ handles: [CropHandle], horizontal: Bool) -> Double? {
+            let values = ordered.filter { handles.contains($0.handle) }.map { horizontal ? $0.dx : $0.dy }
+            guard !values.isEmpty else { return nil }
+            return values.reduce(0) { $0 + $1 / Double(values.count) }
+        }
+        func axis(_ lo: Double, _ hi: Double, _ lowDelta: Double?, _ highDelta: Double?, pixels: Int) -> (Double, Double) {
+            let minimum = min(hi - lo, 1 / Double(pixels))
+            switch (lowDelta, highDelta) {
+            case (nil, nil): return (lo, hi)
+            case (let d?, nil): return (min(hi - minimum, max(0, lo + d)), hi)
+            case (nil, let d?): return (lo, max(lo + minimum, min(1, hi + d)))
+            case (let a?, let b?):
+                let l = min(1, max(0, lo + a)), r = min(1, max(0, hi + b))
+                if r - l >= minimum { return (l, r) }
+                let center = min(1 - minimum / 2, max(minimum / 2, (l + r) / 2))
+                return (max(0, center - minimum / 2), min(1, center + minimum / 2))
+            }
+        }
+        let x = axis(region.x, region.x + region.width,
+                     mean([.topLeft, .bottomLeft], horizontal: true),
+                     mean([.topRight, .bottomRight], horizontal: true), pixels: w)
+        let y = axis(region.y, region.y + region.height,
+                     mean([.topLeft, .topRight], horizontal: false),
+                     mean([.bottomLeft, .bottomRight], horizontal: false), pixels: h)
+        guard let next = UnitRegion(x: x.0, y: y.0, width: x.1 - x.0, height: y.1 - y.0),
+              next != region else { return }
+        setFreeCrop(displayRegion: next)
+    }
+
     /// A detector measures the upright original, not the current crop or
     /// display orientation. Preserve that exact source rectangle through
     /// every rotation/mirror without applying the inverse transform twice.

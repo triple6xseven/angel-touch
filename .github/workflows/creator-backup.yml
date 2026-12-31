@@ -1,0 +1,42 @@
+name: Backup interaction checks
+on:
+  push:
+    branches:
+      - 'codex/angel-creator-tools-backup-*'
+    paths:
+      - 'App/**'
+      - 'Sources/**'
+      - 'Tests/**'
+      - 'CreatorFixtures/Backup/**'
+      - 'creator-backup.yml'
+      - '.github/workflows/creator-backup.yml'
+permissions:
+  contents: read
+jobs:
+  mounted:
+    runs-on: macos-26
+    timeout-minutes: 55
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run isolated SwiftUI interactions
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen generate --spec creator-backup.yml
+          udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for r,g in sorted(json.load(sys.stdin)["devices"].items(),reverse=True) if ".iOS-" in r for d in g if d["name"].startswith("iPhone")))')
+          echo "Running on an iPhone Simulator ($udid)"
+          xcrun simctl boot "$udid"
+          xcodebuild -project BackupFixture.xcodeproj -scheme BackupFixture \
+            -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO \
+            -derivedDataPath "$RUNNER_TEMP/fixture" -resultBundlePath "$RUNNER_TEMP/Backup.xcresult" -configuration Debug test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: Backup-Interactions
+          path: ${{ runner.temp }}/Backup.xcresult
+          retention-days: 7

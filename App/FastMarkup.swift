@@ -975,7 +975,7 @@ private struct MarkupSurface:View {
 /// UIKit gesture recognizers own the simultaneous two-finger stream. Adding a
 /// second finger cancels the tentative ink; the tail of a pinch cannot become
 /// a new mark. The shared photo retouch touch surface remains untouched.
-private struct MarkupTouchSurface:UIViewRepresentable {
+struct MarkupTouchSurface:UIViewRepresentable {
     enum Event {case began(CGPoint),moved(CGPoint),ended(CGPoint),cancelled,pan(CGPoint),zoom(Double),rotate(Double),rotationEnded}
     let handle:(Event)->Void
     func makeUIView(context:Context)->TouchView {let v=TouchView(frame:.zero);v.handle=handle;return v}
@@ -985,7 +985,7 @@ private struct MarkupTouchSurface:UIViewRepresentable {
         private weak var ink:UITouch?
         private var navigators:[UIGestureRecognizer]=[]
         override init(frame:CGRect) {
-            super.init(frame:frame);isMultipleTouchEnabled=true;backgroundColor = .clear
+            super.init(frame:frame);isMultipleTouchEnabled=true;isOpaque=false;backgroundColor = .clear
             let pan=UIPanGestureRecognizer(target:self,action:#selector(panned(_:)));pan.minimumNumberOfTouches=2;pan.maximumNumberOfTouches=2
             let pinch=UIPinchGestureRecognizer(target:self,action:#selector(pinched(_:)))
             let rotation=UIRotationGestureRecognizer(target:self,action:#selector(rotated(_:)))

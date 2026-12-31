@@ -13,6 +13,15 @@ final class PhotoAdjustmentGestureTests: XCTestCase {
     private func value(_ element: XCUIElement) -> Double? {
         (element.value as? String).flatMap(Double.init)
     }
+    private func select(_ tool: String, app: XCUIApplication) -> Bool {
+        let identifier = "photo.tool." + tool
+        let button = app.buttons[identifier]
+        let rail = app.scrollViews.containing(.button, identifier: identifier).firstMatch
+        for _ in 0..<4 where !button.isHittable { rail.swipeLeft() }
+        guard wait("Tool unavailable: " + tool, { button.exists && button.isHittable }) else { return false }
+        button.tap()
+        return wait("Tool not selected: " + tool, { button.isSelected })
+    }
     func testNativeAdjustmentDragAcrossThemes() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
@@ -40,8 +49,14 @@ final class PhotoAdjustmentGestureTests: XCTestCase {
                 let start = control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
                 let move = control.frame.width * (precision ? -0.28 : 0.28)
                 start.press(forDuration: 0.08, thenDragTo: start.withOffset(CGVector(dx: move, dy: 0)))
-                guard wait("Actual drag did not change exposure", { (self.value(readout) ?? 0) > 0.20 }),
-                      let changed = value(readout) else { return }
+                // Keep one real drag; never substitute a tap or repeat the
+                // edit. Build 280's recording showed the value move, while
+                // the AX host failed to report idle and the readout query
+                // timed out. Await the actual readout, not host idleness.
+                let mode = "glass=\(glass) precision=\(precision)"
+                guard wait("Actual drag did not change exposure (" + mode + ")", timeout: 100, {
+                    readout.exists && (self.value(readout) ?? 0) > 0.20
+                }), let changed = value(readout) else { return }
                 guard wait("Undo unavailable after drag", { undo.exists && undo.isHittable && undo.isEnabled }) else { return }
                 undo.tap()
                 guard wait("One Undo did not restore original exposure", { self.value(readout) == 0 }) else { return }
@@ -53,5 +68,33 @@ final class PhotoAdjustmentGestureTests: XCTestCase {
                 app.terminate()
             }
         }
+    }
+
+    func testNativeCropCornerAndUndo() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--angel-photo-switch-ui-test","--angel-slider-classic","--angel-slider-legacy","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch()
+        let stage = app.descendants(matching: .any)["photo.preview.stage"]
+        guard wait("Photo fixture not mounted", timeout:100,{stage.exists && stage.frame.height>100}),select("crop",app:app) else{return}
+        let crop=app.descendants(matching:.any)["photo.crop.frame"]
+        guard wait("Editable crop surface missing",{crop.exists && crop.isHittable && crop.value as? String=="0,0,128,101"}) else{return}
+        // Same 18-point viewport inset and 128×101 fixture as PhotoCropFrameCanvas.
+        let w=min(crop.frame.width-18,(crop.frame.height-18)*128/101)
+        let h=w*101/128
+        let start=app.coordinate(withNormalizedOffset:.zero).withOffset(CGVector(dx:crop.frame.midX-w/2-app.frame.minX,dy:crop.frame.midY-h/2-app.frame.minY))
+        start.press(forDuration:0.08,thenDragTo:start.withOffset(CGVector(dx:22,dy:22)))
+        guard wait("Actual crop corner did not resize",{(crop.value as? String) != "0,0,128,101" && self.appCropValid(crop)}) else{return}
+        let undo=app.buttons["photo.undo"]
+        guard wait("Undo not available",{undo.exists && undo.isEnabled && undo.isHittable}) else{return}
+        undo.tap()
+        guard wait("Crop gesture did not undo as one edit",{crop.value as? String=="0,0,128,101"}) else{return}
+    }
+    private func appCropValid(_ crop: XCUIElement) -> Bool {
+        guard let text=crop.value as? String else{return false}
+        let numbers=text.split(separator:",").compactMap{Int($0)}
+        return numbers.count==4 && numbers[0]>0 && numbers[1]>0 &&
+            numbers[0]+numbers[2]==128 && numbers[1]+numbers[3]==101
     }
 }

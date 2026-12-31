@@ -204,8 +204,11 @@ enum PortableDraftArchive {
         var mapping: [UUID: UUID] = [:]
         for (expected, path) in zip(unpacked.manifest.project.assets, unpacked.files) {
             try Task.checkCancellation()
-            let observed = try await MediaPipeline.importFile(path)
+            var observed = try await MediaPipeline.importFile(path)
             imported.append(observed)
+            if expected.kind == .subjectMatte,observed.kind == .video {
+                observed.kind = .subjectMatte
+            }
             guard observed.kind == expected.kind,
                   (expected.kind == .image ? observed.durationTicks == 1800 : observed.durationTicks == expected.durationTicks)
             else { throw Issue.mediaMismatch }

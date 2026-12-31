@@ -134,6 +134,10 @@ public struct PortableDraftManifest: Codable, Equatable, Sendable {
         for i in copy.clips.indices {
             guard let id = mapping[copy.clips[i].assetID] else { throw Issue.invalidMapping }
             copy.clips[i].assetID = id
+            if let matte=copy.clips[i].subjectMatte {
+                guard let fresh=mapping[matte.assetID] else{throw Issue.invalidMapping}
+                copy.clips[i].subjectMatte=matte.remapped(fresh)
+            }
         }
         try copy.validate()
         return copy

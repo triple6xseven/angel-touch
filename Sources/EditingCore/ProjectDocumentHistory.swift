@@ -5,8 +5,20 @@ import Foundation
 /// list. Storage must persist the resulting full document atomically.
 public struct ProjectDocumentHistory: Sendable {
     public private(set) var current: ProjectDocument
-    private var past: [ProjectDocument] = []
-    private var future: [ProjectDocument] = []
+    public struct BatchBookmark: Sendable {
+        public let sequenceID: UUID
+        public let before: TimelineSelection
+        public let after: TimelineSelection
+        public init(sequenceID: UUID, before: TimelineSelection, after: TimelineSelection) {
+            self.sequenceID=sequenceID;self.before=before;self.after=after
+        }
+    }
+    private struct Entry: Sendable {
+        let document: ProjectDocument
+        let batch: BatchBookmark?
+    }
+    private var past: [Entry] = []
+    private var future: [Entry] = []
     private let capacity: Int
 
     public init(_ document: ProjectDocument, capacity: Int = 30) throws {
@@ -25,8 +37,11 @@ public struct ProjectDocumentHistory: Sendable {
         case mediaCatalog
     }
 
-    public var undoImpact: Impact? { past.last.map { Self.impact(from: current, to: $0) } }
-    public var redoImpact: Impact? { future.last.map { Self.impact(from: current, to: $0) } }
+    public var undoImpact: Impact? { past.last.map { Self.impact(from: current, to: $0.document) } }
+    public var redoImpact: Impact? { future.last.map { Self.impact(from: current, to: $0.document) } }
+
+    public var undoBatch: BatchBookmark? { past.last?.batch }
+    public var redoBatch: BatchBookmark? { future.last?.batch }
 
     private static func impact(from source: ProjectDocument, to destination: ProjectDocument) -> Impact {
         let before = Dictionary(uniqueKeysWithValues: source.sequences.map { ($0.id, $0) })
@@ -42,7 +57,7 @@ public struct ProjectDocumentHistory: Sendable {
         }
         if !changedAssets.isEmpty {
             for sequence in source.sequences + destination.sequences where
-                sequence.clips.contains(where: { changedAssets.contains($0.assetID) }) {
+                sequence.clips.contains(where: { changedAssets.contains($0.assetID) || ($0.subjectMatte.map {changedAssets.contains($0.assetID)} ?? false) }) {
                 changed.insert(sequence.id)
             }
         }
@@ -57,22 +72,23 @@ public struct ProjectDocumentHistory: Sendable {
         try current.select(id)
     }
 
-    public mutating func edit(_ body: (inout ProjectDocument) throws -> Void) throws {
+    public mutating func edit(batch: BatchBookmark? = nil, _ body: (inout ProjectDocument) throws -> Void) throws {
         var next = current
         try body(&next)
         try next.validate()
         guard next != current else { return }
         if capacity > 0 {
             if past.count == capacity { past.removeFirst() }
-            past.append(current)
+            past.append(Entry(document:current,batch:batch))
         }
         current = next
         future.removeAll(keepingCapacity: true)
     }
 
     public mutating func undo() {
-        guard var prior = past.popLast() else { return }
-        future.append(current)
+        guard let entry=past.popLast() else { return }
+        var prior=entry.document
+        future.append(Entry(document:current,batch:entry.batch))
         // Keep the viewed sequence if it still exists in the restored state.
         // If a sequence creation itself was undone, its prior active ID wins.
         try? prior.select(current.activeSequenceID)
@@ -80,8 +96,9 @@ public struct ProjectDocumentHistory: Sendable {
     }
 
     public mutating func redo() {
-        guard var next = future.popLast() else { return }
-        past.append(current)
+        guard let entry=future.popLast() else { return }
+        var next=entry.document
+        past.append(Entry(document:current,batch:entry.batch))
         try? next.select(current.activeSequenceID)
         current = next
     }
