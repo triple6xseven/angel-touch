@@ -154,3 +154,24 @@ bytes and path. Clean up only the fixture imports. Native typecheck, actual
 XCTest and physical-device timing are still required; isolated Linux
 parse only does not constitute a native receipt. Do not run a new native
 job until the shared Mac queue permits it.
+
+### Snapshot-bound picture cut-list review
+
+`PictureCutListReview` now prepares the existing strict OTIO exporter on an
+immutable, bounded Project plus the host's project key, sequence identity,
+workspace epoch, edit revision and request identity. Only counts, duration,
+rate and byte count are exposed for review. The share-data and local-relink
+methods separately require the *current* graph and context. Identical offline
+JSON does not establish source identity: a same-timing replacement asset or
+an unused catalog change can produce identical bytes and must still invalidate
+the previous review. Similarly, reopening, switching sequences, undoing to
+identical values or superseding a request needs a new context token.
+
+Host contract: prepare off the main actor, compare against live context on
+return, stage **only** the returned Data in the existing private output lease,
+and recheck the review immediately before passing that lease to ShareLink.
+Discard stale or cancelled staging via the existing host cleanup. Do not
+stage or share the local alias map, and do not cache/share a previous naked
+Data value after another edit. This does not inspect source file bytes,
+create a share sheet, manage temporary files, or prove another NLE's import.
+The mounted host integration remains a separate qualification.
