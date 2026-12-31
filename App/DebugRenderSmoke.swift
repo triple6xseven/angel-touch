@@ -147,8 +147,8 @@ enum DebugRenderSmoke {
         try DebugAudioMixSmoke.writeDiagnosticWave(toneURL,frequency:733,early:0.23,later:0.23,length:3)
         let tone=try await MediaPipeline.importFile(toneURL)
         defer { try? MediaPipeline.discardUncommittedImport(tone) }
-        let audio=Clip(assetID:tone.id,sourceDurationTicks:1800,track:1)
-        let base=try await MediaPipeline.prepare(Project(assets:[asset,tone],clips:[clip,audio],canvasWidth:320,canvasHeight:180))
+        let zoneAudio=Clip(assetID:tone.id,sourceDurationTicks:1800,track:1)
+        let base=try await MediaPipeline.prepare(Project(assets:[asset,tone],clips:[clip,zoneAudio],canvasWidth:320,canvasHeight:180))
         let baseURL=root.appendingPathComponent("zone-source.mp4")
         try await MediaPipeline.export(base,to:baseURL)
         let embedded=try await MediaPipeline.importFile(baseURL)
