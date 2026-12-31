@@ -24,12 +24,27 @@ public struct ExportTrackCoverage: Sendable {
     }
 
     /// CoreMedia can emit buffer-only control events without samples.
-    /// Both observed clock forms contribute no coverage. The native caller
+    /// Observed untimed and presentation-boundary events contribute no coverage. The native caller
     /// must corroborate the compressed interval proof with decoded pictures
     /// when a control candidate was encountered; no event is a media frame.
     public struct PacketAdmission: Sendable {
         public enum Kind: Equatable, Sendable { case media, videoControlCandidate, invalid }
-        public enum Clock: Equatable, Sendable { case zero, invalidZeroStorage, other }
+        public enum Clock: Equatable, Sendable { case zero, invalidZeroStorage, presentationBoundary, other }
+        /// Classify an exact presentation timestamp, without rounding it into range.
+        public static func clock(value: Int64, scale: Int32, epoch: Int64,
+                                 valid: Bool, numeric: Bool, expectedTicks: Int64) -> Clock {
+            guard epoch == 0, expectedTicks > 0 else { return .other }
+            if !valid && value == 0 && scale == 0 { return .invalidZeroStorage }
+            guard numeric, valid, scale > 0, value >= 0 else { return .other }
+            if value == 0 { return .zero }
+            // Compare rational values exactly, even near Int64.max. A clock
+            // slightly beyond the movie must not round into the valid range.
+            let position = value.multipliedFullWidth(by: Int64(Project.timescale))
+            let boundary = expectedTicks.multipliedFullWidth(by: Int64(scale))
+            let inRange = position.high < boundary.high ||
+                (position.high == boundary.high && position.low <= boundary.low)
+            return inRange ? .presentationBoundary : .other
+        }
         public private(set) var controlCount = 0
         public var requiresDecodedProof: Bool { controlCount > 0 }
         public init() {}

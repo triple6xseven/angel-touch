@@ -141,10 +141,11 @@ enum ExportTrackCoverageCheck {
         }
     }
 
-    private static func eventClock(_ pts: CMTime) -> ExportTrackCoverage.PacketAdmission.Clock {
-        if pts.isNumeric && pts.epoch == 0 && pts == .zero { return .zero }
-        if !pts.isValid && pts.value == 0 && pts.timescale == 0 && pts.epoch == 0 { return .invalidZeroStorage }
-        return .other
+    private static func eventClock(_ pts: CMTime, proof: ExportTrackCoverage) -> ExportTrackCoverage.PacketAdmission.Clock {
+        ExportTrackCoverage.PacketAdmission.clock(
+            value: pts.value, scale: pts.timescale, epoch: pts.epoch,
+            valid: pts.isValid, numeric: pts.isNumeric,
+            expectedTicks: proof.end / Int64(ExportTrackCoverage.timescale / Project.timescale))
     }
 
     private static func hasPayload(_ sample: CMSampleBuffer, bytes: Int) -> Bool {
@@ -184,7 +185,7 @@ enum ExportTrackCoverageCheck {
                 } else {
                     let bytes = CMSampleBufferGetTotalSampleSize(sample)
                     guard controls.classify(samples:count,bytes:bytes,ready:CMSampleBufferDataIsReady(sample),
-                        clock:eventClock(pts),zeroDuration:duration.isNumeric && duration == .zero, video:true,
+                        clock:eventClock(pts, proof: proof),zeroDuration:duration.isNumeric && duration == .zero, video:true,
                         payload:hasPayload(sample,bytes:bytes),
                         droppedFrame:hasDroppedFrame(sample)) == .videoControlCandidate else {
                         throw Failure("The decoded export contains an unreadable video frame.")
@@ -210,7 +211,7 @@ enum ExportTrackCoverageCheck {
         let pts=CMSampleBufferGetOutputPresentationTimeStamp(sample)
         let duration=CMSampleBufferGetOutputDuration(sample)
         switch admission.classify(samples: count, bytes: bytes, ready: ready,
-                                  clock: eventClock(pts),
+                                  clock: eventClock(pts, proof: proof),
                                   zeroDuration: duration.isNumeric && duration == .zero,
                                   video: kind == .video,
                                   payload: hasPayload(sample,bytes:bytes),
