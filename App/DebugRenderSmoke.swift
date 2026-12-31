@@ -28,6 +28,9 @@ enum DebugRenderSmoke {
                                     appropriateFor: nil, create: true)
             let receipt = folder.appendingPathComponent("ZXC-smoke-receipt.json")
             try? fm.removeItem(at: receipt)
+            for name in ["Angel-multizone-export.png", "Angel-multizone-export.mp4"] {
+                try? fm.removeItem(at: folder.appendingPathComponent(name))
+            }
             var okay = false
             do {
                 try await qualify(observations: &observed)
@@ -182,6 +185,17 @@ enum DebugRenderSmoke {
               try Data(contentsOf:MediaPipeline.mediaURL(for:embedded))==unchanged,
               try Data(contentsOf:source)==bytesBeforePhotoCrop else {
             throw Failure(message:"Four-window export altered source or clock.")
+        }
+        // Preserve the exact qualified media before the scratch directory is
+        // removed. These are rendered outputs, not screenshots of the editor.
+        let evidence = try fm.url(for: .documentDirectory, in: .userDomainMask,
+                                  appropriateFor: nil, create: true)
+        for (file, name) in [(fourPNG, "Angel-multizone-export.png"), (fourURL, "Angel-multizone-export.mp4")] {
+            let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size > 0, size <= 8 * 1024 * 1024 else {
+                throw Failure(message: "Four-window render witness exceeded fixture byte budget.")
+            }
+            try Data(contentsOf: file).write(to: evidence.appendingPathComponent(name), options: .atomic)
         }
         observations.append("MULTIZONE_FOUR_V1: actual 320×320 MP4 and same-time PNG with four source regions, original bytes, single authored clock and embedded PCM level preserved.")
 

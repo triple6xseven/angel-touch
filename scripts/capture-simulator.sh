@@ -276,13 +276,18 @@ for marker in ("CINEMATIC_LOOKS_V1", "MARKUP_PNG_V1", "MARKUP_CROP_V2", "PIXELSN
         sys.exit("Missing required photo integration proof: " + marker)
 print("Native render, retouch, background blur, Photo Studio crop and fast crop batch smoke receipts passed")
 PY
-for name in ZXC-camera-path-red.png ZXC-camera-path-green.png Angel-markup-source.png Angel-markup-result.png Angel-quick-photo-cutout.png Angel-quick-photo-sticker.png Angel-quick-photo-rotated.png Angel-quick-photo-left.png Angel-quick-photo-right.png Angel-quick-photo-queued.png; do
+for name in ZXC-camera-path-red.png ZXC-camera-path-green.png Angel-markup-source.png Angel-markup-result.png Angel-quick-photo-cutout.png Angel-quick-photo-sticker.png Angel-quick-photo-rotated.png Angel-quick-photo-left.png Angel-quick-photo-right.png Angel-quick-photo-queued.png Angel-multizone-export.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   file -b "$actual" | grep -q '^PNG image data,'
   [[ "$(stat -f '%z' "$actual")" -le 4000000 ]] || exit 1
   cp "$actual" "$OUT/$name"
 done
+# Exact verified rendered output, separate from the mounted UI screenshots.
+four_movie="$DATA/Documents/Angel-multizone-export.mp4"
+wait_file "$four_movie" 30
+[[ "$(stat -f '%z' "$four_movie")" -le 8388608 ]] || exit 1
+cp "$four_movie" "$OUT/Angel-multizone-export.mp4"
 highlight="$DATA/Documents/ZXC-highlight-receipt.json"
 # On the standard Intel runner the 112 native OCR samples can each take
 # several seconds. The former 420s budget expired while Vision was still
