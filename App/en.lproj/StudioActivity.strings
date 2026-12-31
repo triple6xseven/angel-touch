@@ -53,3 +53,5 @@
 "Exports waiting · %lld" = "Exports waiting · %lld";
 "Export queue paused · %lld waiting" = "Export queue paused · %lld waiting";
 "Resume or stop the queue to unlock media tasks." = "Resume or stop the queue to unlock media tasks.";
+"On" = "On";
+"Off" = "Off";

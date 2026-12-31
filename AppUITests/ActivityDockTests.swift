@@ -17,11 +17,17 @@ final class ActivityDockTests: XCTestCase {
         let original = add.frame
         XCTAssertFalse(app.buttons["activity.open"].exists)
         tray.tap()
-        let toggle = app.switches["workspace.activity.toggle"]
+        let toggle = app.buttons["workspace.activity.toggle"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
-        XCTAssertEqual(toggle.value as? String, "0")
-        toggle.tap()
-        XCTAssertEqual(toggle.value as? String, "1")
+        XCTAssertEqual(toggle.value as? String, "Off")
+        XCTAssertTrue(toggle.isHittable)
+        XCTAssertGreaterThanOrEqual(toggle.frame.height, 44)
+        // One tap on the visible trailing indicator must activate the
+        // full row; do not retry an event that might have been delivered.
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        let enabled = NSPredicate(format: "value == %@", "On")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: enabled, object: toggle)],
+                                      timeout: 8), .completed, "One activation must enable the widget.")
         app.buttons["Done"].tap()
         let mini = app.buttons["activity.open"]
         let restore = app.buttons["activity.restore"]
@@ -50,8 +56,12 @@ final class ActivityDockTests: XCTestCase {
         XCTAssertTrue(add.isHittable)
         tray.tap()
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
-        toggle.tap()
-        XCTAssertEqual(toggle.value as? String, "0")
+        XCTAssertEqual(toggle.value as? String, "On")
+        // The text side is the same target, not a second control.
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.16, dy: 0.5)).tap()
+        let disabled = NSPredicate(format: "value == %@", "Off")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: disabled, object: toggle)],
+                                      timeout: 8), .completed, "One activation must disable the widget.")
         app.buttons["Done"].tap()
         XCTAssertFalse(mini.exists)
     }

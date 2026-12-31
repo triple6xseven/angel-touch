@@ -2949,7 +2949,12 @@ struct EditorView: View {
                 openProjects()
                 returnHomeFromProjects()
                 let marker = FileManager.default.temporaryDirectory.appendingPathComponent("angel-home-ready")
+                // This is the private cold-start route, not a second media
+                // restore. The preceding navigation fixture already proves
+                // reopening/closing the saved project and unchanged bytes.
                 let ok = !desk.isProjectOpen && showHomeWhenClosed && palette.theme == .cuteAngel &&
+                    desk.project.clips.isEmpty && desk.player.currentItem == nil &&
+                    desk.drafts.contains(where: { $0.id == WorkspaceProjects.legacyID }) &&
                     UserDefaults.standard.string(forKey: EditorTheme.storageKey) == EditorTheme.cuteAngel.rawValue
                 try? Data((ok ? "ready" : "failed").utf8).write(to: marker, options: .atomic)
             }
@@ -4187,23 +4192,29 @@ struct EditorView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        Button { showActivityDock.toggle() } label: {
+                    // A single full-width activation target, including the
+                    // indicator. No adjacent or nested switch recognizer can
+                    // intercept the tap during sheet presentation.
+                    Button { showActivityDock.toggle() } label: {
+                        HStack(spacing: 8) {
                             Label(actText("Floating task widget"), systemImage: "pip")
-                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                .contentShape(Rectangle())
+                            Spacer(minLength: 8)
+                            Capsule()
+                                .fill(showActivityDock ? palette.mint : Color.secondary.opacity(0.45))
+                                .overlay(alignment: showActivityDock ? .trailing : .leading) {
+                                    Circle().fill(Color.white).frame(width: 26, height: 26)
+                                        .padding(3)
+                                }
+                                .frame(width: 52, height: 32)
+                                .accessibilityHidden(true)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityHidden(true)
-                        Toggle(isOn: $showActivityDock) {
-                            Text(actText("Floating task widget"))
-                        }
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .frame(minWidth: 51, minHeight: 44)
-                        .accessibilityLabel(actText("Floating task widget"))
-                        .accessibilityIdentifier("workspace.activity.toggle")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(actText("Floating task widget"))
+                    .accessibilityValue(actText(showActivityDock ? "On" : "Off"))
+                    .accessibilityIdentifier("workspace.activity.toggle")
                     if let progress = desk.scanStatus {
                         EditorTaskBar(title: progress.title, completed: progress.completed, total: progress.total,
                                       cancel: desk.cancelScan)

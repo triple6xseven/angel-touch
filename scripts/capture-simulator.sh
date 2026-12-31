@@ -91,11 +91,14 @@ xcrun simctl status_bar "$DEVICE" override --time '9:41' --dataNetwork wifi \
   --batteryState discharging --batteryLevel 100 || true
 launch() {
   local result
-  if (( $# > 0 )) && [[ "$1" != "--angel-startup-private" && "$1" != "--angel-startup-resume" && "$1" != "--angel-fast-crop-home-demo" && "$1" != "--angel-markup-demo" ]]; then
-    result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" --angel-use-demo-workspace "$@")
-  else
-    result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" "$@")
-  fi
+  case "${1:-}" in
+    ""|--angel-startup-private|--angel-startup-resume|--angel-fast-crop-home-demo|--angel-markup-demo|--angel-home-demo|--angel-export-studio-smoke)
+      result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" "$@")
+      ;;
+    *)
+      result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" --angel-use-demo-workspace "$@")
+      ;;
+  esac
   echo "$result"
   PID=$(printf '%s\n' "$result" | awk -F ': ' -v id="$BUNDLE_ID" '$1 == id {print $2}')
   [[ "$PID" =~ ^[0-9]+$ ]] || { echo "simctl did not report an app PID" >&2; exit 1; }
@@ -519,6 +522,21 @@ print("Native playback speed, velocity and freeze frame smoke receipt passed")
 PYSPEED
 assert_alive
 
+# Actual shipping export queue qualification (not a fixture-only app).
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-export-studio-smoke
+export_studio="$DATA/tmp/angel-export-studio-receipt.json"
+wait_file "$export_studio" 600
+cp "$export_studio" "$OUT/Angel-export-studio-receipt.json"
+python3 - "$OUT/Angel-export-studio-receipt.json" <<'PYEXPORT'
+import json,sys
+receipt=json.load(open(sys.argv[1]))
+if receipt.get("ok") is not True or not all(any(marker in item for item in receipt.get("observations", []))
+                                        for marker in ("EXPORT_STUDIO_V1", "EXPORT_PAUSED_PRESENTATION_V1", "DECODED_EXPORT_COVERAGE_V1", "DECODED_PTS_WITNESS_V1", "DECODED_PCM_COVERAGE_V1")):
+    sys.exit("Native Export Studio qualification failed: " + repr(receipt))
+PYEXPORT
+assert_alive
+
 # Cold-start privacy must be measured with an existing valid project.
 # These two launches intentionally do not use the DEBUG demo bypass.
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
@@ -719,21 +737,6 @@ sleep 2
 screenshot "$OUT/31-independent-sequences.png"
 cp "$DATA/tmp/angel-sequence-ready" "$OUT/Angel-sequence-ready.txt"
 
-
-# Actual shipping export queue qualification (not a fixture-only app).
-xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
-launch --angel-export-studio-smoke
-export_studio="$DATA/tmp/angel-export-studio-receipt.json"
-wait_file "$export_studio" 600
-cp "$export_studio" "$OUT/Angel-export-studio-receipt.json"
-python3 - "$OUT/Angel-export-studio-receipt.json" <<'PYEXPORT'
-import json,sys
-receipt=json.load(open(sys.argv[1]))
-if receipt.get("ok") is not True or not all(any(marker in item for item in receipt.get("observations", []))
-                                        for marker in ("EXPORT_STUDIO_V1", "EXPORT_PAUSED_PRESENTATION_V1", "DECODED_EXPORT_COVERAGE_V1", "DECODED_PTS_WITNESS_V1", "DECODED_PCM_COVERAGE_V1")):
-    sys.exit("Native Export Studio qualification failed: " + repr(receipt))
-PYEXPORT
-assert_alive
 
 # Both mounted interaction and independent render receipts must qualify.
 [[ "$MOUNTED_GESTURES_STATUS" -eq 0 ]] || { echo 'Mounted gesture qualification failed; inspect retained XCTest result' >&2; exit 1; }
