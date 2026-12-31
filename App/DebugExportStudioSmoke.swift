@@ -197,6 +197,14 @@ enum DebugExportStudioSmoke {
                 captionFailures.append(name + " " + error.localizedDescription)
             }
         }
+        do {
+            try await checkCaptioned(source, root: root, moving: false, forcePrefix: true)
+            try checkOriginals("caption.forcedPrefix.SHA256")
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            captionFailures.append("forced 41-frame prefix " + error.localizedDescription)
+        }
         try await atStage("outputSwap") { try await checkSwappedOutput(source, root: root) }
         try await atStage("pausedWrite") { try await checkPausedFailure(source, root: root) }
         try await atStage("staging") { try checkInterruptedStaging(source, root: root) }
@@ -205,7 +213,7 @@ enum DebugExportStudioSmoke {
         try await atStage("sourceSwap") { try await checkChangedSource(source, root: root, pictureURL: originals[0]) }
         try checkOriginals("final.SHA256")
         if !captionFailures.isEmpty { throw Failure("caption", captionFailures.joined(separator: " | ")) }
-        return "EXPORT_PAUSED_PRESENTATION_V1: actual paused batch holds the lease with one waiting job; static status and real widget item/open route, staged title, resumed job and final drain distinguished. | DECODED_EXPORT_COVERAGE_V1: compressed and independently decoded video coverage, delayed audio control. | DECODED_PTS_WITNESS_V1: actual decoded picture with duration metadata omitted, exact packet timestamp extent, duplicate refused. | DECODED_PCM_COVERAGE_V1: actual independent PCM bytes and exact output interval verification with delayed sound. | QUEUED_VIDEO_RETRY_V1: actual truncated picture rejected, alternate render with exact original graph checked by decoded terminal picture and PCM. | QUEUED_SUFFIX_41_V1: genuine independent 41-frame video-only prefix, 19 missing ticks generated from original graph, independently decoded 60/60 exact picture ticks and dimensions. | EXPORT_STUDIO_V1 verified serial 320×180 and 320×320 MP4s, fit borders, decoded colors, timed captions on static and moving photos (60/60 each) and PCM, original SHA-256, delayed sound, truncated audio rejection, edit-bound receipts, paused reorder, failed write, targeted cancel, stale tap, source labels, expiry, interrupted retry, competing editor, swapped file and recovered movie."
+        return "EXPORT_PAUSED_PRESENTATION_V1: actual paused batch holds the lease with one waiting job; static status and real widget item/open route, staged title, resumed job and final drain distinguished. | DECODED_EXPORT_COVERAGE_V1: compressed and independently decoded video coverage, delayed audio control. | DECODED_PTS_WITNESS_V1: actual decoded picture with duration metadata omitted, exact packet timestamp extent, duplicate refused. | DECODED_PCM_COVERAGE_V1: actual independent PCM bytes and exact output interval verification with delayed sound. | QUEUED_VIDEO_RETRY_V1: actual truncated picture rejected, alternate render with exact original graph checked by decoded terminal picture and PCM. | QUEUED_SUFFIX_41_V1: genuine independent 41-frame video-only prefix, 19 missing ticks generated from original graph, independently decoded 60/60 exact picture ticks and dimensions. | QUEUED_CAPTION_SUFFIX_V1: actual static caption queue with independent 41-frame picture prefix, decoded 60/60, active caption at recovered tick 880 and absent at 900, PCM and original bytes preserved. | EXPORT_STUDIO_V1 verified serial 320×180 and 320×320 MP4s, fit borders, decoded colors, timed captions on static and moving photos (60/60 each) and PCM, original SHA-256, delayed sound, truncated audio rejection, edit-bound receipts, paused reorder, failed write, targeted cancel, stale tap, source labels, expiry, interrupted retry, competing editor, swapped file and recovered movie."
     }
 
     /// Keep a same-size replacement distinct from a verified receipt.
@@ -246,7 +254,8 @@ enum DebugExportStudioSmoke {
         }
     }
 
-    private static func checkCaptioned(_ snapshot: BackgroundExportSnapshot, root: URL, moving: Bool) async throws {
+    private static func checkCaptioned(_ snapshot: BackgroundExportSnapshot, root: URL, moving: Bool,
+                                       forcePrefix: Bool = false) async throws {
         var project = snapshot.project
         guard let audio = project.assets.firstIndex(where: { $0.kind == .audio }) else {
             throw Failure("caption.source", "missing audio, assets=\(project.assets.count)")
@@ -271,7 +280,12 @@ enum DebugExportStudioSmoke {
               plan.intervals[0].startTicks == 300, plan.intervals[0].endTicks == 900 else {
             throw Failure("caption.plan", "expected one interval [300,900) in 1200 ticks")
         }
-        let queue = BackgroundMovieQueue(directory: root.appendingPathComponent(moving ? "caption-moving" : "caption-static"))
+        let directory = root.appendingPathComponent(forcePrefix ? "caption-forced-prefix" : (moving ? "caption-moving" : "caption-static"))
+        let queue = BackgroundMovieQueue(directory: directory)
+        if forcePrefix {
+            guard !moving else { throw Failure("caption.prefix", "The independent prefix is the static original graph.") }
+            queue.debugCaptionPicturePrefix = root.appendingPathComponent("reader-41-of-60.mp4")
+        }
         guard queue.start(captioned) else { throw Failure("caption.start", describe(queue)) }
         await queue.waitForCurrent()
         guard let movie = queue.receipts.first, movie.snapshot == captioned,

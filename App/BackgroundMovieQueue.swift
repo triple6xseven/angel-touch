@@ -59,6 +59,7 @@ final class BackgroundMovieQueue: ObservableObject {
 
 #if DEBUG
     private var usesDefaultDirectory = false
+    var debugCaptionPicturePrefix: URL?
     var debugBeforePublication: (() throws -> Void)?
     func debugStorage() throws -> ExportMovieFiles {
         guard let files, !running else { throw ExportIssue.state }
@@ -505,7 +506,14 @@ final class BackgroundMovieQueue: ObservableObject {
             phase = .rendering
             let url = try files.create(job)
             created = true
+#if DEBUG
+            let prefix = debugCaptionPicturePrefix
+            debugCaptionPicturePrefix = nil
+            try await MediaPipeline.export(render, to: url, captionPlan: caption, queuedCoverageRecovery: true,
+                                           debugCaptionPicturePrefix: prefix)
+#else
             try await MediaPipeline.export(render, to: url, captionPlan: caption, queuedCoverageRecovery: true)
+#endif
             try files.pinOutput(job)
             try Task.checkCancellation()
             try state.advance(job.id, to: .checking)

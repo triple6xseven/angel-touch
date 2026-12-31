@@ -1132,7 +1132,7 @@ enum MediaPipeline {
             let overlay = CaptionFrameOverlay.clean(width: width, height: height, durationTicks: ticks)
             try await CaptionBurnExport.export(composition: prepared.composition, visuals: prepared.visuals,
                 audioMix: prepared.audioMix, duration: prepared.duration, overlay: overlay,
-                blackOnly: !prepared.hasPicture, to: scratch, queuedVideoRetry: true,
+                blackOnly: !prepared.hasPicture, to: scratch, boundedQueuedSuffixRecovery: true,
                 debugPicturePrefix: debugPicturePrefix)
             try await ExportTrackCoverageCheck.verify(original: prepared.composition, output: scratch,
                                                       expectedTicks: ticks, forceDecodedVideo: true, forceDecodedAudio: true)
@@ -1141,10 +1141,18 @@ enum MediaPipeline {
     }
 
     static func export(_ prepared: PreparedMedia, to destination: URL,
-                       captionPlan: CaptionBurnPlan? = nil, queuedCoverageRecovery: Bool = false) async throws {
+                       captionPlan: CaptionBurnPlan? = nil, queuedCoverageRecovery: Bool = false,
+                       debugCaptionPicturePrefix: URL? = nil) async throws {
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4" else {
             throw PipelineIssue.unsupported("Choose a local MP4 export destination.")
         }
+#if DEBUG
+        guard debugCaptionPicturePrefix == nil || (captionPlan != nil && queuedCoverageRecovery) else {
+            throw PipelineIssue.cannotRender
+        }
+#else
+        guard debugCaptionPicturePrefix == nil else { throw PipelineIssue.cannotRender }
+#endif
         let fm = FileManager.default
         guard !fm.fileExists(atPath: destination.path) else { throw PipelineIssue.alreadyExists }
         let scratch = destination.deletingLastPathComponent()
@@ -1175,10 +1183,20 @@ enum MediaPipeline {
             // deliberately no AVAssetExportSession fallback: a captioned
             // request cannot silently produce a clean MP4.
             defer { withExtendedLifetime(overlay) {} }
-            try await CaptionBurnExport.export(composition: prepared.composition,
+            let bounded = CaptionFrameSequence.permitsQueuedSuffixRecovery(durationTicks: plan.durationTicks,
+                withinUHD: !resolution.exceedsUHD, queued: queuedCoverageRecovery)
+            let extended = try await CaptionBurnExport.export(composition: prepared.composition,
                                                visuals: prepared.visuals, audioMix: prepared.audioMix,
-                                               duration: prepared.duration, overlay: overlay, blackOnly: !prepared.hasPicture, to: scratch)
+                                               duration: prepared.duration, overlay: overlay, blackOnly: !prepared.hasPicture, to: scratch,
+                                               boundedQueuedSuffixRecovery: bounded, debugPicturePrefix: debugCaptionPicturePrefix)
             guard prepared.visuals.animationTool == nil else { throw PipelineIssue.cannotRender }
+            // Only a genuinely regenerated extended suffix needs the extra
+            // independent full decode. Captions are still applied at their
+            // exact project ticks by the ordinary streaming overlay.
+            if extended {
+                try await ExportTrackCoverageCheck.verify(original: prepared.composition, output: scratch,
+                    expectedTicks: plan.durationTicks, forceDecodedVideo: true, forceDecodedAudio: true)
+            }
         } else if prepared.hasScaledPicture, !prepared.hasAudio, !resolution.exceedsUHD,
                   let durationTicks = exactProjectTicks(prepared.duration),
                   CaptionFrameSequence(durationTicks: durationTicks) != nil {

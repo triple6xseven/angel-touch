@@ -30,8 +30,15 @@ public struct CaptionFrameSequence: Equatable, Sendable {
         return acceptedCount * CaptionBurnPlan.frameTicks
     }
 
-    /// Extended work budget only for an already-rejected queued native
-    /// export. A 41/60-frame prefix was independently observed on a 2s
+    /// Short queued caption streams reach the same native picture-reader
+    /// EOF as alternate clean exports. Long, non-queued and 8K requests
+    /// retain the ordinary six-frame bound.
+    public static func permitsQueuedSuffixRecovery(durationTicks: Int64, withinUHD: Bool, queued: Bool) -> Bool {
+        queued && withinUHD && (1...Int64(Project.timescale) * 60).contains(durationTicks)
+    }
+
+    /// Extended work budget only for a confirmed queued reader EOF.
+    /// A 41/60-frame prefix was independently observed on a 2s
     /// movie. Bound reconstruction by time, canvas area and decoded prefix.
     /// This does not change the ordinary six-frame caption recovery cap.
     public static func queuedRecoveryFrameLimit(width: Int, height: Int) -> Int64 {

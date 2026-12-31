@@ -241,4 +241,17 @@ final class CaptionFrameSequenceTests: XCTestCase {
         XCTAssertNil(long.queuedTerminalRecoveryTick(width: 320, height: 180))
     }
 
+    func testObservedQueuedCaption41Of60AdmitsOnlyCompletedShortQueue() throws {
+        var sequence = try XCTUnwrap(CaptionFrameSequence(durationTicks: 1_200))
+        for i in Int64(0)..<41 { XCTAssertTrue(sequence.accept(tick: i*20)) }
+        XCTAssertNil(sequence.terminalRecoveryTick)
+        XCTAssertTrue(CaptionFrameSequence.permitsQueuedSuffixRecovery(durationTicks: 1_200, withinUHD: true, queued: true))
+        XCTAssertFalse(CaptionFrameSequence.permitsQueuedSuffixRecovery(durationTicks: 1_200, withinUHD: true, queued: false))
+        XCTAssertFalse(CaptionFrameSequence.permitsQueuedSuffixRecovery(durationTicks: 36_001, withinUHD: true, queued: true))
+        XCTAssertFalse(CaptionFrameSequence.permitsQueuedSuffixRecovery(durationTicks: 1_200, withinUHD: false, queued: true))
+        XCTAssertFalse(CaptionFrameSequence.permitsQueuedSuffixRecovery(durationTicks: 0, withinUHD: true, queued: true))
+        XCTAssertTrue(CaptionFrameSequence.permitsQueuedSuffixRecovery(durationTicks: 36_000, withinUHD: true, queued: true))
+        XCTAssertEqual(sequence.queuedTerminalRecoveryTick(width: 320, height: 180), 820)
+    }
+
 }
