@@ -49,8 +49,14 @@ final class PhotoAdjustmentGestureTests: XCTestCase {
                 let start = control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
                 let move = control.frame.width * (precision ? -0.28 : 0.28)
                 start.press(forDuration: 0.08, thenDragTo: start.withOffset(CGVector(dx: move, dy: 0)))
-                guard wait("Actual drag did not change exposure", { (self.value(readout) ?? 0) > 0.20 }),
-                      let changed = value(readout) else { return }
+                // Keep one real drag; never substitute a tap or repeat the
+                // edit. Build 280's recording showed the value move, while
+                // the AX host failed to report idle and the readout query
+                // timed out. Await the actual readout, not host idleness.
+                let mode = "glass=\(glass) precision=\(precision)"
+                guard wait("Actual drag did not change exposure (" + mode + ")", timeout: 100, {
+                    readout.exists && (self.value(readout) ?? 0) > 0.20
+                }), let changed = value(readout) else { return }
                 guard wait("Undo unavailable after drag", { undo.exists && undo.isHittable && undo.isEnabled }) else { return }
                 undo.tap()
                 guard wait("One Undo did not restore original exposure", { self.value(readout) == 0 }) else { return }

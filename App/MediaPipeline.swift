@@ -1093,6 +1093,23 @@ enum MediaPipeline {
                                               expectedAudioEnd:expectedAudioEnd,audioEnd:audioEnd)
     }
 
+#if DEBUG
+    /// Diagnostic-only comparison for the exact same immutable synthetic
+    /// graph. The shipping export still has to pass its own native assertion.
+    static func debugExactRender(_ prepared: PreparedMedia, to destination: URL) async throws {
+        guard let ticks = exactProjectTicks(prepared.duration),
+              CaptionFrameSequence(durationTicks: ticks) != nil,
+              let width = Int(exactly: Double(prepared.visuals.renderSize.width)),
+              let height = Int(exactly: Double(prepared.visuals.renderSize.height)),
+              let resolution = CanvasResolution(width: width, height: height), !resolution.exceedsUHD
+        else { throw PipelineIssue.cannotRender }
+        let overlay = CaptionFrameOverlay.clean(width: width, height: height, durationTicks: ticks)
+        try await CaptionBurnExport.export(composition: prepared.composition, visuals: prepared.visuals,
+            audioMix: prepared.audioMix, duration: prepared.duration, overlay: overlay,
+            blackOnly: !prepared.hasPicture, to: destination)
+    }
+#endif
+
     /// Only private, not-yet-pinned output is eligible. A confirmed missing
     /// video span triggers a single alternate picture/audio render from the
     /// unchanged prepared graph. Both candidates face the original coverage

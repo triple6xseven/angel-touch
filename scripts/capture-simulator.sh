@@ -167,6 +167,78 @@ wait_file "$DATA/tmp/zxc-empty-ready" 180
 sleep 2
 screenshot "$OUT/01-empty.png"
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+# Obtain both blocking media proofs first on a fresh disposable workspace.
+# The complete qualification remains mandatory on success. A failure stops
+# before the unrelated expensive OCR and screenshots, but not before the
+# other independent media proof has been attempted.
+set +e
+(
+  set -e
+
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" >/dev/null 2>&1 || true
+launch --angel-export-studio-smoke
+export_studio="$DATA/tmp/angel-export-studio-receipt.json"
+wait_file "$export_studio" 600
+cp "$export_studio" "$OUT/Angel-export-studio-receipt.json"
+python3 - "$OUT/Angel-export-studio-receipt.json" <<'PYEXPORT'
+import json,sys
+receipt=json.load(open(sys.argv[1]))
+if receipt.get("ok") is not True or not all(any(marker in item for item in receipt.get("observations", []))
+                                        for marker in ("EXPORT_STUDIO_V1", "EXPORT_PAUSED_PRESENTATION_V1", "DECODED_EXPORT_COVERAGE_V1", "DECODED_PTS_WITNESS_V1", "DECODED_PCM_COVERAGE_V1", "QUEUED_VIDEO_RETRY_V1")):
+    sys.exit("Native Export Studio qualification failed: " + repr(receipt))
+PYEXPORT
+assert_alive
+
+
+)
+EXPORT_STUDIO_STATUS=$?
+(
+  set -e
+# Constant-rate composition, independently decoded picture/audio clock.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" >/dev/null 2>&1 || true
+launch --angel-speed-smoke
+speed="$DATA/tmp/angel-speed-receipt.json"
+wait_file "$speed" 420
+cp "$speed" "$OUT/Angel-speed-receipt.json"
+for fixture in Angel-retimed-extent-retry.txt Angel-silent-split.mp4 Angel-silent-split-native-control.mp4 Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-velocity-smooth-alternative.mp4 Angel-freeze.mp4; do
+  if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
+done
+python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
+import json, sys
+with open(sys.argv[1]) as file:
+    receipt = json.load(file)
+if not isinstance(receipt, dict) or receipt.get("ok") is not True:
+    sys.exit("Native speed smoke did not pass; see Angel-speed-receipt.json")
+if not any("RETIMED_AUDIO_EXTENT_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Retimed native terminal audio extent witness missing")
+if not any("TERMINAL_PCM_PREFIX_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native terminal PCM range-copy witness missing")
+if not any("SILENT_SPLIT_GRID_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Silent split picture grid witness missing")
+if not any("VELOCITY_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Variable-rate native smoke marker missing")
+if not any("VELOCITY_SMOOTH_JOIN_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Smooth join native smoke marker missing")
+if not any("FREEZE_FRAME_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Freeze frame native smoke marker missing")
+print("Native playback speed, velocity and freeze frame smoke receipt passed")
+PYSPEED
+assert_alive
+
+
+)
+SPEED_STATUS=$?
+set -e
+[[ "$EXPORT_STUDIO_STATUS" -eq 0 && "$SPEED_STATUS" -eq 0 ]] || {
+  echo "Early native media qualification failed: export=$EXPORT_STUDIO_STATUS speed=$SPEED_STATUS" >&2
+  exit 1
+}
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" >/dev/null 2>&1 || true
+# Reset only disposable state so the remaining full smoke begins from the
+# same clean app container it used before these independent fixtures.
+xcrun simctl uninstall "$DEVICE" "$BUNDLE_ID"
+xcrun simctl install "$DEVICE" "$APP"
+DATA=$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE_ID" data)
 # Run mounted interaction independently before the long render suite on this
 # same runner. Preserve failure evidence, then reset only the disposable app.
 MOUNTED_GESTURES_STATUS=0
@@ -489,52 +561,6 @@ for name in Angel-repair-before.png Angel-repair-after.png; do
   file -b "$actual" | grep -q '^PNG image data,'
   cp "$actual" "$OUT/$name"
 done
-assert_alive
-
-# Constant-rate composition, independently decoded picture/audio clock.
-xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
-launch --angel-speed-smoke
-speed="$DATA/tmp/angel-speed-receipt.json"
-wait_file "$speed" 420
-cp "$speed" "$OUT/Angel-speed-receipt.json"
-for fixture in Angel-retimed-extent-retry.txt Angel-silent-split.mp4 Angel-silent-split-native-control.mp4 Angel-velocity-half.mp4 Angel-velocity-unity.mp4 Angel-velocity-smooth.mp4 Angel-freeze.mp4; do
-  if [[ -s "$DATA/tmp/$fixture" ]]; then cp "$DATA/tmp/$fixture" "$OUT/$fixture"; fi
-done
-python3 - "$OUT/Angel-speed-receipt.json" <<'PYSPEED'
-import json, sys
-with open(sys.argv[1]) as file:
-    receipt = json.load(file)
-if not isinstance(receipt, dict) or receipt.get("ok") is not True:
-    sys.exit("Native speed smoke did not pass; see Angel-speed-receipt.json")
-if not any("RETIMED_AUDIO_EXTENT_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Retimed native terminal audio extent witness missing")
-if not any("TERMINAL_PCM_PREFIX_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Native terminal PCM range-copy witness missing")
-if not any("SILENT_SPLIT_GRID_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Silent split picture grid witness missing")
-if not any("VELOCITY_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Variable-rate native smoke marker missing")
-if not any("VELOCITY_SMOOTH_JOIN_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Smooth join native smoke marker missing")
-if not any("FREEZE_FRAME_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Freeze frame native smoke marker missing")
-print("Native playback speed, velocity and freeze frame smoke receipt passed")
-PYSPEED
-assert_alive
-
-# Actual shipping export queue qualification (not a fixture-only app).
-xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
-launch --angel-export-studio-smoke
-export_studio="$DATA/tmp/angel-export-studio-receipt.json"
-wait_file "$export_studio" 600
-cp "$export_studio" "$OUT/Angel-export-studio-receipt.json"
-python3 - "$OUT/Angel-export-studio-receipt.json" <<'PYEXPORT'
-import json,sys
-receipt=json.load(open(sys.argv[1]))
-if receipt.get("ok") is not True or not all(any(marker in item for item in receipt.get("observations", []))
-                                        for marker in ("EXPORT_STUDIO_V1", "EXPORT_PAUSED_PRESENTATION_V1", "DECODED_EXPORT_COVERAGE_V1", "DECODED_PTS_WITNESS_V1", "DECODED_PCM_COVERAGE_V1", "QUEUED_VIDEO_RETRY_V1")):
-    sys.exit("Native Export Studio qualification failed: " + repr(receipt))
-PYEXPORT
 assert_alive
 
 # Cold-start privacy must be measured with an existing valid project.

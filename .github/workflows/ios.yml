@@ -20,7 +20,7 @@ jobs:
     runs-on: macos-26-intel
     # Intel software Vision and cold Simulator boot are variable. Keep every
     # native assertion mandatory while allowing the bounded OCR suite to finish.
-    timeout-minutes: 90
+    timeout-minutes: 120
     outputs:
       ipa_sha256: ${{ steps.package.outputs.sha256 }}
     steps:
