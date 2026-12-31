@@ -67,3 +67,47 @@ Check arithmetic, nonnegative placement and existing graph constraints;
 a move relative to current candidate placement is not the same quantity.
 No graph mutation, UI mount, native decoder or physical-device performance
 claim in this portable candidate.
+
+## OpenTimelineIO — offline picture cut-list candidate
+
+`PictureCutListOTIO` writes an original, deterministic Timeline.1 / Stack.1 /
+Track.1 / Clip.2 / Gap.1 JSON graph with one Video track. This follows the
+[OTIO serialized schema at 0.18.1](https://opentimelineio.readthedocs.io/en/v0.18.1/tutorials/otio-serialized-schema-only-fields.html).
+No OTIO dependency is linked into Angel Touch. The writer takes the selected
+sequence's immutable, validated Project, with explicit picture-only scope.
+
+* Precise half-open 600 Hz source and timeline intervals, leading and interior
+  gaps, no invented trailing gap. Optional strict integer editorial rates
+  24/25/30/50/60 only when **every** used source and timeline boundary aligns;
+  never round, infer physical source FPS or claim arbitrary NTSC conform.
+  Source/timeline endpoints are capped below Double's exact integer range
+  even for a subsequent 600 Hz rescale.
+* Only ordinary forward video on track zero; refuse other lanes, stills
+  (virtual source extent is not an interoperable file range), audio clips,
+  explicit captions, transitions, crop, grade, effects, reverse, speed,
+  velocity, gain, masks and matte data. Compare with a clean Clip value to
+  fail closed when a new non-default stored field participates in equality.
+  An embedded audio track is unknown and intentionally **not** exported;
+  importing/relinking in another editor may require disabling its audio.
+  Canvas layout and rendering are not modeled.
+* Offline MissingReference.1 only: no URL, filename, project/clip/asset UUID,
+  user title, source extent, caption text or unused catalog rows. Stable
+  aliases by first use distinguish same-basename assets and repeat references.
+  Local alias→asset ID map is not Codable and is separate from shared Data.
+  Cut times, order and repeated-source relationships still disclose editing
+  information; this is not anonymity.
+* 512 assets, 2,048 cuts, 32,768 cues and 16 MiB input text admission before
+  validation, <4,096 child nodes, maximum 8 MiB JSON, cancellation before
+  and after encoding. These are bounds, not measured iPhone RSS.
+* No file side effects. The native host must pin project ID, workspace epoch,
+  active sequence, exact selected Project, operation token and local alias map
+  before off-main export; recheck all after work and before publishing a
+  completed temporary share lease. Never publish stale work, never share the
+  map with the .otio file, label picture timing/explicit relink/no audio or
+  media. Opening another editor is a separate user action.
+* Portable tests emit synthetic exact Swift-generated JSON as base64 witness.
+  `Qualification/NLEHunter/verify-otio-witness.py` reads that test log using
+  pinned upstream OpenTimelineIO 0.18.1, checks actual decoded types, source
+  ranges, parent placement, two gaps, repeated aliases, total 312 ticks and
+  roundtrip. No application import, relink, export UI or physical iPhone test
+  is implied.
