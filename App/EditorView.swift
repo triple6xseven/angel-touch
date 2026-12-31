@@ -4208,7 +4208,7 @@ struct EditorView: View {
                                 .frame(width: 52, height: 32)
                                 .accessibilityHidden(true)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)

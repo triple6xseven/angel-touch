@@ -104,7 +104,7 @@ final class ExportTrackCoverageTests: XCTestCase {
             [(1,0,true,ExportTrackCoverage.PacketAdmission.Clock.zero,true,true,false,false),
              (0,1,true,.zero,true,true,true,false),(0,0,false,.zero,true,true,false,false),
              (0,0,true,.other,true,true,false,false),(0,0,true,.zero,false,true,false,false),
-             (0,0,true,.zero,true,false,false,false),(0,0,true,.zero,true,true,true,false),
+             (0,0,true,.other,true,false,false,false),(0,0,true,.zero,true,true,true,false),
              (0,0,true,.zero,true,true,false,true)] {
             var counterexample = ExportTrackCoverage.PacketAdmission()
             XCTAssertEqual(counterexample.classify(samples:samples,bytes:bytes,ready:ready,clock:clock,
@@ -155,8 +155,8 @@ final class ExportTrackCoverageTests: XCTestCase {
         XCTAssertEqual(admission.classify(samples:0,bytes:0,ready:true,clock:.invalidZeroStorage,
                                           zeroDuration:true,video:false,payload:false,droppedFrame:false),.invalid)
         for (samples,bytes,ready,clock,duration,payload,dropped) in
-            [(0,0,true,ExportTrackCoverage.PacketAdmission.Clock.zero,true,false,false),
-             (0,0,true,.presentationBoundary,true,false,false),(0,0,true,.invalidZeroStorage,false,false,false),
+            [(0,0,true,ExportTrackCoverage.PacketAdmission.Clock.other,true,false,false),
+             (0,0,true,.presentationBoundary,false,false,false),(0,0,true,.invalidZeroStorage,false,false,false),
              (0,1,true,.invalidZeroStorage,true,true,false),(1,0,true,.invalidZeroStorage,true,false,false),
              (0,0,false,.invalidZeroStorage,true,false,false),(0,0,true,.invalidZeroStorage,true,true,false),
              (0,0,true,.invalidZeroStorage,true,false,true)] {
@@ -175,6 +175,39 @@ final class ExportTrackCoverageTests: XCTestCase {
         let budget = try ExportTrackCoverage.packetTolerance(sampleRate:48_000,framesPerPacket:1024)
         XCTAssertNotNil(try decoded.firstMissing(in:required,tolerance:budget))
         XCTAssertNotNil(try proof().firstMissing(in:required,tolerance:budget))
+    }
+
+    func testTimedAudioControlRequiresCompleteIndependentCoverage() throws {
+        typealias Admission = ExportTrackCoverage.PacketAdmission
+        func clock(_ value: Int64, _ scale: Int32 = 600, epoch: Int64 = 0,
+                   valid: Bool = true, numeric: Bool = true) -> Admission.Clock {
+            Admission.clock(value: value, scale: scale, epoch: epoch,
+                            valid: valid, numeric: numeric, expectedTicks: 1_200)
+        }
+        // Build 278: no payload or samples, ready, PTS 1200/600,
+        // zero duration. It cannot itself extend the last audible interval.
+        for stamp in [clock(1_200), clock(2, 1), clock(0), clock(600)] {
+            var admission = Admission()
+            XCTAssertEqual(admission.classify(samples:0,bytes:0,ready:true,clock:stamp,
+                                              zeroDuration:true,video:false,payload:false,droppedFrame:false), .audioControlCandidate)
+            XCTAssertTrue(admission.requiresDecodedProof)
+        }
+        for stamp in [clock(-1), clock(1_201), clock(2_000_001, 1_000_000),
+                      clock(.max,1), clock(600,epoch:1), clock(600,numeric:false),
+                      clock(600,0), clock(600,valid:false)] {
+            var admission = Admission()
+            XCTAssertEqual(admission.classify(samples:0,bytes:0,ready:true,clock:stamp,
+                                              zeroDuration:true,video:false,payload:false,droppedFrame:false), .invalid)
+            XCTAssertFalse(admission.requiresDecodedProof)
+        }
+        let required = try proof([0..<2 * second])
+        let packetBudget = try ExportTrackCoverage.packetTolerance(sampleRate:48_000,framesPerPacket:1024)
+        let compressed = try proof([0..<2 * second])
+        XCTAssertNil(try compressed.firstMissing(in:required,tolerance:packetBudget))
+        let missingPCM = try proof([0..<second])
+        XCTAssertEqual(try missingPCM.firstMissing(in:required,tolerance:packetBudget),
+                       second..<2 * second)
+        XCTAssertNotNil(try proof().firstMissing(in:required,tolerance:packetBudget))
     }
 
     func testDecodedPictureWitnessUsesUniquePacketNotAdjacentFrame() throws {

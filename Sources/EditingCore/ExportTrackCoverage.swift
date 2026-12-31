@@ -54,9 +54,11 @@ public struct ExportTrackCoverage: Sendable {
             if ready && samples > 0 && bytes > 0 && payload && !droppedFrame { return .media }
             guard ready, samples == 0, bytes == 0, !payload, !droppedFrame,
                   zeroDuration, controlCount < 4 else { return .invalid }
-            // Audio admission is narrower: the observed event has an
-            // invalid zero-storage PTS, never a timed or payload packet.
-            guard video ? clock != .other : clock == .invalidZeroStorage else { return .invalid }
+            // Both tracks can emit a zero-duration control at a valid
+            // presentation boundary (including the end) or invalid zero
+            // storage. These events add no coverage; independent decoded
+            // pictures/PCM must still corroborate every required interval.
+            guard clock != .other else { return .invalid }
             controlCount += 1
             return video ? .videoControlCandidate : .audioControlCandidate
         }
