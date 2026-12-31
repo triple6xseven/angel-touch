@@ -25,3 +25,45 @@ Do not duplicate active reviews: [#54](https://github.com/triple6xseven/angel-to
 ## Qualification
 
 Initial Hunter implementation [`7302db5`](https://github.com/triple6xseven/angel-touch/commit/7302db5cec22e06c05b9a7d80b709209987c8e94) passed [366/366 Swift 6.2.4 Linux tests](https://github.com/triple6xseven/angel-touch/actions/runs/52792317373), including six new Slip/search tests. Follow-up [`52e24b5`](https://github.com/triple6xseven/angel-touch/commit/52e24b558588919c4dd0fcdec2808b64141ca33e) passed [369/369](https://github.com/triple6xseven/angel-touch/actions/runs/52792791906), including nine new Slip/search tests covering admission budgets, cancellation, and source anchor/stale cases. Independent reviews found no graph defect in Slip, and identified the need to bound transcript preprocessing separately from retained matches; the follow-up adds that admission and coverage. Portable tests on the isolated Hunter branch do not start a Mac job; common CI and mounted integration are separate. Do not publish a release or claim NLE parity until native preview/edit/export, accessible interaction, project reopening, cancellation, true picture/audio checks and physical iPhone resource usage are independently qualified. Keep the existing Smart Reframe terminal-marker witness red until proven, not merely a correct frame count. Add actual implementation status and exact CI receipts rather than relabeling these candidates shipped.
+
+## Audio sync — review-only candidate
+
+`AudioSyncScan` admits sparse, fully observed 20ms first-track RMS bins from
+the existing `AudioEvidence.beatSamples` path. It preserves asset ID, source
+start and selected extent, refuses duplicates/off-grid values, distinguishes
+unknown from zero and excludes the final partial bin from matching. This is
+not another decoder, waveform cache, or ASR pass.
+
+`AudioSyncSuggestion` searches ±250 bins (±5s), requiring three disjoint
+100-bin windows selected in advance within the common interior. Minimum
+scans are 16s; shorter, flat, weak, periodic, boundary, incomplete or
+inconsistent evidence abstains. Every competing shift requires ≥80%
+observed pairs (a sparse alias at 75% could otherwise be omitted and make
+a false unique match). Best correlation ≥.85, separation ≥.10 including
+adjacent bins, and at least three informative quarters per window reject
+single-click dominance. All three winning lags must be exactly equal.
+Cancellation is checked per lag, preprocessing is capped at 15,000 bins
+per scan, and the scoring loop inspects at most 150,300 pair slots plus
+300 winning-quarter slots; this is a computation bound, not a phone
+benchmark or total decode cost.
+
+For reference[i] matching candidate[i+L], the selected candidate range
+start belongs `-12*L` timeline ticks relative to the reference range
+start. It is an audition suggestion, never a trim, a verified PCM match,
+or a confidence probability. Even unrelated orthogonal PCM can share an
+identical RMS envelope. Independent auditions/raw-PCM validation remain
+required. Do not mount an auto-apply button.
+
+Host handoff: reuse the single scan lane and existing first-track PCM
+reader, pin distinct clip/asset snapshots, actual range-specific file
+identities, workspace epoch, project and active sequence. Recheck both
+snapshots/keys after scan and before presenting the audition. Only admit
+normal forward, unretimed audio/video clips; show first track explicitly,
+refuse requested mixes/other tracks/absence. For 1× forward only,
+desired candidate clip start =
+reference clip timelineStart + (referenceScanStart-referenceClip.sourceStart)
+- (candidateScanStart-candidateClip.sourceStart) - 12L.
+Check arithmetic, nonnegative placement and existing graph constraints;
+a move relative to current candidate placement is not the same quantity.
+No graph mutation, UI mount, native decoder or physical-device performance
+claim in this portable candidate.
