@@ -49,4 +49,34 @@ final class FramingInteractionTests:XCTestCase {
         XCTAssertEqual(result.width,1.0/1920,accuracy:1e-12)
         XCTAssertEqual(result.x+result.width,1,accuracy:1e-12)
     }
+    func testFramingAdmissionRejectsStaleWorkspaceCanvasAndOriginal() throws {
+        let media=MediaAsset(filename:"source.mov",kind:.video,durationTicks:1800)
+        let clip=Clip(assetID:media.id,sourceDurationTicks:600)
+        let other=Clip(assetID:media.id,sourceDurationTicks:600,timelineStartTicks:600)
+        let initial=Project(assets:[media],clips:[clip,other],canvasWidth:320,canvasHeight:180)
+        let epoch=UUID()
+        let context=FramingEditContext(clip:clip,asset:media,epoch:epoch,canvasWidth:320,canvasHeight:180)
+        func admitted(_ project:Project,_ currentEpoch:UUID,_ selected:Clip?) -> Bool {
+            context.matches(project:project,epoch:currentEpoch,selected:selected,requireSelection:true)
+        }
+        XCTAssertTrue(admitted(initial,epoch,clip))
+        var canvas=initial;canvas.canvasWidth=1080;canvas.canvasHeight=1920
+        XCTAssertFalse(admitted(canvas,epoch,clip))
+        XCTAssertFalse(admitted(initial,UUID(),clip))
+        var replaced=initial
+        replaced.assets[0]=MediaAsset(id:media.id,filename:"replacement.mov",kind:.video,durationTicks:1800)
+        XCTAssertFalse(admitted(replaced,epoch,clip))
+        XCTAssertFalse(admitted(initial,epoch,other))
+        XCTAssertTrue(context.matches(project:initial,epoch:epoch,selected:other,requireSelection:false))
+        XCTAssertFalse(context.matches(project:canvas,epoch:epoch,selected:other,requireSelection:false))
+        var unrelated=initial;unrelated.clips[1].timelineStartTicks=1200
+        XCTAssertTrue(admitted(unrelated,epoch,clip))
+        var changed=initial;changed.clips[0].sourceDurationTicks=300
+        XCTAssertFalse(admitted(changed,epoch,changed.clips[0]))
+        let audio=MediaAsset(id:media.id,filename:media.filename,kind:.audio,durationTicks:1800)
+        var audioProject=initial;audioProject.assets=[audio]
+        XCTAssertFalse(FramingEditContext(clip:clip,asset:audio,epoch:epoch,canvasWidth:320,canvasHeight:180)
+            .matches(project:audioProject,epoch:epoch,selected:clip,requireSelection:true))
+    }
+
 }

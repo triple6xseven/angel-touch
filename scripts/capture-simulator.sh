@@ -481,8 +481,9 @@ if receipt.get("ok") is not True:
     sys.exit("Nonmodal scan smoke failed: " + repr(receipt))
 if not any("SMART_CROP_BACKGROUND_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background crop qualification is missing")
-if not any("FRAMING_ADMISSION_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Framing conflict admission and Undo proof missing")
+for marker in ("FRAMING_ADMISSION_V1","FRAMING_SNAPSHOT_V1"):
+    if not any(marker in observation for observation in receipt.get("observations", [])):
+        sys.exit("Framing admission and Undo proof missing: " + marker)
 if not any("EXPORT_RESUME_HOST_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Explicit staged export host proof missing")
 if not any("BACKGROUND_MOVIE_SNAPSHOT_V1" in observation for observation in receipt.get("observations", [])):
