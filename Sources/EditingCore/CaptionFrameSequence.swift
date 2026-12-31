@@ -30,6 +30,30 @@ public struct CaptionFrameSequence: Equatable, Sendable {
         return acceptedCount * CaptionBurnPlan.frameTicks
     }
 
+    /// Short queued caption streams reach the same native picture-reader
+    /// EOF as alternate clean exports. Long, non-queued and 8K requests
+    /// retain the ordinary six-frame bound.
+    public static func permitsQueuedSuffixRecovery(durationTicks: Int64, withinUHD: Bool, queued: Bool) -> Bool {
+        queued && withinUHD && (1...Int64(Project.timescale) * 60).contains(durationTicks)
+    }
+
+    /// Extended work budget only for a confirmed queued reader EOF.
+    /// A 41/60-frame prefix was independently observed on a 2s
+    /// movie. Bound reconstruction by time, canvas area and decoded prefix.
+    /// This does not change the ordinary six-frame caption recovery cap.
+    public static func queuedRecoveryFrameLimit(width: Int, height: Int) -> Int64 {
+        guard (1...4096).contains(width), (1...4096).contains(height) else { return 0 }
+        return min(24, 64_000_000 / (Int64(width) * Int64(height)))
+    }
+
+    public func queuedTerminalRecoveryTick(width: Int, height: Int) -> Int64? {
+        let missing = frameCount - acceptedCount
+        guard frameCount <= 1_800, acceptedCount >= (frameCount + 1) / 2,
+              missing > 0, missing <= Self.queuedRecoveryFrameLimit(width: width, height: height)
+        else { return nil }
+        return acceptedCount * CaptionBurnPlan.frameTicks
+    }
+
     /// Accept only the next exact grid tick. Failed observations (negative,
     /// duplicate, skipped, out of order or extra) do not advance the cursor.
     public mutating func accept(tick: Int64) -> Bool {

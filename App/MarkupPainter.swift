@@ -52,6 +52,44 @@ enum MarkupPainter {
         return result
     }
 
+    static func projection(_ geometry: PhotoMarkupGeometry, factor: CGFloat = 1) -> CGAffineTransform {
+        CGAffineTransform(a: CGFloat(geometry.a) * factor, b: CGFloat(geometry.b) * factor,
+                          c: CGFloat(geometry.c) * factor, d: CGFloat(geometry.d) * factor,
+                          tx: CGFloat(geometry.tx) * factor, ty: CGFloat(geometry.ty) * factor)
+    }
+
+    /// Add source-anchored marks only after the actual photo graph has
+    /// composed cutout, background, grading and framing. Same operation for
+    /// preview and export, with no full-size source overlay allocation.
+    static func renderStudio(_ image: CGImage, strokes: [MarkupStroke],
+                             geometry: PhotoMarkupGeometry) throws -> CGImage {
+        guard !strokes.isEmpty else { return image }
+        guard strokes.count <= MarkupDocument.maximumStrokes,
+              image.width == geometry.crop.width, image.height == geometry.crop.height,
+              max(image.width, image.height) <= 4096,
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: image.width, height: image.height,
+                                  bitsPerComponent: 8, bytesPerRow: image.width * 4, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw MarkupIssue.render }
+        let output = CGSize(width: image.width, height: image.height)
+        let source = CGSize(width: geometry.width, height: geometry.height)
+        ctx.setBlendMode(.copy); ctx.draw(image, in: CGRect(origin: .zero, size: output))
+        ctx.setBlendMode(.normal)
+        ctx.translateBy(x: 0, y: output.height); ctx.scaleBy(x: 1, y: -1)
+        ctx.concatenate(projection(geometry))
+        ctx.setLineCap(.round); ctx.setLineJoin(.round)
+        for stroke in strokes {
+            try Task.checkCancellation()
+            ctx.setStrokeColor(color(stroke.color))
+            ctx.setLineWidth(lineWidth(stroke, size: source))
+            ctx.addPath(path(stroke, size: source))
+            ctx.strokePath()
+        }
+        guard let rendered = ctx.makeImage() else { throw MarkupIssue.render }
+        return rendered
+    }
+
     /// The original decoder is read-only and upright. Preserve alpha outside
     /// markup; cap dimensions through the existing ImageIO decoder.
     static func render(_ image:CGImage,document:MarkupDocument,preserveColorSpace:Bool = false,

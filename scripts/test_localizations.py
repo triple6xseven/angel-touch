@@ -72,6 +72,22 @@ class LocalizationTests(unittest.TestCase):
                     if re.fullmatch(r"[a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)+", key):
                         self.assertNotEqual(en[key], key)
 
+    def test_activity_widget_resources(self):
+        en, ru = self.bilingual("StudioActivity")
+        for key in ("Floating task widget", "Show all tasks", "Hide widget", "Dismiss",
+                    "Export queue paused · %lld waiting", "Resume or stop the queue to unlock media tasks."):
+            self.assertIn(key, en)
+            self.assertNotEqual(en[key], ru[key])
+
+    def test_export_studio_resources(self):
+        en, ru = self.bilingual("ExportStudio")
+        for key in ("Start queued exports", "Start the saved jobs without exporting your open timeline again.", "Finish the current media task and try again."):
+            self.assertIn(key, en)
+            self.assertNotEqual(en[key], ru[key])
+
+    def test_backup_originals_resources(self):
+        self.bilingual("BackupOriginals")
+
     def test_privacy_manifest(self):
         manifest = plistlib.loads((APP / "PrivacyInfo.xcprivacy").read_bytes())
         self.assertIs(manifest["NSPrivacyTracking"], False)
@@ -85,6 +101,7 @@ class LocalizationTests(unittest.TestCase):
             "NSPrivacyAccessedAPICategoryFileTimestamp": {"C617.1", "DDA9.1", "3B52.1"},
             "NSPrivacyAccessedAPICategorySystemBootTime": {"35F9.1"},
             "NSPrivacyAccessedAPICategoryUserDefaults": {"CA92.1"},
+            "NSPrivacyAccessedAPICategoryDiskSpace": {"E174.1"},
         })
 
     def test_permission_resources(self):

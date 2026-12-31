@@ -38,6 +38,8 @@ private struct CaptionStreamInputs: @unchecked Sendable {
     let duration: CMTime
     let overlay: CaptionFrameOverlay
     let blackOnly: Bool
+    let boundedQueuedSuffixRecovery: Bool
+    let debugPicturePrefix: URL?
     let destination: URL
 }
 
@@ -81,9 +83,11 @@ private final class CaptionReadCancellation: @unchecked Sendable {
 /// No Core Animation tool or edits to shared preview; audio is encoded once.
 @MainActor
 enum CaptionBurnExport {
+    @discardableResult
     static func export(composition: AVMutableComposition, visuals: AVMutableVideoComposition,
                        audioMix: AVAudioMix?, duration: CMTime, overlay: CaptionFrameOverlay,
-                       blackOnly: Bool, to destination: URL) async throws {
+                       blackOnly: Bool, to destination: URL, boundedQueuedSuffixRecovery: Bool = false,
+                       debugPicturePrefix: URL? = nil) async throws -> Bool {
         let expected = CMTime(value: overlay.durationTicks, timescale: Project.timescale)
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4",
               duration.isNumeric, duration > .zero, CMTimeCompare(duration, expected) == 0,
@@ -95,14 +99,25 @@ enum CaptionBurnExport {
               CaptionFrameSequence(durationTicks: overlay.durationTicks) != nil else {
             throw CaptionStreamIssue.invalidTimeline
         }
+        if boundedQueuedSuffixRecovery {
+            guard let resolution = CanvasResolution(width: overlay.width, height: overlay.height),
+                  CaptionFrameSequence.permitsQueuedSuffixRecovery(durationTicks: overlay.durationTicks,
+                      withinUHD: !resolution.exceedsUHD, queued: true) else { throw CaptionStreamIssue.invalidTimeline }
+        }
+#if DEBUG
+        guard debugPicturePrefix == nil || boundedQueuedSuffixRecovery else { throw CaptionStreamIssue.invalidTimeline }
+#else
+        guard debugPicturePrefix == nil else { throw CaptionStreamIssue.invalidTimeline }
+#endif
         try Task.checkCancellation()
         let input = CaptionStreamInputs(composition: composition, visuals: visuals, audioMix: audioMix,
-                           duration: duration, overlay: overlay, blackOnly: blackOnly, destination: destination)
+                           duration: duration, overlay: overlay, blackOnly: blackOnly, boundedQueuedSuffixRecovery: boundedQueuedSuffixRecovery,
+                           debugPicturePrefix: debugPicturePrefix, destination: destination)
         let cancellation = CaptionReadCancellation()
         let worker = Task.detached(priority: .userInitiated) {
             try await run(input, cancellation: cancellation)
         }
-        try await withTaskCancellationHandler(operation: {
+        let extendedSuffix = try await withTaskCancellationHandler(operation: {
             try await worker.value
         }, onCancel: {
             worker.cancel()
@@ -115,9 +130,10 @@ enum CaptionBurnExport {
             try? FileManager.default.removeItem(at: destination)
             throw error
         }
+        return extendedSuffix
     }
 
-    private nonisolated static func run(_ input: CaptionStreamInputs, cancellation: CaptionReadCancellation) async throws {
+    private nonisolated static func run(_ input: CaptionStreamInputs, cancellation: CaptionReadCancellation) async throws -> Bool {
         let fm = FileManager.default
         guard !fm.fileExists(atPath: input.destination.path) else { throw CaptionStreamIssue.existingDestination }
         try Task.checkCancellation()
@@ -204,7 +220,13 @@ enum CaptionBurnExport {
                   pictureExport.supportedFileTypes.contains(.mp4) else { throw CaptionStreamIssue.unsupportedVideo }
             pictureExport.videoComposition = exportVisuals
             pictureExport.timeRange = CMTimeRange(start: .zero, duration: input.duration)
-            try await pictureExport.export(to: intermediateURL, as: .mp4)
+            if let prefix = input.debugPicturePrefix {
+                // A real, independently encoded video-only prefix; never
+                // fabricate an EOF or report a discarded sample as missing.
+                try fm.copyItem(at: prefix, to: intermediateURL)
+            } else {
+                try await pictureExport.export(to: intermediateURL, as: .mp4)
+            }
             try Task.checkCancellation()
             let pictureAsset = AVURLAsset(url: intermediateURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
             let pictureTracks = try await pictureAsset.loadTracks(withMediaType: .video)
@@ -214,9 +236,12 @@ enum CaptionBurnExport {
             let pictureSize = try await pictureTrack.load(.naturalSize)
             let pictureTransform = try await pictureTrack.load(.preferredTransform)
             nominalFPS = try await pictureTrack.load(.nominalFrameRate)
+            let suffixFrameLimit = input.boundedQueuedSuffixRecovery
+                ? max(6, CaptionFrameSequence.queuedRecoveryFrameLimit(width: input.overlay.width, height: input.overlay.height))
+                : 6
             guard (try await pictureAsset.loadTracks(withMediaType: .audio)).isEmpty,
                   pictureDuration.isNumeric,
-                  pictureDuration >= input.duration - CMTimeMultiply(tolerance,multiplier:6),
+                  pictureDuration >= input.duration - CMTimeMultiply(tolerance,multiplier:Int32(suffixFrameLimit)),
                   pictureDuration <= input.duration + tolerance,
                   pictureSize == exportVisuals.renderSize, pictureTransform.isIdentity else {
                 throw CaptionStreamIssue.invalidTimeline
@@ -348,6 +373,7 @@ enum CaptionBurnExport {
         var pendingVideo: CMSampleBuffer?
         var recoveredFinal: CIImage?
         var pictureReaderEnded = false
+        var usedExtendedSuffix = false
         var tailGenerator: AVAssetImageGenerator?
         var pendingAudio: CMSampleBuffer?
         var videoFinished = false
@@ -381,8 +407,24 @@ enum CaptionBurnExport {
                     guard reader.status == .reading || reader.status == .completed else {
                         throw reader.error ?? CaptionStreamIssue.cannotRead
                     }
+                    if !pictureReaderEnded && input.boundedQueuedSuffixRecovery {
+                        let eofDeadline = ProcessInfo.processInfo.systemUptime + 5
+                        while reader.status == .reading {
+                            try Task.checkCancellation()
+                            guard ProcessInfo.processInfo.systemUptime < eofDeadline else { throw CaptionStreamIssue.stalled }
+                            try await Task.sleep(nanoseconds: 5_000_000)
+                        }
+                        guard reader.status == .completed else { throw reader.error ?? CaptionStreamIssue.cannotRead }
+                        if input.debugPicturePrefix != nil, cursor.acceptedCount != 41 {
+                            throw CaptionStreamIssue.frameGrid("The forced native prefix was \(cursor.acceptedCount)/\(cursor.frameCount), expected 41.")
+                        }
+                    }
                     pictureReaderEnded = true
-                    if let tick = cursor.terminalRecoveryTick {
+                    let ordinaryTick = cursor.terminalRecoveryTick
+                    let recoveryTick = ordinaryTick ?? (input.boundedQueuedSuffixRecovery
+                        ? cursor.queuedTerminalRecoveryTick(width: input.overlay.width, height: input.overlay.height) : nil)
+                    if let tick = recoveryTick {
+                        if ordinaryTick == nil { usedExtendedSuffix = true }
                         // Build 242 proved a missing 75th silent frame. The
                         // native intermediate can omit several terminal
                         // ticks, not just 149/150. Recover only the bounded
@@ -480,9 +522,10 @@ enum CaptionBurnExport {
                 }
             }
             if !progress, audioReady, let sample = pendingAudio, let track = audioInput {
-                let timing = try validateAudio(sample, duration: input.duration,
+                let bounded = try boundedTerminalAudio(sample, duration: input.duration, previousEnd: previousAudioEnd)
+                let timing = try validateAudio(bounded, duration: input.duration,
                                                previousPTS: previousAudioPTS, previousEnd: previousAudioEnd)
-                guard track.append(sample) else { throw writer.error ?? CaptionStreamIssue.cannotWrite }
+                guard track.append(bounded) else { throw writer.error ?? CaptionStreamIssue.cannotWrite }
                 previousAudioPTS = timing.pts
                 previousAudioEnd = timing.end
                 audioCount += 1
@@ -499,7 +542,9 @@ enum CaptionBurnExport {
             }
         }
         try Task.checkCancellation()
-        guard cursor.isComplete else { throw CaptionStreamIssue.frameGrid("Reader ended after \(cursor.acceptedCount) of \(cursor.frameCount) expected frames.") }
+        guard cursor.isComplete else {
+            throw CaptionStreamIssue.frameGrid("Reader ended after \(cursor.acceptedCount) of \(cursor.frameCount) expected frames; nominal fps \(nominalFPS), reader status \(reader?.status.rawValue ?? -1), queued retry \(input.boundedQueuedSuffixRecovery), recovered suffix limit \(input.boundedQueuedSuffixRecovery ? CaptionFrameSequence.queuedRecoveryFrameLimit(width: input.overlay.width, height: input.overlay.height) : 6).")
+        }
         guard audioOutput == nil || audioCount > 0 else { throw CaptionStreamIssue.audioTiming("No decoded PCM packets.") }
         let readerDeadline = ProcessInfo.processInfo.systemUptime + 30
         while reader?.status == .reading || audioReader?.status == .reading {
@@ -525,6 +570,7 @@ enum CaptionBurnExport {
         try Task.checkCancellation()
         guard writer.status == .completed else { throw writer.error ?? CaptionStreamIssue.cannotWrite }
         published = true
+        return usedExtendedSuffix
     }
 
     /// Returns false only for temporary pool backpressure. Do not advance the
@@ -578,6 +624,86 @@ enum CaptionBurnExport {
         guard adaptor.append(buffer, withPresentationTime: time) else { throw CaptionStreamIssue.cannotWrite }
         return true
     }
+
+    /// AVAudioMix can return a final untrimmed PCM packet even when the
+    /// reader timeRange is exact (native Build 269). Copy only its real
+    /// authored prefix, then run the ordinary timestamp/format validator.
+    /// No copying on the normal path; no repair of gaps, overlaps or EOF.
+    private nonisolated static func boundedTerminalAudio(_ sample: CMSampleBuffer, duration: CMTime,
+                                                       previousEnd: CMTime?) throws -> CMSampleBuffer {
+        let start = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+        let length = CMSampleBufferGetOutputDuration(sample)
+        guard start.isNumeric, length.isNumeric, start + length > duration else { return sample }
+        // The range-copy API supports interleaved audio only. Reject any
+        // packet with applied trim/timing changes or inconsistent data.
+        guard CMSampleBufferDataIsReady(sample),
+              let format = CMSampleBufferGetFormatDescription(sample),
+              let desc = CMAudioFormatDescriptionGetStreamBasicDescription(format) else { return sample }
+        let pcm = desc.pointee
+        let frames = CMSampleBufferGetNumSamples(sample)
+        guard pcm.mFormatID == kAudioFormatLinearPCM, pcm.mSampleRate == 48_000,
+              pcm.mChannelsPerFrame == 2, pcm.mBitsPerChannel == 16, pcm.mBytesPerFrame == 4,
+              pcm.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0,
+              pcm.mFormatFlags & (kAudioFormatFlagIsFloat | kAudioFormatFlagIsBigEndian | kAudioFormatFlagIsNonInterleaved) == 0,
+              frames > 0, frames <= Int.max / 4, CMSampleBufferGetTotalSampleSize(sample) == frames * 4,
+              CMSampleBufferGetPresentationTimeStamp(sample) == start,
+              CMSampleBufferGetDuration(sample) == length,
+              length == CMTime(value: Int64(frames), timescale: 48_000) else { return sample }
+        func frame(_ time: CMTime) -> Int64? {
+            guard time.isNumeric, time.epoch == 0 else { return nil }
+            let converted = CMTimeConvertScale(time, timescale: 48_000, method: .roundHalfAwayFromZero)
+            return converted.isNumeric && converted == time ? converted.value : nil
+        }
+        guard let first = frame(start), let last = frame(duration) else { return sample }
+        let previous = previousEnd.flatMap(frame)
+        guard previousEnd == nil || previous != nil,
+              let count = RetimedExportCoverage.terminalPCMFrameCount(
+                startFrame: first, packetFrames: frames, previousEndFrame: previous, endFrame: last) else { return sample }
+        var copy: CMSampleBuffer?
+        let status = CMSampleBufferCopySampleBufferForRange(allocator: kCFAllocatorDefault,
+            sampleBuffer: sample, sampleRange: CFRange(location: 0, length: count), sampleBufferOut: &copy)
+        guard status == noErr, let copy, CMSampleBufferGetNumSamples(copy) == count,
+              CMSampleBufferGetTotalSampleSize(copy) == count * 4,
+              CMSampleBufferGetPresentationTimeStamp(copy) == start,
+              CMSampleBufferGetOutputPresentationTimeStamp(copy) == start,
+              CMSampleBufferGetOutputDuration(copy) == CMTime(value: Int64(count), timescale: 48_000),
+              CMSampleBufferGetOutputPresentationTimeStamp(copy) + CMSampleBufferGetOutputDuration(copy) == duration
+        else { throw CaptionStreamIssue.audioTiming("Cannot copy exact terminal PCM prefix.") }
+        return copy
+    }
+
+#if DEBUG
+    /// Verify the actual CoreMedia range-copy path using a real fixture
+    /// packet, independently of whether AVAudioMix overruns in this run.
+    nonisolated static func debugTerminalPCMRange(_ sample: CMSampleBuffer) throws -> Bool {
+        let start = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+        let frames = CMSampleBufferGetNumSamples(sample)
+        guard start.isNumeric, frames >= 2 else { return false }
+        let count = frames / 2
+        let endpoint = start + CMTime(value: Int64(count), timescale: 48_000)
+        let copy = try boundedTerminalAudio(sample, duration: endpoint, previousEnd: start)
+        guard CMSampleBufferGetNumSamples(copy) == count else { return false }
+        _ = try validateAudio(copy, duration: endpoint, previousPTS: nil, previousEnd: start)
+        guard let original = CMSampleBufferGetDataBuffer(sample),
+              let prefix = CMSampleBufferGetDataBuffer(copy) else { throw CaptionStreamIssue.unsupportedAudio }
+        var expected = Data(count: count * 4)
+        var actual = Data(count: count * 4)
+        let e = expected.withUnsafeMutableBytes { raw in
+            CMBlockBufferCopyDataBytes(original, atOffset: 0, dataLength: count * 4, destination: raw.baseAddress!)
+        }
+        let a = actual.withUnsafeMutableBytes { raw in
+            CMBlockBufferCopyDataBytes(prefix, atOffset: 0, dataLength: count * 4, destination: raw.baseAddress!)
+        }
+        let overlap = try boundedTerminalAudio(sample, duration: endpoint,
+            previousEnd: start + CMTime(value: 1, timescale: 48_000))
+        guard e == noErr, a == noErr, expected == actual,
+              CMSampleBufferGetNumSamples(sample) == frames,
+              CMSampleBufferGetNumSamples(overlap) == frames else {
+            throw CaptionStreamIssue.audioTiming("Terminal PCM prefix or overlap exclusion mismatch.")
+        }
+        return true
+    }
+#endif
 
     private nonisolated static func validateAudio(_ sample: CMSampleBuffer, duration: CMTime,
                                                  previousPTS: CMTime?, previousEnd: CMTime?) throws -> (pts: CMTime, end: CMTime) {

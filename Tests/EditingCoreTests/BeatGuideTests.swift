@@ -45,6 +45,28 @@ final class BeatGuideTests: XCTestCase {
         XCTAssertNil(guide.nearest(to: 99, within: 1000, inside: clip(start: 990, duration: 1)))
     }
 
+    func testMarkerStripUsesOutputClockAndExactCutAdmission() throws {
+        var slow = clip(duration: 1800)
+        slow.playbackSpeed = .half
+        let guide = try XCTUnwrap(BeatGuide(analysis: analysis([0, 0.5, 2.25]), sourceClip: slow))
+        XCTAssertEqual(guide.timelineTicks, [0, 600, 2700])
+        XCTAssertEqual(try XCTUnwrap(guide.fraction(of: 2700)), 0.75, accuracy: 1e-12)
+        XCTAssertNil(guide.fraction(of: 3600))
+        var fast = clip(duration: 1800)
+        fast.playbackSpeed = .double
+        let fastGuide = try XCTUnwrap(BeatGuide(analysis: analysis([0, 2.25]), sourceClip: fast))
+        XCTAssertEqual(fastGuide.timelineTicks, [0, 675])
+        XCTAssertEqual(try XCTUnwrap(fastGuide.fraction(of: 675)), 0.75, accuracy: 1e-12)
+        let source = clip(duration: 9)
+        let measured = try XCTUnwrap(BeatGuide(analysis: analysis([0, 1.0/600, 2.0/600, 4.0/600]), sourceClip: source))
+        var target = clip(duration: 2); target.playbackSpeed = .half
+        XCTAssertEqual(Array(measured.markers(inside: target)), [1,2])
+        XCTAssertFalse(measured.permitsCut(at: 1, inside: target))
+        XCTAssertTrue(measured.permitsCut(at: 2, inside: target))
+        XCTAssertFalse(measured.permitsCut(at: 3, inside: target))
+        XCTAssertFalse(measured.permitsCut(at: 4, inside: target))
+    }
+
     func testPreviousNextAreStrictAndSafeAtInt64Extremes() throws {
         let guide = try XCTUnwrap(BeatGuide(analysis: analysis([0, 0.5, 1]), sourceClip: clip(start: 15)))
         XCTAssertEqual(guide.timelineTicks, [15, 315, 615])

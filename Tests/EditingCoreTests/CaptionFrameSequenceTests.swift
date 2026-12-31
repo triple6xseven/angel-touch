@@ -210,4 +210,48 @@ final class CaptionFrameSequenceTests: XCTestCase {
         XCTAssertNil(empty.terminalRecoveryTick)
     }
 
+    func testQueuedRecoveryOfObserved41Of60RequiresExactPrefixAndBoundedWork() throws {
+        var sequence = try XCTUnwrap(CaptionFrameSequence(durationTicks: 1_200))
+        XCTAssertEqual(sequence.frameCount, 60)
+        for i in Int64(0)..<36 { XCTAssertTrue(sequence.accept(tick: i * 20)) }
+        XCTAssertEqual(sequence.queuedTerminalRecoveryTick(width: 320, height: 180), 720)
+        for i in Int64(36)..<41 { XCTAssertTrue(sequence.accept(tick: i * 20)) }
+        XCTAssertNil(sequence.terminalRecoveryTick) // ordinary caption cap stays six
+        XCTAssertNil(sequence.queuedTerminalRecoveryTick(width: 3840, height: 2160))
+        for i in Int64(41)..<60 {
+            XCTAssertEqual(sequence.queuedTerminalRecoveryTick(width: 320, height: 180), i * 20)
+            let before = sequence
+            XCTAssertFalse(sequence.accept(tick: (i+1)*20))
+            XCTAssertEqual(sequence, before)
+            XCTAssertTrue(sequence.accept(tick: i*20))
+        }
+        XCTAssertTrue(sequence.isComplete)
+        XCTAssertNil(sequence.queuedTerminalRecoveryTick(width: 320, height: 180))
+        var excess = try XCTUnwrap(CaptionFrameSequence(durationTicks: 1_200))
+        for i in Int64(0)..<35 { XCTAssertTrue(excess.accept(tick:i*20)) }
+        XCTAssertNil(excess.queuedTerminalRecoveryTick(width: 320, height: 180))
+        var sparse = try XCTUnwrap(CaptionFrameSequence(durationTicks: 600))
+        for i in Int64(0)..<14 { XCTAssertTrue(sparse.accept(tick:i*20)) }
+        XCTAssertNil(sparse.queuedTerminalRecoveryTick(width: 320, height: 180))
+        let empty = try XCTUnwrap(CaptionFrameSequence(durationTicks: 120))
+        XCTAssertNil(empty.queuedTerminalRecoveryTick(width: 320, height: 180))
+        XCTAssertNil(excess.queuedTerminalRecoveryTick(width: Int.max, height: 180))
+        var long = try XCTUnwrap(CaptionFrameSequence(durationTicks: 36_001))
+        for i in 0..<(long.frameCount-1) { XCTAssertTrue(long.accept(tick:i*20)) }
+        XCTAssertNil(long.queuedTerminalRecoveryTick(width: 320, height: 180))
+    }
+
+    func testObservedQueuedCaption41Of60AdmitsOnlyCompletedShortQueue() throws {
+        var sequence = try XCTUnwrap(CaptionFrameSequence(durationTicks: 1_200))
+        for i in Int64(0)..<41 { XCTAssertTrue(sequence.accept(tick: i*20)) }
+        XCTAssertNil(sequence.terminalRecoveryTick)
+        XCTAssertTrue(CaptionFrameSequence.permitsQueuedSuffixRecovery(durationTicks: 1_200, withinUHD: true, queued: true))
+        XCTAssertFalse(CaptionFrameSequence.permitsQueuedSuffixRecovery(durationTicks: 1_200, withinUHD: true, queued: false))
+        XCTAssertFalse(CaptionFrameSequence.permitsQueuedSuffixRecovery(durationTicks: 36_001, withinUHD: true, queued: true))
+        XCTAssertFalse(CaptionFrameSequence.permitsQueuedSuffixRecovery(durationTicks: 1_200, withinUHD: false, queued: true))
+        XCTAssertFalse(CaptionFrameSequence.permitsQueuedSuffixRecovery(durationTicks: 0, withinUHD: true, queued: true))
+        XCTAssertTrue(CaptionFrameSequence.permitsQueuedSuffixRecovery(durationTicks: 36_000, withinUHD: true, queued: true))
+        XCTAssertEqual(sequence.queuedTerminalRecoveryTick(width: 320, height: 180), 820)
+    }
+
 }

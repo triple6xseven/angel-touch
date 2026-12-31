@@ -86,6 +86,11 @@ enum GradeFilter {
 /// Raw, top-left AVFoundation coordinates, preserved from ClipGeometry.
 /// The instruction precomputes the immutable affine/color parameters; no
 /// rendered frames or Core Image contexts are retained by a layer.
+struct GradeSubjectMatteSource: Sendable {
+    let trackID:CMPersistentTrackID
+    let size:CGSize
+}
+
 struct GradeCompositionLayer: @unchecked Sendable {
     let trackID: CMPersistentTrackID
     let sourceSize: CGSize
@@ -96,6 +101,7 @@ struct GradeCompositionLayer: @unchecked Sendable {
     let chromaKey: ChromaKeySettings?
     let privacyMask: PrivacyMask?
     let cleanPlatePatch: CleanPlatePatch?
+    let subjectMatte:GradeSubjectMatteSource?
     let timeMap: ClipTimeMap?
     let pictureEffects: [TimedPictureEffect]
     fileprivate let vectors: GradeFilter.Vectors?
@@ -103,7 +109,7 @@ struct GradeCompositionLayer: @unchecked Sendable {
     init(trackID: CMPersistentTrackID, sourceSize: CGSize, sourceCrop: CGRect?,
          transform: CGAffineTransform, grade: ClipColorGrade?, chromaKey: ChromaKeySettings? = nil,
          endTransform: CGAffineTransform? = nil, privacyMask: PrivacyMask? = nil, cleanPlatePatch: CleanPlatePatch? = nil,
-         timeMap: ClipTimeMap? = nil, pictureEffects: [TimedPictureEffect] = []) {
+         timeMap: ClipTimeMap? = nil, pictureEffects: [TimedPictureEffect] = [], subjectMatte:GradeSubjectMatteSource? = nil) {
         self.trackID = trackID
         self.sourceSize = sourceSize
         self.sourceCrop = sourceCrop
@@ -113,6 +119,7 @@ struct GradeCompositionLayer: @unchecked Sendable {
         self.chromaKey = chromaKey
         self.privacyMask = privacyMask
         self.cleanPlatePatch = cleanPlatePatch
+        self.subjectMatte=subjectMatte
         self.timeMap = timeMap
         self.pictureEffects = pictureEffects
         self.vectors = grade.flatMap { $0.isNeutral ? nil : GradeFilter.Vectors($0) }
@@ -140,11 +147,12 @@ final class GradeVideoInstruction: NSObject, AVVideoCompositionInstructionProtoc
         self.canvasSize = canvasSize
         self.layers = layers
         self.dip = dip
-        self.containsTweening = dip != nil || requiresFrameTicks || layers.contains { $0.endTransform != nil || $0.privacyMask?.isTracked == true || !$0.pictureEffects.isEmpty }
+        self.containsTweening = dip != nil || requiresFrameTicks || layers.contains { $0.endTransform != nil || $0.privacyMask?.isTracked == true || $0.subjectMatte != nil || !$0.pictureEffects.isEmpty }
         var seen = Set<CMPersistentTrackID>()
-        self.requiredSourceTrackIDs = layers.compactMap { layer -> NSValue? in
-            guard seen.insert(layer.trackID).inserted else { return nil }
-            return NSNumber(value: layer.trackID)
+        self.requiredSourceTrackIDs = layers.flatMap { layer->[CMPersistentTrackID] in
+            [layer.trackID] + (layer.subjectMatte.map {[$0.trackID]} ?? [])
+        }.compactMap { id->NSValue? in
+            seen.insert(id).inserted ? NSNumber(value:id) : nil
         }
         // Preserve the actual failure for the native request. Never fall
         // back to a default transform or skip a layer on geometry errors.
@@ -171,6 +179,13 @@ final class GradeVideoInstruction: NSObject, AVVideoCompositionInstructionProtoc
                       w > 0, h > 0, w <= 4096, h <= 4096
                 else { throw GradeRenderIssue.unsupportedSource }
                 sourcePixels += w * h
+                if let matte=layer.subjectMatte {
+                    guard matte.trackID != layer.trackID,matte.trackID != kCMPersistentTrackID_Invalid,
+                          let mw=Int(exactly:matte.size.width),let mh=Int(exactly:matte.size.height),
+                          (1...512).contains(mw),(1...512).contains(mh),layer.pictureEffects.isEmpty
+                    else{throw GradeRenderIssue.invalidInstruction}
+                    sourcePixels += mw*mh
+                }
                 // Bound the simultaneously referenced source frames in
                 // the CI graph. This is a pixel budget, not an assertion
                 // about decoder/GPU process memory on the device.
@@ -403,7 +418,12 @@ final class GradeVideoCompositor: NSObject, AVVideoCompositing, @unchecked Senda
                 else { throw PrivacyFilter.Issue.render }
                 redacted = try PrivacyFilter.apply(keyed, region: region, style: mask.style)
             } else { redacted = keyed }
-            let cropped = redacted.cropped(to: mapping.sourceCrop)
+            let foreground:CIImage
+            if let matte=layer.subjectMatte {
+                guard let buffer=request.sourceFrame(byTrackID:matte.trackID) else{throw GradeRenderIssue.missingSource}
+                foreground=try SubjectMatteFilter.apply(redacted,buffer:buffer,expectedSize:matte.size)
+            } else {foreground=redacted}
+            let cropped = foreground.cropped(to: mapping.sourceCrop)
             var effected = cropped
             if !layer.pictureEffects.isEmpty {
                 guard let clock = layer.timeMap, layer.chromaKey == nil else { throw GradeRenderIssue.invalidInstruction }
