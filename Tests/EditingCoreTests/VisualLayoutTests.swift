@@ -170,4 +170,67 @@ final class VisualLayoutTests: XCTestCase {
         XCTAssertEqual(history.current.clips.count, 1)
         XCTAssertEqual(history.current.clips[0].visualLayout, layout)
     }
+    func testFourZoneArchiveRejectsDowngradeAndRetainsLegacyLayouts() throws {
+        var p = try fixture()
+        let old = try stack()
+        let legacy = try JSONSerialization.jsonObject(with:JSONEncoder().encode(old)) as? [String:Any]
+        XCTAssertNil(legacy?["extraWindows"])
+        let layout = try XCTUnwrap(ClipVisualLayout(primary:old.primary,webcam:old.webcam,
+            cameraFraction:old.cameraFraction,extraWindows:[.full,old.primary]))
+        XCTAssertEqual(layout.sourceRegions,[old.primary,old.webcam!,.full,old.primary])
+        p.clips[0].visualLayout = layout
+        let data = try JSONEncoder().encode(p)
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
+        XCTAssertEqual(raw["version"] as? Int,Project.multiZoneFormatVersion)
+        XCTAssertEqual(try JSONDecoder().decode(Project.self,from:data),p)
+        for version in [1,11,12] {
+            raw["version"] = version
+            XCTAssertThrowsError(try JSONDecoder().decode(Project.self,from:JSONSerialization.data(withJSONObject:raw)))
+        }
+        let base = try fixture()
+        // The entire layout is a value; ordinary history and copies must keep
+        // all source rectangles instead of reverting to the old two windows.
+        var history = try ProjectHistory(base)
+        try history.edit { $0.clips[0].visualLayout = layout }
+        history.undo()
+        XCTAssertEqual(history.current,base)
+        history.redo()
+        XCTAssertEqual(history.current.clips[0].visualLayout,layout)
+    }
+
+    func testFourZoneBoundsAndExactPixelPartition() throws {
+        XCTAssertNil(ClipVisualLayout(extraWindows:[.full]))
+        XCTAssertNil(ClipVisualLayout(webcam:.full,extraWindows:[.full,.full,.full]))
+        for count in 0...2 {
+            let layout = try XCTUnwrap(ClipVisualLayout(webcam:.full,cameraFraction:0.31,
+                extraWindows:Array(repeating:.full,count:count)))
+            for width in [319,320,321] {
+                let size = try XCTUnwrap(EditingSize(width:width,height:181))
+                let layers = try XCTUnwrap(CompositionGeometry.stackedViews(layout:layout,canvasSize:size))
+                XCTAssertEqual(layers.count,count+2)
+                let upper = layers.dropLast()
+                var end = 0
+                for cell in upper {
+                    let start = Int((cell.destination.x*Double(width)).rounded())
+                    XCTAssertEqual(start,end)
+                    let pixels = Int((cell.destination.width*Double(width)).rounded())
+                    XCTAssertGreaterThan(pixels,0)
+                    end += pixels
+                    XCTAssertEqual(cell.destination.height*181,56,accuracy:1e-8)
+                }
+                XCTAssertEqual(end,width)
+                XCTAssertEqual(layers.last!.destination.y*181,56,accuracy:1e-8)
+                XCTAssertEqual((layers.last!.destination.y+layers.last!.destination.height)*181,181,accuracy:1e-8)
+            }
+        }
+        let four = try XCTUnwrap(ClipVisualLayout(webcam:.full,extraWindows:[.full,.full]))
+        XCTAssertNil(CompositionGeometry.stackedViews(layout:four,canvasSize:try XCTUnwrap(EditingSize(width:2,height:180))))
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with:JSONEncoder().encode(four)) as? [String:Any])
+        let region = try XCTUnwrap(raw["webcam"])
+        for bad in [[],[region,region,region]] {
+            raw["extraWindows"] = bad
+            XCTAssertThrowsError(try JSONDecoder().decode(ClipVisualLayout.self,from:JSONSerialization.data(withJSONObject:raw)))
+        }
+    }
+
 }

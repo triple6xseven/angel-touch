@@ -28,6 +28,31 @@ These proposals are outside the verified build 246 baseline. Check the linked re
 | [#54](https://github.com/triple6xseven/angel-touch/pull/54) | Director 2.0, local media analysis and speech, batch cutout | Keep suggestions reviewable and tied to the correct source. |
 | [#56](https://github.com/triple6xseven/angel-touch/pull/56) | Dynamic Captions 2.0, based on #54 | Verify saved projects, compositing and frame-level output after integration. |
 
+### Editable backup compatibility for creative transitions and MultiZone
+
+The creative transition and four-window source-layout candidates use timeline
+schema versions 12 and 13 respectively. Ordinary single/dual-zone and
+fade-to-black projects retain the earlier schema. An inactive sequence can
+contain new features, so the complete document and editable backup must reject
+incompatible older readers rather than silently dropping that sequence.
+Make an editable backup before applying these tools if you expect to return
+to an older build; exporting a movie is not an editable backup.
+
+On December 31 the actual prior reader (main
+[`e99b83a`](https://github.com/triple6xseven/angel-touch/commit/e99b83a8471265be863e8f507c49a43fce96f45c))
+and the new reader passed a 36-case Linux compatibility check:
+each read six synthetic projects as a flat timeline, a two-sequence document
+with an unedited active sequence, and an editable archive manifest. The new
+reader accepted all 18; the prior reader accepted all nine compatible
+inputs and rejected all nine requiring new schema features. This tests
+manifest and project decoding, not physical-device archive I/O or export.
+
+To reproduce, build both isolated checkouts with the same Linux Swift
+toolchain, then pass the prior and current `swift build --show-bin-path`
+directories to [check-project-compatibility.sh](../scripts/check-project-compatibility.sh).
+The portable regression also checks refusal of a forged version downgrade
+inside an inactive sequence.
+
 ### Creator Tools priorities
 
 1. **Timeline navigation (merged after build 161).** [#58](https://github.com/triple6xseven/angel-touch/pull/58) adds Fit, 1×–64× zoom, frame stepping and cut jumps. The [release-mode fixture](https://github.com/triple6xseven/angel-touch/actions/runs/52461693112/job/162291884242) compared the index with a full scan for 240 queries on 8,192 clips. These are query checks, not iPhone frame-rate measurements. Follow-up device usability checks include accessibility and Dynamic Type.
@@ -713,3 +738,14 @@ test. Back up important drafts before applying newer effects.
 - GAP: select a clip, tap a gap or use Clips and gaps, then move exactly into the indicated interval without moving neighbors. One Undo.
 - Local sound library and player: implementation is in the creator-tools workstream (PR #75), not part of the current published build. The integration candidate also supports importing up to 50 selected local files in order, sequential verified copies, visible progress, and explicit counts for imported, duplicate, failed, and unprocessed items; cancellation retains committed copies. Native batch admission and cancellation receipts are required before publication. Native qualification and actual sequence-aware “Add to timeline” admission, persistent playlists and background playback remain to be verified/implemented. Do not duplicate its storage/player or merge an unsuccessful native run.
 - Next open usability work: preserve analysis if the user explicitly minimizes Privacy/Subject panels (not the same as iOS background execution); direct trimming for constant-speed clips, including exact source timing; individually dockable quick-tool widgets rather than a single floating inspector; more than two source regions in MultiZone with preview/export agreement. Keep these separate from current, qualified functionality.
+
+
+### Creative transitions
+
+- Adjacent picture cuts support bounded black, white, blur and zoom transitions without retiming or overlap. Audio and captions retain the authored clock. Creative modes use the existing grade compositor on supported canvases up to 4K.
+- Version 12 distinguishes creative styles from subject-matte version 11, including sequence duplication and shared-asset documents. Older black-only projects retain their original encoding.
+- Native decoded picture, preview and PCM qualification `CREATIVE_TRANSITIONS_V1` is required before release. These are stylized cuts, not overlapping crossfades.
+
+### MultiZone source windows
+
+- Candidate expands the same synchronized source to up to four regions: one primary view and up to three equally spaced upper windows. Preview and export share the pixel-grid placement, keep the same clock, preserve the original source and do not duplicate audio. Native MP4 and PNG qualification is required before release. Legacy one/two-window projects retain their encoding and geometry.

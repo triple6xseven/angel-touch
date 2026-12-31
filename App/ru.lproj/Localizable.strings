@@ -961,3 +961,27 @@
 "Some sizes were unavailable. Unlock the device and retry when all sources are accessible." = "Не удалось определить некоторые размеры. Разблокируйте устройство и повторите, когда все файлы будут доступны.";
 "The project could not be encoded for backup. Keep the current installation and draft." = "Не удалось закодировать проект для резервной копии. Сохраните текущую установку и проект.";
 "All imported originals count across every sequence, including unused ones. These checks leave the editable project and its files intact." = "Учитываются все исходники во всех таймлайнах, включая неиспользуемые. Проверка не меняет проект и его файлы.";
+
+"Fade to black" = "Затемнение";
+"White flash" = "Белая вспышка";
+"Blur cut" = "Переход с размытием";
+"Zoom cut" = "Переход с приближением";
+"Transition" = "Переход";
+"Edit transition" = "Изменить переход";
+"Choose a picture transition at this adjacent cut. Audio and timeline length stay unchanged." = "Выберите переход на стыке кадров. Звук и длина таймлайна не изменятся.";
+"Duration" = "Длительность";
+"Transition duration" = "Длительность перехода";
+"Picture only. No overlap, audio and duration stay unchanged." = "Только изображение. Без перекрытия, звук и длительность не меняются.";
+"Creative transitions require a 4K or smaller canvas." = "Для этих переходов нужен холст не больше 4K.";
+"Remove transition" = "Удалить переход";
+"Choose adjacent picture clips and a shorter transition." = "Выберите соседние визуальные клипы и более короткий переход.";
+"Color grade, green screen, privacy masks, subject cutout, background repair and creative transitions currently support up to 4K. Choose a smaller canvas; effects are never silently removed." = "Цвет, хромакей, маски, вырезание объекта, восстановление фона и переходы поддерживают до 4K. Выберите меньший холст; эффекты не будут отключены автоматически.";
+
+"Zone %lld" = "Зона %lld";
+"Add source" = "Добавить область";
+"Remove source" = "Удалить область";
+"Additional source" = "Дополнительная область";
+"Additional source edges" = "Границы дополнительной области";
+"Upper row height" = "Высота верхнего ряда";
+"Upper row output height" = "Высота верхнего ряда";
+"Preview uses a reduced-size source; export can use the original photo." = "Предпросмотр использует уменьшенную копию; экспорт может использовать оригинал фото.";
