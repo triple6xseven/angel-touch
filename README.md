@@ -2,22 +2,26 @@
 
 A native iPhone and iPad editor for local videos, photos and audio. Bring media into a project, keep the originals and choose which edits to apply. Editing works offline once your files are on the device. An iCloud or Files provider may need to download an original first.
 
-[Download latest release](https://github.com/triple6xseven/angel-touch/releases/latest) · [Verified build 246](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-246) · [Release verification](https://github.com/triple6xseven/angel-touch/actions/runs/52717861555) · [Roadmap](docs/ROADMAP.md)
+[Download latest release](https://github.com/triple6xseven/angel-touch/releases/latest) · [Verified build 288](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-288) · [Release verification](https://github.com/triple6xseven/angel-touch/actions/runs/53040283394) · [Roadmap](docs/ROADMAP.md)
 
 **In the editor.** Trim and retime clips, mask part of the picture, then export an MP4. For a still, select a subject, brush the edges and save a transparent PNG. The project keeps the originals. The landscape workspace has resizable panels, a compact preview and quick tools.
 
-**Verified reference release.** Angel Touch 0.3.29 (build 246) at [`e675848`](https://github.com/triple6xseven/angel-touch/commit/e67584891655a52c2eddb1bfb2e72ade5bd8bd53) passed [editing-core](https://github.com/triple6xseven/angel-touch/actions/runs/52717861555/job/163155922231), [native Simulator checks](https://github.com/triple6xseven/angel-touch/actions/runs/52717861555/job/163155922844) and package publication. The verified build includes actual PNG cutout and markup output, privacy masks and source-safe tracking, cache clearing and exact terminal-frame recovery on a synthetic silent retimed split. The same 2.5-second graph produced 74 picture frames on the native control path and 75 on the corrected path. The current download may be newer; the pinned example below has its own checksum.
+**Verified reference release.** Angel Touch 0.3.29 (build 288) at [`0995496`](https://github.com/triple6xseven/angel-touch/commit/0995496e5c84066e920322a8d5ab7039503571e9) passed [editing-core](https://github.com/triple6xseven/angel-touch/actions/runs/53040283394/job/164239492234), [native Simulator checks](https://github.com/triple6xseven/angel-touch/actions/runs/53040283394/job/164239490579), IPA round-trip integrity and publication. The run exercises 79 required markers, 11 passing media receipts and six mounted UI tests. Examples: a 13.5-second variable-speed export retains its final audio; an independently decoded 41-frame picture prefix is repaired from the original edit graph to exactly 60 frames; four ruler/theme combinations support actual drag and Undo/Redo. These are controlled synthetic fixtures, not a physical-device performance benchmark.
+
+![Build 288 landscape editor with a floating tools panel and timeline](docs/evidence/build288-landscape-workspace.png)
+
+*Actual Simulator capture from build 288 with generated diagnostic media. No personal recordings.*
 
 **Tested on my iPhone.** I use Angel Touch regularly and have confirmed smooth, responsive operation with no noticeable lag, including the resizable landscape workspace (December 29, 2026). On December 30 I also selected five photos and successfully queued them for background removal and sticker creation. Hands-on compatibility is established; numerical benchmarks and new build checks are tracked separately.
 
-**What is included.** Timeline navigation, Fast Photo with crop, markup and subject cutout, original comparison, manual privacy region drawing and tracking, and editable project backup are available in the verified baseline. The [roadmap](docs/ROADMAP.md) tracks ongoing additions separately. See [Export and backup limits](#export-and-backup-limits) for supported outputs.
+**What is included.** Independent sequences in one project, direct timeline trimming and movement, effect counts, fullscreen pinch-zoom preview, adjustable landscape panels, optional Angel Glass and precision rulers, Fast Photo with crop, markup and cutout, privacy tracking, local sound shelf and a resumable export queue. The [roadmap](docs/ROADMAP.md) tracks ongoing additions separately. See [Export and backup limits](#export-and-backup-limits) for supported outputs.
 
 ## Get the build
 
-Get the current unsigned IPA from [Releases](https://github.com/triple6xseven/angel-touch/releases/latest). For a reproducible installation example, the pinned [unsigned build 246 IPA](https://github.com/triple6xseven/angel-touch/releases/download/angel-build-246/Angel-Touch-unsigned.ipa) is for iOS 18+ arm64 and is 7,820,305 bytes. Compare that exact file with its [published checksum](https://github.com/triple6xseven/angel-touch/releases/download/angel-build-246/SHA256SUMS).
+Get the current unsigned IPA from [Releases](https://github.com/triple6xseven/angel-touch/releases/latest). For a reproducible installation example, the pinned [unsigned build 288 IPA](https://github.com/triple6xseven/angel-touch/releases/download/angel-build-288/Angel-Touch-unsigned.ipa) is for iOS 18+ arm64 and is 12,134,579 bytes. Compare that exact file with its [published checksum](https://github.com/triple6xseven/angel-touch/releases/download/angel-build-288/SHA256SUMS).
 
 ```text
-26960e696c4508be2678776094278fc641193dc1f3a51157ded25e1e14e85741
+53fd72f236efa43f26abf475a8a1fde9486afc3b68a2a253865e8518b749a9a6
 ```
 
 Use local signing with your own Apple account. Keep the same signing identity and bundle ID (`io.github.triple6xseven.zxctouch`) when updating. An older installation using the separate `angeltouch` identifier has its own data container. Back up important drafts before removing any installation. The [release list](https://github.com/triple6xseven/angel-touch/releases) and [AltStore Classic source](https://github.com/triple6xseven/angel-touch/releases/latest/download/altstore-source.json) follow subsequent releases.
@@ -28,13 +32,14 @@ Use local signing with your own Apple account. Keep the same signing identity an
 2. Rotate to landscape to resize the workspace. Use the timeline ruler to seek, select a clip, then trim or split. The clip menu includes segments too narrow to tap. **Arrange** moves a clip earlier or later on its lane. Ripple edits shift later clips on that lane and preserve other tracks.
 3. Set a still to 0.25–60 seconds. Use **Frame → Motion** for a push, pull, drift or punch. Apply a slideshow pattern to unanimated photos, or **Close gaps** to compact one lane. Select the second picture at an adjacent main-track cut to add a fade through black.
 4. Adjust gain, mute and fades per clip. Change forward playback with constant rates, stepped velocity sections or Smooth Join. A freeze frame inserts a still at a supported boundary and shifts all lanes to keep them aligned.
-5. Export a clean or captioned MP4. For a separate soundtrack choose M4A. For a clean frame pause and export PNG, up to 1920 pixels on the longest edge. Share completed files to keep them.
+5. Import local audio into the sound shelf from Files, audition it, favorite it or insert an independent copy into the active timeline. Audition is foreground-only.
+6. Export a clean or captioned MP4. For a separate soundtrack choose M4A. For a clean frame pause and export PNG, up to 1920 pixels on the longest edge. Share completed files to keep them.
 
 ### Picture tools
 
 - **Frame → Green screen** previews the selected source on a checkerboard. Adjust the threshold, softness and shadows. **Overlay at playhead** places the picture on an available upper lane. A keyed area reveals the lower picture or the black canvas.
 - Adjust exposure, contrast, saturation and warmth. Timed effects include glow, RGB split, camera shake, camera motion blur, film grain, vignette and tilt shift. Set keyframes or use an envelope. Stack up to three compatible effects. Camera blur already includes shake.
-- **Privacy mask** lets you cover, blur or pixelate one region. On forward video, try **Find face** or track the selected region for up to 30 seconds. Review the entire result, especially occlusions. Source files, source-frame tools and thumbnails remain unmasked. A mask cannot guarantee anonymity.
+- **Privacy mask** lets you cover, blur or pixelate one region. On forward video, try **Find face** or track the selected region for up to five minutes. Review the entire result, especially occlusions. Source files, source-frame tools and thumbnails remain unmasked. A mask cannot guarantee anonymity.
 - **Background repair** copies a patch from a frame where an object is absent. Choose a fixed shot with stable lighting. Movement or changing backgrounds can expose the patch.
 
 ### Cut out a photo and refine the edges
@@ -51,11 +56,11 @@ Export PNG to keep transparency. You can also create a JPEG copy or add a copy t
 
 ## Export and backup limits
 
-| Route | What to expect in build 161 |
+| Route | What to expect in build 288 |
 | --- | --- |
 | Regular movie | 30 fps. A clean export can request up to UHD 8K with compatible media and an available encoder. A larger canvas cannot add missing source detail. Encoder availability depends on the device and source; choosing 8K is not a compatibility guarantee. |
 | Captions and custom picture effects | Supported routes are bounded to UHD 4K. Color effects use an SDR workflow. |
-| Background movie | One immutable snapshot, up to 1920 pixels per side and 1920 × 1080 pixels total. Later edits stay separate. iOS can end the available background time. |
+| Background movie | Export Studio queues full immutable timeline snapshots, up to 1080p, six pending jobs, twelve entries and 2 GiB of saved movies. Later edits stay separate; iOS can interrupt long background work. Resume or retry the saved snapshot in the app. |
 | Editable backup | Up to 512 originals, 4 GiB total original bytes and an 8 MiB manifest. A valid project with 513 assets exceeds the archive limit even if its clips are short. |
 
 From **Projects → … → Create project backup**, share the `.angeltouch` file to Files. It includes the edit and originals, with integrity checks and no encryption. Keep it private. **Restore project backup** creates a separate project. Leave free space for both files and restored originals. If an archive exceeds a limit, keep the existing installation and original files intact. A movie export preserves the result but cannot restore an editable timeline.
@@ -66,7 +71,7 @@ Back up **before** trying newer effects. An older reader may reject a newly intr
 
 - Run `swift test` with Swift 6, then `python3 -m unittest discover -s scripts -p 'test_*.py'`.
 - On macOS with an iOS 18-capable Xcode and XcodeGen, run `xcodegen generate` and open `AngelTouch.xcodeproj`.
-- [CI](.github/workflows/ios.yml) runs `editing-core` and `ios-native`. The latter builds unsigned arm64 Release, then runs the Debug Simulator app with generated media. Publication requires both jobs to pass on the current main commit.
+- [CI](.github/workflows/ios.yml) runs `editing-core` and `ios-native`. The latter builds unsigned arm64 Release, then runs the Debug Simulator app with generated media. Publication requires both jobs and the IPA artifact round-trip to pass on the current main commit.
 
 Read the [architecture](docs/ARCHITECTURE.md), [research and test design](docs/RESEARCH.md) and [roadmap](docs/ROADMAP.md).
 
