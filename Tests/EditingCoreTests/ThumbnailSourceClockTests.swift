@@ -8,8 +8,9 @@ final class ThumbnailSourceClockTests: XCTestCase {
             XCTAssertEqual(ThumbnailSourceClock.cacheTick(kind:.image,durationTicks:1800,requestedTick:tick),0)
             XCTAssertEqual(ThumbnailSourceClock.cacheTick(kind:.video,durationTicks:1800,requestedTick:tick),tick)
             XCTAssertNil(ThumbnailSourceClock.cacheTick(kind:.audio,durationTicks:1800,requestedTick:tick))
+            XCTAssertNil(ThumbnailSourceClock.cacheTick(kind:.subjectMatte,durationTicks:1800,requestedTick:tick))
         }
-        for kind in [MediaAsset.Kind.image,.video,.audio] {
+        for kind in [MediaAsset.Kind.image,.video,.audio,.subjectMatte] {
             for tick in [Int64(-1),1800,Int64.max] {
                 XCTAssertNil(ThumbnailSourceClock.cacheTick(kind:kind,durationTicks:1800,requestedTick:tick))
             }

@@ -132,7 +132,7 @@ enum TimelineThumbnails {
                                            sourceTick: Int64, purpose: Purpose) async throws -> CGImage {
         try Task.checkCancellation()
         switch kind {
-        case .audio:
+        case .audio, .subjectMatte:
             throw DecodeIssue.unavailable
         case .image:
             // ImageIO decodes a bounded thumbnail and applies EXIF rotation
