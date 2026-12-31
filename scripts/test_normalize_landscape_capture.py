@@ -1,4 +1,6 @@
 import struct
+import subprocess
+from unittest.mock import patch
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,3 +50,18 @@ class NormalizeLandscapeCaptureTests(unittest.TestCase):
             normalize(self.marker, self.raw, self.target, rotate=lambda _raw, target: self.header(target, 1206, 2622))
         with self.assertRaises(ValueError):
             normalize(self.marker, self.raw, self.raw)
+
+
+    def test_timed_out_rotation_rejects_partial_result_and_preserves_raw(self):
+        self.header(self.raw, 1206, 2622)
+        original = self.raw.read_bytes()
+        def stall(cmd, *, check, timeout):
+            self.assertTrue(check)
+            self.assertEqual(timeout, 60)
+            self.header(self.target, 2622, 1206)
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        with patch("normalize_landscape_capture.subprocess.run", side_effect=stall):
+            with self.assertRaisesRegex(RuntimeError, "rotation timed out"):
+                normalize(self.marker, self.raw, self.target)
+        self.assertFalse(self.target.exists())
+        self.assertEqual(self.raw.read_bytes(), original)

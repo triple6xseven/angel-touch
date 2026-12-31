@@ -1142,7 +1142,8 @@ enum MediaPipeline {
 
     static func export(_ prepared: PreparedMedia, to destination: URL,
                        captionPlan: CaptionBurnPlan? = nil, queuedCoverageRecovery: Bool = false,
-                       debugCaptionPicturePrefix: URL? = nil) async throws {
+                       debugCaptionPicturePrefix: URL? = nil,
+                       debugNativeDecodeFailure: Bool = false) async throws {
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4" else {
             throw PipelineIssue.unsupported("Choose a local MP4 export destination.")
         }
@@ -1151,7 +1152,7 @@ enum MediaPipeline {
             throw PipelineIssue.cannotRender
         }
 #else
-        guard debugCaptionPicturePrefix == nil else { throw PipelineIssue.cannotRender }
+        guard debugCaptionPicturePrefix == nil, !debugNativeDecodeFailure else { throw PipelineIssue.cannotRender }
 #endif
         let fm = FileManager.default
         guard !fm.fileExists(atPath: destination.path) else { throw PipelineIssue.alreadyExists }
@@ -1225,9 +1226,37 @@ enum MediaPipeline {
             // source sample. The decoded output is still validated below.
             session.timeRange = CMTimeRange(start: .zero, duration: prepared.duration)
             session.shouldOptimizeForNetworkUse = true
-            try await session.export(to: scratch, as: .mp4)
-            nativeCandidate = true
-            if prepared.hasScaledPicture, prepared.hasAudio, !resolution.exceedsUHD,
+            var recoveredDecodeFailure = false
+            do {
+#if DEBUG
+                if debugNativeDecodeFailure {
+                    // Exercise the real shipping recovery with the exact native
+                    // error identity observed in Build 284. No output is fabricated.
+                    throw NSError(domain: AVFoundationErrorDomain, code: -11821)
+                }
+#endif
+                try await session.export(to: scratch, as: .mp4)
+                nativeCandidate = true
+            } catch {
+                try Task.checkCancellation()
+                let nativeError = error as NSError
+                guard let ticks = exactProjectTicks(prepared.duration),
+                      RetimedExportCoverage.permitsDecodeRecovery(domain: nativeError.domain,
+                        code: nativeError.code, durationTicks: ticks,
+                        hasScaledPicture: prepared.hasScaledPicture, hasAudio: prepared.hasAudio,
+                        withinUHD: !resolution.exceedsUHD) else { throw error }
+                if fm.fileExists(atPath: scratch.path) { try fm.removeItem(at: scratch) }
+                let overlay = CaptionFrameOverlay.clean(width: width, height: height, durationTicks: ticks)
+                try await CaptionBurnExport.export(composition: prepared.composition, visuals: prepared.visuals,
+                    audioMix: prepared.audioMix, duration: prepared.duration, overlay: overlay,
+                    blackOnly: !prepared.hasPicture, to: scratch, boundedQueuedSuffixRecovery: true)
+                guard try await hasRetimedCoverage(scratch, prepared: prepared, durationTicks: ticks)
+                else { throw PipelineIssue.unsupported("The retimed export lost picture or audio coverage. No incomplete file was published.") }
+                try await ExportTrackCoverageCheck.verify(original: prepared.composition, output: scratch,
+                    expectedTicks: ticks, forceDecodedVideo: true, forceDecodedAudio: true)
+                recoveredDecodeFailure = true
+            }
+            if !recoveredDecodeFailure, prepared.hasScaledPicture, prepared.hasAudio, !resolution.exceedsUHD,
                let durationTicks = exactProjectTicks(prepared.duration),
                CaptionFrameSequence(durationTicks: durationTicks) != nil,
                try await hasRetimedCoverage(scratch,prepared:prepared,durationTicks:durationTicks) == false {

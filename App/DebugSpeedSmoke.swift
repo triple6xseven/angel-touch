@@ -196,7 +196,10 @@ enum DebugSpeedSmoke {
             expectedStart += expectedLength
         }
         let movie = root.appendingPathComponent("speed.mp4")
-        try await MediaPipeline.export(prepared, to: movie)
+        do { try await MediaPipeline.export(prepared, to: movie) } catch {
+            let native = error as NSError
+            throw Failure(detail: "movie \(movie.lastPathComponent) export: \(native.domain)/\(native.code): \(error.localizedDescription)")
+        }
         let exported = AVURLAsset(url: movie)
         let decodedDuration = try await exported.load(.duration).seconds
         guard abs(decodedDuration - 13.5) < 0.08,
@@ -251,7 +254,10 @@ enum DebugSpeedSmoke {
         else { throw Failure(detail: "Variable rate/caption persisted incorrectly.") }
         let varPrepared = try await MediaPipeline.prepare(v8)
         let varMovie = root.appendingPathComponent("velocity.mp4")
-        try await MediaPipeline.export(varPrepared, to: varMovie)
+        do { try await MediaPipeline.export(varPrepared, to: varMovie) } catch {
+            let native = error as NSError
+            throw Failure(detail: "varMovie \(varMovie.lastPathComponent) export: \(native.domain)/\(native.code): \(error.localizedDescription)")
+        }
         let varAsset = AVURLAsset(url: varMovie)
         let varDuration = try await varAsset.load(.duration).seconds
         let varPlayer = varPrepared.makePlayerItem()
@@ -269,7 +275,32 @@ enum DebugSpeedSmoke {
         let neutralPlayer = controlPrepared.makePlayerItem()
         try await verifyMappedAudio(neutralPlayer)
         try await verifyMappedAudio(varPlayer)
-        try await MediaPipeline.export(controlPrepared, to: controlMovie)
+        do { try await MediaPipeline.export(controlPrepared, to: controlMovie) } catch {
+            let native = error as NSError
+            throw Failure(detail: "controlMovie \(controlMovie.lastPathComponent) export: \(native.domain)/\(native.code): \(error.localizedDescription)")
+        }
+        let recovered = root.appendingPathComponent("velocity-decode-recovered.mp4")
+        do {
+            try await MediaPipeline.export(controlPrepared, to: recovered, debugNativeDecodeFailure: true)
+        } catch {
+            let native = error as NSError
+            throw Failure(detail: "Forced native decode recovery failed: \(native.domain)/\(native.code): \(error.localizedDescription)")
+        }
+        let retainedRecovery = fm.temporaryDirectory.appendingPathComponent("Angel-velocity-decode-recovered.mp4")
+        if fm.fileExists(atPath: retainedRecovery.path) { try fm.removeItem(at: retainedRecovery) }
+        try fm.copyItem(at: recovered, to: retainedRecovery)
+        let recoveredAsset = AVURLAsset(url: recovered)
+        let recoveredDuration = try await recoveredAsset.load(.duration).seconds
+        let recoveredOn = try contrast(await frame(recoveredAsset, at: 1.0))
+        let recoveredOff = try contrast(await frame(recoveredAsset, at: 2.45))
+        let recoveredQuiet = try await DebugAudioMixSmoke.rms(recovered, start: 1.4)
+        let recoveredLoud = try await DebugAudioMixSmoke.rms(recovered, start: 2.35)
+        guard abs(recoveredDuration - 2.75) < 0.08, recoveredOff - recoveredOn > 1200,
+              abs(recoveredOn - varPreview) < 650, recoveredQuiet > 0.01,
+              recoveredLoud > recoveredQuiet * 1.8,
+              try await recoveredAsset.loadTracks(withMediaType: .audio).count == 1,
+              try Data(contentsOf: vOriginal) == vBytes, try Data(contentsOf: aOriginal) == aBytes
+        else { throw Failure(detail: "Recovered native decode error did not preserve actual source pixels and sound.") }
         // These are synthetic fixtures, never operator media. Keep both
         // encoded outputs in the disposable simulator for failure analysis.
         for (source, name) in [(varMovie, "Angel-velocity-half.mp4"),
@@ -307,7 +338,7 @@ enum DebugSpeedSmoke {
                                                   originalVideo: vOriginal, originalAudio: aOriginal)
         let curveProof = " | VELOCITY_V1: actual single-clip three-rate MP4 2.75s, source caption 1200→1650, preview/decoded visual step, gain and A/V source energy step, v8 roundtrip and unchanged original; RMS \(varQuiet)→\(varLoud), 50% gain/control ratios \(quietRatio), \(middleRatio), \(loudRatio); independent pre-encode PCM ratio \(preRatio); three exact separate native source/target mappings."
         let silentSplitProof = try await qualifySilentSplit(root: root)
-        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud), terminal quarter-rate \(terminalLoud). RETIMED_AUDIO_EXTENT_V1. TERMINAL_PCM_PREFIX_V1. No pitch or optical-flow guarantee." + curveProof + smoothProof + freezeProof + silentSplitProof
+        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud), terminal quarter-rate \(terminalLoud). RETIMED_AUDIO_EXTENT_V1. TERMINAL_PCM_PREFIX_V1. No pitch or optical-flow guarantee. RETIMED_DECODE_RECOVERY_V1: injected observed decoder error, actual independently decoded replacement MP4 picture/audio and original source bytes verified." + curveProof + smoothProof + freezeProof + silentSplitProof
     }
 
     /// Reproduce the separate no-reframe control: 60 source frames at
@@ -420,7 +451,10 @@ enum DebugSpeedSmoke {
             catch { rawControl = "failed: \(error.localizedDescription)" }
         }
         let movie = root.appendingPathComponent("silent-split.mp4")
-        try await MediaPipeline.export(prepared, to: movie)
+        do { try await MediaPipeline.export(prepared, to: movie) } catch {
+            let native = error as NSError
+            throw Failure(detail: "movie \(movie.lastPathComponent) export: \(native.domain)/\(native.code): \(error.localizedDescription)")
+        }
         let proof = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-silent-split.mp4")
         if FileManager.default.fileExists(atPath: proof.path) { try FileManager.default.removeItem(at: proof) }
         try FileManager.default.copyItem(at: movie, to: proof)
@@ -510,7 +544,10 @@ enum DebugSpeedSmoke {
             }
         }
         let movie = root.appendingPathComponent("velocity-smooth.mp4")
-        try await MediaPipeline.export(prepared, to: movie)
+        do { try await MediaPipeline.export(prepared, to: movie) } catch {
+            let native = error as NSError
+            throw Failure(detail: "movie \(movie.lastPathComponent) export: \(native.domain)/\(native.code): \(error.localizedDescription)")
+        }
         let decoded = AVURLAsset(url: movie)
         let duration = try await decoded.load(.duration).seconds
         let early = try contrast(await frame(decoded, at: 0.4))
@@ -596,7 +633,10 @@ enum DebugSpeedSmoke {
         let after = try await MediaPipeline.prepare(reopened)
         let player = after.makePlayerItem()
         let movie = root.appendingPathComponent("freeze.mp4")
-        try await MediaPipeline.export(after, to: movie)
+        do { try await MediaPipeline.export(after, to: movie) } catch {
+            let native = error as NSError
+            throw Failure(detail: "movie \(movie.lastPathComponent) export: \(native.domain)/\(native.code): \(error.localizedDescription)")
+        }
         let decoded = AVURLAsset(url: movie)
         let duration = try await decoded.load(.duration).seconds
         let firstFrame = try await frame(decoded, at:0.7)
