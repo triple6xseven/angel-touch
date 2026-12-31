@@ -23,21 +23,24 @@ public struct ExportTrackCoverage: Sendable {
         return Int64(Double(timescale) * Double(frames) / sampleRate)
     }
 
-    /// One observed AVAssetReader video preamble contains no media and
-    /// spans zero time. It contributes no coverage and cannot satisfy a
-    /// required interval. All unreadable/empty media packets still fail.
+    /// CoreMedia can emit buffer-only control events without samples.
+    /// Both observed clock forms contribute no coverage. The native caller
+    /// must corroborate the compressed interval proof with decoded pictures
+    /// when a control candidate was encountered; no event is a media frame.
     public struct PacketAdmission: Sendable {
-        public enum Kind: Equatable, Sendable { case media, leadingZeroTimePreamble, invalid }
-        private var isFirst = true
+        public enum Kind: Equatable, Sendable { case media, videoControlCandidate, invalid }
+        public enum Clock: Equatable, Sendable { case zero, invalidZeroStorage, other }
+        public private(set) var controlCount = 0
+        public var requiresDecodedProof: Bool { controlCount > 0 }
         public init() {}
         public mutating func classify(samples: Int, bytes: Int, ready: Bool,
-                                      atZero: Bool, zeroDuration: Bool, video: Bool) -> Kind {
-            defer { isFirst = false }
-            if ready && samples > 0 && bytes > 0 { return .media }
-            if isFirst && video && ready && samples == 0 && bytes == 0 && atZero && zeroDuration {
-                return .leadingZeroTimePreamble
-            }
-            return .invalid
+                                      clock: Clock, zeroDuration: Bool, video: Bool,
+                                      payload: Bool, droppedFrame: Bool) -> Kind {
+            if ready && samples > 0 && bytes > 0 && payload && !droppedFrame { return .media }
+            guard video, ready, samples == 0, bytes == 0, !payload, !droppedFrame,
+                  zeroDuration, clock != .other, controlCount < 4 else { return .invalid }
+            controlCount += 1
+            return .videoControlCandidate
         }
     }
 

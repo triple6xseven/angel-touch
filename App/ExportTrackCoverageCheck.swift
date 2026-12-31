@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 @preconcurrency import AVFoundation
 import CoreMedia
+import CoreVideo
 import EditingCore
 import Foundation
 
@@ -29,7 +30,7 @@ enum ExportTrackCoverageCheck {
         var errorDescription: String? { ExportStudioText.string(reason) }
     }
 
-    static func verify(original: AVAsset, output: URL, expectedTicks: Int64) async throws {
+    static func verify(original: AVAsset, output: URL, expectedTicks: Int64, forceDecodedVideo: Bool = false) async throws {
         try Task.checkCancellation()
         guard output.isFileURL else { throw Failure("Expected a local movie.") }
         let movie = AVURLAsset(url: output, options: [
@@ -66,7 +67,8 @@ enum ExportTrackCoverageCheck {
         var videoRequired = try ExportTrackCoverage(expectedTicks: expectedTicks)
         try videoRequired.record(start: 0, end: videoRequired.end)
         try await verifyTrack(video, in: movie, kind: .video, required: videoRequired,
-                              expectedTicks: expectedTicks, tolerance: ExportTrackCoverage.frameTolerance)
+                              expectedTicks: expectedTicks, tolerance: ExportTrackCoverage.frameTolerance,
+                              forceDecodedVideo: forceDecodedVideo)
         try Task.checkCancellation()
     }
 
@@ -86,7 +88,7 @@ enum ExportTrackCoverageCheck {
 
     private static func verifyTrack(_ track: AVAssetTrack, in movie: AVAsset, kind: Stream,
                                     required: ExportTrackCoverage, expectedTicks: Int64,
-                                    tolerance: Int64) async throws {
+                                    tolerance: Int64, forceDecodedVideo: Bool = false) async throws {
         func check(_ actual: ExportTrackCoverage) throws {
             if let gap = try actual.firstMissing(in: required, tolerance: tolerance) {
                 throw Gap(kind: kind, interval: gap)
@@ -130,6 +132,75 @@ enum ExportTrackCoverageCheck {
         try Task.checkCancellation()
         guard reader.status == .completed else { throw reader.error ?? Failure("Exported track read failed.") }
         try check(packets)
+        if kind == .video && (admission.requiresDecodedProof || forceDecodedVideo) {
+            // An empty/untimed control event is not evidence of media.
+            // Retain every compressed interval requirement AND enumerate
+            // actual decoded pixel buffers independently when ambiguous.
+            let decoded = try await decodedVideoCoverage(track, in: movie, expectedTicks: expectedTicks)
+            try check(decoded)
+        }
+    }
+
+    private static func eventClock(_ pts: CMTime) -> ExportTrackCoverage.PacketAdmission.Clock {
+        if pts.isNumeric && pts.epoch == 0 && pts == .zero { return .zero }
+        if !pts.isValid && pts.value == 0 && pts.timescale == 0 && pts.epoch == 0 { return .invalidZeroStorage }
+        return .other
+    }
+
+    private static func hasPayload(_ sample: CMSampleBuffer, bytes: Int) -> Bool {
+        bytes > 0 || CMSampleBufferGetImageBuffer(sample) != nil ||
+            CMSampleBufferGetDataBuffer(sample).map { CMBlockBufferGetDataLength($0) > 0 } == true
+    }
+
+    private static func hasDroppedFrame(_ sample: CMSampleBuffer) -> Bool {
+        CMGetAttachment(sample, key:kCMSampleBufferAttachmentKey_DroppedFrameReason, attachmentModeOut:nil) != nil
+    }
+
+    private static func decodedVideoCoverage(_ track: AVAssetTrack, in movie: AVAsset,
+                                             expectedTicks: Int64) async throws -> ExportTrackCoverage {
+        let reader = try AVAssetReader(asset: movie)
+        let stream = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        ])
+        stream.alwaysCopiesSampleData = false
+        guard reader.canAdd(stream) else { throw Failure("Cannot decode exported video for coverage.") }
+        reader.add(stream)
+        guard reader.startReading() else { throw reader.error ?? Failure("Cannot start decoded video verification.") }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        var proof = try ExportTrackCoverage(expectedTicks: expectedTicks)
+        var controls = ExportTrackCoverage.PacketAdmission()
+        while true {
+            try Task.checkCancellation()
+            let consumed = try autoreleasepool { () throws -> Bool in
+                guard let sample = stream.copyNextSampleBuffer() else { return false }
+                let count = CMSampleBufferGetNumSamples(sample)
+                let pts = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+                let duration = CMSampleBufferGetOutputDuration(sample)
+                if CMSampleBufferDataIsReady(sample), count == 1,
+                   let pixel = CMSampleBufferGetImageBuffer(sample),
+                   CVPixelBufferGetWidth(pixel) > 0, CVPixelBufferGetHeight(pixel) > 0,
+                   !hasDroppedFrame(sample) {
+                    try record(CMTimeRange(start:pts,duration:duration),into:&proof)
+                } else {
+                    let bytes = CMSampleBufferGetTotalSampleSize(sample)
+                    guard controls.classify(samples:count,bytes:bytes,ready:CMSampleBufferDataIsReady(sample),
+                        clock:eventClock(pts),zeroDuration:duration.isNumeric && duration == .zero, video:true,
+                        payload:hasPayload(sample,bytes:bytes),
+                        droppedFrame:hasDroppedFrame(sample)) == .videoControlCandidate else {
+                        throw Failure("The decoded export contains an unreadable video frame.")
+                    }
+                }
+                return true
+            }
+            if !consumed { break }
+        }
+        for _ in 0..<200 {
+            if reader.status != .reading { break }
+            try await Task.sleep(nanoseconds:5_000_000)
+        }
+        try Task.checkCancellation()
+        guard reader.status == .completed else { throw reader.error ?? Failure("Decoded video verification failed.") }
+        return proof
     }
 
     private static func recordPackets(_ sample: CMSampleBuffer,kind:Stream,admission: inout ExportTrackCoverage.PacketAdmission,into proof: inout ExportTrackCoverage) throws {
@@ -139,12 +210,14 @@ enum ExportTrackCoverageCheck {
         let pts=CMSampleBufferGetOutputPresentationTimeStamp(sample)
         let duration=CMSampleBufferGetOutputDuration(sample)
         switch admission.classify(samples: count, bytes: bytes, ready: ready,
-                                  atZero: pts.isNumeric && pts.epoch == 0 && pts == .zero,
+                                  clock: eventClock(pts),
                                   zeroDuration: duration.isNumeric && duration == .zero,
-                                  video: kind == .video) {
-        case .leadingZeroTimePreamble:
-            // No sample, no bytes and zero time: record no interval.
-            // Independent complete packet coverage remains mandatory.
+                                  video: kind == .video,
+                                  payload: hasPayload(sample,bytes:bytes),
+                                  droppedFrame: hasDroppedFrame(sample)) {
+        case .videoControlCandidate:
+            // No interval; compressed coverage and decoded corroboration
+            // are both mandatory even when the reader emits only events.
             return
         case .media: break
         case .invalid:

@@ -505,6 +505,8 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native speed smoke did not pass; see Angel-speed-receipt.json")
 if not any("RETIMED_AUDIO_EXTENT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Retimed native terminal audio extent witness missing")
+if not any("TERMINAL_PCM_PREFIX_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native terminal PCM range-copy witness missing")
 if not any("SILENT_SPLIT_GRID_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Silent split picture grid witness missing")
 if not any("VELOCITY_V1" in observation for observation in receipt.get("observations", [])):
@@ -728,7 +730,7 @@ python3 - "$OUT/Angel-export-studio-receipt.json" <<'PYEXPORT'
 import json,sys
 receipt=json.load(open(sys.argv[1]))
 if receipt.get("ok") is not True or not all(any(marker in item for item in receipt.get("observations", []))
-                                        for marker in ("EXPORT_STUDIO_V1", "EXPORT_PAUSED_PRESENTATION_V1")):
+                                        for marker in ("EXPORT_STUDIO_V1", "EXPORT_PAUSED_PRESENTATION_V1", "DECODED_EXPORT_COVERAGE_V1")):
     sys.exit("Native Export Studio qualification failed: " + repr(receipt))
 PYEXPORT
 assert_alive

@@ -83,28 +83,39 @@ final class ExportTrackCoverageTests: XCTestCase {
         XCTAssertEqual(stream.spans, [0..<10 * second])
     }
 
-    func testLeadingZeroTimeVideoPreambleCannotContributeCoverage() throws {
+    func testZeroSampleControlEventsRequireIndependentDecodedProof() throws {
         var admission = ExportTrackCoverage.PacketAdmission()
-        XCTAssertEqual(admission.classify(samples: 0, bytes: 0, ready: true, atZero: true,
-                                          zeroDuration: true, video: true), .leadingZeroTimePreamble)
-        XCTAssertEqual(admission.classify(samples: 0, bytes: 0, ready: true, atZero: true,
-                                          zeroDuration: true, video: true), .invalid)
-        var valid = ExportTrackCoverage.PacketAdmission()
-        XCTAssertEqual(valid.classify(samples: 1, bytes: 16, ready: true, atZero: true,
-                                      zeroDuration: false, video: true), .media)
-        XCTAssertEqual(valid.classify(samples: 0, bytes: 0, ready: true, atZero: true,
-                                      zeroDuration: true, video: true), .invalid)
-        for (samples, bytes, ready, zero, duration, video) in
-            [(1,0,true,true,true,true),(0,1,true,true,true,true),
-             (0,0,false,true,true,true),(0,0,true,false,true,true),
-             (0,0,true,true,false,true),(0,0,true,true,true,false)] {
+        XCTAssertEqual(admission.classify(samples:0,bytes:0,ready:true,clock:.zero,
+                                          zeroDuration:true,video:true,payload:false,droppedFrame:false), .videoControlCandidate)
+        XCTAssertTrue(admission.requiresDecodedProof)
+        XCTAssertEqual(admission.classify(samples:1,bytes:16,ready:true,clock:.zero,
+                                          zeroDuration:false,video:true,payload:true,droppedFrame:false), .media)
+        // Build 272 reported pts=0/0. It may occur after media, not simply as a preamble.
+        XCTAssertEqual(admission.classify(samples:0,bytes:0,ready:true,clock:.invalidZeroStorage,
+                                          zeroDuration:true,video:true,payload:false,droppedFrame:false), .videoControlCandidate)
+        for _ in 0..<2 {
+            XCTAssertEqual(admission.classify(samples:0,bytes:0,ready:true,clock:.zero,
+                                              zeroDuration:true,video:true,payload:false,droppedFrame:false), .videoControlCandidate)
+        }
+        XCTAssertEqual(admission.controlCount,4)
+        XCTAssertEqual(admission.classify(samples:0,bytes:0,ready:true,clock:.zero,
+                                          zeroDuration:true,video:true,payload:false,droppedFrame:false), .invalid)
+        for (samples,bytes,ready,clock,duration,video,payload,dropped) in
+            [(1,0,true,ExportTrackCoverage.PacketAdmission.Clock.zero,true,true,false,false),
+             (0,1,true,.zero,true,true,true,false),(0,0,false,.zero,true,true,false,false),
+             (0,0,true,.other,true,true,false,false),(0,0,true,.zero,false,true,false,false),
+             (0,0,true,.zero,true,false,false,false),(0,0,true,.zero,true,true,true,false),
+             (0,0,true,.zero,true,true,false,true)] {
             var counterexample = ExportTrackCoverage.PacketAdmission()
-            XCTAssertEqual(counterexample.classify(samples: samples, bytes: bytes, ready: ready,
-                                                   atZero: zero, zeroDuration: duration, video: video), .invalid)
+            XCTAssertEqual(counterexample.classify(samples:samples,bytes:bytes,ready:ready,clock:clock,
+                                                    zeroDuration:duration,video:video,payload:payload,droppedFrame:dropped), .invalid)
+            XCTAssertFalse(counterexample.requiresDecodedProof)
         }
         let required = try proof([0..<second])
         let empty = try proof()
-        XCTAssertEqual(try empty.firstMissing(in: required, tolerance: ExportTrackCoverage.frameTolerance), 0..<second)
+        XCTAssertEqual(try empty.firstMissing(in:required,tolerance:ExportTrackCoverage.frameTolerance),0..<second)
+        let shortDecoded = try proof([0..<second/2])
+        XCTAssertNotNil(try shortDecoded.firstMissing(in:required,tolerance:ExportTrackCoverage.frameTolerance))
     }
 
     func testInvalidTimelineAndClockInputs() throws {
