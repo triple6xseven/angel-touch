@@ -113,7 +113,17 @@
          }
          .fullScreenCover(isPresented: $showFullscreenPreview) {
              FullScreenEditorPlayer(player: desk.player, aspect: previewAspect, duration: desk.length,
-@@ -2942,15 +2958,21 @@
+@@ -2917,7 +2933,8 @@
+         }
+         .sheet(item: $framing) { request in
+             RegionEditor(clip: request.clip, asset: request.asset,
+-                         initialLayout: request.cropReview?.layout) { layout in
++                         initialLayout: request.cropReview?.layout,
++                         visionCanvas:CanvasResolution(width:desk.project.canvasWidth,height:desk.project.canvasHeight)) { layout in
+                 Task {
+                     if let review = request.cropReview { await desk.applyReviewedCrop(review, layout: layout) }
+                     else { await desk.applyFraming(request.clip, layout: layout) }
+@@ -2942,15 +2959,21 @@
          .sheet(item: $sheetVelocity) { clip in
              let epoch = desk.workspaceEpoch
              if let plan = velocityPlan(for: clip) {
@@ -144,7 +154,7 @@
              }
          }
          .sheet(item: $audioMixRequest) { request in
-@@ -3400,8 +3422,9 @@
+@@ -3400,8 +3423,9 @@
          switch item {
          case .trimDuration:
              desk.player.pause()
@@ -156,7 +166,7 @@
          case .split:
              guard !desk.seekPending else { return }
              Task { await desk.split() }
-@@ -3417,6 +3440,7 @@
+@@ -3417,6 +3441,7 @@
              if asset.kind == .image || !desk.seekPending { studio = desk.studioRequest(for: clip) }
          case .audioMix:
              desk.player.pause()
@@ -164,7 +174,7 @@
              inlineDurationPhoto = nil
              inlineVelocity = nil
              inlineAudioMix = AudioMixRequest(clip: clip, asset: asset)
-@@ -3445,7 +3469,7 @@
+@@ -3445,7 +3470,7 @@
      private func openVelocity(_ clip: Clip, inline: Bool) {
          guard desk.selection == clip, velocityPlan(for: clip) != nil else { return }
          desk.player.pause()
@@ -173,7 +183,7 @@
              inlineDurationPhoto = nil; inlineAudioMix = nil
              inlineVelocity = clip
              landscapeInspectorTab = "timeline"; floatingTools = false; toolsDockedBesideTimeline = false
-@@ -3759,14 +3783,105 @@
+@@ -3759,14 +3784,105 @@
 
      private func openProjects() {
          showHomeWhenClosed = false
@@ -280,7 +290,7 @@
                         settings: { showSettings = true },
                         delete: { id in Task { await desk.deleteProject(id) } },
                         open: { id in Task { await desk.openProject(id) } },
-@@ -4038,6 +4153,7 @@
+@@ -4038,6 +4154,7 @@
              }.padding(.horizontal, 9).frame(minHeight: 44)
                  .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
          }.buttonStyle(.plain).accessibilityLabel("Canvas size")
@@ -415,7 +425,7 @@
      private var summary: some View {
 --- a/App/RegionEditor.swift
 +++ b/App/RegionEditor.swift
-@@ -90,6 +90,7 @@
+@@ -90,12 +90,14 @@
 
  struct RegionEditor: View {
      @Environment(\.editorPalette) private var palette
@@ -423,7 +433,27 @@
      private enum Mode: Hashable { case single, dual }
      private enum Focus: Hashable { case primary, webcam }
      let clip: Clip
-@@ -202,6 +203,9 @@
+     let asset: MediaAsset
+     let apply: (ClipVisualLayout?) -> Void
+     private let startingLayout: ClipVisualLayout?
++    private let visionCanvas: CanvasResolution?
+     @Environment(\.dismiss) private var dismiss
+     @State private var mode: Mode
+     @State private var focus: Focus = .primary
+@@ -111,10 +113,12 @@
+     @State private var nudgeEdge: RegionEdges.Edge = .left
+
+     init(clip: Clip, asset: MediaAsset, initialLayout: ClipVisualLayout? = nil,
++         visionCanvas:CanvasResolution? = nil,
+          apply: @escaping (ClipVisualLayout?) -> Void) {
+         self.clip = clip
+         self.asset = asset
+         self.apply = apply
++        self.visionCanvas = visionCanvas
+         let layout = initialLayout ?? clip.visualLayout
+         self.startingLayout = layout
+         let starter = UnitRegion(x: 0.04, y: 0.04, width: 0.30, height: 0.38) ?? .full
+@@ -202,6 +206,9 @@
 
      var body: some View {
          NavigationStack {
@@ -433,7 +463,7 @@
              ScrollView {
                  VStack(alignment: .leading, spacing: 16) {
                      Picker("Framing layout", selection: $mode) {
-@@ -222,6 +226,8 @@
+@@ -222,6 +229,8 @@
                          .buttonStyle(.bordered)
                  }.padding(16).frame(maxWidth: 760).frame(maxWidth: .infinity)
              }
@@ -442,12 +472,10 @@
              .background(palette.ground)
              .navigationTitle("Framing")
              .navigationBarTitleDisplayMode(.inline)
-@@ -259,6 +265,40 @@
-             geometryLoaded = true
-         }
+@@ -261,6 +270,41 @@
          .presentationDetents([.large])
-+    }
-+
+     }
+
 +    private var visionFramingWorkspace: some View {
 +        VisionDirectorWorkspace(
 +            header:.init(.header) { _ in
@@ -456,7 +484,8 @@
 +            },
 +            source:.init(.preview,scrolls:true) { _ in sourcePanel },
 +            reframed:.init(.secondary,scrolls:true) { _ in
-+                VisionCropSample(image:image,primary:primary.region,webcam:mode == .dual ? webcam.region:nil,cameraFraction:fraction)
++                VisionCropSample(image:image,draft:valid ? (proposed ?? ClipVisualLayout()) : nil,
++                                 existing:clip.visualLayout,currentCanvas:visionCanvas)
 +            },
 +            inspector:.init(.inspector,scrolls:true) { _ in
 +                VStack(spacing:8) {
@@ -480,6 +509,8 @@
 +            commands:.init(.commands) { _ in
 +                Button("Restore full source") { fullFrame() }.frame(maxWidth:.infinity,minHeight:44)
 +            })
-     }
-
++    }
++
      private var sourcePanel: some View {
+         VStack(alignment: .leading, spacing: 8) {
+             HStack {

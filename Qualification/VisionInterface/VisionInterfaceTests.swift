@@ -169,6 +169,13 @@ final class VisionInterfaceTests: XCTestCase {
               wait("Actual manual crop sample not decoded",timeout:100,{
                   app.descendants(matching:.any)["vision.reframe.decodedSample"].exists
               }) else{return}
+        let cropSample=app.descendants(matching:.any)["vision.reframe.decodedSample"]
+        guard wait("Manual crop must use the authored landscape canvas",{
+            app.staticTexts["Proposed canvas 320 × 180"].exists
+        }) else{return}
+        XCTAssertGreaterThan(cropSample.frame.width,0)
+        XCTAssertGreaterThan(cropSample.frame.height,0)
+        XCTAssertEqual(cropSample.frame.width/cropSample.frame.height,320.0/180.0,accuracy:0.1)
         capture("Vision_03_ManualFraming")
         guard tap(app.buttons["Cancel"],in:app) else{return}
         XCUIDevice.shared.orientation = .portrait

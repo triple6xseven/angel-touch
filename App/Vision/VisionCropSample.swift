@@ -8,26 +8,44 @@ import EditingCore
 /// export pixels or measured subject tracking.
 struct VisionCropSample: View {
     let image: CGImage?
-    let primary: UnitRegion?
-    let webcam: UnitRegion?
-    let cameraFraction: Double
+    let draft: ClipVisualLayout?
+    let existing: ClipVisualLayout?
+    let currentCanvas: CanvasResolution?
+
+    private struct SampleLayer {
+        let image: CGImage
+        let destination: UnitRegion
+    }
+
+    private var preview: (CanvasResolution, [SampleLayer])? {
+        guard let image, let draft, let currentCanvas,
+              let source = EditingSize(width: image.width, height: image.height) else { return nil }
+        let canvas = VisionFramingProjection.canvas(current: currentCanvas, existing: existing, draft: draft)
+        guard let placements = VisionFramingProjection.placements(layout: draft, sampleSize: source, canvas: canvas) else { return nil }
+        let layers = placements.compactMap { placed -> SampleLayer? in
+            guard let bitmap = crop(image, region: placed.source) else { return nil }
+            return SampleLayer(image:bitmap, destination:placed.destination)
+        }
+        return layers.count == placements.count ? (canvas,layers) : nil
+    }
 
     var body: some View {
         VStack(alignment:.leading,spacing:4) {
             Text("Reframed sample").font(.caption.weight(.medium))
-            if let image,let primary,let main=crop(image,region:primary),
-               webcam == nil || webcam.flatMap({crop(image,region:$0)}) != nil,
-               cameraFraction.isFinite,cameraFraction>0,cameraFraction<1 {
+            if let (canvas,layers) = preview {
+                Text("Proposed canvas \(canvas.width) × \(canvas.height)")
+                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                 GeometryReader { proxy in
-                    VStack(spacing:0) {
-                        if let webcam,let camera=crop(image,region:webcam) {
-                            Image(decorative:camera,scale:1).resizable().scaledToFill()
-                                .frame(width:proxy.size.width,height:proxy.size.height*cameraFraction).clipped()
+                    ZStack(alignment:.topLeading) {
+                        Color.black
+                        ForEach(layers.indices,id:\.self) { i in
+                            let layer=layers[i], rect=layer.destination
+                            Image(decorative:layer.image,scale:1).resizable()
+                                .frame(width:proxy.size.width*rect.width,height:proxy.size.height*rect.height)
+                                .offset(x:proxy.size.width*rect.x,y:proxy.size.height*rect.y)
                         }
-                        Image(decorative:main,scale:1).resizable().scaledToFill()
-                            .frame(width:proxy.size.width,height:proxy.size.height*(webcam == nil ? 1 : 1-cameraFraction)).clipped()
-                    }
-                }.aspectRatio(9.0/16.0,contentMode:.fit)
+                    }.clipped()
+                }.aspectRatio(Double(canvas.width)/Double(canvas.height),contentMode:.fit)
                     .background(.black).clipShape(RoundedRectangle(cornerRadius:8))
                     .accessibilityLabel("Decoded reframed sample")
                     .accessibilityIdentifier("vision.reframe.decodedSample")

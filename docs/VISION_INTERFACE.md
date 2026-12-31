@@ -119,3 +119,11 @@ as black; tests cover black, white, primaries, transparency, malformed sizes
 and full-sample count conservation. It is encoded SDR sample luma, not a
 calibrated video/HDR waveform. Native CG sampling/typecheck remains a separate
 gate.
+
+Framing review uses the actual project canvas rather than assuming every crop
+is 9:16. A newly added MultiView follows the current host transaction and
+proposes 1080 × 1920; an existing MultiView or single crop keeps the current
+canvas. The preview places the decoded representative sample through shared
+CompositionGeometry, fitting the entire single crop and filling the two
+quantized MultiView regions. It does not silently center-crop a single chosen
+region again. Native export pixel parity is still a separate gate.
