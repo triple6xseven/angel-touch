@@ -194,3 +194,23 @@ repeated-source identity, scene frame range and no audio strips. The private
 offline file remains unchanged and is expected to produce no imported
 strips in this Blender version. This is not a production relink feature or
 an import-ready file, nor evidence for other NLEs.
+
+### Mixed-rate rendered-picture counterexample
+
+The 25 fps linked-import proof is structural and same-rate only. The optional
+`Qualification/NLEHunter/verify-blender-mixed-rate.py` additionally encodes
+unique eight-bit picture IDs into two synthetic silent sources, 30 and 25 fps,
+and decodes the original video via FFmpeg before rendering the imported VSE.
+It uses exact CI OTIO bytes with a separate test-only 0.8 s third in-point
+(20 scene frames, 24 original frames) and preserves the two timeline gaps.
+Keep Blender's imported canvas/scale and make the imported scene active;
+otherwise background capture is not a valid picture witness.
+
+Observed on Blender 5.3.0 build 02f0899d78e3: mixed-rate strip geometry is
+correct but rendered first pictures use 30 fps source indices 10 and 20
+rather than the exact 12 and 24. A separate 25 fps FFmpeg-conformed test proxy
+preserves the intended source pictures at those common boundaries, and all
+13 rendered frames match its independently decoded codes including black
+gaps. This is a downstream importer limitation in this fixture, not a reason
+to falsify OTIO timestamps or silently transcode originals. No production
+proxy/relink feature, VFR/audio equivalence, or other editor claim follows.
