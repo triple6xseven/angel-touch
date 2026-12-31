@@ -64,8 +64,10 @@ enum DebugSpeedSmoke {
         guard reader.startReading() else { throw reader.error ?? Failure(detail: "Cannot start native mix reader.") }
         defer { if reader.status == .reading { reader.cancelReading() } }
         var squares = 0.0, count = 0
+        var terminalRangeVerified = false
         while let sample = output.copyNextSampleBuffer() {
             try Task.checkCancellation()
+            if !terminalRangeVerified { terminalRangeVerified = try CaptionBurnExport.debugTerminalPCMRange(sample) }
             guard let block = CMSampleBufferGetDataBuffer(sample) else { throw Failure(detail: "Mixed PCM lacks data.") }
             let bytes = CMBlockBufferGetDataLength(block)
             guard bytes > 0, bytes <= 2 * 1024 * 1024, bytes.isMultiple(of: 2)
@@ -84,6 +86,7 @@ enum DebugSpeedSmoke {
         }
         guard reader.status == .completed, (19_200...33_600).contains(count)
         else { throw Failure(detail: "Native mixed PCM coverage failed: \(count) samples.") }
+        guard terminalRangeVerified else { throw Failure(detail: "Native terminal PCM range-copy witness unavailable.") }
         return sqrt(squares / Double(count))
     }
 
@@ -161,6 +164,37 @@ enum DebugSpeedSmoke {
               captions.map(\.durationTicks) == [300, 1200, 150, 2400]
         else { throw Failure(detail: "Caption times did not follow the retimed source.") }
         let prepared = try await MediaPipeline.prepare(reopened)
+        // The shipping graph must route each constant-rate island to its
+        // own native lane, while preserving the original four mappings.
+        let player = prepared.makePlayerItem()
+        let rateTracks = try await player.asset.loadTracks(withMediaType: .audio)
+        var actualRateSpans: [CMTimeMapping] = []
+        guard rateTracks.count == 4 else {
+            throw Failure(detail: "Constant speed fixture used \(rateTracks.count) native audio lanes, expected four.")
+        }
+        for native in rateTracks {
+            guard let track = native as? AVCompositionTrack else {
+                throw Failure(detail: "Expected native composition audio lane.")
+            }
+            let spans = track.segments.filter { !$0.isEmpty }
+            guard spans.count == 1, let span = spans.first else {
+                throw Failure(detail: "Constant speed fixture mixed or duplicated native audio spans.")
+            }
+            actualRateSpans.append(span.timeMapping)
+        }
+        actualRateSpans.sort { $0.target.start < $1.target.start }
+        let expectedDurations: [Int64] = [600, 2400, 300, 4800]
+        var expectedStart: Int64 = 0
+        for (span, expectedLength) in zip(actualRateSpans, expectedDurations) {
+            func ticks(_ t: Int64) -> CMTime { CMTime(value: t, timescale: Project.timescale) }
+            guard CMTimeCompare(span.source.start, .zero) == 0,
+                  CMTimeCompare(span.source.duration, ticks(1200)) == 0,
+                  CMTimeCompare(span.target.start, ticks(expectedStart)) == 0,
+                  CMTimeCompare(span.target.duration, ticks(expectedLength)) == 0 else {
+                throw Failure(detail: "Constant speed source/target mapping mismatch.")
+            }
+            expectedStart += expectedLength
+        }
         let movie = root.appendingPathComponent("speed.mp4")
         try await MediaPipeline.export(prepared, to: movie)
         let exported = AVURLAsset(url: movie)
@@ -173,7 +207,6 @@ enum DebugSpeedSmoke {
         let present = try contrast(await frame(raw, at: 0.5))
         let absent = try contrast(await frame(raw, at: 1.5))
         guard absent - present > 1500 else { throw Failure(detail: "Fixture lacks positive/negative picture contrast.") }
-        let player = prepared.makePlayerItem()
         for probe in probes {
             let on = try contrast(await frame(exported, at: probe.present))
             let off = try contrast(await frame(exported, at: probe.absent))
@@ -186,6 +219,15 @@ enum DebugSpeedSmoke {
         let fastLoud = try await DebugAudioMixSmoke.rms(movie, start: 0.65)
         let slowQuiet = try await DebugAudioMixSmoke.rms(movie, start: 1.5)
         let slowLoud = try await DebugAudioMixSmoke.rms(movie, start: 3.5)
+        // The Build 263 native export lost almost seven seconds of the
+        // quarter-speed lane. Early RMS windows alone cannot prove it.
+        let terminalLoud = try await DebugAudioMixSmoke.rms(movie, start: 12.8)
+        let actualAudio = try await exported.loadTracks(withMediaType:.audio)
+        guard actualAudio.count == 1, let decodedAudio = actualAudio.first,
+              CMTimeRangeGetEnd(try await decodedAudio.load(.timeRange)).seconds >= 13.45,
+              terminalLoud > 0.01 else {
+            throw Failure(detail:"Retimed MP4 terminal audio coverage or RMS missing: \(terminalLoud).")
+        }
         guard fastQuiet > 0.01, fastLoud > fastQuiet * 1.8,
               slowQuiet > 0.004, slowLoud > slowQuiet * 1.8,
               (0.25...0.8).contains(slowLoud / fastLoud),
@@ -265,7 +307,7 @@ enum DebugSpeedSmoke {
                                                   originalVideo: vOriginal, originalAudio: aOriginal)
         let curveProof = " | VELOCITY_V1: actual single-clip three-rate MP4 2.75s, source caption 1200→1650, preview/decoded visual step, gain and A/V source energy step, v8 roundtrip and unchanged original; RMS \(varQuiet)→\(varLoud), 50% gain/control ratios \(quietRatio), \(middleRatio), \(loudRatio); independent pre-encode PCM ratio \(preRatio); three exact separate native source/target mappings."
         let silentSplitProof = try await qualifySilentSplit(root: root)
-        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud). No pitch or optical-flow guarantee." + curveProof + smoothProof + freezeProof + silentSplitProof
+        return "Native 13.5s MP4 at 2×, 0.5×, 4× and 0.25×; observed disappearance in all four, preview/decoded parity, four caption intervals, source gain step aligned at both tested rates, split/reopen and original bytes preserved. RMS fast \(fastQuiet)→\(fastLoud), slow \(slowQuiet)→\(slowLoud), terminal quarter-rate \(terminalLoud). RETIMED_AUDIO_EXTENT_V1. TERMINAL_PCM_PREFIX_V1. No pitch or optical-flow guarantee." + curveProof + smoothProof + freezeProof + silentSplitProof
     }
 
     /// Reproduce the separate no-reframe control: 60 source frames at
@@ -474,17 +516,37 @@ enum DebugSpeedSmoke {
         let early = try contrast(await frame(decoded, at: 0.4))
         let later = try contrast(await frame(decoded, at: 2.2))
         let preview = try contrast(await frame(player.asset, at: 0.4, composition: player.videoComposition))
+        // Preserve the actual deficient candidate, before any assertion.
+        let proof = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-velocity-smooth.mp4")
+        if FileManager.default.fileExists(atPath: proof.path) { try FileManager.default.removeItem(at: proof) }
+        try FileManager.default.copyItem(at: movie, to: proof)
         let quiet = try await DebugAudioMixSmoke.rms(movie,start: 0.2)
         let middle = try await DebugAudioMixSmoke.rms(movie,start: 1.1)
         let loud = try await DebugAudioMixSmoke.rms(movie,start: 2.1)
         guard abs(duration-2.5) < 0.08, later-early > 1200,
               abs(early-present) < 650, abs(later-absent) < 650, abs(preview-early) < 650,
               quiet > 0.01, middle > 0.006, loud > quiet*1.6 else {
-            throw Failure(detail: "Smooth join actual MP4 failed: duration \(duration), contrasts \(early)/\(later), PCM \(quiet)/\(middle)/\(loud).")
+            // Compare the same physical time windows in the native graph
+            // and the independent writer. Neither diagnostic waives the
+            // original shipping-output assertion.
+            var evidence = [String]()
+            for start in [0.2, 1.1, 2.1] {
+                do { let value = try await mixRMS(player,start:start); evidence.append("preencode \(start)=\(value)") }
+                catch { evidence.append("preencode \(start) failed: " + error.localizedDescription) }
+            }
+            let alternative = root.appendingPathComponent("smooth-alternative.mp4")
+            do {
+                try await MediaPipeline.debugExactRender(prepared,to:alternative)
+                let retained = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-velocity-smooth-alternative.mp4")
+                if FileManager.default.fileExists(atPath: retained.path) { try FileManager.default.removeItem(at: retained) }
+                try FileManager.default.copyItem(at: alternative,to:retained)
+                for start in [0.2, 1.1, 2.1] {
+                    let value = try await DebugAudioMixSmoke.rms(alternative,start:start)
+                    evidence.append("exact \(start)=\(value)")
+                }
+            } catch { evidence.append("exact writer failed: " + error.localizedDescription) }
+            throw Failure(detail: "Smooth join actual MP4 failed: duration \(duration), contrasts \(early)/\(later), source \(present)/\(absent), preview \(preview), PCM \(quiet)/\(middle)/\(loud). " + evidence.joined(separator:" | "))
         }
-        let proof = FileManager.default.temporaryDirectory.appendingPathComponent("Angel-velocity-smooth.mp4")
-        if FileManager.default.fileExists(atPath: proof.path) { try FileManager.default.removeItem(at: proof) }
-        try FileManager.default.copyItem(at: movie, to: proof)
         return " | VELOCITY_SMOOTH_JOIN_V1: eight eased native rational steps, \(mappings.count) exact audio mappings in \(tracks.count) lanes, 2.5s unchanged, caption at \(late), decoded and preview picture parity; PCM \(quiet)/\(middle)/\(loud). No continuous interpolation or pitch claim."
     }
 

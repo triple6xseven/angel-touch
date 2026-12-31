@@ -1,6 +1,6 @@
 --- a/App/ZXCApp.swift
 +++ b/App/ZXCApp.swift
-@@ -4,7 +4,13 @@
+@@ -4,8 +4,14 @@
  @main
  struct ZXCApp: App {
      @AppStorage(EditorTheme.storageKey) private var appearance = EditorTheme.classic.rawValue
@@ -14,7 +14,8 @@
 +        }
          if ProcessInfo.processInfo.arguments.contains("--angel-precision-rulers") {
              UserDefaults.standard.set(true, forKey: AdjustmentRulerPreference.storageKey)
-@@ -20,13 +26,16 @@
+         } else if ProcessInfo.processInfo.arguments.contains("--angel-theme-demo") ||
+@@ -23,13 +29,16 @@
      }
 
      private var theme: EditorTheme { EditorTheme(rawValue: appearance) ?? .classic }
@@ -53,7 +54,7 @@
                          .font(.subheadline).foregroundStyle(.secondary)
 --- a/App/EditorView.swift
 +++ b/App/EditorView.swift
-@@ -183,6 +183,7 @@
+@@ -193,6 +193,7 @@
  private final class CutDesk: ObservableObject {
      @Published private(set) var project = Project()
      @Published private(set) var isProjectOpen = false
@@ -61,7 +62,7 @@
      @Published private(set) var workspaceEpoch = UUID()
      @Published private(set) var drafts: [WorkspaceDraft] = []
      @Published private(set) var backupReceipt: URL?
-@@ -2322,6 +2323,9 @@
+@@ -2691,6 +2692,9 @@
 
  struct EditorView: View {
      @Environment(\.editorPalette) private var palette
@@ -71,7 +72,7 @@
      @StateObject private var desk = CutDesk()
      @StateObject private var fastCrop = FastCropController()
      @StateObject private var backgroundMovie = BackgroundMovieQueue()
-@@ -2422,11 +2426,14 @@
+@@ -2798,11 +2802,14 @@
                  if showHomeWhenClosed {
                      startHome
                  } else {
@@ -87,7 +88,7 @@
              } else {
              VStack(spacing: 0) {
                  if !phoneLandscape { header }
-@@ -2514,6 +2521,15 @@
+@@ -2898,6 +2905,15 @@
                  do { try await desk.debugInstallGestureFixture() }
                  catch { desk.note = "Gesture fixture failed: " + error.localizedDescription }
              }
@@ -103,26 +104,16 @@
              if ProcessInfo.processInfo.arguments.contains("--angel-fullscreen-demo") {
                  let path = FileManager.default.temporaryDirectory.appendingPathComponent("angel-fullscreen-ready")
                  let ok = desk.player.currentItem != nil && !desk.project.clips.isEmpty && PlayerViewportZoom.qualify()
-@@ -2829,7 +2845,7 @@
-             action?()
-         }) { taskPanel }
+@@ -3248,7 +3264,7 @@
+             }.presentationDetents([.medium,.large])
+         }
          .sheet(isPresented: $showSettings) {
 -            EditorSettings()
 +            EditorSettings(visionSwitchLocked: inlineVelocity != nil || inlineAudioMix != nil || inlineDurationPhoto != nil)
          }
          .fullScreenCover(isPresented: $showFullscreenPreview) {
              FullScreenEditorPlayer(player: desk.player, aspect: previewAspect, duration: desk.length,
-@@ -2917,7 +2933,8 @@
-         }
-         .sheet(item: $framing) { request in
-             RegionEditor(clip: request.clip, asset: request.asset,
--                         initialLayout: request.cropReview?.layout) { layout in
-+                         initialLayout: request.cropReview?.layout,
-+                         visionCanvas:CanvasResolution(width:desk.project.canvasWidth,height:desk.project.canvasHeight)) { layout in
-                 Task {
-                     if let review = request.cropReview { await desk.applyReviewedCrop(review, layout: layout) }
-                     else { await desk.applyFraming(request.clip, layout: layout) }
-@@ -2942,15 +2959,21 @@
+@@ -3377,15 +3393,21 @@
          .sheet(item: $sheetVelocity) { clip in
              let epoch = desk.workspaceEpoch
              if let plan = velocityPlan(for: clip) {
@@ -153,7 +144,7 @@
              }
          }
          .sheet(item: $audioMixRequest) { request in
-@@ -3400,8 +3423,9 @@
+@@ -3852,8 +3874,9 @@
          switch item {
          case .trimDuration:
              desk.player.pause()
@@ -165,7 +156,7 @@
          case .split:
              guard !desk.seekPending else { return }
              Task { await desk.split() }
-@@ -3417,6 +3441,7 @@
+@@ -3869,6 +3892,7 @@
              if asset.kind == .image || !desk.seekPending { studio = desk.studioRequest(for: clip) }
          case .audioMix:
              desk.player.pause()
@@ -173,7 +164,7 @@
              inlineDurationPhoto = nil
              inlineVelocity = nil
              inlineAudioMix = AudioMixRequest(clip: clip, asset: asset)
-@@ -3445,7 +3470,7 @@
+@@ -3899,7 +3923,7 @@
      private func openVelocity(_ clip: Clip, inline: Bool) {
          guard desk.selection == clip, velocityPlan(for: clip) != nil else { return }
          desk.player.pause()
@@ -182,7 +173,7 @@
              inlineDurationPhoto = nil; inlineAudioMix = nil
              inlineVelocity = clip
              landscapeInspectorTab = "timeline"; floatingTools = false; toolsDockedBesideTimeline = false
-@@ -3759,14 +3784,105 @@
+@@ -4361,14 +4385,105 @@
 
      private func openProjects() {
          showHomeWhenClosed = false
@@ -289,7 +280,7 @@
                         settings: { showSettings = true },
                         delete: { id in Task { await desk.deleteProject(id) } },
                         open: { id in Task { await desk.openProject(id) } },
-@@ -4038,6 +4154,7 @@
+@@ -4640,6 +4755,7 @@
              }.padding(.horizontal, 9).frame(minHeight: 44)
                  .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
          }.buttonStyle(.plain).accessibilityLabel("Canvas size")
@@ -447,7 +438,7 @@
              Label("On-device speech", systemImage: "waveform")
 --- a/App/RegionEditor.swift
 +++ b/App/RegionEditor.swift
-@@ -90,12 +90,14 @@
+@@ -90,6 +90,7 @@
 
  struct RegionEditor: View {
      @Environment(\.editorPalette) private var palette
@@ -455,59 +446,42 @@
      private enum Mode: Hashable { case single, dual }
      private enum Focus: Hashable { case primary, webcam }
      let clip: Clip
-     let asset: MediaAsset
-     let apply: (ClipVisualLayout?) -> Void
-     private let startingLayout: ClipVisualLayout?
-+    private let visionCanvas: CanvasResolution?
-     @Environment(\.dismiss) private var dismiss
-     @State private var mode: Mode
-     @State private var focus: Focus = .primary
-@@ -111,10 +113,12 @@
-     @State private var nudgeEdge: RegionEdges.Edge = .left
-
-     init(clip: Clip, asset: MediaAsset, initialLayout: ClipVisualLayout? = nil,
-+         visionCanvas:CanvasResolution? = nil,
-          apply: @escaping (ClipVisualLayout?) -> Void) {
-         self.clip = clip
-         self.asset = asset
-         self.apply = apply
-+        self.visionCanvas = visionCanvas
-         let layout = initialLayout ?? clip.visualLayout
-         self.startingLayout = layout
-         let starter = UnitRegion(x: 0.04, y: 0.04, width: 0.30, height: 0.38) ?? .full
-@@ -202,6 +206,9 @@
+@@ -222,6 +223,9 @@
 
      var body: some View {
          NavigationStack {
 +            Group {
 +            if VisionInterfaceMode.read(visionStored) == .vision { visionFramingWorkspace }
 +            else {
-             ScrollView {
-                 VStack(alignment: .leading, spacing: 16) {
-                     Picker("Framing layout", selection: $mode) {
-@@ -222,6 +229,8 @@
-                         .buttonStyle(.bordered)
-                 }.padding(16).frame(maxWidth: 760).frame(maxWidth: .infinity)
+             GeometryReader { proxy in
+                 let landscape=proxy.size.width > 600 && proxy.size.width > proxy.size.height * 1.25
+                 VStack(spacing:8) {
+@@ -246,6 +250,8 @@
+                     }
+                 }.padding(12).frame(maxWidth:900).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
              }
 +            }
 +            }
              .background(palette.ground)
              .navigationTitle("Framing")
              .navigationBarTitleDisplayMode(.inline)
-@@ -261,6 +270,41 @@
+@@ -291,7 +297,39 @@
          .presentationDetents([.large])
      }
 
+-    private var controls: some View {
 +    private var visionFramingWorkspace: some View {
 +        VisionDirectorWorkspace(
 +            header:.init(.header) { _ in
 +                HStack { VisionWingMark(); Text("Framing review").font(.headline); Spacer() }
 +                    .padding(.horizontal,8).frame(minHeight:44)
 +            },
-+            source:.init(.preview,scrolls:true) { _ in sourcePanel },
++            source:.init(.preview,scrolls:true) { size in
++                sourcePanel(height:max(95,(size?.height ?? 260)-46))
++            },
 +            reframed:.init(.secondary,scrolls:true) { _ in
-+                VisionCropSample(image:image,draft:valid ? (proposed ?? ClipVisualLayout()) : nil,
-+                                 existing:clip.visualLayout,currentCanvas:visionCanvas)
++                VisionCropSample(image:image,draft:valid && !blocked ? (proposed ?? ClipVisualLayout()) : nil,
++                                 existing:clip.visualLayout,currentCanvas:canvasSize.flatMap { CanvasResolution(width:$0.width,height:$0.height) })
 +            },
 +            inspector:.init(.inspector,scrolls:true) { _ in
 +                VStack(spacing:8) {
@@ -515,14 +489,7 @@
 +                        Text("Single crop").tag(Mode.single)
 +                        Text("MultiView").tag(Mode.dual)
 +                    }.pickerStyle(.segmented)
-+                    if mode == .dual {
-+                        Picker("Active source window",selection:$focus) {
-+                            Text("Gameplay").tag(Focus.primary)
-+                            Text("Webcam").tag(Focus.webcam)
-+                        }.pickerStyle(.segmented)
-+                    }
-+                    boundsPanel
-+                    if mode == .dual { outputPanel }
++                    framingControls(showReset:false)
 +                    Text("Manual review. Subject confidence and automated camera path require the qualified Smart Reframe host.")
 +                        .font(.caption).foregroundStyle(.secondary)
 +                }.padding(8).modifier(VisionPanel())
@@ -533,6 +500,21 @@
 +            })
 +    }
 +
-     private var sourcePanel: some View {
-         VStack(alignment: .leading, spacing: 8) {
-             HStack {
++    private var controls: some View { framingControls() }
++
++    private func framingControls(showReset:Bool = true) -> some View {
+         VStack(alignment:.leading,spacing:10) {
+             if mode == .dual {
+                 Picker("Active source window", selection: $focus) {
+@@ -310,7 +348,9 @@
+                 Label("Precision edges",systemImage:"ruler").font(.subheadline.weight(.semibold))
+                     .frame(minHeight:44)
+             }.padding(.horizontal,12).background(palette.panel,in:RoundedRectangle(cornerRadius:14))
+-            Button("Restore full source") { fullFrame() }
+-                .frame(maxWidth:.infinity,minHeight:44).buttonStyle(.bordered)
++            if showReset {
++                Button("Restore full source") { fullFrame() }
++                    .frame(maxWidth:.infinity,minHeight:44).buttonStyle(.bordered)
++            }
+         }
+     }

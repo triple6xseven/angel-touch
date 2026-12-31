@@ -27,6 +27,17 @@ final class VelocityAudioLaneTests: XCTestCase {
                                       sequence[i].sourceTicks != sequence[i].timelineTicks {
             XCTAssertNotEqual(lanes[i-1], lanes[i])
         }
-        XCTAssertEqual(VelocityAudioLane.allCases.count * 2, 8)
+        XCTAssertEqual(VelocityAudioLane.allCases.count * 2, 16)
+    }
+    func testConstantRateIslandsDoNotShareNativeMixedRateTrack() {
+        let speeds: [PlaybackSpeed?] = [.double, .half, .quadruple, .quarter, nil, .quarter]
+        let lanes = speeds.enumerated().map {
+            VelocityAudioLane.route(piece: nil, index: $0.offset, speed: $0.element)
+        }
+        XCTAssertEqual(Set(lanes).count, 5)
+        XCTAssertEqual(lanes[3], lanes[5])
+        XCTAssertEqual(lanes[4], .ordinary)
+        for index in 1..<lanes.count { XCTAssertNotEqual(lanes[index-1], lanes[index]) }
+        XCTAssertFalse(Set(lanes).contains(.variableUnity))
     }
 }

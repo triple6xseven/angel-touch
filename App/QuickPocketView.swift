@@ -12,10 +12,11 @@ extension QuickTool {
         case .colorGrade: return "Color grade"
         case .photoStudio: return "Photo studio"
         case .audioMix: return "Audio mix"
-        case .beats: return "Find beats"
+        case .beats: return "Cut to beats"
         case .highlights: return "Highlights"
         case .gameEvents: return "Game events"
         case .privacyMask: return "Privacy mask"
+        case .subjectCutout: return "Subject cutout"
         case .videoEffects: return "Video effects"
         }
     }
@@ -34,6 +35,7 @@ extension QuickTool {
         case .highlights: return "sparkle.magnifyingglass"
         case .gameEvents: return "text.viewfinder"
         case .privacyMask: return "eye.slash"
+        case .subjectCutout: return "person.crop.rectangle.badge.plus"
         case .videoEffects: return "sparkles"
         }
     }

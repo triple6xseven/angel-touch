@@ -12,10 +12,11 @@ public struct PrivacyTrackingPlan: Equatable, Sendable {
     public let forward: [Int64]
 
     public static let step: Int64 = 100
-    public static let maximumDuration: Int64 = 30 * Int64(Project.timescale)
+    public static let minimumDuration: Int64 = 120
+    public static let maximumDuration: Int64 = 300 * Int64(Project.timescale)
 
     public init?(sourceStart: Int64, duration: Int64, anchorOffset: Int64) {
-        guard sourceStart >= 0,(120...Self.maximumDuration).contains(duration),
+        guard sourceStart >= 0,(Self.minimumDuration...Self.maximumDuration).contains(duration),
               anchorOffset >= 0,anchorOffset < duration else {return nil}
         let (end,overflow)=sourceStart.addingReportingOverflow(duration)
         guard !overflow else {return nil}

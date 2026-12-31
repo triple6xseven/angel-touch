@@ -8,7 +8,6 @@ struct EditorGlass: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @GestureState private var pressed = false
     var radius: CGFloat = 18
 
     func body(content: Content) -> some View {
@@ -17,14 +16,13 @@ struct EditorGlass: ViewModifier {
             content.background(palette.panel, in: shape)
                 .overlay { shape.strokeBorder(palette.hairline).allowsHitTesting(false) }
         } else if palette.theme == .angelGlass {
-            // The optical response changes only decoration. The editor's
-            // layout and control hit regions never scale or move.
+            // Decoration must not own a parent recognizer. An ancestor
+            // long press competes with sliders, rulers, crop and scroll
+            // gestures. Native controls keep their own press feedback.
             content.background {
-                AngelGlassSurface(radius: radius, pressed: pressed,
-                                         reduceMotion: reduceMotion)
+                AngelGlassSurface(radius: radius, pressed: false,
+                                  reduceMotion: reduceMotion)
             }
-            .simultaneousGesture(LongPressGesture(minimumDuration: 0.01, maximumDistance: 12)
-                .updating($pressed) { value, state, _ in state = value })
         } else {
             content.background {
                 EditorGlassSurface(radius: radius)

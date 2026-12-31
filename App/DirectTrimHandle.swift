@@ -50,6 +50,7 @@ struct DirectTrimHandle: View {
         }
         .overlay(alignment: .top) {
             if let draft, let tick {
+                let ruler=TrimRulerWindow(center:tick,bounds:plan.bounds,pointsPerTick:pointsPerTick,fine:draft.fine,gridStep:plan.gridStep)
                 VStack(spacing: 2) {
                     Text(String(format: "%.3f s", Double(tick) / Double(Project.timescale)))
                         .font(.caption2.monospacedDigit().weight(.bold))
@@ -62,9 +63,13 @@ struct DirectTrimHandle: View {
                     HStack(alignment: .top, spacing: 5) {
                         ForEach(0..<9) { i in
                             Capsule().fill(i == 4 ? palette.mint : Color.secondary)
+                                .opacity(ruler.marks[i] == nil ? 0.18 : 1)
                                 .frame(width: i == 4 ? 2 : 1, height: i % 4 == 0 ? 10 : 5)
                         }
                     }
+                    Text(String(format:"±%.1f ms",ruler.halfSpanMilliseconds))
+                        .font(.system(size:9,weight:.medium,design:.monospaced))
+                        .foregroundStyle(.secondary)
                 }.padding(7).fixedSize().background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 9))
                     .offset(y: -24).allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -86,10 +91,14 @@ struct DirectTrimHandle: View {
                                       pointsPerTick: scale, plan: capture, magnet: magnet)
                 draft = current
             }
-            .onEnded { _ in
-                let candidate = tick
+            .onEnded { value in
+                var candidate = tick
                 let snapshot = captured
                 let admitted = !disabled && !wasCancelled && snapshot == plan && capturedScale == pointsPerTick
+                if admitted, var current=draft, let snapshot,let scale=capturedScale {
+                    candidate=current.update(x:Double(value.location.x),time:value.time.timeIntervalSinceReferenceDate,
+                        pointsPerTick:scale,plan:snapshot,magnet:magnet)
+                }
                 clear()
                 if admitted, let candidate, let snapshot, candidate != snapshot.origin { commit(snapshot, candidate) }
             })
@@ -105,14 +114,14 @@ struct DirectTrimHandle: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue(Text(String(format: "%.3f s", Double(shown) / Double(Project.timescale))))
-        .accessibilityHint("Drag the edge; swipe up or down for one precise timeline tick")
+        .accessibilityHint("Drag the edge; swipe up or down for one legal edit boundary")
         .accessibilityIdentifier("timeline.trim." + plan.edge.rawValue)
         .accessibilityAdjustableAction { direction in
             guard !disabled, draft == nil else { return }
             let target: Int64
             switch direction {
-            case .increment: target = plan.origin + min(1, plan.bounds.upperBound - plan.origin)
-            case .decrement: target = plan.origin - min(1, plan.origin - plan.bounds.lowerBound)
+            case .increment: target = plan.origin + min(plan.gridStep, plan.bounds.upperBound - plan.origin)
+            case .decrement: target = plan.origin - min(plan.gridStep, plan.origin - plan.bounds.lowerBound)
             @unknown default: return
             }
             if target != plan.origin { commit(plan, target) }
