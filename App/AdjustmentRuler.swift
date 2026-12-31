@@ -125,9 +125,17 @@ private final class RulerView: UIView, UIGestureRecognizerDelegate {
         return true
     }
 
+    /// Only the enclosing scroll view's pan waits for our axis decision.
+    /// Once the ruler accepts a horizontal stroke, the scroll view must not
+    /// start a competing pan; a vertical stroke fails our axis test and
+    /// remains available to the scroll view. Never disable a scroll view or
+    /// install a permanent failure dependency on a reused inspector.
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        gestureRecognizer === pan && otherGestureRecognizer.view is UIScrollView
+                           shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === pan,
+              let scroll = otherGestureRecognizer.view as? UIScrollView,
+              otherGestureRecognizer === scroll.panGestureRecognizer else { return false }
+        return isDescendant(of: scroll)
     }
 
     private func begin() {
@@ -235,6 +243,15 @@ private final class RulerView: UIView, UIGestureRecognizerDelegate {
             throw RulerWitnessFailure()
         }
         let ruler = RulerView(frame: CGRect(x: 0, y: 0, width: 240, height: 44))
+        let inspector = UIScrollView(frame: CGRect(x: 0, y: 0, width: 240, height: 100))
+        let unrelated = UIScrollView()
+        inspector.addSubview(ruler)
+        guard ruler.gestureRecognizer(ruler.pan, shouldBeRequiredToFailBy: inspector.panGestureRecognizer),
+              !ruler.gestureRecognizer(ruler.pan, shouldBeRequiredToFailBy: unrelated.panGestureRecognizer),
+              !ruler.gestureRecognizer(ruler.tap, shouldBeRequiredToFailBy: inspector.panGestureRecognizer),
+              AdjustmentRulerScale.acceptsHorizontalPan(translationX: -12, translationY: 1, velocityX: 0, velocityY: 0),
+              !AdjustmentRulerScale.acceptsHorizontalPan(translationX: 1, translationY: 12, velocityX: 0, velocityY: 0)
+        else { throw RulerWitnessFailure() }
         var events: [String] = []
         func configure(_ value: Double, enabled: Bool = true) {
             ruler.configure(scale: scale, value: value, label: "Witness", enabled: enabled,
@@ -259,7 +276,7 @@ private final class RulerView: UIView, UIGestureRecognizerDelegate {
         events.removeAll(); configure(0.9, enabled: false)
         ruler.accessibilityIncrement()
         guard events.isEmpty else { throw RulerWitnessFailure() }
-        return "ADJUSTMENT_RULER_V1: native control user callbacks grouped, no duplicate step, disabled haptics and accessibility adjustment."
+        return "ADJUSTMENT_RULER_V1: native control user callbacks grouped, no duplicate step, disabled haptics and accessibility adjustment. RULER_SCROLL_ARBITRATION_V1: dynamic ancestor-pan priority; vertical and unrelated controls are not captured."
     }
 #endif
 

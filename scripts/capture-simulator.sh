@@ -300,8 +300,9 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native highlight smoke test did not pass; see ZXC-highlight-receipt.json")
 if not any("ANALYSIS_CACHE_CLEAR_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native analysis cache clearing proof missing")
-if not any("ADJUSTMENT_RULER_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Native adjustment ruler lifecycle proof missing")
+for marker in ("ADJUSTMENT_RULER_V1", "RULER_SCROLL_ARBITRATION_V1"):
+    if not any(marker in observation for observation in receipt.get("observations", [])):
+        sys.exit("Native adjustment ruler proof missing: " + marker)
 if not any("PROJECT_COVER_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native high-resolution project cover proof missing")
 print("Native highlight smoke receipt passed")
