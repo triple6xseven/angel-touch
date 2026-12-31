@@ -988,3 +988,6 @@
 "Zone 2" = "Зона 2";
 "Move source left" = "Переместить область влево";
 "Move source right" = "Переместить область вправо";
+"Source pixels" = "Пиксели источника";
+"Timeline canvas" = "Холст таймлайна";
+"Apply resizes the active timeline canvas to 9:16." = "При применении холст текущего таймлайна станет 9:16.";

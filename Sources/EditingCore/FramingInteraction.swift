@@ -30,6 +30,14 @@ public struct FramingEditContext: Equatable, Sendable {
 /// Framing admission and direct manipulation use the same source grid as
 /// the precision controls. No display-space values are stored in a project.
 public enum FramingInteraction {
+    /// Adding the first stacked layout can suggest a portrait canvas, but an
+    /// existing portrait sequence already has a deliberate output resolution.
+    /// The preview and commit must use this same admission rule.
+    public static func outputCanvas(current: EditingSize, enteringStack: Bool) -> EditingSize {
+        guard enteringStack, current.width >= current.height else { return current }
+        return EditingSize(width: 1080, height: 1920) ?? current
+    }
+
     public static func permits(layout: ClipVisualLayout?, hasMotion: Bool) -> Bool {
         layout?.webcam == nil || !hasMotion
     }

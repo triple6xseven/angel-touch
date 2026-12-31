@@ -79,4 +79,49 @@ final class FramingInteractionTests:XCTestCase {
             .matches(project:audioProject,epoch:epoch,selected:clip,requireSelection:true))
     }
 
+    func testStackedFramingPreservesCustomPortraitResolutionAndOtherSequence() throws {
+        let hd = try XCTUnwrap(EditingSize(width: 1080, height: 1920))
+        let landscape = try XCTUnwrap(EditingSize(width: 3840, height: 2160))
+        let square = try XCTUnwrap(EditingSize(width: 1080, height: 1080))
+        let portrait = try XCTUnwrap(EditingSize(width: 2160, height: 3840))
+        let custom = try XCTUnwrap(EditingSize(width: 1200, height: 1600))
+        // Legacy behavior always offered 1080×1920 even when a portrait
+        // canvas had already been chosen. Preserve both custom dimensions.
+        XCTAssertNotEqual(hd, portrait)
+        XCTAssertEqual(FramingInteraction.outputCanvas(current: portrait, enteringStack: true), portrait)
+        XCTAssertEqual(FramingInteraction.outputCanvas(current: custom, enteringStack: true), custom)
+        XCTAssertEqual(FramingInteraction.outputCanvas(current: landscape, enteringStack: true), hd)
+        XCTAssertEqual(FramingInteraction.outputCanvas(current: square, enteringStack: true), hd)
+        XCTAssertEqual(FramingInteraction.outputCanvas(current: landscape, enteringStack: false), landscape)
+        let asset = MediaAsset(filename: "source.mov", kind: .video, durationTicks: 1800)
+        let first = Clip(assetID: asset.id, sourceDurationTicks: 600)
+        let second = Clip(assetID: asset.id, sourceDurationTicks: 600, timelineStartTicks: 600)
+        let original = Project(assets: [asset], clips: [first, second], canvasWidth: 2160, canvasHeight: 3840)
+        var document = try ProjectDocument(legacy: original)
+        let untouched = document.activeSequenceID
+        let active = try document.duplicate(untouched, title: "Alt")
+        var history = try ProjectDocumentHistory(document)
+        let before = history.current.activeProject
+        let stack = try XCTUnwrap(ClipVisualLayout(primary: .full, webcam: .full))
+        for index in 0..<2 {
+            try history.edit { value in
+                var edit = value.activeProject
+                let current = try XCTUnwrap(EditingSize(width: edit.canvasWidth, height: edit.canvasHeight))
+                let output = FramingInteraction.outputCanvas(current: current, enteringStack: edit.clips[index].visualLayout?.webcam == nil)
+                edit.canvasWidth = output.width; edit.canvasHeight = output.height
+                edit.clips[index].visualLayout = stack
+                try value.commitActive(edit, expectedSequenceID: active)
+            }
+            XCTAssertEqual(history.current.activeProject.canvasWidth, 2160)
+            XCTAssertEqual(history.current.activeProject.canvasHeight, 3840)
+            XCTAssertEqual(try history.current.project(sequenceID: untouched), original)
+        }
+        history.undo()
+        XCTAssertEqual(history.current.activeProject.clips[0].visualLayout, stack)
+        XCTAssertNil(history.current.activeProject.clips[1].visualLayout)
+        history.undo()
+        XCTAssertEqual(history.current.activeProject, before)
+        XCTAssertEqual(try history.current.project(sequenceID: untouched), original)
+    }
+
 }

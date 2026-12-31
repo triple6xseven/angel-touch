@@ -72,8 +72,8 @@ final class MultiZoneGestureTests: XCTestCase {
         let screenshot=XCTAttachment(screenshot:app.screenshot())
         screenshot.name="Four-zone editing after real crop, reorder, remove and re-add"
         screenshot.lifetime = .keepAlways;add(screenshot)
-        let apply=app.buttons["Apply"]
-        guard wait("Apply unavailable",{apply.isHittable && apply.isEnabled}) else{return}
+        let apply=app.buttons["framing.apply"]
+        guard wait("Apply unavailable",{apply.isHittable && apply.isEnabled && apply.label.contains("1080 × 1920")}) else{return}
         apply.tap()
         let undo=app.buttons["workspace.undo"]
         let canvas=app.buttons["workspace.canvas.size"]

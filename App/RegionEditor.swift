@@ -164,8 +164,17 @@ struct RegionEditor: View {
     }
     private var blocked: Bool { mode == .dual && !FramingInteraction.permits(layout: proposed,hasMotion: clip.motion != nil) }
     private var outputSize: EditingSize? {
-        if mode == .dual && clip.visualLayout?.webcam == nil { return EditingSize(width:1080,height:1920) }
-        return canvasSize
+        guard let canvasSize else { return nil }
+        return FramingInteraction.outputCanvas(current: canvasSize,
+            enteringStack: mode == .dual && clip.visualLayout?.webcam == nil)
+    }
+    private var changesCanvas: Bool {
+        guard let current = canvasSize, let output = outputSize else { return false }
+        return current != output
+    }
+    private var applyTitle: String {
+        guard changesCanvas, let output = outputSize else { return String(localized: "Apply") }
+        return String(localized: "Apply") + " · \(output.width) × \(output.height)"
     }
     private var canvasCropEdit: PhotoEdit {
         var draft=PhotoEdit()
@@ -376,11 +385,12 @@ struct RegionEditor: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Apply") {
+                    Button(applyTitle) {
                         guard valid,!blocked else { return }
                         apply(proposed)
                         dismiss()
                     }.disabled(!valid || blocked || proposed == clip.visualLayout)
+                        .accessibilityIdentifier("framing.apply")
                 }
             }
         }
@@ -442,7 +452,7 @@ struct RegionEditor: View {
                     Text(sourceTitle)
                         .font(.subheadline.weight(.semibold)).foregroundStyle(activeAccent)
                     if let size=sourceSize {
-                        Text("\(size.width) × \(size.height) px").font(.caption.monospacedDigit())
+                        Text(String(localized:"Source pixels") + " · \(size.width) × \(size.height)").font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
@@ -552,7 +562,7 @@ struct RegionEditor: View {
                 Text("Framing preview").font(.subheadline.weight(.semibold))
                 Spacer()
                 if let canvas=outputSize {
-                    Text("\(canvas.width) × \(canvas.height)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(String(localized:"Timeline canvas") + " · \(canvas.width) × \(canvas.height)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
             HStack(alignment:.center,spacing:10) {
@@ -580,8 +590,8 @@ struct RegionEditor: View {
                         Text(String(localized:"Upper row height") + " · " + percent(fraction)).font(.caption.monospacedDigit())
                         Slider(value:$fraction,in:0.01...0.99).tint(palette.lavender)
                             .accessibilityLabel("Upper row output height")
-                        if clip.visualLayout?.webcam == nil {
-                            Text("Apply changes the entire project canvas to 9:16.")
+                        if changesCanvas {
+                            Text("Apply resizes the active timeline canvas to 9:16.")
                                 .font(.caption.weight(.semibold)).foregroundStyle(palette.lavender)
                         }
                         Text("Same source time; audio plays once.").font(.caption2).foregroundStyle(.secondary)

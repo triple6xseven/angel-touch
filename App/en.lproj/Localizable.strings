@@ -988,3 +988,6 @@
 "Zone 2" = "Zone 2";
 "Move source left" = "Move source left";
 "Move source right" = "Move source right";
+"Source pixels" = "Source pixels";
+"Timeline canvas" = "Timeline canvas";
+"Apply resizes the active timeline canvas to 9:16." = "Apply resizes the active timeline canvas to 9:16.";

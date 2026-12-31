@@ -1373,8 +1373,10 @@ private final class CutDesk: ObservableObject {
         var value = project
         value.clips[index].visualLayout = layout
         // Switching canvas and framing is one undoable edit, not two.
-        if switchToPortrait, clip.visualLayout?.webcam == nil, layout?.webcam != nil {
-            value.canvasWidth = 1080; value.canvasHeight = 1920
+        if let current = EditingSize(width: value.canvasWidth, height: value.canvasHeight) {
+            let output = FramingInteraction.outputCanvas(current: current,
+                enteringStack: switchToPortrait && clip.visualLayout?.webcam == nil && layout?.webcam != nil)
+            value.canvasWidth = output.width; value.canvasHeight = output.height
         }
         try await commit(value, selecting: clip.id)
     }
@@ -2189,6 +2191,24 @@ private final class CutDesk: ObservableObject {
         await test.applyFraming(priorSession,layout:review.layout)
         guard test.project==staleBaseline,test.note==DeskError.selectionChanged.localizedDescription,
               try Data(contentsOf:url)==bytes else {throw DeskError.selectionChanged}
+        // A first stack on either clip must preserve the already chosen
+        // portrait canvas, and undo only that layout on the active sequence.
+        guard let stack = ClipVisualLayout(primary: review.layout.primary, webcam: .full),
+              let firstStack = test.captureScanSource(forCrop: true) else { throw DeskError.invalidFraming }
+        await test.applyFraming(firstStack, layout: stack)
+        guard test.project.canvasWidth == 720, test.project.canvasHeight == 1280,
+              test.selection?.visualLayout == stack else { throw DeskError.invalidFraming }
+        let oneStack = test.project
+        test.choose(b)
+        guard let secondStack = test.captureScanSource(forCrop: true) else { throw DeskError.invalidFraming }
+        await test.applyFraming(secondStack, layout: stack)
+        guard test.project.canvasWidth == 720, test.project.canvasHeight == 1280,
+              test.selection?.visualLayout == stack else { throw DeskError.invalidFraming }
+        await test.undo(false)
+        guard test.project == oneStack else { throw DeskError.selectionChanged }
+        await test.undo(false)
+        guard test.project == staleBaseline, try Data(contentsOf: url) == bytes else { throw DeskError.selectionChanged }
+        test.choose(a)
         await test.applyMotion(a,preset:.pushIn)
         guard let moving=test.selection,moving.motion != nil,
               let sourceWithMotion=test.captureScanSource(forCrop:true) else {throw DeskError.invalidFraming}
@@ -2203,7 +2223,7 @@ private final class CutDesk: ObservableObject {
         guard test.selection?.visualLayout==motionReview.layout,test.selection?.motion != nil else {throw DeskError.invalidFraming}
         await test.undo(false)
         guard test.project==motionBaseline,try Data(contentsOf:url)==bytes else {throw DeskError.selectionChanged}
-        return "SMART_CROP_BACKGROUND_V1: actual local 320×180 photo, source A decoded while B selected; pending crop kept project unchanged until explicit Apply to A, original bytes and B unchanged, Undo exact; stale canvas rejected. | FRAMING_ADMISSION_V1: actual reviewed photo with motion refused MultiView without false success or canvas mutation; single crop applied and Undo exact. FRAMING_SNAPSHOT_V1: actual direct framing refuses stale canvas, changed selection and reopened workspace; fresh request applies once, Undo restores exact project and original bytes."
+        return "SMART_CROP_BACKGROUND_V1: actual local 320×180 photo, source A decoded while B selected; pending crop kept project unchanged until explicit Apply to A, original bytes and B unchanged, Undo exact; stale canvas rejected. | FRAMING_ADMISSION_V1: actual reviewed photo with motion refused MultiView without false success or canvas mutation; single crop applied and Undo exact. FRAMING_SNAPSHOT_V1: actual direct framing refuses stale canvas, changed selection and reopened workspace; fresh request applies once, Undo restores exact project and original bytes. FRAMING_CANVAS_PRESERVATION_V1: actual two consecutive stacked edits retain 720×1280 and independent one-step Undos, original bytes unchanged."
     }
 
     func debugBackgroundMovieExport() async throws -> String {
