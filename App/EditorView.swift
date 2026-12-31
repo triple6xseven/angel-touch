@@ -1774,11 +1774,19 @@ private final class CutDesk: ObservableObject {
 #if DEBUG
     /// XCUITest explicitly creates a separate disposable workspace. The
     /// gesture test interacts with the mounted editor, not model callbacks.
-    func debugInstallGestureFixture() async throws {
+    func debugInstallGestureFixture(usePhoto: Bool = false) async throws {
         closeProject()
         await newProject(persistEmpty: false)
         guard isProjectOpen, projectID != WorkspaceProjects.legacyID else { throw DeskError.empty }
-        let fixture = try await DemoFixture.make()
+        let fixture: URL
+        if usePhoto {
+            // The dock test needs a mounted multi-lane editor, not a video
+            // encoder startup. Import a real, small local photo instead.
+            fixture = FileManager.default.temporaryDirectory.appendingPathComponent("angel-dock-" + UUID().uuidString + ".png")
+            try DebugRenderSmoke.fixture(to:fixture)
+        } else {
+            fixture = try await DemoFixture.make()
+        }
         defer { try? FileManager.default.removeItem(at: fixture) }
         let asset = try await MediaPipeline.importFile(fixture)
         var keepAsset = false
@@ -2854,6 +2862,21 @@ struct EditorView: View {
         .task {
 #if DEBUG
             let startupTest = ProcessInfo.processInfo.arguments
+            if startupTest.contains("--angel-activity-dock-ui-test") {
+                // Dedicated disposable fixture: do not wait for unrelated
+                // restored crop jobs or the generated video encoder.
+                showActivityDock = false
+                do {
+                    try await desk.debugInstallGestureFixture(usePhoto:true)
+                    guard desk.isProjectOpen, !desk.project.clips.isEmpty else { throw DeskError.empty }
+                    desk.note = "Workspace update"
+                    NSLog("Angel activity dock fixture ready")
+                } catch {
+                    desk.note = "Activity dock fixture failed: " + error.localizedDescription
+                    NSLog("Angel activity dock fixture failed: %@", error.localizedDescription)
+                }
+                return
+            }
             if startupTest.contains("--angel-markup-demo") {
                 UserDefaults.standard.removeObject(forKey: WorkspaceStartup.resumeKey)
             }
@@ -2889,14 +2912,9 @@ struct EditorView: View {
 
             await desk.loadDemoIfRequested()
             desk.markEmptyLaunchIfNeeded()
-            if ProcessInfo.processInfo.arguments.contains("--angel-gesture-ui-test") ||
-                ProcessInfo.processInfo.arguments.contains("--angel-activity-dock-ui-test") {
+            if ProcessInfo.processInfo.arguments.contains("--angel-gesture-ui-test") {
                 do { try await desk.debugInstallGestureFixture() }
                 catch { desk.note = "Gesture fixture failed: " + error.localizedDescription }
-            }
-            if startupTest.contains("--angel-activity-dock-ui-test") {
-                showActivityDock = false
-                if desk.isProjectOpen, !desk.project.clips.isEmpty { desk.note = "Workspace update" }
             }
             if ProcessInfo.processInfo.arguments.contains("--angel-fullscreen-demo") {
                 let path = FileManager.default.temporaryDirectory.appendingPathComponent("angel-fullscreen-ready")

@@ -30,7 +30,8 @@ enum ExportTrackCoverageCheck {
         var errorDescription: String? { ExportStudioText.string(reason) }
     }
 
-    static func verify(original: AVAsset, output: URL, expectedTicks: Int64, forceDecodedVideo: Bool = false) async throws {
+    static func verify(original: AVAsset, output: URL, expectedTicks: Int64, forceDecodedVideo: Bool = false,
+                       forceDecodedAudio: Bool = false) async throws {
         try Task.checkCancellation()
         guard output.isFileURL else { throw Failure("Expected a local movie.") }
         let movie = AVURLAsset(url: output, options: [
@@ -58,7 +59,7 @@ enum ExportTrackCoverageCheck {
             let tolerance = try ExportTrackCoverage.packetTolerance(
                 sampleRate: asbd.mSampleRate, framesPerPacket: asbd.mFramesPerPacket)
             try await verifyTrack(audio, in: movie, kind: .audio, required: audioRequired,
-                                  expectedTicks: expectedTicks, tolerance: tolerance)
+                                  expectedTicks: expectedTicks, tolerance: tolerance, forceDecodedAudio:forceDecodedAudio)
         } else if !sounds.isEmpty {
             throw Failure("The export contains unexpected audio.")
         }
@@ -88,7 +89,8 @@ enum ExportTrackCoverageCheck {
 
     private static func verifyTrack(_ track: AVAssetTrack, in movie: AVAsset, kind: Stream,
                                     required: ExportTrackCoverage, expectedTicks: Int64,
-                                    tolerance: Int64, forceDecodedVideo: Bool = false) async throws {
+                                    tolerance: Int64, forceDecodedVideo: Bool = false,
+                                    forceDecodedAudio: Bool = false) async throws {
         func check(_ actual: ExportTrackCoverage) throws {
             if let gap = try actual.firstMissing(in: required, tolerance: tolerance) {
                 throw Gap(kind: kind, interval: gap)
@@ -139,7 +141,81 @@ enum ExportTrackCoverageCheck {
             let decoded = try await decodedVideoCoverage(track, in: movie, expectedTicks: expectedTicks,
                                                          exerciseMissingDuration: forceDecodedVideo)
             try check(decoded)
+        } else if kind == .audio && (admission.requiresDecodedProof || forceDecodedAudio) {
+            // Audio controls are not samples. Independent actual PCM coverage
+            // must corroborate the original compressed proof and edit span.
+            let decoded = try await decodedAudioCoverage(track,in:movie,expectedTicks:expectedTicks)
+            try check(decoded)
         }
+    }
+
+    private static func decodedAudioCoverage(_ track: AVAssetTrack, in movie: AVAsset,
+                                             expectedTicks: Int64) async throws -> ExportTrackCoverage {
+        let reader = try AVAssetReader(asset:movie)
+        let stream = AVAssetReaderTrackOutput(track:track,outputSettings:[
+            AVFormatIDKey:kAudioFormatLinearPCM,
+            AVLinearPCMBitDepthKey:16,AVLinearPCMIsFloatKey:false,
+            AVLinearPCMIsBigEndianKey:false,AVLinearPCMIsNonInterleaved:false
+        ])
+        stream.alwaysCopiesSampleData = false
+        guard reader.canAdd(stream) else { throw Failure("Cannot decode export audio for coverage.") }
+        reader.add(stream)
+        guard reader.startReading() else { throw reader.error ?? Failure("Cannot start decoded audio verification.") }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        var proof = try ExportTrackCoverage(expectedTicks:expectedTicks)
+        var controls = ExportTrackCoverage.PacketAdmission()
+        while true {
+            try Task.checkCancellation()
+            let consumed = try autoreleasepool { () throws -> Bool in
+                guard let sample = stream.copyNextSampleBuffer() else { return false }
+                let count = CMSampleBufferGetNumSamples(sample)
+                let bytes = CMSampleBufferGetTotalSampleSize(sample)
+                let pts = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+                let duration = CMSampleBufferGetOutputDuration(sample)
+                switch controls.classify(samples:count,bytes:bytes,ready:CMSampleBufferDataIsReady(sample),
+                    clock:eventClock(pts,proof:proof),zeroDuration:duration.isNumeric && duration == .zero,
+                    video:false,payload:hasPayload(sample,bytes:bytes),droppedFrame:hasDroppedFrame(sample)) {
+                case .audioControlCandidate: return true
+                case .invalid,.videoControlCandidate:
+                    throw Failure("Invalid decoded audio packet: " + timeDetails(pts,duration))
+                case .media: break
+                }
+                guard let format = CMSampleBufferGetFormatDescription(sample),
+                      let pcm = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+                      let block = CMSampleBufferGetDataBuffer(sample),
+                      pcm.mFormatID == kAudioFormatLinearPCM,pcm.mBitsPerChannel == 16,
+                      pcm.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0,
+                      pcm.mFormatFlags & (kAudioFormatFlagIsFloat | kAudioFormatFlagIsBigEndian | kAudioFormatFlagIsNonInterleaved) == 0,
+                      pcm.mSampleRate.isFinite,(8_000...192_000).contains(pcm.mSampleRate),
+                      pcm.mSampleRate.rounded(.towardZero) == pcm.mSampleRate else {
+                    throw Failure("Decoded audio is not supported interleaved PCM.")
+                }
+                let frames = try ExportTrackCoverage.pcmFrameCount(frames:count,channels:Int(pcm.mChannelsPerFrame),
+                    bytesPerFrame:Int(pcm.mBytesPerFrame),sampleBytes:bytes,blockBytes:CMBlockBufferGetDataLength(block))
+                let raw = CMSampleBufferGetPresentationTimeStamp(sample)
+                let rawLength = CMTime(value:frames,timescale:Int32(pcm.mSampleRate))
+                // Output trims may remove priming or tail samples, never
+                // extend the proven physical PCM frame interval.
+                guard raw.isNumeric,raw.epoch == 0,pts.isNumeric,pts.epoch == 0,
+                      duration.isNumeric,duration >= .zero,
+                      pts >= raw,CMTimeAdd(pts,duration) <= CMTimeAdd(raw,rawLength) else {
+                    throw Failure("Decoded audio exceeded physical PCM frames: " + timeDetails(pts,duration)
+                                  + " raw=" + timeDetails(raw,rawLength))
+                }
+                if duration > .zero {
+                    try record(CMTimeRange(start:pts,duration:duration),into:&proof,context:"decoded PCM")
+                }
+                return true
+            }
+            if !consumed { break }
+        }
+        for _ in 0..<200 {
+            if reader.status != .reading { break }
+            try await Task.sleep(nanoseconds:5_000_000)
+        }
+        try Task.checkCancellation()
+        guard reader.status == .completed else { throw reader.error ?? Failure("Decoded audio verification failed.") }
+        return proof
     }
 
     private static func eventClock(_ pts: CMTime, proof: ExportTrackCoverage) -> ExportTrackCoverage.PacketAdmission.Clock {
@@ -185,7 +261,7 @@ enum ExportTrackCoverageCheck {
                     clock:eventClock(pts,proof:bounds),zeroDuration:duration.isNumeric && duration == .zero,
                     video:true,payload:hasPayload(sample,bytes:bytes),droppedFrame:hasDroppedFrame(sample)) {
                 case .videoControlCandidate: return true
-                case .invalid: throw Failure("Invalid compressed frame witness: " + timeDetails(pts,duration))
+                case .invalid,.audioControlCandidate: throw Failure("Invalid compressed frame witness: " + timeDetails(pts,duration))
                 case .media: break
                 }
                 // An aggregate duration cannot establish individual frame
@@ -324,7 +400,7 @@ enum ExportTrackCoverageCheck {
                                   video: kind == .video,
                                   payload: hasPayload(sample,bytes:bytes),
                                   droppedFrame: hasDroppedFrame(sample)) {
-        case .videoControlCandidate:
+        case .videoControlCandidate,.audioControlCandidate:
             // No interval; compressed coverage and decoded corroboration
             // are both mandatory even when the reader emits only events.
             return

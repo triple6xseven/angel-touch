@@ -46,7 +46,7 @@ enum DebugExportCoverageSmoke {
         }
         let signal = try await DebugAudioMixSmoke.rms(output, start: 0.65)
         guard signal > 0.01 else { throw Failure("Short-sound control PCM RMS \(signal).") }
-        try await ExportTrackCoverageCheck.verify(original: short, output: output, expectedTicks: 1_200, forceDecodedVideo: true)
+        try await ExportTrackCoverageCheck.verify(original: short, output: output, expectedTicks: 1_200, forceDecodedVideo: true, forceDecodedAudio:true)
         do {
             try await ExportTrackCoverageCheck.verify(original: original, output: output, expectedTicks: 1_200)
         } catch let failure as ExportTrackCoverageCheck.Gap where failure.kind == .audio {

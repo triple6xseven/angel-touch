@@ -10,8 +10,10 @@ final class ActivityDockTests: XCTestCase {
         defer { app.terminate() }
         let tray = app.buttons["workspace.tasks"]
         let add = app.buttons["workspace.add.persistent"]
-        XCTAssertTrue(tray.waitForExistence(timeout: 30))
-        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        // The Home tray has the same purpose, but only the mounted
+        // editor owns this persistent Add control; wait for it first.
+        XCTAssertTrue(add.waitForExistence(timeout: 30), "Activity fixture did not mount the editor.")
+        XCTAssertTrue(tray.waitForExistence(timeout: 10))
         let original = add.frame
         XCTAssertFalse(app.buttons["activity.open"].exists)
         tray.tap()

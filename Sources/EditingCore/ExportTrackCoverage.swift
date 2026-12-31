@@ -26,9 +26,9 @@ public struct ExportTrackCoverage: Sendable {
     /// CoreMedia can emit buffer-only control events without samples.
     /// Observed untimed and presentation-boundary events contribute no coverage. The native caller
     /// must corroborate the compressed interval proof with decoded pictures
-    /// when a control candidate was encountered; no event is a media frame.
+    /// or verified PCM when a control candidate was encountered; no event is media.
     public struct PacketAdmission: Sendable {
-        public enum Kind: Equatable, Sendable { case media, videoControlCandidate, invalid }
+        public enum Kind: Equatable, Sendable { case media, videoControlCandidate, audioControlCandidate, invalid }
         public enum Clock: Equatable, Sendable { case zero, invalidZeroStorage, presentationBoundary, other }
         /// Classify an exact presentation timestamp, without rounding it into range.
         public static func clock(value: Int64, scale: Int32, epoch: Int64,
@@ -52,11 +52,26 @@ public struct ExportTrackCoverage: Sendable {
                                       clock: Clock, zeroDuration: Bool, video: Bool,
                                       payload: Bool, droppedFrame: Bool) -> Kind {
             if ready && samples > 0 && bytes > 0 && payload && !droppedFrame { return .media }
-            guard video, ready, samples == 0, bytes == 0, !payload, !droppedFrame,
-                  zeroDuration, clock != .other, controlCount < 4 else { return .invalid }
+            guard ready, samples == 0, bytes == 0, !payload, !droppedFrame,
+                  zeroDuration, controlCount < 4 else { return .invalid }
+            // Audio admission is narrower: the observed event has an
+            // invalid zero-storage PTS, never a timed or payload packet.
+            guard video ? clock != .other : clock == .invalidZeroStorage else { return .invalid }
             controlCount += 1
-            return .videoControlCandidate
+            return video ? .videoControlCandidate : .audioControlCandidate
         }
+    }
+
+    /// Interleaved signed 16-bit PCM must contain the complete claimed
+    /// frames. No arbitrary buffer size or silence supplies missing samples.
+    public static func pcmFrameCount(frames: Int, channels: Int, bytesPerFrame: Int,
+                                     sampleBytes: Int, blockBytes: Int) throws -> Int64 {
+        guard frames > 0, (1...8).contains(channels), bytesPerFrame == channels * 2 else {
+            throw Issue.invalidTime
+        }
+        let (expected, overflow) = frames.multipliedReportingOverflow(by:bytesPerFrame)
+        guard !overflow, expected == sampleBytes, expected == blockBytes else { throw Issue.invalidTime }
+        return Int64(frames)
     }
 
     /// Independent decoded-picture proof uses exact compressed presentation

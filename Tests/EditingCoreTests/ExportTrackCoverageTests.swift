@@ -145,6 +145,38 @@ final class ExportTrackCoverageTests: XCTestCase {
                        2 * second..<3 * second)
     }
 
+    func testUntimedAudioControlRequiresRealDecodedPCM() throws {
+        var admission = ExportTrackCoverage.PacketAdmission()
+        for _ in 0..<4 {
+            XCTAssertEqual(admission.classify(samples:0,bytes:0,ready:true,clock:.invalidZeroStorage,
+                                              zeroDuration:true,video:false,payload:false,droppedFrame:false),.audioControlCandidate)
+        }
+        XCTAssertTrue(admission.requiresDecodedProof)
+        XCTAssertEqual(admission.classify(samples:0,bytes:0,ready:true,clock:.invalidZeroStorage,
+                                          zeroDuration:true,video:false,payload:false,droppedFrame:false),.invalid)
+        for (samples,bytes,ready,clock,duration,payload,dropped) in
+            [(0,0,true,ExportTrackCoverage.PacketAdmission.Clock.zero,true,false,false),
+             (0,0,true,.presentationBoundary,true,false,false),(0,0,true,.invalidZeroStorage,false,false,false),
+             (0,1,true,.invalidZeroStorage,true,true,false),(1,0,true,.invalidZeroStorage,true,false,false),
+             (0,0,false,.invalidZeroStorage,true,false,false),(0,0,true,.invalidZeroStorage,true,true,false),
+             (0,0,true,.invalidZeroStorage,true,false,true)] {
+            var control = ExportTrackCoverage.PacketAdmission()
+            XCTAssertEqual(control.classify(samples:samples,bytes:bytes,ready:ready,clock:clock,
+                                            zeroDuration:duration,video:false,payload:payload,droppedFrame:dropped),.invalid)
+            XCTAssertFalse(control.requiresDecodedProof)
+        }
+        XCTAssertEqual(try ExportTrackCoverage.pcmFrameCount(frames:1024,channels:2,bytesPerFrame:4,sampleBytes:4096,blockBytes:4096),1024)
+        XCTAssertThrowsError(try ExportTrackCoverage.pcmFrameCount(frames:1024,channels:2,bytesPerFrame:4,sampleBytes:4096,blockBytes:4092))
+        XCTAssertThrowsError(try ExportTrackCoverage.pcmFrameCount(frames:1024,channels:2,bytesPerFrame:4,sampleBytes:4092,blockBytes:4096))
+        XCTAssertThrowsError(try ExportTrackCoverage.pcmFrameCount(frames:.max,channels:2,bytesPerFrame:4,sampleBytes:0,blockBytes:0))
+        XCTAssertThrowsError(try ExportTrackCoverage.pcmFrameCount(frames:0,channels:2,bytesPerFrame:4,sampleBytes:0,blockBytes:0))
+        let required = try proof([0..<second])
+        let decoded = try proof([0..<second/2])
+        let budget = try ExportTrackCoverage.packetTolerance(sampleRate:48_000,framesPerPacket:1024)
+        XCTAssertNotNil(try decoded.firstMissing(in:required,tolerance:budget))
+        XCTAssertNotNil(try proof().firstMissing(in:required,tolerance:budget))
+    }
+
     func testDecodedPictureWitnessUsesUniquePacketNotAdjacentFrame() throws {
         let frame = ExportTrackCoverage.frameTolerance
         var packets = ExportTrackCoverage.DecodedFrameWitness()
