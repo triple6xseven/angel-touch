@@ -49,7 +49,13 @@ def normalize(marker, raw, target, *, rotate=None):
         expected = (width, height)
     else:
         if rotate is None:
-            subprocess.run(["sips", "-r", "270", str(raw), "--out", str(target)], check=True)
+            try:
+                subprocess.run(["sips", "-r", "270", str(raw), "--out", str(target)], check=True, timeout=60)
+            except subprocess.TimeoutExpired as error:
+                # The raw PNG remains available for diagnosis; incomplete
+                # normalized output can never be mistaken for a valid capture.
+                target.unlink(missing_ok=True)
+                raise RuntimeError(f"Landscape rotation timed out: {raw.name}") from error
         else:
             rotate(raw, target)
         expected = (height, width)

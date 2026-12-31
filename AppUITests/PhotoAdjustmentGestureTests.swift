@@ -54,9 +54,20 @@ final class PhotoAdjustmentGestureTests: XCTestCase {
                 // the AX host failed to report idle and the readout query
                 // timed out. Await the actual readout, not host idleness.
                 let mode = "glass=\(glass) precision=\(precision)"
-                guard wait("Actual drag did not change exposure (" + mode + ")", timeout: 100, {
+                let changedCondition = NSPredicate { _, _ in
                     readout.exists && (self.value(readout) ?? 0) > 0.20
-                }), let changed = value(readout) else { return }
+                }
+                let changedResult = XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                    predicate: changedCondition, object: nil)], timeout: 100)
+                if changedResult != .completed {
+                    let evidence = XCTAttachment(screenshot: app.screenshot())
+                    evidence.name = "Failed adjustment · " + mode
+                    evidence.lifetime = .keepAlways; add(evidence)
+                    let finalValue = readout.exists ? String(describing: readout.value) : "missing"
+                    XCTFail("Actual drag did not change exposure (" + mode + "), final readout: " + finalValue)
+                    return
+                }
+                guard let changed = value(readout) else { XCTFail("Missing final exposure"); return }
                 guard wait("Undo unavailable after drag", { undo.exists && undo.isHittable && undo.isEnabled }) else { return }
                 undo.tap()
                 guard wait("One Undo did not restore original exposure", { self.value(readout) == 0 }) else { return }

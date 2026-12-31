@@ -7,6 +7,18 @@ public enum RetimedExportCoverage {
     public static let pictureTolerance: Int64 = 20   // one 30 fps output frame
     public static let audioTolerance: Int64 = 26     // two 1024-frame AAC packets at 48 kHz
 
+    /// Native AVAssetExportSession returned AVFoundationErrorDomain -11821
+    /// (Cannot Decode) on a qualified scaled-picture/audio graph in Build 284.
+    /// Only this error and a short UHD-or-smaller graph may use the alternate
+    /// source renderer. A failed alternative never becomes a published movie.
+    public static func permitsDecodeRecovery(domain: String, code: Int,
+                                              durationTicks: Int64, hasScaledPicture: Bool,
+                                              hasAudio: Bool, withinUHD: Bool) -> Bool {
+        domain == "AVFoundationErrorDomain" && code == -11821 &&
+            hasScaledPicture && hasAudio && withinUHD &&
+            (1...Int64(Project.timescale) * 60).contains(durationTicks)
+    }
+
     /// Only a contiguous, whole-frame PCM packet straddling the authored
     /// endpoint may be shortened. Never synthesize or reposition samples.
     public static func terminalPCMFrameCount(startFrame: Int64, packetFrames: Int,
