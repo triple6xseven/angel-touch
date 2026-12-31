@@ -22,7 +22,8 @@ struct VisionVelocityPanel: View {
         _cursor=State(initialValue:plan.sourceDuration/2)
     }
 
-    private var selected:Int { draft.section(atSourceOffset:cursor) ?? 0 }
+    private var projection:VisionVelocityCursor? { VisionVelocityCursor(draft:draft,sourceOffset:cursor) }
+    private var selected:Int { projection?.section ?? 0 }
     private var actualRate: Double {
         let p=draft.sections[selected]
         return Double(p.sourceTicks)/Double(p.timelineTicks)
@@ -105,7 +106,21 @@ struct VisionVelocityPanel: View {
     private var inspector: some View {
         VStack(alignment:.leading,spacing:7) {
             Text("Section \(selected+1)/\(draft.sections.count)").font(.headline)
-            Text(seconds(cursor)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            if let projection {
+                Text("Source +"+seconds(projection.sourceOffset)+" · \(projection.sourceOffset) ticks")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text("Output +"+seconds(projection.outputOffset)+" · \(projection.outputOffset) ticks")
+                    .font(.caption.monospacedDigit()).accessibilityIdentifier("vision.velocity.outputCursor")
+                if let snap=projection.snappedSplit,snap != cursor {
+                    Text("Legal split: \(snap) source ticks").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            HStack(spacing:4) {
+                Button("−1") { nudge(-1) }.frame(minHeight:44).disabled(cursor==0)
+                    .accessibilityLabel("Move source cursor back one tick")
+                Button("+1") { nudge(1) }.frame(minHeight:44).disabled(cursor==draft.sourceDuration)
+                    .accessibilityLabel("Move source cursor forward one tick")
+            }.buttonStyle(.bordered)
             Menu {
                 ForEach(VelocityRate.allCases,id:\.self) { value in
                     Button(String(format:"%.2f×",value.multiplier)) {
@@ -146,28 +161,39 @@ struct VisionVelocityPanel: View {
                     let rate=Double(piece.sourceTicks)/Double(piece.timelineTicks)
                     let a=CGPoint(x:x(start),y:y(rate)),b=CGPoint(x:x(start+piece.sourceTicks),y:y(rate))
                     if i==0 { trace.move(to:a) } else { trace.addLine(to:a) }
-                    trace.addLine(to:b);start+=piece.sourceTicks
+                    trace.addLine(to:b)
+                    if i==selected {
+                        var active=Path();active.move(to:a);active.addLine(to:b)
+                        context.stroke(active,with:.color(.white),lineWidth:3)
+                    }
+                    start+=piece.sourceTicks
                 }
                 context.stroke(trace,with:.color(VisionChrome.accent),lineWidth:2)
                 var marker=Path();marker.move(to:.init(x:x(cursor),y:4))
                 marker.addLine(to:.init(x:x(cursor),y:size.height-4))
                 context.stroke(marker,with:.color(.white),lineWidth:1)
             }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged { v in
-                let f=max(0,min(1,Double((v.location.x-6)/max(1,proxy.size.width-12))))
-                if let tick=Int64(exactly:(f*Double(draft.sourceDuration)).rounded()) {
-                    cursor=min(draft.sourceDuration,tick);notice=nil
-                } else if f>=1 { cursor=draft.sourceDuration }
+                let f=Double((v.location.x-6)/max(1,proxy.size.width-12))
+                if let tick=VisionVelocityCursor.offset(fraction:f,duration:draft.sourceDuration) {
+                    cursor=tick;notice=nil
+                }
             })
             .accessibilityLabel("Exact velocity section graph")
             .accessibilityIdentifier("vision.velocity.graph")
-            .accessibilityValue(seconds(cursor)+" source time")
+            .accessibilityValue("\(cursor) source ticks, \(projection?.outputOffset ?? 0) output ticks")
             .accessibilityAdjustableAction { direction in
                 switch direction {
-                case .increment: choose(min(selected+1,draft.sections.count-1))
-                case .decrement: choose(max(selected-1,0))
+                case .increment: nudge(60)
+                case .decrement: nudge(-60)
                 @unknown default: break
                 }
             }
+        }
+    }
+
+    private func nudge(_ delta:Int64) {
+        if let next=VisionVelocityCursor.nudged(cursor,by:delta,duration:draft.sourceDuration) {
+            cursor=next;notice=nil
         }
     }
 

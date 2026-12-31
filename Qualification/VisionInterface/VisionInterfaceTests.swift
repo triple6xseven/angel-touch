@@ -21,6 +21,19 @@ final class VisionInterfaceTests: XCTestCase {
             app.swipeDown()
             if element.exists && element.isHittable { return true }
         }
+        if element.identifier.hasPrefix("vision.command.") {
+            let strip=app.scrollViews["vision.command.strip"]
+            if strip.exists {
+                for _ in 0..<4 {
+                    strip.swipeLeft()
+                    if element.exists && element.isHittable { return true }
+                }
+                for _ in 0..<4 {
+                    strip.swipeRight()
+                    if element.exists && element.isHittable { return true }
+                }
+            }
+        }
         return false
     }
     private func tap(_ element:XCUIElement,in app:XCUIApplication)->Bool {
@@ -32,9 +45,11 @@ final class VisionInterfaceTests: XCTestCase {
         let a=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
         a.name=name;a.lifetime = .keepAlways;add(a)
     }
-    private func sourceTick(_ element:XCUIElement)->Double? {
-        guard let value=element.value as? String,let first=value.split(separator:" ").first else{return nil}
-        return Double(first)
+    private func timelineEdgeTick(_ element:XCUIElement)->Int64? {
+        guard let value=element.value as? String,let first=value.split(separator:" ").first,
+              let seconds=Double(first),seconds.isFinite,seconds>=0,
+              let tick=Int64(exactly:(seconds*600).rounded()) else{return nil}
+        return tick
     }
     private func ready(_ app:XCUIApplication)->Bool {
         let fullscreen=app.buttons["preview.fullscreen"]
@@ -68,25 +83,25 @@ final class VisionInterfaceTests: XCTestCase {
         let first=app.buttons[firstID]
         guard reveal(first,in:app) else{XCTFail("First clip missing");return}
         let trailing=app.descendants(matching:.any)["timeline.trim.trailing"]
-        guard reveal(trailing,in:app),let baseline=sourceTick(trailing) else{XCTFail("Missing trailing source time");return}
+        guard reveal(trailing,in:app),let baseline=timelineEdgeTick(trailing) else{XCTFail("Missing trailing timeline edge");return}
         let from=trailing.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
         from.press(forDuration:0.05,thenDragTo:from.withOffset(CGVector(dx:-24,dy:0)))
-        guard wait("Native trim did not shorten clip", { (self.sourceTick(trailing) ?? baseline) < baseline-0.001 }) else{return}
-        guard let edited=sourceTick(trailing) else{XCTFail("Edited source time absent");return}
+        guard wait("Native trim did not shorten clip", { (self.timelineEdgeTick(trailing) ?? baseline) < baseline }) else{return}
+        guard let edited=timelineEdgeTick(trailing) else{XCTFail("Edited timeline edge absent");return}
         let editedLabel=first.label
         guard setMode("Vision",app:app) else{return}
         let command=app.buttons["vision.command.Split"]
         guard wait("Vision not mounted", { command.exists }) else{return}
         guard reveal(first,in:app),reveal(trailing,in:app) else{XCTFail("Lost timeline on mode change");return}
         XCTAssertEqual(first.label,editedLabel)
-        XCTAssertEqual(sourceTick(trailing) ?? -1,edited,accuracy:0.001)
+        XCTAssertEqual(timelineEdgeTick(trailing),edited)
         capture("Vision_Edit_AfterModeSwitch")
         guard tap(app.buttons["workspace.undo"],in:app) else{return}
-        guard wait("Undo history was lost", { abs((self.sourceTick(trailing) ?? -1)-baseline)<0.001 }) else{return}
+        guard wait("Undo history was lost", { self.timelineEdgeTick(trailing)==baseline }) else{return}
         guard setMode("OG",app:app) else{return}
         guard wait("OG not restored", { !command.exists }) else{return}
         guard reveal(trailing,in:app) else{XCTFail("OG lost timeline");return}
-        XCTAssertEqual(sourceTick(trailing) ?? -1,baseline,accuracy:0.001)
+        XCTAssertEqual(timelineEdgeTick(trailing),baseline)
         capture("OG_Edit_Restored")
         guard setMode("Vision",app:app) else{return}
         guard wait("Vision not mounted before relaunch", { command.exists }) else{return}
@@ -104,16 +119,15 @@ final class VisionInterfaceTests: XCTestCase {
         app.launchArguments=["--angel-gesture-ui-test","--angel-sequence-demo","--angel-vision-ui-reset",
                              "-AppleLanguages","(en)","-AppleLocale","en_US"]
         app.launch()
-        guard ready(app) else{return}
         let original=app.buttons["sequence.00000000-0000-0000-0000-000000000001"]
         let alternative=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@", "sequence.", "Alternative cut")).firstMatch
         guard wait("Two real sequence buttons absent",timeout:100,{ original.exists && alternative.exists }) else{return}
-        guard tap(original,in:app),wait("Original sequence not selected", { original.isSelected }) else{return}
+        guard tap(original,in:app),wait("Original sequence not selected", { original.isSelected }),ready(app) else{return}
         let originalClip=app.buttons[firstID]
         guard tap(originalClip,in:app) else{return}
         let originalLabel=originalClip.label
         let trailing=app.descendants(matching:.any)["timeline.trim.trailing"]
-        guard reveal(trailing,in:app),let originalEnd=sourceTick(trailing) else{XCTFail("Original source interval absent");return}
+        guard reveal(trailing,in:app),let originalEnd=timelineEdgeTick(trailing) else{XCTFail("Original timeline edge absent");return}
         guard tap(alternative,in:app),wait("Alternative sequence not selected", { alternative.isSelected && !originalClip.exists }) else{return}
         // A duplicate sequence deliberately remaps all clip IDs, sharing the
         // asset. Select a real clip from that sequence, not a guessed UUID.
@@ -121,27 +135,27 @@ final class VisionInterfaceTests: XCTestCase {
         guard tap(alternateClip,in:app) else{return}
         let alternateID=alternateClip.identifier
         guard !alternateID.isEmpty,alternateID != firstID,
-              reveal(trailing,in:app),let initialEnd=sourceTick(trailing) else{XCTFail("Alternative source interval absent");return}
+              reveal(trailing,in:app),let initialEnd=timelineEdgeTick(trailing) else{XCTFail("Alternative timeline edge absent");return}
         let from=trailing.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
         from.press(forDuration:0.05,thenDragTo:from.withOffset(CGVector(dx:-24,dy:0)))
-        guard wait("Alternative trim did not commit", { (self.sourceTick(trailing) ?? initialEnd)<initialEnd-0.001 }),
-              let editedEnd=sourceTick(trailing) else{return}
+        guard wait("Alternative trim did not commit", { (self.timelineEdgeTick(trailing) ?? initialEnd)<initialEnd }) else{return}
+        guard let editedEnd=timelineEdgeTick(trailing) else{XCTFail("Alternative edited edge absent");return}
         guard setMode("Vision",app:app),
               wait("Vision lost the alternative sequence", { alternative.exists && alternative.isSelected }) else{return}
         let retained=app.buttons[alternateID]
         guard reveal(retained,in:app),reveal(trailing,in:app) else{XCTFail("Alternative edited clip not retained");return}
-        XCTAssertEqual(sourceTick(trailing) ?? -1,editedEnd,accuracy:0.001)
+        XCTAssertEqual(timelineEdgeTick(trailing),editedEnd)
         guard tap(app.buttons["workspace.undo"],in:app),
-              wait("Alternative Undo did not restore exact source end", {
-                  alternative.isSelected && abs((self.sourceTick(trailing) ?? -1)-initialEnd)<0.001
+              wait("Alternative Undo did not restore exact timeline edge", {
+                  alternative.isSelected && self.timelineEdgeTick(trailing)==initialEnd
               }) else{return}
         capture("Vision_AlternativeSequence_Undo")
         guard setMode("OG",app:app),
               wait("OG lost active sequence", { alternative.exists && alternative.isSelected }),
               tap(original,in:app),wait("Original sequence not restored", { original.isSelected }) else{return}
-        guard tap(originalClip,in:app),reveal(trailing,in:app) else{return}
+        guard tap(originalClip,in:app),reveal(trailing,in:app) else{XCTFail("Original edge missing after Undo");return}
         XCTAssertEqual(originalClip.label,originalLabel)
-        XCTAssertEqual(sourceTick(trailing) ?? -1,originalEnd,accuracy:0.001)
+        XCTAssertEqual(timelineEdgeTick(trailing),originalEnd)
         capture("OG_OriginalSequence_Unchanged")
     }
 
@@ -162,6 +176,8 @@ final class VisionInterfaceTests: XCTestCase {
               wait("Actual grading samples not decoded",timeout:100,{
                   app.sliders["Before and after comparison"].exists
               }) else{return}
+        guard tap(app.segmentedControls["vision.color.scopeMode"].buttons["RGB"],in:app),
+              wait("Measured RGB scope missing",{ app.descendants(matching:.any)["vision.color.rgbHistogram"].exists }) else{return}
         capture("Vision_05_Color")
         guard tap(app.buttons["Cancel"],in:app) else{return}
         guard tap(app.buttons["vision.inspector.transform"],in:app),
@@ -189,6 +205,14 @@ final class VisionInterfaceTests: XCTestCase {
         guard wait("Authored cue fixture not mounted",timeout:100,{
             app.staticTexts["Source cue timing"].exists &&
             app.textViews.containing(NSPredicate(format:"value CONTAINS %@", "Authored fixture cue")).firstMatch.exists
+        }) else{return}
+        guard tap(app.buttons["Next cue"],in:app) else{return}
+        let editor=app.textViews.containing(NSPredicate(format:"value CONTAINS %@", "Authored fixture cue")).firstMatch
+        guard tap(editor,in:app) else{return}
+        editor.typeText(" updated")
+        let ruler=app.descendants(matching:.any)["vision.caption.ruler"]
+        guard wait("Ruler did not reflect the corrected draft text", {
+            (ruler.value as? String)?.contains("updated")==true
         }) else{return}
         capture("Vision_04_Captions_AuthoredFixture")
         // Commit through the same review transaction as recognized cues. A

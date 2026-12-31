@@ -52,6 +52,17 @@ final class VisionWorkspaceLayoutTests: XCTestCase {
         }
     }
 
+    func testVelocityInspectorFitsTwoNativeTouchControls() throws {
+        for width in [700.0,808,896] {
+            let plan=VisionWorkspaceLayout.make(surface:.velocity,width:width,height:393,accessibility:false)
+            if plan.flow == .wide {
+                XCTAssertGreaterThanOrEqual(try XCTUnwrap(plan.regions[.inspector]).width,112)
+            }
+        }
+        let portrait=VisionWorkspaceLayout.make(surface:.velocity,width:414,height:896,accessibility:false)
+        XCTAssertEqual(portrait.flow,.stacked)
+    }
+
     func testCompactAndAccessibilityUseScrollableOrderNotCompressedHitAreas() {
         for surface in VisionSurface.allCases {
             for (w,h,ax) in [(414.0,896.0,false),(700,300,false),(896,414,true),

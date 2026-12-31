@@ -81,6 +81,7 @@ struct VisionCommandStrip: View {
                 }
             }.padding(.horizontal, 6)
         }.modifier(VisionPanel())
+         .accessibilityIdentifier("vision.command.strip")
     }
 }
 

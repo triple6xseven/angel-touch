@@ -14,21 +14,42 @@ public enum VisionLumaHistogram: Equatable, Sendable {
     case measured(bins: [UInt16], opaquePixels: Int)
 
     public static func measure(rgba: [UInt8]) -> Self {
-        guard rgba.count == byteCount else { return .unavailable }
-        var result = [UInt16](repeating: 0, count: columns * levels)
-        var opaque = 0
-        for y in 0..<rows {
-            for x in 0..<columns {
-                let p = (y * columns + x) * 4
-                guard rgba[p + 3] == 255 else { continue }
-                // Integer Rec. 709 luma coefficients on the encoded sRGB
-                // sample, not linear luminance or calibrated video levels.
-                let weighted = 2126 * Int(rgba[p]) + 7152 * Int(rgba[p + 1]) + 722 * Int(rgba[p + 2])
-                let level = weighted * (levels - 1) / 2_550_000
-                result[x * levels + level] += 1
-                opaque += 1
+        VisionSDRSampleScopes.measure(rgba:rgba).luma
+    }
+}
+
+/// Exact RGB code-value distributions from the same opaque SDR sample.
+/// A global histogram, not a spatial parade or HDR signal meter.
+public struct VisionRGBHistogram: Equatable, Sendable {
+    public let red, green, blue: [UInt16]
+    public let opaquePixels: Int
+    public var maximumBin: UInt16 { max(red.max() ?? 0,green.max() ?? 0,blue.max() ?? 0) }
+}
+
+public struct VisionSDRSampleScopes: Equatable, Sendable {
+    public let luma: VisionLumaHistogram
+    public let rgb: VisionRGBHistogram?
+
+    public static func measure(rgba: [UInt8]) -> Self {
+        let w=VisionLumaHistogram.columns,h=VisionLumaHistogram.rows,levels=VisionLumaHistogram.levels
+        guard rgba.count == VisionLumaHistogram.byteCount else { return .init(luma:.unavailable,rgb:nil) }
+        var result=[UInt16](repeating:0,count:w*levels)
+        var red=[UInt16](repeating:0,count:256),green=red,blue=red
+        var opaque=0
+        for y in 0..<h {
+            for x in 0..<w {
+                let p=(y*w+x)*4
+                guard rgba[p+3]==255 else { continue }
+                let r=Int(rgba[p]),g=Int(rgba[p+1]),b=Int(rgba[p+2])
+                let weighted=2126*r+7152*g+722*b
+                let level=weighted*(levels-1)/2_550_000
+                result[x*levels+level]+=1
+                red[r]+=1;green[g]+=1;blue[b]+=1
+                opaque+=1
             }
         }
-        return opaque == 0 ? .noOpaquePixels : .measured(bins: result, opaquePixels: opaque)
+        guard opaque>0 else { return .init(luma:.noOpaquePixels,rgb:nil) }
+        return .init(luma:.measured(bins:result,opaquePixels:opaque),
+                     rgb:VisionRGBHistogram(red:red,green:green,blue:blue,opaquePixels:opaque))
     }
 }

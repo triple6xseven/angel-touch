@@ -19,23 +19,26 @@ struct VisionProjectBrowser<TaskControl: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var query = ""
 
-    private var filtered: [WorkspaceDraft] {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return drafts.filter { draft in
-            term.isEmpty || draft.title.localizedStandardContains(term) ||
-                draft.mediaReferences.contains { $0.filename.localizedStandardContains(term) }
-        }.sorted { a,b in
-            a.modified == b.modified ? a.id < b.id : a.modified > b.modified
-        }
-    }
+    @State private var scope:VisionLibraryScope = .all
+    @State private var pageLimit=48
 
     var body: some View {
+        let page=VisionLibrarySearch.page(rows:drafts,query:query,scope:scope,limit:pageLimit,
+            title:{$0.title},clipCount:{$0.clipCount},references:{$0.mediaReferences})
         VStack(spacing: 0) {
             header
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     summary
                     search
+                    HStack {
+                        Picker("Filter projects",selection:$scope) {
+                            ForEach(VisionLibraryScope.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+                        }.pickerStyle(.menu).frame(minHeight:44)
+                         .accessibilityIdentifier("vision.library.scope")
+                        Spacer()
+                        Text("\(page.total) matches").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }.padding(.horizontal,6)
                     if let busy {
                         HStack(spacing:8) {
                             ProgressView()
@@ -44,8 +47,8 @@ struct VisionProjectBrowser<TaskControl: View>: View {
                             Button("Cancel",action:cancel).frame(minHeight:44)
                         }.padding(8).modifier(VisionPanel())
                     }
-                    if let featured = filtered.first {
-                        card(featured, featured:true)
+                    if let featured=page.rows.first {
+                        card(drafts[featured.index],featured:true,matchingFilename:featured.matchingFilename)
                         HStack {
                             Text("Recent projects").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                             Spacer()
@@ -54,11 +57,19 @@ struct VisionProjectBrowser<TaskControl: View>: View {
                         }
                         let columns = [GridItem(.adaptive(minimum:typeSize.isAccessibilitySize ? 310 : 146),spacing:12)]
                         LazyVGrid(columns:columns,spacing:12) {
-                            ForEach(filtered.dropFirst()) { draft in card(draft,featured:false) }
+                            ForEach(Array(page.rows.dropFirst()),id:\.index) { match in
+                                card(drafts[match.index],featured:false,matchingFilename:match.matchingFilename)
+                            }
+                        }
+                        if page.rows.count<page.total {
+                            Button("Show more") { pageLimit=min(page.total,pageLimit+48) }
+                                .frame(maxWidth:.infinity,minHeight:44).buttonStyle(.bordered)
                         }
                     } else if drafts.isEmpty {
                         ContentUnavailableView("No saved projects",systemImage:"film.stack",
                             description:Text("Create a project to begin."))
+                    } else if query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                        ContentUnavailableView("No matching projects",systemImage:"line.3.horizontal.decrease.circle")
                     } else {
                         ContentUnavailableView.search(text:query)
                     }
@@ -70,6 +81,8 @@ struct VisionProjectBrowser<TaskControl: View>: View {
         .environment(\.editorPalette,VisionChrome.palette)
         .tint(VisionChrome.accent)
         .accessibilityIdentifier("vision.projectLibrary")
+        .onChange(of:query) { _,_ in pageLimit=48 }
+        .onChange(of:scope) { _,_ in pageLimit=48 }
     }
 
     private var header: some View {
@@ -128,7 +141,7 @@ struct VisionProjectBrowser<TaskControl: View>: View {
         }.padding(.horizontal,12).frame(minHeight:44).modifier(VisionPanel())
     }
 
-    private func card(_ draft: WorkspaceDraft, featured: Bool) -> some View {
+    private func card(_ draft: WorkspaceDraft, featured: Bool, matchingFilename:String?) -> some View {
         VStack(alignment:.leading,spacing:6) {
             Button { open(draft.id) } label: {
                 ZStack(alignment:.bottomTrailing) {
@@ -155,6 +168,9 @@ struct VisionProjectBrowser<TaskControl: View>: View {
             HStack {
                 VStack(alignment:.leading,spacing:3) {
                     Text(draft.title).font(featured ? .title2.bold() : .headline).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    if let matchingFilename {
+                        Text(matchingFilename).font(.caption2).foregroundStyle(VisionChrome.accent).lineLimit(1)
+                    }
                     if draft.clipCount == nil { Text("Recovery required").font(.caption).foregroundStyle(.orange) }
                     else { Text(draft.modified.formatted(date:.abbreviated,time:.shortened)).font(.caption).foregroundStyle(.secondary) }
                 }

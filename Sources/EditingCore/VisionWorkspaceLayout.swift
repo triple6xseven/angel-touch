@@ -111,6 +111,9 @@ public struct VisionWorkspaceLayout: Equatable, Sendable {
         case .library, .captions:
             return stacked()
         }
+        // The Velocity inspector carries two adjacent 44pt controls,
+        // spacing and padding; generic 44pt pane admission is insufficient.
+        if surface == .velocity,(frames[.inspector]?.width ?? 0)<112 { return stacked() }
         // Never allow a tiny/fractional pane or overflow into the safe area.
         guard Set(frames.keys) == Set(surface.order),
               frames.values.allSatisfy({ $0.width >= minimumTouchHeight &&

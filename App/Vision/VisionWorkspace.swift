@@ -28,7 +28,7 @@ struct VisionWorkspace: View {
         GeometryReader { area in
             let plan = VisionWorkspaceLayout.make(surface:surface,
                 width:Double(area.size.width),height:Double(area.size.height),
-                accessibility:typeSize.isAccessibilitySize)
+                accessibility:typeSize.isAccessibilitySize || typeSize == .xxxLarge || typeSize == .xxLarge)
             if plan.flow == .wide {
                 ZStack(alignment: .topLeading) {
                     ForEach(ordered) { item in

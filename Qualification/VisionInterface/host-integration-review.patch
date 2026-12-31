@@ -1,6 +1,6 @@
 --- a/App/ZXCApp.swift
 +++ b/App/ZXCApp.swift
-@@ -4,8 +4,14 @@
+@@ -4,7 +4,13 @@
  @main
  struct ZXCApp: App {
      @AppStorage(EditorTheme.storageKey) private var appearance = EditorTheme.classic.rawValue
@@ -14,7 +14,6 @@
 +        }
          if ProcessInfo.processInfo.arguments.contains("--angel-precision-rulers") {
              UserDefaults.standard.set(true, forKey: AdjustmentRulerPreference.storageKey)
-         } else if ProcessInfo.processInfo.arguments.contains("--angel-theme-demo") {
 @@ -20,13 +26,16 @@
      }
 
@@ -329,15 +328,16 @@
              }.background(palette.ground)
                  .navigationTitle("Color grade").navigationBarTitleDisplayMode(.inline)
                  .toolbar {
-@@ -179,6 +187,27 @@
-         .task { await loadSource() }
-         .task(id: SampleKey(ready: sourceImage != nil, grade: draft)) { await updateDraftSample() }
+@@ -181,6 +189,32 @@
          .presentationDetents([.large])
-+    }
-+
+     }
+
 +    private var visionColorWorkspace: some View {
 +        VisionColorWorkspace(
-+            header:.init(.header) { _ in sourceHeader },
++            header:.init(.header) { _ in
++                HStack { VisionWingMark(); Text("Color grade").font(.headline); Spacer() }
++                    .frame(minHeight:44).padding(.horizontal,8)
++            },
 +            sample:.init(.preview,scrolls:true) { _ in
 +                VStack(alignment:.leading,spacing:4) {
 +                    Text("Source sample").font(.caption.weight(.medium))
@@ -346,7 +346,9 @@
 +                }.padding(8).modifier(VisionPanel())
 +            },
 +            looks:.init(.secondary,scrolls:true) { _ in presetPanel },
-+            controls:.init(.inspector,scrolls:true) { _ in controlsPanel },
++            controls:.init(.inspector,scrolls:true) { _ in
++                VStack(alignment:.leading,spacing:8) { sourceHeader; controlsPanel }
++            },
 +            curves:.init(.timeline,scrolls:true) { _ in
 +                VisionLumaScope(image:sampledGrade == draft ? draftImage:nil).padding(8).modifier(VisionPanel())
 +            },
@@ -354,20 +356,23 @@
 +                Button("Reset to Natural") { setDraft(.neutral) }.frame(maxWidth:.infinity,minHeight:44)
 +                    .disabled(draft?.isNeutral == true)
 +            })
-     }
-
++    }
++
      private var sourceHeader: some View {
+         VStack(alignment: .leading, spacing: 5) {
+             Label(request.asset.filename, systemImage: request.asset.kind == .image ? "photo" : "film")
 --- a/App/CaptionReview.swift
 +++ b/App/CaptionReview.swift
-@@ -28,6 +28,7 @@
+@@ -28,6 +28,8 @@
  /// workspace. Only Apply returns the resulting selection to the controller.
  struct CaptionReview: View {
      @Environment(\.editorPalette) private var palette
 +    @AppStorage(VisionInterfaceMode.storageKey) private var visionStored = VisionInterfaceMode.og.rawValue
++    @State private var visionSelectedDraft:UUID?
      private static let maximumTextBytes = CaptionCue.maximumTextUTF8Bytes
      private static let maximumCues = CaptionCue.maximumCountPerAsset
 
-@@ -138,6 +139,9 @@
+@@ -138,6 +140,9 @@
      var body: some View {
          let valid = reviewed != nil
          NavigationStack {
@@ -377,7 +382,7 @@
              ScrollView {
                  LazyVStack(alignment: .leading, spacing: 12) {
                      summary
-@@ -158,6 +162,8 @@
+@@ -158,6 +163,8 @@
                          .padding(.top, 4)
                  }.padding(16).frame(maxWidth: 760).frame(maxWidth: .infinity)
              }
@@ -386,13 +391,12 @@
              .background(palette.ground)
              .scrollDismissesKeyboard(.interactively)
              .navigationTitle("Review captions")
-@@ -183,6 +189,36 @@
-             }
-         }
+@@ -185,6 +192,53 @@
          .presentationDetents([.large])
-+    }
-+
+     }
+
 +    private var visionCaptionWorkspace: some View {
++        ScrollViewReader { proxy in
 +        VisionCaptionsWorkspace(
 +            header:.init(.header) { _ in Label("Review captions",systemImage:"captions.bubble").font(.headline) },
 +            preview:.init(.preview) { _ in
@@ -403,13 +407,22 @@
 +                }.padding(8).modifier(VisionPanel())
 +            },
 +            timeline:.init(.timeline) { _ in
-+                VisionCaptionStrip(cues:drafts.map(\.cue),sourceStart:request.original.sourceStartTicks,
-+                    sourceDuration:request.original.sourceDurationTicks)
++                VisionCaptionStrip(drafts:drafts.map { VisionCueDraft(id:$0.id,text:$0.text,
++                    start:$0.cue.startTicks,duration:$0.cue.durationTicks) },
++                    sourceRange:selectedRange.map { $0.start..<$0.end },selected:$visionSelectedDraft)
 +            },
 +            transcript:.init(.inspector) { _ in
 +                VStack(spacing:8) {
 +                    summary
-+                    if drafts.isEmpty { emptyState } else { ForEach($drafts) { draft in row(draft) } }
++                    if drafts.isEmpty { emptyState } else {
++                        ForEach($drafts) { draft in
++                            row(draft).id(draft.wrappedValue.id)
++                                .overlay { RoundedRectangle(cornerRadius:13)
++                                    .strokeBorder(visionSelectedDraft == draft.wrappedValue.id ? VisionChrome.accent : .clear,lineWidth:2)
++                                    .allowsHitTesting(false) }
++                                .accessibilityAddTraits(visionSelectedDraft == draft.wrappedValue.id ? .isSelected : [])
++                        }
++                    }
 +                }
 +            },
 +            correction:.init(.commands) { _ in
@@ -420,9 +433,18 @@
 +                Text("Choose existing cue styles in the editor after Apply. Dynamic group timing and four animated presets require the qualified #56 integration.")
 +                    .font(.caption).foregroundStyle(.secondary).padding(8).modifier(VisionPanel())
 +            })
-     }
-
++            .onChange(of:visionSelectedDraft) { _,id in
++                if let id { proxy.scrollTo(id,anchor:.center) }
++            }
++            .onChange(of:drafts.map(\.id)) { _,ids in
++                if let id=visionSelectedDraft,!ids.contains(id) { visionSelectedDraft=nil }
++            }
++        }
++    }
++
      private var summary: some View {
+         VStack(alignment: .leading, spacing: 7) {
+             Label("On-device speech", systemImage: "waveform")
 --- a/App/RegionEditor.swift
 +++ b/App/RegionEditor.swift
 @@ -90,12 +90,14 @@

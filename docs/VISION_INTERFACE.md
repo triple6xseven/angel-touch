@@ -127,3 +127,32 @@ canvas. The preview places the decoded representative sample through shared
 CompositionGeometry, fitting the entire single crop and filling the two
 quantized MultiView regions. It does not silently center-crop a single chosen
 region again. Native export pixel parity is still a separate gate.
+
+## Larger review pass: six workflows, one existing interface branch
+
+- Library: one ordered host-summary pass, exact type filters, recovery state
+  distinct from empty, late filename hits and visible matching names, bounded
+  first 48 cards with explicit expansion. No second index or filesystem scan.
+- Inspector: canonical source/timeline ranges and rate, stored color and
+  source-anchored audio envelope, timed effect inventory, stored cue presence
+  (unknown vs empty), and actual host routes. Not media probe results.
+- Captions: ephemeral review-row UUID and current edited text on source cue
+  ruler, unique half-open hits and explicit previous/next controls; ambiguous,
+  invalid or gap hits do not select a word. Real editor Apply remains the
+  only mutation and clipped invalid timing stays marked.
+- Color: RGB code-value histogram plus the existing spatial luma from one
+  bounded opaque SDR source-sample traversal. Each channel uses a shared
+  peak scale; transparent or unavailable input is not measured. The fixed
+  header no longer hides the multi-line current/draft status.
+- Velocity: source and output offsets from the edited plan's shared clock,
+  exact tick nudges, legal split witness, accessible cursor movement separate
+  from section navigation. No extra sample decode or synthetic waveform.
+- Qualification: precise integer timeline-edge comparisons, select original
+  sequence before waiting for its fixture UUID, do not silently pass absent
+  edited/Undo edges, horizontal command reachability, actual RGB scope and
+  corrected-caption text witness. Native typecheck, actual UI and screenshots
+  remain pending; portable green is not proof of an installed interface.
+
+Six independent read-only reviewers returned exact counterexamples for this
+patch. One author preserves the ownership boundary; the existing Vision
+branch and review artifact are used rather than a new feature branch.
