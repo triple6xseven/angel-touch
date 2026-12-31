@@ -90,7 +90,8 @@ xcrun simctl status_bar "$DEVICE" override --time '9:41' --dataNetwork wifi \
   --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 \
   --batteryState discharging --batteryLevel 100 || true
 launch() {
-  local result
+  local result started=$SECONDS
+  printf 'Simulator launch at %ss: %s\n' "$started" "$*" >&2
   case "${1:-}" in
     ""|--angel-startup-private|--angel-startup-resume|--angel-fast-crop-home-demo|--angel-markup-demo|--angel-home-demo|--angel-export-studio-smoke)
       result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" "$@")
@@ -100,6 +101,7 @@ launch() {
       ;;
   esac
   echo "$result"
+  printf 'Simulator launched in %ss\n' "$((SECONDS-started))" >&2
   PID=$(printf '%s\n' "$result" | awk -F ': ' -v id="$BUNDLE_ID" '$1 == id {print $2}')
   [[ "$PID" =~ ^[0-9]+$ ]] || { echo "simctl did not report an app PID" >&2; exit 1; }
 }
@@ -107,10 +109,13 @@ assert_alive() {
   kill -0 "$PID" 2>/dev/null || { echo "Simulator app exited (PID $PID)" >&2; exit 1; }
 }
 wait_file() {
-  local f="$1" seconds="$2" i
+  local f="$1" seconds="$2" i started=$SECONDS
   for ((i=0; i<seconds; i++)); do
     assert_alive
-    [[ -s "$f" ]] && return 0
+    if [[ -s "$f" ]]; then
+      printf 'Ready after %ss: %s\n' "$((SECONDS-started))" "${f##*/}"
+      return 0
+    fi
     if (( i > 0 && i % 60 == 0 )) && [[ "${f##*/}" == "ZXC-highlight-receipt.json" && -s "$DATA/tmp/zxc-smoke-stage" ]]; then
       printf 'Native highlight suite still running (%ss): ' "$i"
       cat "$DATA/tmp/zxc-smoke-stage"; printf '\n'
@@ -121,9 +126,18 @@ wait_file() {
   return 1
 }
 screenshot() {
-  local path="$1"
+  local path="$1" started=$SECONDS
   assert_alive
-  xcrun simctl io "$DEVICE" screenshot "$path"
+  printf 'Capturing at %ss: %s\n' "$started" "${path##*/}"
+  python3 - "$DEVICE" "$path" <<'PYSCREEN'
+import subprocess, sys
+try:
+    subprocess.run(["xcrun", "simctl", "io", sys.argv[1], "screenshot", sys.argv[2]],
+                   check=True, timeout=90)
+except subprocess.TimeoutExpired:
+    sys.exit("Simulator screenshot exceeded 90 seconds: " + sys.argv[2])
+PYSCREEN
+  printf 'Captured in %ss: %s\n' "$((SECONDS-started))" "${path##*/}"
   assert_alive
   [[ -s "$path" ]] || return 1
   file -b "$path" | grep -q '^PNG image data,'
@@ -621,6 +635,7 @@ capture_landscape() {
   local marker="$1" path="$2" raw="${2%.png}-raw.png"
   wait_file "$marker" 90
   screenshot "$raw"
+  printf 'Normalizing at %ss: %s\n' "$SECONDS" "${raw##*/}"
   python3 "$(dirname "$0")/normalize_landscape_capture.py" "$marker" "$raw" "$path"
   cp "$marker" "${path%.png}-scene.txt"
   assert_alive
