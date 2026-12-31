@@ -59,6 +59,29 @@ public struct ExportTrackCoverage: Sendable {
         }
     }
 
+    /// Independent decoded-picture proof uses exact compressed presentation
+    /// timestamps. A real decoded pixel can be missing output duration metadata;
+    /// in that case its duration comes exclusively from its unique packet.
+    /// No duration can be inferred from adjacency or a nominal frame rate.
+    public struct DecodedFrameWitness: Sendable {
+        private var pending: [Int64: Int64] = [:]
+        public init() {}
+
+        public mutating func register(start: Int64, end: Int64) throws {
+            guard start < end, pending[start] == nil else { throw Issue.invalidTime }
+            guard pending.count < 131_072 else { throw Issue.excessiveFragmentation }
+            pending[start] = end
+        }
+
+        public mutating func claim(start: Int64, decodedEnd: Int64?) throws -> Range<Int64> {
+            guard let packetEnd = pending[start],
+                  decodedEnd.map({ $0 > start }) ?? true else { throw Issue.invalidTime }
+            pending.removeValue(forKey: start)
+            // Independently reported duration can only narrow the packet span.
+            return start..<min(packetEnd, decodedEnd ?? packetEnd)
+        }
+    }
+
     public let end: Int64
     public var isEmpty: Bool { spans.isEmpty }
     private(set) var spans: [Range<Int64>] = []

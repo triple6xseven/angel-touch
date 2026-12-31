@@ -730,7 +730,7 @@ python3 - "$OUT/Angel-export-studio-receipt.json" <<'PYEXPORT'
 import json,sys
 receipt=json.load(open(sys.argv[1]))
 if receipt.get("ok") is not True or not all(any(marker in item for item in receipt.get("observations", []))
-                                        for marker in ("EXPORT_STUDIO_V1", "EXPORT_PAUSED_PRESENTATION_V1", "DECODED_EXPORT_COVERAGE_V1")):
+                                        for marker in ("EXPORT_STUDIO_V1", "EXPORT_PAUSED_PRESENTATION_V1", "DECODED_EXPORT_COVERAGE_V1", "DECODED_PTS_WITNESS_V1")):
     sys.exit("Native Export Studio qualification failed: " + repr(receipt))
 PYEXPORT
 assert_alive

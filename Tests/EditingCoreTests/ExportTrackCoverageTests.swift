@@ -145,6 +145,32 @@ final class ExportTrackCoverageTests: XCTestCase {
                        2 * second..<3 * second)
     }
 
+    func testDecodedPictureWitnessUsesUniquePacketNotAdjacentFrame() throws {
+        let frame = ExportTrackCoverage.frameTolerance
+        var packets = ExportTrackCoverage.DecodedFrameWitness()
+        try packets.register(start: 0, end: frame)
+        try packets.register(start: frame, end: 2 * frame)
+        try packets.register(start: 2 * frame, end: 3 * frame)
+        try packets.register(start: 3 * frame, end: 4 * frame)
+        XCTAssertThrowsError(try packets.register(start: frame, end: 5 * frame))
+        XCTAssertThrowsError(try packets.claim(start: frame + 1, decodedEnd: nil))
+        XCTAssertThrowsError(try packets.claim(start: frame, decodedEnd: frame))
+        var decoded = try proof()
+        for span in [try packets.claim(start: 3 * frame, decodedEnd: 8 * frame),
+                     try packets.claim(start: 0, decodedEnd: nil)] {
+            try decoded.record(start: span.lowerBound, end: span.upperBound)
+        }
+        XCTAssertThrowsError(try packets.claim(start: 0, decodedEnd: nil))
+        XCTAssertEqual(try decoded.firstMissing(in: proof([0..<4 * frame]), tolerance: frame),
+                       frame..<3 * frame)
+        let short = try packets.claim(start: frame, decodedEnd: frame + 1)
+        XCTAssertEqual(short, frame..<(frame + 1))
+        try decoded.record(start: short.lowerBound, end: short.upperBound)
+        let remaining = try packets.claim(start: 2 * frame, decodedEnd: nil)
+        try decoded.record(start: remaining.lowerBound, end: remaining.upperBound)
+        XCTAssertNotNil(try decoded.firstMissing(in: proof([0..<4 * frame]), tolerance: 0))
+    }
+
     func testInvalidTimelineAndClockInputs() throws {
         XCTAssertThrowsError(try ExportTrackCoverage(expectedTicks: 0))
         XCTAssertThrowsError(try ExportTrackCoverage(expectedTicks: .max))

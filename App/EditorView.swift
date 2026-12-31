@@ -3035,17 +3035,21 @@ struct EditorView: View {
             if ProcessInfo.processInfo.arguments.contains("--angel-scan-ui-smoke") {
                 let receiptPath = FileManager.default.temporaryDirectory.appendingPathComponent("angel-scan-ui-receipt.json")
                 let receipt: DebugHighlightSmoke.Receipt
+                var observations: [String] = []
+                var stage = "motion scan"
                 do {
-                    let motion = try await desk.debugBackgroundScan()
-                    let crop = try await desk.debugBackgroundCrop()
-                    let imported = try await desk.debugBackgroundImport()
-                    let movie = try await desk.debugBackgroundMovieExport()
-                    let timeline = try await desk.debugDirectTimeline()
-                    let sequences = try await desk.debugSequenceWorkspace()
-                    let creator = try await desk.debugCreatorShelfHost()
-                    let backup = try await desk.debugBackupCheckHost()
-                    receipt = .init(ok: true, observations: [motion, crop, imported, movie, timeline, sequences, creator, backup])
-                } catch { receipt = .init(ok: false, observations: [error.localizedDescription]) }
+                    observations.append(try await desk.debugBackgroundScan())
+                    stage = "crop"; observations.append(try await desk.debugBackgroundCrop())
+                    stage = "import"; observations.append(try await desk.debugBackgroundImport())
+                    stage = "movie export"; observations.append(try await desk.debugBackgroundMovieExport())
+                    stage = "direct timeline"; observations.append(try await desk.debugDirectTimeline())
+                    stage = "sequences"; observations.append(try await desk.debugSequenceWorkspace())
+                    stage = "creator shelf"; observations.append(try await desk.debugCreatorShelfHost())
+                    stage = "backup"; observations.append(try await desk.debugBackupCheckHost())
+                    receipt = .init(ok: true, observations: observations)
+                } catch {
+                    receipt = .init(ok: false, observations: observations + [stage + ": " + error.localizedDescription])
+                }
                 if let bytes = try? JSONEncoder().encode(receipt) { try? bytes.write(to: receiptPath, options: .atomic) }
             }
             if ProcessInfo.processInfo.arguments.contains("--angel-framing-demo"),
@@ -4165,9 +4169,23 @@ struct EditorView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    Toggle(isOn: $showActivityDock) {
-                        Label(actText("Floating task widget"), systemImage: "pip")
-                    }.accessibilityIdentifier("workspace.activity.toggle")
+                    HStack(spacing: 8) {
+                        Button { showActivityDock.toggle() } label: {
+                            Label(actText("Floating task widget"), systemImage: "pip")
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHidden(true)
+                        Toggle(isOn: $showActivityDock) {
+                            Text(actText("Floating task widget"))
+                        }
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .frame(minWidth: 51, minHeight: 44)
+                        .accessibilityLabel(actText("Floating task widget"))
+                        .accessibilityIdentifier("workspace.activity.toggle")
+                    }
                     if let progress = desk.scanStatus {
                         EditorTaskBar(title: progress.title, completed: progress.completed, total: progress.total,
                                       cancel: desk.cancelScan)

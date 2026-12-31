@@ -77,11 +77,11 @@ enum ExportTrackCoverageCheck {
         if segments.isEmpty {
             // Some readers expose only the track range. Output still has to
             // pass an independent compressed-sample check.
-            try record(try await track.load(.timeRange), into: &proof)
+            try record(try await track.load(.timeRange), into: &proof, context: "source track range")
         } else {
             for segment in segments where !segment.isEmpty {
                 try Task.checkCancellation()
-                try record(segment.timeMapping.target, into: &proof)
+                try record(segment.timeMapping.target, into: &proof, context: "track edit mapping")
             }
         }
     }
@@ -96,7 +96,7 @@ enum ExportTrackCoverageCheck {
         }
 
         var range = try ExportTrackCoverage(expectedTicks: expectedTicks)
-        try record(try await track.load(.timeRange), into: &range)
+        try record(try await track.load(.timeRange), into: &range, context: kind.rawValue + " output range")
         try check(range)
         var edits = try ExportTrackCoverage(expectedTicks: expectedTicks)
         try await recordEdits(track, into: &edits)
@@ -136,7 +136,8 @@ enum ExportTrackCoverageCheck {
             // An empty/untimed control event is not evidence of media.
             // Retain every compressed interval requirement AND enumerate
             // actual decoded pixel buffers independently when ambiguous.
-            let decoded = try await decodedVideoCoverage(track, in: movie, expectedTicks: expectedTicks)
+            let decoded = try await decodedVideoCoverage(track, in: movie, expectedTicks: expectedTicks,
+                                                         exerciseMissingDuration: forceDecodedVideo)
             try check(decoded)
         }
     }
@@ -157,8 +158,93 @@ enum ExportTrackCoverageCheck {
         CMGetAttachment(sample, key:kCMSampleBufferAttachmentKey_DroppedFrameReason, attachmentModeOut:nil) != nil
     }
 
+    /// Only ambiguous video exports need this extra compressed pass. Build
+    /// individual exact packet intervals, then require a real decoded picture
+    /// at each claimed timestamp. An empty control never creates a key.
+    private static func videoPacketWitness(_ track: AVAssetTrack, in movie: AVAsset,
+                                           expectedTicks: Int64) async throws -> ExportTrackCoverage.DecodedFrameWitness {
+        let reader = try AVAssetReader(asset: movie)
+        let stream = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        stream.alwaysCopiesSampleData = false
+        guard reader.canAdd(stream) else { throw Failure("Cannot inspect video frame timestamps.") }
+        reader.add(stream)
+        guard reader.startReading() else { throw reader.error ?? Failure("Cannot read video frame timestamps.") }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        let bounds = try ExportTrackCoverage(expectedTicks: expectedTicks)
+        var controls = ExportTrackCoverage.PacketAdmission()
+        var witness = ExportTrackCoverage.DecodedFrameWitness()
+        while true {
+            try Task.checkCancellation()
+            let consumed = try autoreleasepool { () throws -> Bool in
+                guard let sample = stream.copyNextSampleBuffer() else { return false }
+                let count = CMSampleBufferGetNumSamples(sample)
+                let bytes = CMSampleBufferGetTotalSampleSize(sample)
+                let pts = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+                let duration = CMSampleBufferGetOutputDuration(sample)
+                switch controls.classify(samples:count, bytes:bytes, ready:CMSampleBufferDataIsReady(sample),
+                    clock:eventClock(pts,proof:bounds),zeroDuration:duration.isNumeric && duration == .zero,
+                    video:true,payload:hasPayload(sample,bytes:bytes),droppedFrame:hasDroppedFrame(sample)) {
+                case .videoControlCandidate: return true
+                case .invalid: throw Failure("Invalid compressed frame witness: " + timeDetails(pts,duration))
+                case .media: break
+                }
+                // An aggregate duration cannot establish individual frame
+                // boundaries. Fail closed if compressed video is grouped.
+                guard count == 1, duration.isNumeric, duration > .zero else {
+                    throw Failure("Missing individual compressed frame timing: " + timeDetails(pts,duration))
+                }
+                let start = try exactTick(pts)
+                let end = try exactTick(CMTimeAdd(pts,duration))
+                do { try witness.register(start:start,end:end) }
+                catch { throw Failure("Invalid or duplicate compressed frame timing: " + timeDetails(pts,duration)) }
+                return true
+            }
+            if !consumed { break }
+        }
+        for _ in 0..<200 {
+            if reader.status != .reading { break }
+            try await Task.sleep(nanoseconds:5_000_000)
+        }
+        guard reader.status == .completed else { throw reader.error ?? Failure("Video frame timestamp read failed.") }
+        return witness
+    }
+
+    private static func timeDetails(_ pts: CMTime, _ duration: CMTime) -> String {
+        "pts=\(pts.value)/\(pts.timescale) valid=\(pts.isValid) epoch=\(pts.epoch) duration=\(duration.value)/\(duration.timescale) valid=\(duration.isValid)"
+    }
+
+    private static func exactTick(_ time: CMTime) throws -> Int64 {
+        let tick = CMTimeConvertScale(time,timescale:ExportTrackCoverage.timescale,method:.roundHalfAwayFromZero)
+        guard time.isNumeric, time.epoch == 0, tick.isNumeric, tick == time else {
+            throw Failure("Unrepresentable exact video timestamp: " + timeDetails(time,.invalid))
+        }
+        return tick.value
+    }
+
+    private static func recordDecodedPicture(_ sample: CMSampleBuffer, duration: CMTime,
+                                              witness: inout ExportTrackCoverage.DecodedFrameWitness,
+                                              proof: inout ExportTrackCoverage) throws {
+        let pts = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+        guard CMSampleBufferDataIsReady(sample), CMSampleBufferGetNumSamples(sample) == 1,
+              let pixel = CMSampleBufferGetImageBuffer(sample),
+              CVPixelBufferGetWidth(pixel) > 0, CVPixelBufferGetHeight(pixel) > 0,
+              !hasDroppedFrame(sample) else { throw Failure("Invalid decoded picture witness.") }
+        let start = try exactTick(pts)
+        let decodedEnd: Int64?
+        if duration.isNumeric && duration > .zero {
+            decodedEnd = try exactTick(CMTimeAdd(pts,duration))
+        } else if !duration.isValid || (duration.isNumeric && duration == .zero) {
+            decodedEnd = nil
+        } else {
+            throw Failure("Invalid decoded picture duration: " + timeDetails(pts,duration))
+        }
+        let range = try witness.claim(start:start,decodedEnd:decodedEnd)
+        try proof.record(start:range.lowerBound,end:range.upperBound)
+    }
+
     private static func decodedVideoCoverage(_ track: AVAssetTrack, in movie: AVAsset,
-                                             expectedTicks: Int64) async throws -> ExportTrackCoverage {
+                                             expectedTicks: Int64, exerciseMissingDuration: Bool) async throws -> ExportTrackCoverage {
+        var witness = try await videoPacketWitness(track,in:movie,expectedTicks:expectedTicks)
         let reader = try AVAssetReader(asset: movie)
         let stream = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
@@ -170,6 +256,7 @@ enum ExportTrackCoverageCheck {
         defer { if reader.status == .reading { reader.cancelReading() } }
         var proof = try ExportTrackCoverage(expectedTicks: expectedTicks)
         var controls = ExportTrackCoverage.PacketAdmission()
+        var exercised = false
         while true {
             try Task.checkCancellation()
             let consumed = try autoreleasepool { () throws -> Bool in
@@ -181,7 +268,27 @@ enum ExportTrackCoverageCheck {
                    let pixel = CMSampleBufferGetImageBuffer(sample),
                    CVPixelBufferGetWidth(pixel) > 0, CVPixelBufferGetHeight(pixel) > 0,
                    !hasDroppedFrame(sample) {
-                    try record(CMTimeRange(start:pts,duration:duration),into:&proof)
+                    if exerciseMissingDuration && !exercised, pts.isNumeric, pts >= .zero,
+                       let start = try? exactTick(pts), start < proof.end {
+                        // Omit only duration metadata on a real decoded pixel;
+                        // use a disposable copy of the exact compressed map.
+                        var control = witness
+                        var controlProof = try ExportTrackCoverage(expectedTicks:expectedTicks)
+                        try recordDecodedPicture(sample,duration:.invalid,witness:&control,proof:&controlProof)
+                        guard !controlProof.isEmpty else { throw Failure("Missing-duration witness did not cover a picture.") }
+                        let before = controlProof
+                        do {
+                            try recordDecodedPicture(sample,duration:.zero,witness:&control,proof:&controlProof)
+                            throw Failure("A duplicate decoded picture was accepted.")
+                        } catch ExportTrackCoverage.Issue.invalidTime { }
+                        guard try before.firstMissing(in:controlProof,tolerance:0) == nil,
+                              try controlProof.firstMissing(in:before,tolerance:0) == nil else {
+                            throw Failure("Duplicate decoded picture changed coverage.")
+                        }
+                        exercised = true
+                    }
+                    do { try recordDecodedPicture(sample,duration:duration,witness:&witness,proof:&proof) }
+                    catch { throw Failure("Decoded picture witness failed: " + timeDetails(pts,duration) + " " + error.localizedDescription) }
                 } else {
                     let bytes = CMSampleBufferGetTotalSampleSize(sample)
                     guard controls.classify(samples:count,bytes:bytes,ready:CMSampleBufferDataIsReady(sample),
@@ -201,6 +308,7 @@ enum ExportTrackCoverageCheck {
         }
         try Task.checkCancellation()
         guard reader.status == .completed else { throw reader.error ?? Failure("Decoded video verification failed.") }
+        guard !exerciseMissingDuration || exercised else { throw Failure("Missing-duration picture fixture did not run.") }
         return proof
     }
 
@@ -244,7 +352,7 @@ enum ExportTrackCoverageCheck {
                 }
                 guard status == noErr else { throw Failure("Cannot read grouped packet timing.") }
                 for timing in timings where timing.duration != .zero {
-                    try record(CMTimeRange(start: timing.presentationTimeStamp, duration: timing.duration), into: &proof)
+                    try record(CMTimeRange(start: timing.presentationTimeStamp, duration: timing.duration), into: &proof, context: kind.rawValue + " grouped packet")
                 }
                 return
             }
@@ -253,20 +361,20 @@ enum ExportTrackCoverageCheck {
         // buffer's output timing so AAC priming and trailing trim are excluded.
         if duration == .zero { return }
         let start = CMSampleBufferGetOutputPresentationTimeStamp(sample)
-        try record(CMTimeRange(start: start, duration: duration), into: &proof)
+        try record(CMTimeRange(start: start, duration: duration), into: &proof, context: kind.rawValue + " packet")
     }
 
-    private static func record(_ range: CMTimeRange, into proof: inout ExportTrackCoverage) throws {
+    private static func record(_ range: CMTimeRange, into proof: inout ExportTrackCoverage, context: String) throws {
         guard range.isValid, range.duration.isNumeric, range.duration > .zero,
               range.start.isNumeric, range.start.epoch == 0 else {
-            throw Failure("Invalid media interval in export coverage.")
+            throw Failure("Invalid media interval in export coverage. " + context + " " + timeDetails(range.start,range.duration))
         }
         let start = CMTimeConvertScale(range.start, timescale: ExportTrackCoverage.timescale,
                                        method: .roundHalfAwayFromZero)
         let end = CMTimeConvertScale(CMTimeRangeGetEnd(range), timescale: ExportTrackCoverage.timescale,
                                      method: .roundHalfAwayFromZero)
         guard start.isNumeric, end.isNumeric, start < end else {
-            throw Failure("Invalid media timestamps in export coverage.")
+            throw Failure("Invalid media timestamps in export coverage. " + context + " " + timeDetails(range.start,range.duration))
         }
         try proof.record(start: start.value, end: end.value)
     }
