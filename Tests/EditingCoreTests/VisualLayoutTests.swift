@@ -233,4 +233,43 @@ final class VisualLayoutTests: XCTestCase {
         }
     }
 
+    func testUpperWindowReorderAndRemovalPreserveExactSourceAndUndo() throws {
+        let old = try stack()
+        let other = try XCTUnwrap(UnitRegion(x: 0.13, y: 0.17, width: 0.23, height: 0.29))
+        let last = try XCTUnwrap(UnitRegion(x: 0.61, y: 0.21, width: 0.17, height: 0.19))
+        let layout = try XCTUnwrap(ClipVisualLayout(primary: old.primary, webcam: old.webcam,
+            cameraFraction: old.cameraFraction, extraWindows: [other,last]))
+        for from in 0..<3 {
+            for to in 0..<3 where from != to {
+                let moved = try XCTUnwrap(layout.movingUpperWindow(from: from,to: to))
+                var expected = layout.upperWindows
+                let region = expected.remove(at: from)
+                expected.insert(region,at: to)
+                XCTAssertEqual(moved.upperWindows,expected)
+                XCTAssertEqual(moved.primary,layout.primary)
+                XCTAssertEqual(moved.cameraFraction,layout.cameraFraction)
+                XCTAssertEqual(moved.movingUpperWindow(from: to,to: from),layout)
+                XCTAssertEqual(try JSONDecoder().decode(ClipVisualLayout.self,from: JSONEncoder().encode(moved)),moved)
+            }
+        }
+        let removed = try XCTUnwrap(layout.removingUpperWindow(at:0))
+        XCTAssertEqual(removed.upperWindows,[other,last])
+        XCTAssertEqual(removed.primary,layout.primary)
+        let singleUpper = try XCTUnwrap(removed.removingUpperWindow(at:1))
+        XCTAssertEqual(singleUpper.upperWindows,[other])
+        XCTAssertNil(singleUpper.removingUpperWindow(at:0))
+        XCTAssertNil(layout.movingUpperWindow(from:-1,to:0))
+        XCTAssertNil(layout.movingUpperWindow(from:0,to:3))
+        XCTAssertNil(layout.movingUpperWindow(from:1,to:1))
+        XCTAssertNil(layout.removingUpperWindow(at:3))
+        var project = try fixture()
+        project.clips[0].visualLayout = layout
+        var history = try ProjectHistory(project)
+        try history.edit { $0.clips[0].visualLayout = removed }
+        history.undo()
+        XCTAssertEqual(history.current,project)
+        history.redo()
+        XCTAssertEqual(history.current.clips[0].visualLayout,removed)
+    }
+
 }

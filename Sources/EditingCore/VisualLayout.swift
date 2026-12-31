@@ -51,6 +51,28 @@ public struct ClipVisualLayout: Codable, Equatable, Sendable {
         self.extraWindows = extraWindows
     }
 
+    /// Reorder upper cells without re-normalizing their source rectangles.
+    /// The primary region, row height and single source clock are unchanged.
+    public func movingUpperWindow(from: Int, to: Int) -> Self? {
+        var windows = upperWindows
+        guard windows.indices.contains(from), windows.indices.contains(to),
+              from != to else { return nil }
+        let source = windows.remove(at: from)
+        windows.insert(source, at: to)
+        return Self(primary: primary, webcam: windows.first,
+                    cameraFraction: cameraFraction, extraWindows: Array(windows.dropFirst()))
+    }
+
+    /// Keep a valid MultiView layout: removing the last upper cell is the
+    /// separate Single crop operation, not a side effect of this control.
+    public func removingUpperWindow(at index: Int) -> Self? {
+        var windows = upperWindows
+        guard windows.count > 1, windows.indices.contains(index) else { return nil }
+        windows.remove(at: index)
+        return Self(primary: primary, webcam: windows.first,
+                    cameraFraction: cameraFraction, extraWindows: Array(windows.dropFirst()))
+    }
+
     private enum CodingKeys: String, CodingKey { case primary, webcam, cameraFraction, extraWindows }
 
     public init(from decoder: Decoder) throws {

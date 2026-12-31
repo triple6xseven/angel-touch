@@ -28,7 +28,7 @@ enum DebugRenderSmoke {
                                     appropriateFor: nil, create: true)
             let receipt = folder.appendingPathComponent("ZXC-smoke-receipt.json")
             try? fm.removeItem(at: receipt)
-            for name in ["Angel-multizone-export.png", "Angel-multizone-export.mp4"] {
+            for name in ["Angel-multizone-export.png", "Angel-multizone-export.mp4", "Angel-multizone-reordered.png"] {
                 try? fm.removeItem(at: folder.appendingPathComponent(name))
             }
             var okay = false
@@ -186,18 +186,38 @@ enum DebugRenderSmoke {
               try Data(contentsOf:source)==bytesBeforePhotoCrop else {
             throw Failure(message:"Four-window export altered source or clock.")
         }
+        // A real frame from the reordered project must move the red upper
+        // cell to the far right, leaving the primary and original untouched.
+        guard let reordered=fourLayout.movingUpperWindow(from:1,to:2) else {
+            throw Failure(message:"Four-window reorder was not admitted.")
+        }
+        var reorderedProject=fourProject
+        reorderedProject.clips[0].visualLayout=reordered
+        let reorderedPrepared=try await MediaPipeline.prepare(reorderedProject)
+        let reorderedPNG=root.appendingPathComponent("reordered-zone.png")
+        _ = try await QuickOutput.frame(reorderedPrepared,requestedTick:601,durationTicks:1_800,to:reorderedPNG)
+        guard let reorderedSource=CGImageSourceCreateWithURL(reorderedPNG as CFURL,nil),
+              let reorderedFrame=CGImageSourceCreateImageAtIndex(reorderedSource,0,nil),
+              reorderedFrame.width==320,reorderedFrame.height==320,
+              isGreen(try pixel(reorderedFrame,x:52,y:80)),
+              isGreen(try pixel(reorderedFrame,x:160,y:80)),
+              isRed(try pixel(reorderedFrame,x:267,y:80)),
+              isRed(try pixel(reorderedFrame,x:160,y:240)),
+              try Data(contentsOf:MediaPipeline.mediaURL(for:embedded))==unchanged else {
+            throw Failure(message:"Reordered four-window preview did not preserve the source regions.")
+        }
         // Preserve the exact qualified media before the scratch directory is
         // removed. These are rendered outputs, not screenshots of the editor.
         let evidence = try fm.url(for: .documentDirectory, in: .userDomainMask,
                                   appropriateFor: nil, create: true)
-        for (file, name) in [(fourPNG, "Angel-multizone-export.png"), (fourURL, "Angel-multizone-export.mp4")] {
+        for (file, name) in [(fourPNG, "Angel-multizone-export.png"), (fourURL, "Angel-multizone-export.mp4"), (reorderedPNG, "Angel-multizone-reordered.png")] {
             let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard size > 0, size <= 8 * 1024 * 1024 else {
                 throw Failure(message: "Four-window render witness exceeded fixture byte budget.")
             }
             try Data(contentsOf: file).write(to: evidence.appendingPathComponent(name), options: .atomic)
         }
-        observations.append("MULTIZONE_FOUR_V1: actual 320×320 MP4 and same-time PNG with four source regions, original bytes, single authored clock and embedded PCM level preserved.")
+        observations.append("MULTIZONE_FOUR_V1: actual 320×320 MP4 and same-time PNG with four source regions, original bytes, single authored clock and embedded PCM level preserved. MULTIZONE_REORDER_RENDER_V1: same source and time, reordered upper row green/green/red, red primary and original bytes preserved.")
 
         // The Photos provider bridge must own a usable extensionless still
         // before its ephemeral provider URL disappears.

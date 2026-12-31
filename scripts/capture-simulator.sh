@@ -153,6 +153,8 @@ run_mounted_gestures() {
   grep -Ei 'testNativeTransparentPhotoToolSwitches.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativeAdjustmentDragAcrossThemes.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativeCropCornerAndUndo.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  grep -Ei 'testNativeMultiZoneSelectionReorderAndApply.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  printf '%s\n' 'MULTIZONE_GESTURE_UI_V1: actual XCTest selects four source windows, drags the fourth crop, reorders, removes, re-adds, applies and undoes once.' > "$OUT/Angel-native-multizone-tests.txt" || return 1
   printf '%s\n' 'ADJUSTMENT_GESTURE_UI_V1: actual XCTest verifies four theme/ruler combinations, real exposure change and single Undo/Redo.' > "$OUT/Angel-native-ruler-gesture-tests.txt" || return 1
   printf '%s\n' 'CROP_TOUCH_UI_V1: actual XCTest drags one mounted corner and undoes exactly; four-contact geometry is separately tested in EditingCore.' > "$OUT/Angel-native-crop-touch-tests.txt" || return 1
   printf '%s\n' 'PHOTO_TOOL_SWITCH_UI_V1: actual XCTest selects Cutout, Retouch, Markup, Looks, Adjust, Crop and returns; settled stage frame and transparent patch pixel comparisons passed.' > "$OUT/Angel-native-photo-switch-tests.txt" || return 1
@@ -271,12 +273,12 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native render smoke test did not pass; see ZXC-smoke-receipt.json")
 if not any("FAST_CROP_BATCH_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Fast crop real pixel/journal fixture missing")
-for marker in ("CINEMATIC_LOOKS_V1", "MARKUP_PNG_V1", "MARKUP_CROP_V2", "PIXELSNAP_NESTED_V2", "QUICK_PHOTO_V1", "QUICK_PHOTO_TARGET_V1", "QUICK_PHOTO_COPY_QUEUE_V1", "CAMERA_PATH_V1", "BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "MULTIZONE_FOUR_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1", "PROJECT_SIZE_V1", "SEQUENCE_BACKUP_V1"):
+for marker in ("CINEMATIC_LOOKS_V1", "MARKUP_PNG_V1", "MARKUP_CROP_V2", "PIXELSNAP_NESTED_V2", "QUICK_PHOTO_V1", "QUICK_PHOTO_TARGET_V1", "QUICK_PHOTO_COPY_QUEUE_V1", "CAMERA_PATH_V1", "BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "MULTIZONE_FOUR_V1", "MULTIZONE_REORDER_RENDER_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1", "PROJECT_SIZE_V1", "SEQUENCE_BACKUP_V1"):
     if not any(marker in observation for observation in receipt.get("observations", [])):
         sys.exit("Missing required photo integration proof: " + marker)
 print("Native render, retouch, background blur, Photo Studio crop and fast crop batch smoke receipts passed")
 PY
-for name in ZXC-camera-path-red.png ZXC-camera-path-green.png Angel-markup-source.png Angel-markup-result.png Angel-quick-photo-cutout.png Angel-quick-photo-sticker.png Angel-quick-photo-rotated.png Angel-quick-photo-left.png Angel-quick-photo-right.png Angel-quick-photo-queued.png Angel-multizone-export.png; do
+for name in ZXC-camera-path-red.png ZXC-camera-path-green.png Angel-markup-source.png Angel-markup-result.png Angel-quick-photo-cutout.png Angel-quick-photo-sticker.png Angel-quick-photo-rotated.png Angel-quick-photo-left.png Angel-quick-photo-right.png Angel-quick-photo-queued.png Angel-multizone-export.png Angel-multizone-reordered.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   file -b "$actual" | grep -q '^PNG image data,'

@@ -985,3 +985,6 @@
 "Upper row height" = "Высота верхнего ряда";
 "Upper row output height" = "Высота верхнего ряда";
 "Preview uses a reduced-size source; export can use the original photo." = "Предпросмотр использует уменьшенную копию; экспорт может использовать оригинал фото.";
+"Zone 2" = "Зона 2";
+"Move source left" = "Переместить область влево";
+"Move source right" = "Переместить область вправо";

@@ -4670,6 +4670,8 @@ struct EditorView: View {
             }.padding(.horizontal, 9).frame(minHeight: 44)
                 .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
         }.buttonStyle(.plain).accessibilityLabel("Canvas size")
+            .accessibilityValue(Text("\(desk.project.canvasWidth) × \(desk.project.canvasHeight)"))
+            .accessibilityIdentifier("workspace.canvas.size")
     }
 
     private var emptyPreview: some View {

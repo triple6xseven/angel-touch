@@ -38,6 +38,15 @@ incompatible older readers rather than silently dropping that sequence.
 Make an editable backup before applying these tools if you expect to return
 to an older build; exporting a movie is not an editable backup.
 
+MultiZone keeps the source selector and Add button above the scrolling
+inspector. A selected upper window can move left or right, or be removed
+without changing other source rectangles. The final upper window can only be
+removed by explicitly choosing Single crop. These edits are staged in Framing
+until Apply and use the same source clock; the order changes neither audio
+nor the original file. Portable tests cover all six four-zone reorderings,
+reversal, invalid indices, removal and Undo/Redo. Mounted crop/reorder and
+decoded media are separately required in the native run.
+
 On December 31 the actual prior reader (main
 [`e99b83a`](https://github.com/triple6xseven/angel-touch/commit/e99b83a8471265be863e8f507c49a43fce96f45c))
 and the new reader passed a 36-case Linux compatibility check:
