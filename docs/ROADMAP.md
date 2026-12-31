@@ -713,3 +713,10 @@ test. Back up important drafts before applying newer effects.
 - GAP: select a clip, tap a gap or use Clips and gaps, then move exactly into the indicated interval without moving neighbors. One Undo.
 - Local sound library and player: implementation is in the creator-tools workstream (PR #75), not part of the current published build. The integration candidate also supports importing up to 50 selected local files in order, sequential verified copies, visible progress, and explicit counts for imported, duplicate, failed, and unprocessed items; cancellation retains committed copies. Native batch admission and cancellation receipts are required before publication. Native qualification and actual sequence-aware “Add to timeline” admission, persistent playlists and background playback remain to be verified/implemented. Do not duplicate its storage/player or merge an unsuccessful native run.
 - Next open usability work: preserve analysis if the user explicitly minimizes Privacy/Subject panels (not the same as iOS background execution); direct trimming for constant-speed clips, including exact source timing; individually dockable quick-tool widgets rather than a single floating inspector; more than two source regions in MultiZone with preview/export agreement. Keep these separate from current, qualified functionality.
+
+
+### Creative transitions
+
+- Adjacent picture cuts support bounded black, white, blur and zoom transitions without retiming or overlap. Audio and captions retain the authored clock. Creative modes use the existing grade compositor on supported canvases up to 4K.
+- Version 12 distinguishes creative styles from subject-matte version 11, including sequence duplication and shared-asset documents. Older black-only projects retain their original encoding.
+- Native decoded picture, preview and PCM qualification `CREATIVE_TRANSITIONS_V1` is required before release. These are stylized cuts, not overlapping crossfades.

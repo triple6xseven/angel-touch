@@ -1261,32 +1261,15 @@ private final class CutDesk: ObservableObject {
         }
     }
 
-    func toggleDip() async {
-        guard let clip = selection else { return }
+    func applyTransition(_ clip:Clip,style:ClipTransition.Style,duration:Int64?,expected:Project,epoch:UUID) async {
         await run("Preparing transition") { [self] in
-            var value = project
-            if value.transitions.contains(where: { $0.toClipID == clip.id }) {
-                try value.setDip(into: clip.id, durationTicks: nil)
-            } else {
-                guard let previous = value.previousPicture(before: clip.id) else {
-                    note = "Select the second picture clip at an adjacent cut on the primary timeline."
-                    return
-                }
-                let half = min(180, previous.timelineDurationTicks / 2, clip.timelineDurationTicks / 2)
-                guard half >= 40 else {
-                    note = "The adjacent clips are too short for a transition."
-                    return
-                }
-                do { try value.setDip(into: clip.id, durationTicks: half * 2) }
-                catch {
-                    note = "This fade would overlap another transition. Remove it or lengthen the clips."
-                    return
-                }
-            }
-            try await commit(value, selecting: clip.id)
-            // Show the beginning of the transition rather than its black midpoint.
-            if let t = value.transitions.first(where: { $0.toClipID == clip.id }),
-               let w = value.dipWindow(t) { seek(to: w.start) }
+            guard workspaceEpoch == epoch, project == expected, selection == clip else { throw DeskError.selectionChanged }
+            var value=project
+            do {try value.setTransition(into:clip.id,durationTicks:duration,style:style)}
+            catch {note="Choose adjacent picture clips and a shorter transition.";return}
+            try await commit(value,selecting:clip.id)
+            if let transition=value.transitions.first(where:{$0.toClipID==clip.id}),
+               let window=value.dipWindow(transition) {seek(to:window.start)}
         }
     }
 
@@ -5280,11 +5263,9 @@ struct EditorView: View {
                     .frame(minWidth: typeSize.isAccessibilitySize ? nil : 100)
             }
             if desk.asset(clip)?.kind != .audio && clip.track == 0 {
-                let applied = desk.project.transitions.contains { $0.toClipID == clip.id }
-                tool(applied ? "Remove fade" : "Fade through black", icon: "circle.lefthalf.filled",
-                     accent: applied ? palette.mint : palette.lavender) {
-                    Task { await desk.toggleDip() }
-                }.accessibilityHint("Picture-only transition at the incoming cut; duration and sound stay unchanged")
+                TransitionTile(project:desk.project,clip:clip,epoch:desk.workspaceEpoch) { selected,style,duration,expected,epoch in
+                    Task { await desk.applyTransition(selected,style:style,duration:duration,expected:expected,epoch:epoch) }
+                }
             }
             tool("Remove", icon: "minus.circle", accent: Color(red: 1, green: 0.52, blue: 0.54)) {
                 Task { await desk.remove() }

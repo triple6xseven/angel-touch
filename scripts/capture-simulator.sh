@@ -262,7 +262,7 @@ assert_alive
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 launch --zxc-grade-smoke --zxc-grade-demo
 grade="$DATA/tmp/zxc-color-grade-receipt.json"
-wait_file "$grade" 670
+wait_file "$grade" 730
 cp "$grade" "$OUT/ZXC-color-grade-receipt.json"
 python3 - "$OUT/ZXC-color-grade-receipt.json" <<'PYGRADE'
 import json, sys
@@ -284,13 +284,15 @@ if not any("EFFECT_KEYFRAMES_V1" in observation for observation in receipt.get("
     sys.exit("Native free keyframe receipt missing")
 if not any("FILM_GRAIN_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native film grain receipt missing")
+if not any("CREATIVE_TRANSITIONS_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Creative transition native receipt missing")
 if not any("LENS_EFFECTS_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native lens effect receipt missing")
 if not any("EFFECT_STACK_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native effect stack receipt missing")
 print("Native color grade and timed picture effect receipts passed")
 PYGRADE
-for name in ZXC-grade-baseline.png ZXC-grade-result.png ZXC-effect-start.png ZXC-effect-peak.png ZXC-rgb-preview.png ZXC-rgb-export.png ZXC-shake-left.png ZXC-shake-right.png ZXC-blur-sharp.png ZXC-blur-trail.png ZXC-curve-trough.png ZXC-curve-peak.png ZXC-keys-trough.png ZXC-keys-peak.png ZXC-grain-off.png ZXC-grain-on.png ZXC-stack-single.png ZXC-stack-combined.png ZXC-lens-off.png ZXC-lens-vignette.png ZXC-lens-tilt.png; do
+for name in ZXC-grade-baseline.png ZXC-grade-result.png ZXC-effect-start.png ZXC-effect-peak.png ZXC-rgb-preview.png ZXC-rgb-export.png ZXC-shake-left.png ZXC-shake-right.png ZXC-blur-sharp.png ZXC-blur-trail.png ZXC-curve-trough.png ZXC-curve-peak.png ZXC-keys-trough.png ZXC-keys-peak.png ZXC-grain-off.png ZXC-grain-on.png ZXC-stack-single.png ZXC-stack-combined.png ZXC-lens-off.png ZXC-lens-vignette.png ZXC-lens-tilt.png ZXC-transition-white.png ZXC-transition-blur.png ZXC-transition-base.png ZXC-transition-zoom.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   image_size=$(stat -f '%z' "$actual")
