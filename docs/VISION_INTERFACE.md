@@ -156,3 +156,12 @@ region again. Native export pixel parity is still a separate gate.
 Six independent read-only reviewers returned exact counterexamples for this
 patch. One author preserves the ownership boundary; the existing Vision
 branch and review artifact are used rather than a new feature branch.
+
+The planned native six-surface test now decodes each actual screenshot PNG,
+requires its expected landscape/portrait orientation and distinct SHA-256,
+and asserts that all six names were captured. The Captions overview is
+captured before opening the keyboard; the edited draft is an extra image.
+Velocity now applies the 2× rate on the authored 600-tick clip, witnesses
+the draft output cursor at 150 ticks and timeline edge 1200 → 900, then
+undoes to 1200 through the real editor. These are native test requirements,
+not a claim that the latest native test has executed.

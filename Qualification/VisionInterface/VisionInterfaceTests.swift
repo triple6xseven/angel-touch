@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: MIT
 import XCTest
+import UIKit
+import CryptoKit
 
 /// Native tests for the disposable, patched Vision candidate. Copy into the
 /// existing AppUITests target ONLY in that candidate, not an unmounted checkout.
 final class VisionInterfaceTests: XCTestCase {
     private let firstID="timeline.clip.80000000-0000-0000-0000-000000000001"
+    private let surfaces:[String:Bool]=[
+        "Vision_01_Edit":true,"Vision_02_Library":false,"Vision_03_ManualFraming":true,
+        "Vision_04_Captions_AuthoredFixture":false,"Vision_05_Color":true,"Vision_06_Velocity":true
+    ] // true = landscape
+    private var surfaceHashes:[String:Data]=[:]
     private func wait(_ message:String,timeout:TimeInterval=40,_ condition:@escaping ()->Bool)->Bool {
         let predicate=NSPredicate { _,_ in condition() }
         let result=XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:predicate,object:nil)],timeout:timeout)
@@ -21,9 +28,8 @@ final class VisionInterfaceTests: XCTestCase {
             app.swipeDown()
             if element.exists && element.isHittable { return true }
         }
-        if element.identifier.hasPrefix("vision.command.") {
-            let strip=app.scrollViews["vision.command.strip"]
-            if strip.exists {
+        let strip=app.scrollViews["vision.command.strip"]
+        if strip.exists {
                 for _ in 0..<4 {
                     strip.swipeLeft()
                     if element.exists && element.isHittable { return true }
@@ -32,17 +38,29 @@ final class VisionInterfaceTests: XCTestCase {
                     strip.swipeRight()
                     if element.exists && element.isHittable { return true }
                 }
-            }
         }
         return false
     }
     private func tap(_ element:XCUIElement,in app:XCUIApplication)->Bool {
-        guard reveal(element,in:app) else { XCTFail("Unreachable control: "+element.identifier);return false }
+        guard reveal(element,in:app) else { XCTFail("Unreachable control: "+element.debugDescription);return false }
         element.tap()
         return true
     }
     private func capture(_ name:String) {
-        let a=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
+        let screenshot=XCUIScreen.main.screenshot()
+        if let landscape=surfaces[name] {
+            let bytes=screenshot.pngRepresentation
+            guard let image=UIImage(data:bytes),let pixels=image.cgImage,pixels.width>0,pixels.height>0 else {
+                XCTFail("Invalid native PNG: "+name);return
+            }
+            XCTAssertEqual(pixels.width>pixels.height,landscape,"Unexpected native screenshot orientation: "+name)
+            XCTAssertNotEqual(pixels.width,pixels.height)
+            let hash=Data(SHA256.hash(data:bytes))
+            XCTAssertNil(surfaceHashes[name],"Duplicate required capture name")
+            XCTAssertFalse(surfaceHashes.values.contains(hash),"Duplicate native screenshot bytes")
+            surfaceHashes[name]=hash
+        }
+        let a=XCTAttachment(screenshot:screenshot)
         a.name=name;a.lifetime = .keepAlways;add(a)
     }
     private func timelineEdgeTick(_ element:XCUIElement)->Int64? {
@@ -161,16 +179,29 @@ final class VisionInterfaceTests: XCTestCase {
 
     func testNativeVisionSixSurfaceCaptures() {
         continueAfterFailure=false
+        surfaceHashes.removeAll()
+        defer { XCTAssertEqual(Set(surfaceHashes.keys),Set(surfaces.keys),"Missing required native surfaces") }
         XCUIDevice.shared.orientation = .landscapeLeft
         let app=XCUIApplication()
         app.launchArguments=["--angel-gesture-ui-test","--angel-vision-ui-start","-AppleLanguages","(en)","-AppleLocale","en_US"]
         app.launch()
         guard ready(app),wait("Vision Edit missing", { app.buttons["vision.command.Split"].exists }) else{return}
         capture("Vision_01_Edit")
+        let trailing=app.descendants(matching:.any)["timeline.trim.trailing"]
+        guard reveal(trailing,in:app),let baseline=timelineEdgeTick(trailing) else {
+            XCTFail("Missing initial editor edge for Velocity witness");return
+        }
+        XCTAssertEqual(baseline,1200)
         guard tap(app.buttons["vision.command.Speed"],in:app),
               wait("Actual Velocity graph missing", { app.descendants(matching:.any)["vision.velocity.graph"].exists }) else{return}
         capture("Vision_06_Velocity")
-        guard tap(app.buttons["vision.command.Cancel"],in:app) else{return}
+        guard tap(app.buttons["Section playback rate"],in:app),
+              tap(app.buttons["2.00×"],in:app),
+              wait("Edited rate did not project output cursor",{ let value=app.staticTexts["vision.velocity.outputCursor"]; return value.exists && value.label.contains("150 ticks") }),
+              tap(app.buttons["vision.command.Apply"],in:app),
+              wait("Velocity did not commit exact shortened timeline edge",timeout:100,{ self.timelineEdgeTick(trailing)==900 }) else{return}
+        guard tap(app.buttons["workspace.undo"],in:app),
+              wait("Velocity Undo did not restore exact original edge",timeout:100,{ self.timelineEdgeTick(trailing)==baseline }) else{return}
         guard tap(app.buttons["vision.inspector.color"],in:app),
               tap(app.buttons["vision.inspector.open.color"],in:app),
               wait("Actual grading samples not decoded",timeout:100,{
@@ -206,6 +237,7 @@ final class VisionInterfaceTests: XCTestCase {
             app.staticTexts["Source cue timing"].exists &&
             app.textViews.containing(NSPredicate(format:"value CONTAINS %@", "Authored fixture cue")).firstMatch.exists
         }) else{return}
+        capture("Vision_04_Captions_AuthoredFixture")
         guard tap(app.buttons["Next cue"],in:app) else{return}
         let editor=app.textViews.containing(NSPredicate(format:"value CONTAINS %@", "Authored fixture cue")).firstMatch
         guard tap(editor,in:app) else{return}
@@ -214,7 +246,7 @@ final class VisionInterfaceTests: XCTestCase {
         guard wait("Ruler did not reflect the corrected draft text", {
             (ruler.value as? String)?.contains("updated")==true
         }) else{return}
-        capture("Vision_04_Captions_AuthoredFixture")
+        capture("Vision_Captions_CorrectedDraft")
         // Commit through the same review transaction as recognized cues. A
         // review-only draft alone cannot prove editor caption control parity.
         guard tap(app.navigationBars["Review captions"].buttons["Apply"],in:app) else{return}
