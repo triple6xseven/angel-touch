@@ -38,6 +38,8 @@ private struct CaptionStreamInputs: @unchecked Sendable {
     let duration: CMTime
     let overlay: CaptionFrameOverlay
     let blackOnly: Bool
+    let queuedVideoRetry: Bool
+    let debugPicturePrefix: URL?
     let destination: URL
 }
 
@@ -83,7 +85,8 @@ private final class CaptionReadCancellation: @unchecked Sendable {
 enum CaptionBurnExport {
     static func export(composition: AVMutableComposition, visuals: AVMutableVideoComposition,
                        audioMix: AVAudioMix?, duration: CMTime, overlay: CaptionFrameOverlay,
-                       blackOnly: Bool, to destination: URL) async throws {
+                       blackOnly: Bool, to destination: URL, queuedVideoRetry: Bool = false,
+                       debugPicturePrefix: URL? = nil) async throws {
         let expected = CMTime(value: overlay.durationTicks, timescale: Project.timescale)
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4",
               duration.isNumeric, duration > .zero, CMTimeCompare(duration, expected) == 0,
@@ -95,9 +98,20 @@ enum CaptionBurnExport {
               CaptionFrameSequence(durationTicks: overlay.durationTicks) != nil else {
             throw CaptionStreamIssue.invalidTimeline
         }
+        if queuedVideoRetry {
+            guard overlay.durationTicks <= 36_000,
+                  let resolution = CanvasResolution(width: overlay.width, height: overlay.height),
+                  !resolution.exceedsUHD else { throw CaptionStreamIssue.invalidTimeline }
+        }
+#if DEBUG
+        guard debugPicturePrefix == nil || queuedVideoRetry else { throw CaptionStreamIssue.invalidTimeline }
+#else
+        guard debugPicturePrefix == nil else { throw CaptionStreamIssue.invalidTimeline }
+#endif
         try Task.checkCancellation()
         let input = CaptionStreamInputs(composition: composition, visuals: visuals, audioMix: audioMix,
-                           duration: duration, overlay: overlay, blackOnly: blackOnly, destination: destination)
+                           duration: duration, overlay: overlay, blackOnly: blackOnly, queuedVideoRetry: queuedVideoRetry,
+                           debugPicturePrefix: debugPicturePrefix, destination: destination)
         let cancellation = CaptionReadCancellation()
         let worker = Task.detached(priority: .userInitiated) {
             try await run(input, cancellation: cancellation)
@@ -204,7 +218,13 @@ enum CaptionBurnExport {
                   pictureExport.supportedFileTypes.contains(.mp4) else { throw CaptionStreamIssue.unsupportedVideo }
             pictureExport.videoComposition = exportVisuals
             pictureExport.timeRange = CMTimeRange(start: .zero, duration: input.duration)
-            try await pictureExport.export(to: intermediateURL, as: .mp4)
+            if let prefix = input.debugPicturePrefix {
+                // A real, independently encoded video-only prefix; never
+                // fabricate an EOF or report a discarded sample as missing.
+                try fm.copyItem(at: prefix, to: intermediateURL)
+            } else {
+                try await pictureExport.export(to: intermediateURL, as: .mp4)
+            }
             try Task.checkCancellation()
             let pictureAsset = AVURLAsset(url: intermediateURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
             let pictureTracks = try await pictureAsset.loadTracks(withMediaType: .video)
@@ -214,9 +234,12 @@ enum CaptionBurnExport {
             let pictureSize = try await pictureTrack.load(.naturalSize)
             let pictureTransform = try await pictureTrack.load(.preferredTransform)
             nominalFPS = try await pictureTrack.load(.nominalFrameRate)
+            let suffixFrameLimit = input.queuedVideoRetry
+                ? max(6, CaptionFrameSequence.queuedRecoveryFrameLimit(width: input.overlay.width, height: input.overlay.height))
+                : 6
             guard (try await pictureAsset.loadTracks(withMediaType: .audio)).isEmpty,
                   pictureDuration.isNumeric,
-                  pictureDuration >= input.duration - CMTimeMultiply(tolerance,multiplier:6),
+                  pictureDuration >= input.duration - CMTimeMultiply(tolerance,multiplier:Int32(suffixFrameLimit)),
                   pictureDuration <= input.duration + tolerance,
                   pictureSize == exportVisuals.renderSize, pictureTransform.isIdentity else {
                 throw CaptionStreamIssue.invalidTimeline
@@ -381,8 +404,22 @@ enum CaptionBurnExport {
                     guard reader.status == .reading || reader.status == .completed else {
                         throw reader.error ?? CaptionStreamIssue.cannotRead
                     }
+                    if !pictureReaderEnded && input.queuedVideoRetry {
+                        let eofDeadline = ProcessInfo.processInfo.systemUptime + 5
+                        while reader.status == .reading {
+                            try Task.checkCancellation()
+                            guard ProcessInfo.processInfo.systemUptime < eofDeadline else { throw CaptionStreamIssue.stalled }
+                            try await Task.sleep(nanoseconds: 5_000_000)
+                        }
+                        guard reader.status == .completed else { throw reader.error ?? CaptionStreamIssue.cannotRead }
+                        if input.debugPicturePrefix != nil, cursor.acceptedCount != 41 {
+                            throw CaptionStreamIssue.frameGrid("The forced native prefix was \(cursor.acceptedCount)/\(cursor.frameCount), expected 41.")
+                        }
+                    }
                     pictureReaderEnded = true
-                    if let tick = cursor.terminalRecoveryTick {
+                    let recoveryTick = cursor.terminalRecoveryTick ?? (input.queuedVideoRetry
+                        ? cursor.queuedTerminalRecoveryTick(width: input.overlay.width, height: input.overlay.height) : nil)
+                    if let tick = recoveryTick {
                         // Build 242 proved a missing 75th silent frame. The
                         // native intermediate can omit several terminal
                         // ticks, not just 149/150. Recover only the bounded
@@ -500,7 +537,9 @@ enum CaptionBurnExport {
             }
         }
         try Task.checkCancellation()
-        guard cursor.isComplete else { throw CaptionStreamIssue.frameGrid("Reader ended after \(cursor.acceptedCount) of \(cursor.frameCount) expected frames.") }
+        guard cursor.isComplete else {
+            throw CaptionStreamIssue.frameGrid("Reader ended after \(cursor.acceptedCount) of \(cursor.frameCount) expected frames; nominal fps \(nominalFPS), reader status \(reader?.status.rawValue ?? -1), queued retry \(input.queuedVideoRetry), recovered suffix limit \(input.queuedVideoRetry ? CaptionFrameSequence.queuedRecoveryFrameLimit(width: input.overlay.width, height: input.overlay.height) : 6).")
+        }
         guard audioOutput == nil || audioCount > 0 else { throw CaptionStreamIssue.audioTiming("No decoded PCM packets.") }
         let readerDeadline = ProcessInfo.processInfo.systemUptime + 30
         while reader?.status == .reading || audioReader?.status == .reading {

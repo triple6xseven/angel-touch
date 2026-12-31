@@ -3,6 +3,7 @@
 @preconcurrency import AVFoundation
 import CryptoKit
 import CoreGraphics
+import CoreVideo
 import EditingCore
 import Foundation
 
@@ -88,13 +89,56 @@ enum DebugExportCoverageSmoke {
                 throw Failure("Truncated-video control did not reproduce the missing tail: " + failure.localizedDescription)
             }
         }
-        guard try await MediaPipeline.recoverQueuedVideoCandidate(required, at: candidate, nativeCandidate: true) else {
+        // Independently encode a genuine video-only 41-frame prefix for
+        // the alternate reader. This deterministically exercises the
+        // observed EOF even when the ordinary intermediate is healthy.
+        let prefixGraph = AVMutableComposition()
+        guard let prefixTrack = prefixGraph.addMutableTrack(withMediaType: .video,
+                                                            preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw Failure("Cannot prepare the independent prefix.")
+        }
+        try prefixTrack.insertTimeRange(short, of: picture, at: .zero)
+        let prefix = root.appendingPathComponent("reader-41-of-60.mp4")
+        guard let prefixWriter = AVAssetExportSession(asset: prefixGraph, presetName: AVAssetExportPresetPassthrough) else {
+            throw Failure("Cannot encode the independent prefix.")
+        }
+        try await prefixWriter.export(to: prefix, as: .mp4)
+        guard try await MediaPipeline.recoverQueuedVideoCandidate(required, at: candidate, nativeCandidate: true,
+                                                                  debugPicturePrefix: prefix) else {
             throw Failure("The confirmed incomplete native candidate was not replaced.")
         }
         guard try SHA256.hash(data: Data(contentsOf: candidate)) != before else {
             throw Failure("The incomplete native candidate survived alternate rendering.")
         }
-        let decoder = AVAssetImageGenerator(asset: AVURLAsset(url: candidate))
+        let repaired = AVURLAsset(url: candidate, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        guard let track = try await repaired.loadTracks(withMediaType: .video).first,
+              var sequence = CaptionFrameSequence(durationTicks: 1_200) else {
+            throw Failure("No exact recovered picture stream.")
+        }
+        let reader = try AVAssetReader(asset: repaired)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+        ])
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { throw Failure("Cannot attach repaired decoder.") }
+        reader.add(output)
+        guard reader.startReading() else { throw Failure("Cannot start repaired decoder.") }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        while let sample = autoreleasepool(invoking: { output.copyNextSampleBuffer() }) {
+            try Task.checkCancellation()
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            guard pts.isNumeric, pts.epoch == 0,
+                  sequence.acceptNative(value: pts.value, timescale: pts.timescale) != nil,
+                  CMSampleBufferDataIsReady(sample), CMSampleBufferGetNumSamples(sample) == 1,
+                  let buffer = CMSampleBufferGetImageBuffer(sample),
+                  CVPixelBufferGetWidth(buffer) == 320, CVPixelBufferGetHeight(buffer) == 180 else {
+                throw Failure("Independent recovered picture grid mismatch at \(sequence.acceptedCount).")
+            }
+        }
+        guard reader.status == .completed, sequence.isComplete, sequence.acceptedCount == 60 else {
+            throw Failure("Independent recovered decoder returned \(sequence.acceptedCount)/60.")
+        }
+        let decoder = AVAssetImageGenerator(asset: repaired)
         decoder.requestedTimeToleranceBefore = .zero
         decoder.requestedTimeToleranceAfter = .zero
         let tick = CMTime(value: 1_140, timescale: 600)

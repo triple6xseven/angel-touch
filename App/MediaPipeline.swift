@@ -1116,7 +1116,7 @@ enum MediaPipeline {
     /// gate; no gap is filled by relabelling timestamps or repeating pixels.
     @discardableResult
     static func recoverQueuedVideoCandidate(_ prepared: PreparedMedia, at scratch: URL,
-                                             nativeCandidate: Bool) async throws -> Bool {
+                                             nativeCandidate: Bool, debugPicturePrefix: URL? = nil) async throws -> Bool {
         guard let ticks = exactProjectTicks(prepared.duration) else { throw PipelineIssue.invalidTime }
         let size = prepared.visuals.renderSize
         guard let width = Int(exactly: Double(size.width)), let height = Int(exactly: Double(size.height)),
@@ -1132,7 +1132,8 @@ enum MediaPipeline {
             let overlay = CaptionFrameOverlay.clean(width: width, height: height, durationTicks: ticks)
             try await CaptionBurnExport.export(composition: prepared.composition, visuals: prepared.visuals,
                 audioMix: prepared.audioMix, duration: prepared.duration, overlay: overlay,
-                blackOnly: !prepared.hasPicture, to: scratch)
+                blackOnly: !prepared.hasPicture, to: scratch, queuedVideoRetry: true,
+                debugPicturePrefix: debugPicturePrefix)
             try await ExportTrackCoverageCheck.verify(original: prepared.composition, output: scratch,
                                                       expectedTicks: ticks, forceDecodedVideo: true, forceDecodedAudio: true)
             return true
