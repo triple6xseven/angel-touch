@@ -158,7 +158,7 @@ run_mounted_gestures() {
   printf '%s\n' 'ADJUSTMENT_GESTURE_UI_V1: actual XCTest verifies four theme/ruler combinations, real exposure change and single Undo/Redo.' > "$OUT/Angel-native-ruler-gesture-tests.txt" || return 1
   printf '%s\n' 'CROP_TOUCH_UI_V1: actual XCTest drags one mounted corner and undoes exactly; four-contact geometry is separately tested in EditingCore.' > "$OUT/Angel-native-crop-touch-tests.txt" || return 1
   printf '%s\n' 'PHOTO_TOOL_SWITCH_UI_V1: actual XCTest selects Cutout, Retouch, Markup, Looks, Adjust, Crop and returns; settled stage frame and transparent patch pixel comparisons passed.' > "$OUT/Angel-native-photo-switch-tests.txt" || return 1
-  printf '%s\n' 'NATIVE_GESTURE_UI_V1: actual XCTest pinch, pan, reset, close, direct trim, hold/drag across lanes, and Undo passed.' > "$OUT/Angel-native-gesture-tests.txt" || return 1
+  printf '%s\n' 'NATIVE_GESTURE_UI_V1: actual XCTest pinch, pan, reset, close, direct trim, hold/drag across lanes, and Undo passed. PREVIEW_ROTATION_UI_V1: actual landscape vertical pan, portrait centered fit and landscape restored focus passed.' > "$OUT/Angel-native-gesture-tests.txt" || return 1
 }
 
 launch
