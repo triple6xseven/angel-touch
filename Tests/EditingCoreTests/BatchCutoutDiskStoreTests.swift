@@ -333,6 +333,30 @@ final class BatchCutoutDiskStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: provider), Self.source)
     }
 
+    func testNoncanonicalPendingNamesNeverConferOwnership() async throws {
+        let root = try root(); defer { try? FileManager.default.removeItem(at: root) }
+        let provider = root.appendingPathComponent("original.png"); try Self.source.write(to: provider)
+        let store = try makeStore(root, count: 1)
+        let batch = await store.snapshot(), id = batch.items[0].id.uuidString
+        try await store.stage(source: provider, receipt: Self.input(batch, index: 0))
+        let suffix = ".result.pending-" + UUID().uuidString
+        let canonical = store.folder.appendingPathComponent(id + suffix)
+        let unrelated = store.folder.appendingPathComponent(id + "." + suffix)
+        for folder in [canonical, unrelated] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try Data("marker".utf8).write(to: folder.appendingPathComponent("result.png"))
+            // A process may have stopped while writing this private receipt.
+            try Data().write(to: folder.appendingPathComponent("receipt.json"))
+        }
+        try await store.reconcileLive(preservingAwaiting: [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: canonical.path))
+        XCTAssertEqual(try Data(contentsOf: unrelated.appendingPathComponent("result.png")), Data("marker".utf8))
+        do { try await store.discardOwnedBatch(); XCTFail("noncanonical folder accepted") }
+        catch { XCTAssertEqual(error as? BatchCutoutDiskIssue, .unsafePath) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path))
+        XCTAssertEqual(try Data(contentsOf: provider), Self.source)
+    }
+
     func testShareLeaseUniqueOrderedNamesAndAllOrNothingVerification() async throws {
         let root = try root(); defer { try? FileManager.default.removeItem(at: root) }
         let provider = root.appendingPathComponent("original.png"); try Self.source.write(to: provider)

@@ -83,6 +83,13 @@ public extension DirectorRhythmProposal {
               selected == soundtrack.proposedClip,
               videoAsset.id != soundtrackAsset.id else { throw DirectorRhythmMontageIssue.staleSource }
         guard soundtrackOverhangTicks == 0 else { throw DirectorRhythmMontageIssue.soundtrackOverhang }
+        guard !durationTicks.addingReportingOverflow(soundtrack.appendOriginTicks).overflow else {
+            throw DirectorRhythmMontageIssue.invalidTiming
+        }
+        guard try DirectorMontageAssets.preservesCaptionBoundaries(ranges: shots.map(\.range),
+            scope: baseline.scope.range, cues: videoAsset.captionCues) else {
+            throw DirectorRhythmMontageIssue.staleSource
+        }
         let companions: [MediaAsset]
         do { companions = try DirectorMontageAssets.matteCompanion(video: videoAsset, original: originalVideo, supplied: matteAsset) }
         catch { throw DirectorRhythmMontageIssue.missingSubjectMatte }

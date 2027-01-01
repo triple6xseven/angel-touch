@@ -125,6 +125,17 @@ final class DirectorRhythmReviewTests: XCTestCase {
             choice: .prioritizeDuration, video: video, videoAsset: newAsset, soundtrack: bed, soundtrackAsset: audio)) {
             XCTAssertEqual($0 as? DirectorRhythmMontageIssue, .staleSource)
         }
+        XCTAssertThrowsError(try proposal.reviewedMontage(videoAsset: newAsset, originalVideo: video,
+            soundtrackAsset: audio, originalSoundtrack: bed, canvasWidth: 320, canvasHeight: 180)) {
+            XCTAssertEqual($0 as? DirectorRhythmMontageIssue, .staleSource)
+        }
+        let baselineBoundary = try XCTUnwrap(proposal.baseline.shots.first?.range.end)
+        newAsset.captionCues = [.init(startTicks: baselineBoundary - 1, durationTicks: 2, text: "new speech")]
+        XCTAssertThrowsError(try proposal.baseline.montageProject(asset: newAsset, original: video,
+            canvasWidth: 320, canvasHeight: 180)) { XCTAssertEqual($0 as? DirectorError, .staleSource) }
+        newAsset.captionCues = [.init(startTicks: baselineBoundary - 1, durationTicks: 1, text: "touching")]
+        XCTAssertNoThrow(try proposal.baseline.montageProject(asset: newAsset, original: video,
+            canvasWidth: 320, canvasHeight: 180))
     }
 
     func testReviewRefusesAppendEndOverflowBeforeOfferingApply() throws {
@@ -149,6 +160,10 @@ final class DirectorRhythmReviewTests: XCTestCase {
             appendOriginTicks: Int64.max-4000))
         let proposal = try DirectorRhythmPlanner.refine(baseline: baseline, evidence: evidence, soundtrack: projected)
         XCTAssertEqual(proposal.durationTicks, 6000)
+        XCTAssertThrowsError(try proposal.reviewedMontage(videoAsset: asset, originalVideo: video,
+            soundtrackAsset: audio, originalSoundtrack: bed, canvasWidth: 320, canvasHeight: 180)) {
+            XCTAssertEqual($0 as? DirectorRhythmMontageIssue, .invalidTiming)
+        }
         let review = try DirectorRhythmReview(revision: UUID(), base: project, proposal: proposal,
             choice: .prioritizeDuration, video: video, videoAsset: asset, soundtrack: bed, soundtrackAsset: audio)
         XCTAssertEqual(review.admissionIssue, .invalidTiming)

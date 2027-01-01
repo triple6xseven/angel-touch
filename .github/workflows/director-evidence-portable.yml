@@ -12,5 +12,22 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          fetch-depth: 0
       - run: swift --version
+      - name: Reproduce historical recovery and montage failures
+        run: |
+          set -eu
+          old=51ce0269c13f18f13dd2ada50263eae5dae47401
+          for file in BatchCutoutDiskStore EditingDirector DirectorRhythmReview DirectorRhythmMontage; do
+            git -c safe.directory="$PWD" show "$old:Sources/EditingCore/$file.swift" > "Sources/EditingCore/$file.swift"
+          done
+          if swift test --filter 'testNoncanonicalPendingNamesNeverConferOwnership|testNewCaptionCrossingOldRefinedBoundaryRefusesReview|testReviewRefusesAppendEndOverflowBeforeOfferingApply' > /tmp/director-before.log 2>&1; then
+            cat /tmp/director-before.log; exit 1
+          fi
+          cat /tmp/director-before.log
+          for name in testNoncanonicalPendingNamesNeverConferOwnership testNewCaptionCrossingOldRefinedBoundaryRefusesReview testReviewRefusesAppendEndOverflowBeforeOfferingApply; do
+            grep -E "Test Case .*$name.*failed" /tmp/director-before.log
+          done
+          git -c safe.directory="$PWD" restore --source=HEAD -- Sources/EditingCore/BatchCutoutDiskStore.swift Sources/EditingCore/EditingDirector.swift Sources/EditingCore/DirectorRhythmReview.swift Sources/EditingCore/DirectorRhythmMontage.swift
+          git -c safe.directory="$PWD" diff --exit-code
       - run: swift test

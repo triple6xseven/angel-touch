@@ -211,17 +211,9 @@ public actor BatchCutoutDiskStore {
                 try Self.validatePendingJournal(child)
                 continue
             }
-            let parts = child.lastPathComponent.split(separator: ".")
-            guard (parts.count == 2 || parts.count == 3), let id = UUID(uuidString: String(parts[0])),
-                  known.contains(id), parts[1] == "input" || parts[1] == "result" else {
-                throw BatchCutoutDiskIssue.unsafePath
-            }
-            if parts.count == 3 {
-                guard parts[2].hasPrefix("pending-"), UUID(uuidString: String(parts[2].dropFirst("pending-".count))) != nil
-                else { throw BatchCutoutDiskIssue.unsafePath }
-            }
+            guard let owned = Self.ownedDirectory(child, known: known) else { throw BatchCutoutDiskIssue.unsafePath }
             try Self.requireDirectory(child)
-            let payload = parts[1] == "input" ? Self.sourceName : Self.pngName
+            let payload = owned.input ? Self.sourceName : Self.pngName
             for file in try FileManager.default.contentsOfDirectory(at: child, includingPropertiesForKeys: nil) {
                 guard [payload, Self.receiptName].contains(file.lastPathComponent) else { throw BatchCutoutDiskIssue.unsafePath }
                 let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
@@ -378,10 +370,7 @@ public actor BatchCutoutDiskStore {
                 try FileManager.default.removeItem(at: path)
                 continue
             }
-            let parts = path.lastPathComponent.split(separator: ".")
-            if parts.count == 3, let id = UUID(uuidString: String(parts[0])), known.contains(id),
-               ["input", "result"].contains(String(parts[1])), parts[2].hasPrefix("pending-"),
-               UUID(uuidString: String(parts[2].dropFirst("pending-".count))) != nil {
+            if let owned = Self.ownedDirectory(path, known: known), owned.pending {
                 try Self.removeOwnedPending(path)
             }
         }
@@ -580,15 +569,9 @@ public actor BatchCutoutDiskStore {
                 continue
             }
             if Self.isPendingJournal(dir) { try Self.validatePendingJournal(dir); continue }
-            let parts = dir.lastPathComponent.split(separator: ".")
-            guard (parts.count == 2 || parts.count == 3), let id = UUID(uuidString: String(parts[0])), known.contains(id),
-                  parts[1] == "input" || parts[1] == "result" else { throw BatchCutoutDiskIssue.unsafePath }
-            if parts.count == 3 {
-                guard parts[2].hasPrefix("pending-"), UUID(uuidString: String(parts[2].dropFirst("pending-".count))) != nil
-                else { throw BatchCutoutDiskIssue.unsafePath }
-            }
+            guard let owned = Self.ownedDirectory(dir, known: known) else { throw BatchCutoutDiskIssue.unsafePath }
             try Self.requireDirectory(dir)
-            let isInput = parts[1] == "input"
+            let isInput = owned.input
             for child in try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
                 if child.lastPathComponent == Self.receiptName {
                     guard try Self.fileSize(child) <= Int64(Self.maximumReceiptBytes) else { throw BatchCutoutDiskIssue.invalidReceipt }
@@ -656,6 +639,22 @@ public actor BatchCutoutDiskStore {
         return Int64(size)
     }
 
+    /// Only exact, locally generated names confer ownership. UUID parsing by
+    /// itself accepts spelling variants; split also normally omits empty parts.
+    private static func ownedDirectory(_ url: URL, known: Set<UUID>) -> (input: Bool, pending: Bool)? {
+        let name = url.lastPathComponent
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard (parts.count == 2 || parts.count == 3), let id = UUID(uuidString: String(parts[0])),
+              known.contains(id), parts[1] == "input" || parts[1] == "result" else { return nil }
+        let input = parts[1] == "input"
+        let prefix = id.uuidString + (input ? ".input" : ".result")
+        if parts.count == 2 { return name == prefix ? (input, false) : nil }
+        guard parts[2].hasPrefix("pending-"),
+              let attempt = UUID(uuidString: String(parts[2].dropFirst("pending-".count))),
+              name == prefix + ".pending-" + attempt.uuidString else { return nil }
+        return (input, true)
+    }
+
     private static func isPendingJournal(_ url: URL) -> Bool {
         let name = url.lastPathComponent, prefix = "journal.pending-"
         guard name.hasPrefix(prefix), let id = UUID(uuidString: String(name.dropFirst(prefix.count))) else { return false }
@@ -710,7 +709,9 @@ public actor BatchCutoutDiskStore {
     private static func writeReceipt<T: Encodable>(_ value: T, in folder: URL) throws {
         let data = try JSONEncoder().encode(value)
         guard data.count <= maximumReceiptBytes else { throw BatchCutoutDiskIssue.invalidReceipt }
-        try data.write(to: folder.appendingPathComponent(receiptName), options: .atomic)
+        // The directory is already private pending state. A known receipt
+        // name is recoverable even if a process stops during the write.
+        try data.write(to: folder.appendingPathComponent(receiptName))
     }
     private static func encodeJournal(_ journal: BatchCutoutJournal) throws -> Data {
         guard journal.isValid else { throw BatchCutoutDiskIssue.invalidJournal }

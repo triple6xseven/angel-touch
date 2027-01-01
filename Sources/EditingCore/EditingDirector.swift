@@ -52,6 +52,8 @@ public struct DirectorDraft: Equatable, Sendable {
         guard !shots.isEmpty, DirectorScope(asset: asset, clip: original) == scope else {
             throw DirectorError.staleSource
         }
+        guard try DirectorMontageAssets.preservesCaptionBoundaries(ranges: shots.map(\.range),
+            scope: scope.range, cues: asset.captionCues) else { throw DirectorError.staleSource }
         let companions = try DirectorMontageAssets.matteCompanion(video: asset, original: original, supplied: matteAsset)
         var clips: [Clip] = []
         var cursor: Int64 = 0
@@ -73,6 +75,22 @@ public struct DirectorDraft: Equatable, Sendable {
 /// The source-scanning scope remains usable on a processed video. A montage,
 /// by contrast, must carry the exact companion or refuse rather than lose it.
 enum DirectorMontageAssets {
+    /// A boundary may touch or truncate at the selected source's edge, but
+    /// cannot cut strictly inside a current observed caption interval.
+    static func preservesCaptionBoundaries(ranges: [DirectorRange], scope: DirectorRange,
+                                           cues: [CaptionCue]?) throws -> Bool {
+        let boundaries = ranges.flatMap { [$0.start, $0.end] }.sorted()
+        var position = 0
+        for cue in cues ?? [] {
+            let lower = max(scope.start, cue.startTicks)
+            let upper = min(scope.end, try cue.checkedEndTicks())
+            guard lower < upper else { continue }
+            while position < boundaries.count && boundaries[position] <= lower { position += 1 }
+            if position < boundaries.count && boundaries[position] < upper { return false }
+        }
+        return true
+    }
+
     static func matteCompanion(video: MediaAsset, original: Clip, supplied: MediaAsset?) throws -> [MediaAsset] {
         guard let matte = original.subjectMatte else {
             guard supplied == nil else { throw DirectorError.missingSubjectMatte }

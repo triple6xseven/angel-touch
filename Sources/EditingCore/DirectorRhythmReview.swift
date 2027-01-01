@@ -59,17 +59,9 @@ public struct DirectorRhythmReview: Equatable, Sendable {
         // even if an old proposal was constructed outside the App session.
         // Trim boundaries are permitted; a cut strictly inside a current
         // clipped cue is not. Project.validate proved ordered, bounded cues.
-        let boundaries = selected.shots.flatMap { [$0.range.start, $0.range.end] }.sorted()
-        let scope = selected.baseline.scope.range
-        var position = 0
-        for cue in videoAsset.captionCues ?? [] {
-            let lower = max(scope.start, cue.startTicks)
-            let upper = min(scope.end, try cue.checkedEndTicks())
-            guard lower < upper else { continue }
-            while position < boundaries.count && boundaries[position] <= lower { position += 1 }
-            if position < boundaries.count && boundaries[position] < upper {
-                throw DirectorRhythmMontageIssue.staleSource
-            }
+        guard try DirectorMontageAssets.preservesCaptionBoundaries(ranges: selected.shots.map(\.range),
+            scope: selected.baseline.scope.range, cues: videoAsset.captionCues) else {
+            throw DirectorRhythmMontageIssue.staleSource
         }
         self.revision = revision
         self.base = base

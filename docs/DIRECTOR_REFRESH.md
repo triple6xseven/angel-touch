@@ -26,3 +26,5 @@ exercise current catalog/sequence validation and reopen/undo, and reject
 impossible cutout geometry on commit and recovery without changing the attempt.
 Native mounts, file-identity revalidation and the v14 dynamic-caption codec
 remain separate integrator tasks. No Mac job is triggered by this branch.
+
+Additional guards: direct baseline and rhythm builders reject cuts through newly edited caption groups; the rhythm builder rejects overflowing absolute append endpoints. Cutout recovery and discard recognize only exact generated item directory names (not permissive UUID spellings or omitted separators); interrupted receipt writes remain in a known private pending path. No filesystem power-loss or native decoding claim.
