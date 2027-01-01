@@ -9,7 +9,7 @@
 "Move %@ down in the queue" = "Move %@ down in the queue";
 "Your next background MP4 starts these jobs first. A retry of that exact project version and format counts as the requested export." = "Your next background MP4 starts these jobs first. A retry of that exact project version and format counts as the requested export.";
 "History" = "History";
-"Full timelines only. Up to 1080p, six pending jobs, twelve entries and 2 GiB of saved movies. Use regular Export for larger canvases. iOS may stop long exports in the background." = "Full timelines only. Up to 1080p, six pending jobs, twelve entries and 2 GiB of saved movies. Use regular Export for larger canvases. iOS may stop long exports in the background.";
+"Full timelines only. Up to 1080p, six pending jobs, twelve entries and 2 GiB of saved movies. Use regular Export for larger canvases. iOS may stop long exports in the background." = "Full timelines only. Up to 1080p, six pending jobs, twelve entries and 2 GiB of saved movies. Use regular Export for larger canvases. iOS may stop long exports in the background. After changing a privacy mask, start a new export and play it before sharing.";
 "Export Studio" = "Export Studio";
 "Done" = "Done";
 "Delete this local MP4 and its history entry?" = "Delete this local MP4 and its history entry?";
@@ -40,7 +40,7 @@
 "Clean MP4" = "Clean MP4";
 "Captioned MP4" = "Captioned MP4";
 "Current source snapshot" = "Current source snapshot";
-"Saved source snapshot" = "Saved source snapshot";
+"Saved source snapshot" = "Saved edit · later changes aren't included";
 "A retry uses the saved edit. Later changes stay in your project." = "A retry uses the saved edit. Later changes stay in your project.";
 "Queue retry" = "Queue retry";
 "Reuses the original files and the saved edit." = "Reuses the original files and the saved edit.";

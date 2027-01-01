@@ -28,6 +28,9 @@ enum DebugRenderSmoke {
                                     appropriateFor: nil, create: true)
             let receipt = folder.appendingPathComponent("ZXC-smoke-receipt.json")
             try? fm.removeItem(at: receipt)
+            for name in ["Angel-multizone-export.png", "Angel-multizone-export.mp4", "Angel-multizone-reordered.png"] {
+                try? fm.removeItem(at: folder.appendingPathComponent(name))
+            }
             var okay = false
             do {
                 try await qualify(observations: &observed)
@@ -132,6 +135,89 @@ enum DebugRenderSmoke {
         }
         observations.append("Quick clean PNG: exact 1.00s 320×320 frame; both MultiView source colors verified.")
 
+
+        // A four-view source (three upper windows and a primary below).
+        // Color alternation distinguishes each shared boundary, including the
+        // odd 320/3 split. Same prepared timeline for MP4 and the PNG preview.
+        guard let fourLayout=ClipVisualLayout(primary:left,webcam:right,cameraFraction:0.5,
+                                               extraWindows:[left,right]) else {
+            throw Failure(message:"Could not create four source windows.")
+        }
+        let toneURL=root.appendingPathComponent("zone-diagnostic.wav")
+        try DebugAudioMixSmoke.writeDiagnosticWave(toneURL,frequency:733,early:0.23,later:0.23,length:3)
+        let tone=try await MediaPipeline.importFile(toneURL)
+        defer { try? MediaPipeline.discardUncommittedImport(tone) }
+        let zoneAudio=Clip(assetID:tone.id,sourceDurationTicks:1800,track:1)
+        let base=try await MediaPipeline.prepare(Project(assets:[asset,tone],clips:[clip,zoneAudio],canvasWidth:320,canvasHeight:180))
+        let baseURL=root.appendingPathComponent("zone-source.mp4")
+        try await MediaPipeline.export(base,to:baseURL)
+        let embedded=try await MediaPipeline.importFile(baseURL)
+        defer { try? MediaPipeline.discardUncommittedImport(embedded) }
+        let unchanged=try Data(contentsOf:MediaPipeline.mediaURL(for:embedded))
+        var four=Clip(assetID:embedded.id,sourceDurationTicks:1800)
+        four.visualLayout=fourLayout
+        let fourProject=Project(assets:[embedded],clips:[four],canvasWidth:320,canvasHeight:320)
+        let fourPrepared=try await MediaPipeline.prepare(fourProject)
+        let fourURL=root.appendingPathComponent("four-zone.mp4")
+        try await MediaPipeline.export(fourPrepared,to:fourURL)
+        let fourFrame=try await frame(fourURL)
+        let fourPNG=root.appendingPathComponent("four-zone.png")
+        _ = try await QuickOutput.frame(fourPrepared,requestedTick:601,durationTicks:1_800,to:fourPNG)
+        guard let fourSource=CGImageSourceCreateWithURL(fourPNG as CFURL,nil),
+              let fourPreview=CGImageSourceCreateImageAtIndex(fourSource,0,nil) else {
+            throw Failure(message:"Four-window preview could not be decoded.")
+        }
+        for picture in [fourFrame,fourPreview] {
+            guard picture.width==320,picture.height==320,
+                  isGreen(try pixel(picture,x:52,y:80)),
+                  isRed(try pixel(picture,x:160,y:80)),
+                  isGreen(try pixel(picture,x:267,y:80)),
+                  isRed(try pixel(picture,x:160,y:240)) else {
+                throw Failure(message:"Four-window render changed source geometry.")
+            }
+        }
+        let fourMovie=AVURLAsset(url:fourURL)
+        let originalRMS=try await DebugAudioMixSmoke.rms(baseURL,start:1.2)
+        let exportedRMS=try await DebugAudioMixSmoke.rms(fourURL,start:1.2)
+        guard try await fourMovie.loadTracks(withMediaType:.audio).count == 1,
+              originalRMS > 0.1,abs(exportedRMS/originalRMS-1)<0.06,
+              abs(try await fourMovie.load(.duration).seconds-3)<0.04,
+              try Data(contentsOf:MediaPipeline.mediaURL(for:embedded))==unchanged,
+              try Data(contentsOf:source)==bytesBeforePhotoCrop else {
+            throw Failure(message:"Four-window export altered source or clock.")
+        }
+        // A real frame from the reordered project must move the red upper
+        // cell to the far right, leaving the primary and original untouched.
+        guard let reordered=fourLayout.movingUpperWindow(from:1,to:2) else {
+            throw Failure(message:"Four-window reorder was not admitted.")
+        }
+        var reorderedProject=fourProject
+        reorderedProject.clips[0].visualLayout=reordered
+        let reorderedPrepared=try await MediaPipeline.prepare(reorderedProject)
+        let reorderedPNG=root.appendingPathComponent("reordered-zone.png")
+        _ = try await QuickOutput.frame(reorderedPrepared,requestedTick:601,durationTicks:1_800,to:reorderedPNG)
+        guard let reorderedSource=CGImageSourceCreateWithURL(reorderedPNG as CFURL,nil),
+              let reorderedFrame=CGImageSourceCreateImageAtIndex(reorderedSource,0,nil),
+              reorderedFrame.width==320,reorderedFrame.height==320,
+              isGreen(try pixel(reorderedFrame,x:52,y:80)),
+              isGreen(try pixel(reorderedFrame,x:160,y:80)),
+              isRed(try pixel(reorderedFrame,x:267,y:80)),
+              isRed(try pixel(reorderedFrame,x:160,y:240)),
+              try Data(contentsOf:MediaPipeline.mediaURL(for:embedded))==unchanged else {
+            throw Failure(message:"Reordered four-window preview did not preserve the source regions.")
+        }
+        // Preserve the exact qualified media before the scratch directory is
+        // removed. These are rendered outputs, not screenshots of the editor.
+        let evidence = try fm.url(for: .documentDirectory, in: .userDomainMask,
+                                  appropriateFor: nil, create: true)
+        for (file, name) in [(fourPNG, "Angel-multizone-export.png"), (fourURL, "Angel-multizone-export.mp4"), (reorderedPNG, "Angel-multizone-reordered.png")] {
+            let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size > 0, size <= 8 * 1024 * 1024 else {
+                throw Failure(message: "Four-window render witness exceeded fixture byte budget.")
+            }
+            try Data(contentsOf: file).write(to: evidence.appendingPathComponent(name), options: .atomic)
+        }
+        observations.append("MULTIZONE_FOUR_V1: actual 320×320 MP4 and same-time PNG with four source regions, original bytes, single authored clock and embedded PCM level preserved. MULTIZONE_REORDER_RENDER_V1: same source and time, reordered upper row green/green/red, red primary and original bytes preserved.")
 
         // The Photos provider bridge must own a usable extensionless still
         // before its ephemeral provider URL disappears.
