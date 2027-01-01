@@ -124,6 +124,50 @@ final class TimelineFindTests: XCTestCase {
         XCTAssertEqual(TimelineFind.run(query, in: timeline, selectedID: nil, current: 0).hits.map(\.clipID), [clip.id])
     }
 
+    func testEditFiltersAgreeWithActiveTimelineBadges() throws {
+        let media = MediaAsset(filename: "source.mov", kind: .video, durationTicks: 2400)
+        let mask = MediaAsset(filename: "matte.mov", kind: .subjectMatte, durationTicks: 600)
+        let matte = try XCTUnwrap(SubjectMatte(assetID: mask.id, sourceStartTicks: 0, sourceDurationTicks: 600))
+        let glow = try XCTUnwrap(TimedPictureEffect(style: .cinematicGlow, intensityPercent: 60,
+                                                   envelope: .steady, sourceStart: 0, sourceDuration: 600))
+        let zero = try XCTUnwrap(TimedPictureEffect(style: .rgbSplit, intensityPercent: 80,
+                                                   envelope: .custom, sourceStart: 0, sourceDuration: 2400,
+                                                   controlPoints: [0,0,0,0,0]))
+        let envelope = try XCTUnwrap(ClipAudioEnvelope(sourceStartTicks: 0, sourceDurationTicks: 2400,
+                                                       gainPercent: 100, fadeInTicks: 600, fadeOutTicks: 600))
+        let neutral = Clip(assetID: media.id, sourceStartTicks: 600, sourceDurationTicks: 1200,
+                           visualLayout: ClipVisualLayout(), audioEnvelope: envelope,
+                           colorGrade: .neutral, pictureEffectStack: [glow, zero])
+        let active = Clip(assetID: media.id, sourceDurationTicks: 600, timelineStartTicks: 1200,
+                          audioEnvelope: envelope, colorGrade: ClipColorGrade(exposureQuarterStops: 2,
+                              contrastPercent: 100, saturationPercent: 100, warmthPercent: 0),
+                          pictureEffect: glow)
+        let cutout = Clip(assetID: media.id, sourceDurationTicks: 600, timelineStartTicks: 1800,
+                          subjectMatte: matte)
+        let timeline = try index([media, mask], [neutral, active, cutout])
+        XCTAssertEqual(timeline[neutral.id]?.adjustments, [.trim])
+        XCTAssertTrue(timeline[active.id]?.adjustments.contains(.picture(.cinematicGlow)) == true)
+        XCTAssertTrue(timeline[cutout.id]?.adjustments.contains(.subjectCutout) == true)
+        for feature in [TimelineFind.Feature.effects, .color, .mix] {
+            XCTAssertEqual(TimelineFind.run(.init(feature: feature), in: timeline,
+                           selectedID: nil, current: 0).hits.map(\.clipID), [active.id], "\(feature)")
+        }
+        XCTAssertTrue(TimelineFind.run(.init(feature: .framing), in: timeline,
+                       selectedID: nil, current: 0).hits.isEmpty)
+        XCTAssertEqual(TimelineFind.run(.init(feature: .masks), in: timeline,
+                       selectedID: nil, current: 0).hits.map(\.clipID), [cutout.id])
+        XCTAssertEqual(TimelineFind.run(.init(text: "cinematic glow"), in: timeline,
+                       selectedID: nil, current: 0).hits.map(\.clipID), [active.id])
+        XCTAssertTrue(TimelineFind.run(.init(text: "rgb split"), in: timeline,
+                       selectedID: nil, current: 0).hits.isEmpty)
+        // At-playhead scope means the clip under the playhead, not inactive
+        // recipes on another source span. The mask remains discoverable.
+        XCTAssertEqual(TimelineFind.run(.init(scope: .atPlayhead, feature: .masks),
+                       in: timeline, selectedID: nil, current: 1800).hits.map(\.clipID), [cutout.id])
+        XCTAssertTrue(TimelineFind.run(.init(scope: .atPlayhead, feature: .effects),
+                       in: timeline, selectedID: nil, current: 0).hits.isEmpty)
+    }
+
     func testFixedTickCaptionSearchUsesProjectedEndsIncludingCollapsedCuesAndGaps() throws {
         let cues = (0..<16).compactMap { i -> CaptionCue? in
             guard i != 9 else { return nil }

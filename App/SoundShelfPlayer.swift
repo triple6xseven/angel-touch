@@ -18,6 +18,9 @@ final class SoundShelfPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
     @Published private(set) var audition: SoundAudition?
     @Published private(set) var issue: String?
     @Published private var parked = 0.0
+    @Published private(set) var finishedTicket: SoundPlaylistPlayback.Ticket?
+    @Published private(set) var interruptionEpoch = UUID()
+    private var queueTicket: SoundPlaylistPlayback.Ticket?
 
     // A second library window can take over only on a user-initiated play.
     private static weak var active: SoundShelfPlayer?
@@ -46,7 +49,7 @@ final class SoundShelfPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
             disconnected.eraseToAnyPublisher()
         ])
         .receive(on: DispatchQueue.main)
-        .sink { [weak self] _ in self?.pause() }
+        .sink { [weak self] _ in self?.interrupt() }
         .store(in: &events)
     }
 
@@ -62,8 +65,13 @@ final class SoundShelfPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
     }
 
     func play(_ url: URL, id: UUID, title: String, matching previous: SoundAudition? = nil,
-              at offset: Double = 0, autoplay: Bool = true) throws {
+              at offset: Double = 0, autoplay: Bool = true,
+              ticket: SoundPlaylistPlayback.Ticket? = nil, continuationOnly: Bool = false) throws {
+        // Automatic continuation never takes playback away from a different
+        // user-initiated player, even if the previous track just completed.
+        if continuationOnly, let active = Self.active, active !== self { throw Unavailable() }
         stop()
+        guard ticket == nil || ticket?.soundID == id else { throw Unavailable() }
         guard UIApplication.shared.applicationState == .active, url.isFileURL,
               url.host?.isEmpty != false || url.host == "localhost", !url.path.utf8.contains(0),
               let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isUbiquitousItemKey]),
@@ -71,7 +79,7 @@ final class SoundShelfPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
               let decoder = try? AVAudioPlayer(contentsOf: url),
               var plan = SoundAudition(duration: decoder.duration) else { throw Unavailable() }
 
-        Self.active?.pause()
+        if let active = Self.active, active !== self { active.interrupt() }
         decoder.delegate = self
         if let previous {
             if let a = previous.pointA, plan.markA(at: a), let range = previous.region {
@@ -93,12 +101,15 @@ final class SoundShelfPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
         audition = plan
         self.title = title
         self.id = id
+        queueTicket = ticket
         parked = start
         isPlaying = autoplay
         if autoplay { Self.active = self; scheduleBoundary() }
     }
 
     func stop() {
+        queueTicket = nil
+        finishedTicket = nil
         boundary?.cancel()
         boundary = nil
         audio?.delegate = nil
@@ -123,6 +134,15 @@ final class SoundShelfPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
         if Self.active === self { Self.active = nil }
     }
 
+    private func interrupt() {
+        queueTicket = nil
+        interruptionEpoch = UUID()
+        pause()
+    }
+
+    /// Detach an explicit listening run without stopping the current sound.
+    func endPlaylist() { queueTicket = nil }
+
     func updateTitle(_ title: String, id: UUID) {
         if self.id == id, self.title != title { self.title = title }
     }
@@ -133,7 +153,7 @@ final class SoundShelfPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
             return
         }
         guard let audio, let plan = audition, UIApplication.shared.applicationState == .active else { return }
-        Self.active?.pause()
+        if let active = Self.active, active !== self { active.interrupt() }
         audio.currentTime = plan.startPosition(from: parked)
         audio.numberOfLoops = plan.repeatsWholeSound ? -1 : 0
         guard audio.play() else { issue = soundText("Could not play this local sound."); return }
@@ -218,18 +238,22 @@ final class SoundShelfPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
         Task { @MainActor [weak self, weak player] in
             guard let self, let player, self.audio === player, self.isPlaying, !player.isPlaying else { return }
             self.pause()
-            guard flag else { self.issue = soundText("Could not play this local sound."); return }
+            guard flag else { self.interrupt(); self.issue = soundText("Could not play this local sound."); return }
             self.parked = self.duration
-            // B may be exactly the end. Only a still-active explicit repeat
-            // may restart this same sound. Never advance to a different file.
+            // B may be exactly the end. Single-sound repeat takes precedence.
+            // A successful ordinary end is the only event a playlist may use.
             if self.audition?.isRepeating == true { self.togglePlayback() }
+            else if let ticket = self.queueTicket {
+                self.queueTicket = nil
+                self.finishedTicket = ticket
+            }
         }
     }
 
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
         Task { @MainActor [weak self, weak player] in
             guard let self, let player, self.audio === player else { return }
-            self.pause()
+            self.interrupt()
             self.issue = soundText("Could not play this local sound.")
         }
     }

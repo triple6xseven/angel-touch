@@ -91,3 +91,35 @@
 "Dismiss import results" = "Скрыть результаты импорта";
 "%lld added · %lld need attention" = "Добавлено %lld · Проверить %lld";
 "%lld added · %lld duplicates" = "Добавлено %lld · Дубликаты %lld";
+
+"Playlists" = "Плейлисты";
+"Playlist name" = "Название плейлиста";
+"Create playlist" = "Создать плейлист";
+"All sounds" = "Все звуки";
+"Manage playlists" = "Управление плейлистами";
+"Add to playlist" = "Добавить в плейлист";
+"Add sound to playlist" = "Добавить звук в плейлист";
+"Use playlist" = "Открыть плейлист";
+"Playlist order" = "Порядок плейлиста";
+"Save name" = "Сохранить название";
+"Add sounds" = "Добавить звуки";
+"Find sounds to add" = "Найти звуки для добавления";
+"Sound unavailable" = "Звук недоступен";
+"Delete playlist" = "Удалить плейлист";
+"Delete playlist?" = "Удалить плейлист?";
+"Sounds and project copies will stay in place." = "Звуки и копии в проектах сохранятся.";
+"Back to playlists" = "К плейлистам";
+"Playlists reference local sounds without duplicating files." = "Плейлисты используют локальные звуки без создания копий.";
+"Tap Edit and drag to reorder. Removing a reference keeps the audio file." = "Нажмите «Изменить» и перетащите для сортировки. Удаление из списка сохраняет аудиофайл.";
+"Playlists could not be read" = "Не удалось прочитать плейлисты";
+"Your library files are unchanged. Playlist data has not been overwritten." = "Файлы библиотеки не изменены. Данные плейлистов не перезаписаны.";
+"A playlist with that name already exists." = "Плейлист с таким названием уже существует.";
+"Playlist limit reached." = "Достигнут лимит плейлистов.";
+"Playlists changed in another window. Try again." = "Плейлисты изменились в другом окне. Повторите попытку.";
+"Playlist data has not been overwritten." = "Данные плейлистов не перезаписаны.";
+"%lld sounds" = "Звуков: %lld";
+
+"Play playlist" = "Включить плейлист";
+"Stop playlist" = "Остановить плейлист";
+"Shuffle playlist" = "Случайный порядок";
+"%lld of %lld in queue" = "%lld из %lld в очереди";
