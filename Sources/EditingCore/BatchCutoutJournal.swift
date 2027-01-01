@@ -116,12 +116,13 @@ public struct BatchCutoutResultReceipt: Codable, Equatable, Sendable {
         guard engineVersion == 1, input.isValid, options.isValid, file.isValid,
               color == input.color, output == input.upright.expectedOutput(options: options, foreground: foreground),
               output.isValid, transparentPixels > 0, nonzeroAlphaPixels > 0 else { return false }
-        // Both classes must be represented in the actual decoded PNG.
-        // An unoutlined transparent image cannot contain more occupied pixels
-        // than its claimed source support. Sticker outlines may expand it.
-        if options.style == .transparentPNG && nonzeroAlphaPixels > foreground.width * foreground.height {
-            return false
-        }
+        // An exact multi-pixel source bounding box cannot be witnessed by a
+        // singleton. A sticker preserves source support and reserves its clear
+        // outer margin; the radius may grow the support only inside that margin.
+        let minimum = foreground.width == 1 && foreground.height == 1 ? 1 : 2
+        let maximum = (output.width - 2 * options.margin) * (output.height - 2 * options.margin)
+        let supportLimit = options.style == .transparentPNG ? foreground.width * foreground.height : maximum
+        guard nonzeroAlphaPixels >= minimum, nonzeroAlphaPixels <= supportLimit else { return false }
         let area = output.width * output.height
         return transparentPixels <= area && nonzeroAlphaPixels <= area &&
             transparentPixels == area - nonzeroAlphaPixels

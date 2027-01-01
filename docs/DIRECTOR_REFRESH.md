@@ -38,3 +38,28 @@ with the existing bounded scan; this is not a new scan, persisted cache, byte
 identity check or device memory benchmark. Native file/host revision checks
 remain mandatory. The isolated test compares all three draft paths on missing
 and degraded quality against the pinned previous planner.
+
+Decoded-alpha verification: a count alone cannot identify shifted foreground
+or pixels leaking into a transparent sticker margin. A result receipt refuses
+an impossible singleton spanning multiple source pixels and occupied counts
+beyond the sticker's permitted inner rectangle. `BatchCutoutAlphaWitness`
+accepts contiguous packed upright RGBA8 row bands of at most 64 rows, retains
+constant-size coordinates/counts, refuses incomplete/duplicate inputs and
+checks cancellation before and after each band. Transparent output must match
+the exact claimed foreground rectangle; sticker output must contain the
+padded source bounds and preserve its entire clear margin. It is not a full
+pixel-content comparison or evidence of Vision segmentation accuracy.
+
+The review-only `Qualification/BatchCutout/decoded-alpha-review.patch` applies
+to the historical #54/#51 verifier blob `f0b1a84fb179002c82593644abd34366ac21a693`
+and replaces its existing independently decoded strip count with the bounded
+witness in the same traversal. The resulting shared-host proposal is blob
+`4d3ff7be24a24ec0456527b3c00a23e6095ad54e`, patch SHA-256
+`d22c6031f8533b4c5d447818f0a62a54f485772e9a818ae342ae5d3d285d7fdb`.
+No host file is changed on this branch. Before acceptance, the integrator
+must prove CGImage strip top-left order using an asymmetric PNG with a
+nonzero point above and below the 64-row seam, a same-count shifted PNG with
+its own correct digest, and a sticker with same-count margin intrusion.
+Keep both original large and small native cases and cancellation; no new
+Mac run or device performance claim. The structural bounds do not validate
+actual decoded positions until the host adapter is mounted and qualified.

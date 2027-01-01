@@ -1,0 +1,57 @@
+--- a/App/BatchCutoutImageVerifier.swift
++++ b/App/BatchCutoutImageVerifier.swift
+@@ -102,8 +102,11 @@
+             case .standardSRGB8: guard tags.sRGB || tags.icc else { return false }
+             case .embeddedRGB8: guard tags.icc else { return false }
+             }
+-            let summary = try alphaSummary(decoded)
+-            return summary.transparent == expected.transparentPixels && summary.nonzero == expected.nonzeroAlphaPixels
++            switch decoded.alphaInfo {
++            case .none, .noneSkipFirst, .noneSkipLast: return false
++            default: break
++            }
++            return try decodedAlphaWitness(decoded).matches(expected)
+         }
+     }
+
+@@ -141,14 +144,21 @@
+         case .none, .noneSkipFirst, .noneSkipLast: return (0, image.width * image.height)
+         default: break
+         }
+-        let rows = min(64, image.height), stride = image.width * 4
++        let summary = try decodedAlphaWitness(image)
++        return (summary.transparent, summary.nonzero)
++    }
++
++    private static func decodedAlphaWitness(_ image: CGImage) throws -> BatchCutoutAlphaSummary {
++        guard let geometry = BatchCutoutGeometry(width: image.width, height: image.height),
++              var witness = BatchCutoutAlphaWitness(geometry: geometry),
++              let space = image.colorSpace, space.model == .rgb else { throw Failure.invalid }
++        let rows = min(BatchCutoutAlphaWitness.maximumBandRows, image.height), stride = image.width * 4
+         var buffer = [UInt8](repeating: 0, count: stride * rows)
+-        var transparent = 0
+         for y in Swift.stride(from: 0, to: image.height, by: rows) {
+             try Task.checkCancellation()
+             let h = min(rows, image.height-y)
+             guard let strip = image.cropping(to: CGRect(x: 0, y: y, width: image.width, height: h)) else { throw Failure.invalid }
+-            let clear = try buffer.withUnsafeMutableBytes { base -> Int in
++            let accepted = try buffer.withUnsafeMutableBytes { base -> Bool in
+                 guard let context = CGContext(data: base.baseAddress, width: image.width, height: h, bitsPerComponent: 8,
+                       bytesPerRow: stride, space: space,
+                       bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)
+@@ -156,10 +166,12 @@
+                 context.setBlendMode(.copy)
+                 context.draw(strip, in: CGRect(x: 0, y: 0, width: image.width, height: h))
+                 let pixels = base.bindMemory(to: UInt8.self)
+-                return Swift.stride(from: 3, to: stride*h, by: 4).reduce(0) { $0 + (pixels[$1] == 0 ? 1 : 0) }
++                let packed = UnsafeBufferPointer(start: pixels.baseAddress, count: stride*h)
++                return try witness.appendRGBA(packed, startRow: y, rowCount: h)
+             }
+-            transparent += clear
++            guard accepted else { throw Failure.invalid }
+         }
+-        return (transparent, image.width*image.height-transparent)
++        guard let result = witness.finish() else { throw Failure.invalid }
++        return result
+     }
+ }
