@@ -10,6 +10,7 @@ struct SoundShelfView: View {
     private enum Work {
         case refresh
         case play(Item)
+        case playlistPlay(Item, SoundPlaylistPlayback.Ticket, automatic: Bool)
         case add([URL])
         case dropped(SoundShelfDrop)
         case favorite(Item)
@@ -59,15 +60,33 @@ struct SoundShelfView: View {
     @State private var batchReceipt: SoundShelfBatch?
     @State private var batchFailedNames: [Int: String] = [:]
     @State private var showingBatchReceipt = false
+    @AppStorage(SoundPlaylistPreferences.key) private var playlistBytes = Data()
+    @State private var playlistID: UUID?
+    @State private var playlistSeed: UUID?
+    @State private var managingPlaylists = false
+    @State private var playlistRun: SoundPlaylistPlayback?
+    @State private var completionGate = SoundPlaylistCompletionGate()
+
+    @State private var playlists: SoundPlaylists? = SoundPlaylists()
+    private var allSounds: [Item] { catalogue.results(query: "", favorites: false, sort: .recent) }
 
     private var busy: Bool { job != nil || dropping }
-    private var narrowed: Bool { favorites || tag != nil || !query.isEmpty }
+    private var narrowed: Bool { favorites || tag != nil || !query.isEmpty || playlistID != nil }
 
     var body: some View {
-        let results = catalogue.results(query: query, favorites: favorites, tag: tag, sort: sort)
+        let matching = catalogue.results(query: query, favorites: favorites, tag: tag, sort: sort)
+        let results = playlistID.flatMap { playlists?.ordered(matching, in: $0) } ?? matching
         let request = job
         NavigationStack {
             List {
+                if loaded {
+                    Section {
+                        playlistControls
+                        if let playlistID, let list = playlists?[playlistID] {
+                            playlistTransport(list)
+                        }
+                    }.listRowBackground(palette.panel)
+                }
                 if loaded && catalogue.count > 0 {
                     Section {
                         filters
@@ -97,11 +116,12 @@ struct SoundShelfView: View {
                                               playing: player.id == item.id && player.isPlaying,
                                               compact: paneWidth < 460, play: { play(item) },
                                               favorite: { begin(.favorite(item)) },
-                                              edit: { editing = item }, convert: { player.stop(); converting = item },
-                                              process: { player.stop(); processing = item },
-                                              showDetails: { player.stop(); details = item },
+                                              edit: { endPlaylist(); editing = item }, convert: { endPlaylist(); player.stop(); converting = item },
+                                              process: { endPlaylist(); player.stop(); processing = item },
+                                              showDetails: { endPlaylist(); player.stop(); details = item },
                                               remove: { deleting = item },
-                                              insert: insertAction(for: item))
+                                              insert: insertAction(for: item),
+                                              playlist: { openPlaylists(seed: item.id) })
                                     .disabled(busy)
                             }
                         }
@@ -199,6 +219,21 @@ struct SoundShelfView: View {
                 }
             }
         }
+        .sheet(isPresented: $managingPlaylists) {
+            SoundPlaylistPanel(bytes: $playlistBytes, selected: $playlistID, sounds: allSounds, seed: playlistSeed)
+        }
+        .onChange(of: playlistBytes, initial: true) { _, data in
+            // Decode once per preference revision, not on each player/UI update.
+            playlists = try? SoundPlaylistPreferences.decode(data)
+            if let playlistID, playlists?[playlistID] == nil { self.playlistID = nil }
+            if let run = playlistRun, playlists?[run.playlistID]?.members != run.membership { endPlaylist() }
+        }
+        .onChange(of: playlistID) { _, _ in endPlaylist() }
+        .onChange(of: player.finishedTicket) { _, ticket in
+            if let ticket { acceptPlaylistCompletion(ticket) }
+        }
+        .onChange(of: job?.id) { _, _ in drainPlaylistCompletion() }
+        .onChange(of: player.interruptionEpoch) { _, _ in endPlaylist() }
         .sheet(item: $details, onDismiss: { begin(.refresh) }) { selected in
             MediaDetailsSheet(library: selected, store: store).id(selected.revision)
         }
@@ -217,7 +252,7 @@ struct SoundShelfView: View {
         .alert(soundText("Remove library copy?"), isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { item in
             Button(soundText("Remove copy"), role: .destructive) {
-                if player.id == item.id { player.stop() }
+                if player.id == item.id { endPlaylist(); player.stop() }
                 begin(.remove(item))
             }
             Button(soundText("Cancel"), role: .cancel) {}
@@ -226,16 +261,16 @@ struct SoundShelfView: View {
         }
         .task(id: request?.id) { if let request { await execute(request) } }
         .onChange(of: phase) { _, value in
-            if value != .active { player.pause() }
+            if value != .active { endPlaylist(); player.pause() }
             else if !busy && !choosingFile && editing == nil && details == nil &&
-                processing == nil && converting == nil && deleting == nil { begin(.refresh) }
+                processing == nil && converting == nil && deleting == nil && !managingPlaylists { begin(.refresh) }
         }
-        .onDisappear { stopDrop(); player.stop() }
+        .onDisappear { endPlaylist(); stopDrop(); player.stop() }
     }
 
     @ToolbarContentBuilder private var bar: some ToolbarContent {
         ToolbarItem(placement: .cancellationAction) {
-            Button(soundText("Close")) { player.stop(); stopDrop(); dismiss() }
+            Button(soundText("Close")) { endPlaylist(); player.stop(); stopDrop(); dismiss() }
                 .accessibilityIdentifier("sound.close")
         }
         ToolbarItem(placement: .primaryAction) {
@@ -243,6 +278,158 @@ struct SoundShelfView: View {
                 .accessibilityLabel(soundText("Import audio")).accessibilityIdentifier("sound.import")
                 .help(soundText("Import audio")).disabled(busy)
         }
+    }
+
+    private var playlistControls: some View {
+        HStack(spacing: 8) {
+            Menu {
+                Button(soundText("All sounds")) { playlistID = nil }
+                if let playlists {
+                    ForEach(playlists.playlists) { list in
+                        Button {
+                            playlistID = list.id
+                        } label: {
+                            if playlistID == list.id { Label(list.name, systemImage: "checkmark") }
+                            else { Text(verbatim: list.name) }
+                        }
+                    }
+                }
+                Divider()
+                Button(soundText("Manage playlists"), systemImage: "music.note.list") { openPlaylists() }
+            } label: {
+                Label(playlists.flatMap { book in playlistID.flatMap { book[$0]?.name } } ?? soundText("All sounds"),
+                      systemImage: "music.note.list")
+                    .font(.subheadline.weight(.medium)).lineLimit(1)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            .accessibilityIdentifier("sound.playlist.filter")
+            Button { openPlaylists() } label: {
+                Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44)
+            }.buttonStyle(.borderless)
+             .accessibilityLabel(soundText("Manage playlists"))
+             .accessibilityIdentifier("sound.playlist.manage")
+        }.disabled(busy)
+    }
+
+    private func openPlaylists(seed: UUID? = nil) {
+        guard !busy else { return }
+        endPlaylist()
+        playlistSeed = seed
+        managingPlaylists = true
+    }
+
+    private func playlistTransport(_ list: SoundPlaylists.Playlist) -> some View {
+        let playable = playlists?.ordered(allSounds, in: list.id) ?? []
+        return HStack(spacing: 8) {
+            Button {
+                if playlistRun != nil { endPlaylist(); player.stop() }
+                else { startPlaylist(list, shuffle: false) }
+            } label: {
+                Label(soundText(playlistRun == nil ? "Play playlist" : "Stop playlist"),
+                      systemImage: playlistRun == nil ? "play.fill" : "stop.fill")
+                    .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+            }.buttonStyle(.borderless)
+             .disabled(playlistRun == nil && (busy || playable.isEmpty))
+             .accessibilityIdentifier("sound.playlist.play")
+            Button { startPlaylist(list, shuffle: true) } label: {
+                Image(systemName: "shuffle").frame(width: 44, height: 44)
+            }.buttonStyle(.borderless)
+             .accessibilityLabel(soundText("Shuffle playlist"))
+             .accessibilityIdentifier("sound.playlist.shuffle")
+             .disabled(busy || playable.isEmpty)
+            Spacer(minLength: 0)
+            if let run = playlistRun {
+                Text(soundFormat("%lld of %lld in queue", Int64(run.index + 1), Int64(run.order.count)))
+                    .font(.caption.monospacedDigit()).foregroundStyle(palette.mint)
+                    .accessibilityIdentifier("sound.playlist.queue")
+            }
+        }
+    }
+
+    private var playlistMayPlay: Bool {
+        phase == .active && !choosingFile && !managingPlaylists && !showingBatchReceipt &&
+            editing == nil && details == nil && converting == nil && processing == nil && deleting == nil
+    }
+
+    private func startPlaylist(_ list: SoundPlaylists.Playlist, shuffle: Bool) {
+        guard !busy, playlistMayPlay, playlistID == list.id, playlists?[list.id] == list else { return }
+        let available = playlists?.ordered(allSounds, in: list.id) ?? []
+        let ids = available.map(\.id)
+        guard let run = SoundPlaylistPlayback(playlistID: list.id, membership: list.members,
+                                             order: shuffle ? ids.shuffled() : ids),
+              let first = available.first(where: { $0.id == run.ticket.soundID }) else { return }
+        endPlaylist()
+        playlistRun = run
+        player.pause()
+        begin(.playlistPlay(first, run.ticket, automatic: false))
+    }
+
+    private func endPlaylist() {
+        completionGate.cancel()
+        playlistRun = nil
+        player.endPlaylist()
+        if let job, case .playlistPlay = job.work { activeWork?.cancel() }
+    }
+
+    /// Only read-only refresh and an ordinary favorite toggle are safe to
+    /// wait behind. An extremely short sound may also finish before its own
+    /// admitted play request clears; that exact admission is safe to drain.
+    private var completionWork: SoundPlaylistCompletionGate.Work {
+        if dropping { return .blocking }
+        guard let job else { return .idle }
+        switch job.work {
+        case .refresh, .favorite: return .catalogue
+        case .playlistPlay(_, let ticket, _):
+            return playlistRun?.ticket == ticket ? .catalogue : .blocking
+        default: return .blocking
+        }
+    }
+
+    private var completionPermitted: Bool {
+        guard let run = playlistRun, playlistMayPlay, !player.isPlaying,
+              player.audition?.isRepeating != true, player.id == run.ticket.soundID, playlistID == run.playlistID,
+              playlists?[run.playlistID]?.members == run.membership else { return false }
+        return true
+    }
+
+    private func acceptPlaylistCompletion(_ ticket: SoundPlaylistPlayback.Ticket) {
+        let outcome = completionGate.receive(ticket, current: playlistRun?.ticket,
+                                             permitted: completionPermitted, work: completionWork)
+        handleCompletion(outcome)
+    }
+
+    private func drainPlaylistCompletion() {
+        let outcome = completionGate.drain(current: playlistRun?.ticket,
+                                           permitted: completionPermitted, work: completionWork)
+        handleCompletion(outcome)
+    }
+
+    private func handleCompletion(_ outcome: SoundPlaylistCompletionGate.Decision) {
+        switch outcome {
+        case .ignore, .wait: break
+        case .stop: endPlaylist()
+        case .advance(let ticket): advancePlaylist(.forward, after: ticket, automatic: true)
+        }
+    }
+
+    private func advancePlaylist(_ direction: SoundPlaylistPlayback.Direction,
+                                 after ticket: SoundPlaylistPlayback.Ticket, automatic: Bool) {
+        // Old natural completion callbacks are no-ops, not a cancellation
+        // of a newer run started manually in the meantime.
+        guard var run = playlistRun, run.ticket == ticket else { return }
+        guard !busy, playlistMayPlay, playlistID == run.playlistID,
+              let list = playlists?[run.playlistID] else { endPlaylist(); return }
+        let sounds = allSounds
+        guard let next = run.move(direction, after: ticket, membership: list.members,
+                                  available: Set(sounds.map(\.id))),
+              let item = sounds.first(where: { $0.id == next.soundID }) else {
+            if automatic { endPlaylist() }
+            return
+        }
+        completionGate.cancel()
+        playlistRun = run
+        player.pause()
+        begin(.playlistPlay(item, next, automatic: automatic))
     }
 
     private var filters: some View {
@@ -261,12 +448,13 @@ struct SoundShelfView: View {
             Menu {
                 Picker(soundText("Sort"), selection: $sort) {
                     ForEach(Sort.allCases, id: \.self) { value in Text(order(value)).tag(value) }
-                }
+                }.disabled(playlistID != nil)
                 Divider()
                 Button(soundText("Refresh library"), systemImage: "arrow.clockwise") { begin(.refresh) }
                     .disabled(busy)
             } label: {
-                Label(order(sort), systemImage: "arrow.up.arrow.down").font(.subheadline)
+                Label(playlistID == nil ? order(sort) : soundText("Playlist order"), systemImage: "arrow.up.arrow.down").font(.subheadline)
+                    .lineLimit(1)
                     .frame(minWidth: 46, minHeight: 46).contentShape(Rectangle())
             }
             .accessibilityIdentifier("sound.sort")
@@ -369,14 +557,16 @@ struct SoundShelfView: View {
                 .background(palette.raised)
             }
             if player.id != nil {
-                SoundShelfPlayerView(player: player, previous: neighbor(-1, results), next: neighbor(1, results))
+                SoundShelfPlayerView(player: player, previous: neighbor(-1, results), next: neighbor(1, results),
+                                     onStop: endPlaylist)
             }
         }
     }
 
-    private func clearFilters() { tag = nil; favorites = false; query = "" }
+    private func clearFilters() { tag = nil; favorites = false; query = ""; playlistID = nil }
     private func openPicker() {
         guard !busy, !choosingFile else { return }
+        endPlaylist()
         player.pause()
         // Files clears its presentation binding before the result arrives.
         // Reserve this slot until completion, including across activation.
@@ -386,10 +576,17 @@ struct SoundShelfView: View {
 
     private func insertAction(for item: Item) -> (() -> Void)? {
         guard let captured = insertion else { return nil }
-        return { player.stop(); begin(.insert(item, captured)) }
+        return { endPlaylist(); player.stop(); begin(.insert(item, captured)) }
     }
 
     private func neighbor(_ delta: Int, _ items: [Item]) -> (() -> Void)? {
+        if let run = playlistRun, player.id == run.ticket.soundID {
+            let direction: SoundPlaylistPlayback.Direction = delta < 0 ? .backward : .forward
+            guard !busy, let list = playlists?[run.playlistID],
+                  run.candidate(direction, membership: list.members, available: Set(allSounds.map(\.id))) != nil
+            else { return nil }
+            return { advancePlaylist(direction, after: run.ticket, automatic: false) }
+        }
         guard !busy, let current = items.firstIndex(where: { $0.id == player.id }),
               items.indices.contains(current + delta) else { return nil }
         let item = items[current + delta]
@@ -399,7 +596,7 @@ struct SoundShelfView: View {
     private func play(_ item: Item) {
         guard !busy else { return }
         if player.id == item.id { player.togglePlayback() }
-        else { player.pause(); begin(.play(item)) }
+        else { endPlaylist(); player.pause(); begin(.play(item)) }
     }
 
     private func begin(_ work: Work) {
@@ -464,6 +661,14 @@ struct SoundShelfView: View {
             guard !Task.isCancelled, job?.id == step.id, phase == .active else { throw CancellationError() }
             try player.play(url, id: item.id, title: item.title)
             return .played
+        case .playlistPlay(let item, let ticket, let automatic):
+            guard playlistRun?.ticket == ticket, playlistMayPlay else { throw CancellationError() }
+            let url = try await store.url(for: item)
+            guard !Task.isCancelled, job?.id == step.id, playlistMayPlay,
+                  let run = playlistRun, run.ticket == ticket, playlistID == run.playlistID,
+                  playlists?[run.playlistID]?.members == run.membership else { throw CancellationError() }
+            try player.play(url, id: item.id, title: item.title, ticket: ticket, continuationOnly: automatic)
+            return .played
         case .insert(let item, let captured):
             let url = try await store.url(for: item)
             guard !Task.isCancelled, job?.id == step.id, phase == .active else { throw CancellationError() }
@@ -515,14 +720,16 @@ struct SoundShelfView: View {
             guard !Task.isCancelled, job?.id == step.id else { return }
             if let id = player.id {
                 if let row = rows.first(where: { $0.id == id }) { player.updateTitle(row.title, id: id) }
-                else { player.stop() }
+                else { endPlaylist(); player.stop() }
             }
             catalogue = index
             if let tag { self.tag = index.displayTag(matching: tag) }
             loaded = true
         } catch is CancellationError {
+            if case let .playlistPlay(_, ticket, _) = step.work, playlistRun?.ticket == ticket { endPlaylist() }
             return
         } catch {
+            if case let .playlistPlay(_, ticket, _) = step.work, playlistRun?.ticket == ticket { endPlaylist() }
             if !Task.isCancelled, job?.id == step.id { failure = soundIssue(error) }
         }
     }

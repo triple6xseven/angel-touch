@@ -9,6 +9,7 @@ struct SoundShelfPlayerView: View {
     @ObservedObject var player: SoundShelfPlayer
     let previous: (() -> Void)?
     let next: (() -> Void)?
+    let onStop: (() -> Void)?
 
     @Environment(\.editorPalette) private var palette
     @Environment(\.scenePhase) private var scene
@@ -19,10 +20,11 @@ struct SoundShelfPlayerView: View {
 
     private enum LayoutWidth: Equatable, Sendable { case narrow, regular, wide }
 
-    init(player: SoundShelfPlayer, previous: (() -> Void)?, next: (() -> Void)?) {
+    init(player: SoundShelfPlayer, previous: (() -> Void)?, next: (() -> Void)?, onStop: (() -> Void)? = nil) {
         self.player = player
         self.previous = previous
         self.next = next
+        self.onStop = onStop
     }
 
     var body: some View {
@@ -210,7 +212,7 @@ struct SoundShelfPlayerView: View {
     }
 
     private var closeButton: some View {
-        icon("xmark", "Close player", "close", action: player.stop)
+        icon("xmark", "Close player", "close") { onStop?(); player.stop() }
     }
 
     private func icon(_ symbol: String, _ key: String, _ identifier: String,

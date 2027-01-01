@@ -488,7 +488,7 @@ struct TimelineWorkspace: View {
                                 Text("No editable effects or adjustments").font(.subheadline)
                             } else {
                                 ForEach(Array(entry.adjustments.enumerated()),id:\.offset){item in
-                                    Label(adjustmentTitle(item.element),systemImage:"checkmark.circle.fill")
+                                    Label(LocalizedStringKey(item.element.timelineTitleKey),systemImage:"checkmark.circle.fill")
                                         .font(.subheadline).foregroundStyle(palette.mint)
                                 }
                             }
@@ -504,35 +504,6 @@ struct TimelineWorkspace: View {
             }
     }
 
-    private func adjustmentTitle(_ edit:ClipAdjustment)->LocalizedStringKey {
-        switch edit {
-        case .trim:return "Trim"
-        case .crop:return "Crop"
-        case .multiView:return "MultiView"
-        case .colorGrade:return "Color grade"
-        case .chromaKey:return "Green screen"
-        case .cameraMotion:return "Motion"
-        case .privacyMask:return "Privacy mask"
-        case .backgroundRepair:return "Background repair"
-        case .subjectCutout:return "Subject cutout"
-        case .audioMix:return "Audio mix"
-        case .speed:return "Speed"
-        case .velocity:return "Velocity"
-        case .reverse:return "Reverse"
-        case .transitionIn:return "Incoming transition"
-        case .transitionOut:return "Outgoing transition"
-        case .picture(let style):
-            switch style {
-            case .cinematicGlow:return "Cinematic glow"
-            case .rgbSplit:return "RGB split"
-            case .cameraShake:return "Camera shake"
-            case .cameraMotionBlur:return "Camera motion blur"
-            case .filmGrain:return "Film grain"
-            case .lensVignette:return "Lens vignette"
-            case .tiltShift:return "Tilt shift"
-            }
-        }
-    }
 
     private var browser: some View {
         NavigationStack {
@@ -1764,6 +1735,39 @@ private extension TimelineWorkspace {
             case .review: sheet = .review
             case .soundLibrary: sheet = .soundLibrary
             default: sheet = .commands
+            }
+        }
+    }
+}
+
+// The timeline badge and Find results use the same localized edit labels.
+extension ClipAdjustment {
+    var timelineTitleKey: String {
+        switch self {
+        case .trim:return "Trim"
+        case .crop:return "Crop"
+        case .multiView:return "MultiView"
+        case .colorGrade:return "Color grade"
+        case .chromaKey:return "Green screen"
+        case .cameraMotion:return "Motion"
+        case .privacyMask:return "Privacy mask"
+        case .backgroundRepair:return "Background repair"
+        case .subjectCutout:return "Subject cutout"
+        case .audioMix:return "Audio mix"
+        case .speed:return "Speed"
+        case .velocity:return "Velocity"
+        case .reverse:return "Reverse"
+        case .transitionIn:return "Incoming transition"
+        case .transitionOut:return "Outgoing transition"
+        case .picture(let style):
+            switch style {
+            case .cinematicGlow:return "Cinematic glow"
+            case .rgbSplit:return "RGB split"
+            case .cameraShake:return "Camera shake"
+            case .cameraMotionBlur:return "Camera motion blur"
+            case .filmGrain:return "Film grain"
+            case .lensVignette:return "Lens vignette"
+            case .tiltShift:return "Tilt shift"
             }
         }
     }
