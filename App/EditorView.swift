@@ -1882,6 +1882,7 @@ private final class CutDesk: ObservableObject {
               try Data(contentsOf:try await cancelShelf.url(for:cancelItems[0]))==bytes
         else{throw DeskError.selectionChanged}
         let verifiedURL=try await shelf.url(for:item)
+        try await debugPlaylistPreferences(shelf: shelf, first: item, bytes: bytes, scratch: scratch)
         await test.createSequence(title:"Second edit")
         guard let second=test.activeSequenceID,second != first,
               let before=test.sequenceDocument,test.workspaceEpoch != oldEpoch else{throw DeskError.selectionChanged}
@@ -1923,7 +1924,135 @@ private final class CutDesk: ObservableObject {
         guard test.project==groupBefore,test.timelineSession.selectedIDs==selection.ids else{throw DeskError.selectionChanged}
         await test.undo(true)
         guard test.project==plan.projectAfter,test.timelineSession.selectedIDs==plan.after.ids else{throw DeskError.selectionChanged}
-        return "SOUND_SHELF_BATCH_IMPORT_V1: three selected local files, one atomic WAV copy, one duplicate, one invalid, zero unprocessed; cancellation retained one committed copy and skipped the next; original bytes unchanged. | SOUND_SHELF_HOST_V1: stale same-document sequence insertion refused, one independent project audio copy, Undo/Redo, reopened after shelf removal. | CREATOR_BATCH_HOST_V1: production duplicate group and exact sequence-scoped selection Undo/Redo."
+        return "SOUND_SHELF_BATCH_IMPORT_V1: three selected local files, one atomic WAV copy, one duplicate, one invalid, zero unprocessed; cancellation retained one committed copy and skipped the next; original bytes unchanged. | SOUND_PLAYLISTS_V1: actual independent local WAVs, persistent ordered playlist references reloaded, stale preference write refused, missing sound skipped, playlist deletion kept original and remaining library sound. | SOUND_PLAYLIST_PLAYBACK_V1: two real WAV natural finishes, exact completion tickets, ordered advance, end stop, no completion after pause, automatic continuation refused while another explicit player owns playback. | SOUND_PLAYLIST_COMPLETION_V1: real natural finish held behind a benign catalogue refresh, actual favorite write and list reload, one exact-ticket drain; next real sound completed. | SOUND_SHELF_HOST_V1: stale same-document sequence insertion refused, one independent project audio copy, Undo/Redo, reopened after shelf removal. | CREATOR_BATCH_HOST_V1: production duplicate group and exact sequence-scoped selection Undo/Redo."
+    }
+
+    private func debugPlaylistPreferences(shelf: SoundShelfStore, first: SoundShelf.Item,
+                                          bytes: Data, scratch: URL) async throws {
+        // Use an isolated preferences domain and a second valid WAV with a
+        // different PCM byte. Never read or modify the user's preferences.
+        let suite = "Angel-Playlist-Smoke-" + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else { throw DeskError.selectionChanged }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        guard bytes.count > 48 else { throw DeskError.selectionChanged }
+        var variant = bytes; variant[48] ^= 1
+        let source = scratch.appendingPathComponent("Playlist variant.wav")
+        try variant.write(to: source, options: .withoutOverwriting)
+        let second = try await shelf.add(source, title: "Playlist variant")
+        let playlist = UUID()
+        let original = try SoundPlaylistPreferences.update(Data(), defaults: defaults) {
+            _ = try $0.create(name: "Drive", id: playlist, members: [first.id, second.id])
+        }
+        let edited = try SoundPlaylistPreferences.update(original, defaults: defaults) {
+            try $0.move(in: playlist, from: IndexSet(integer: 1), to: 0)
+        }
+        guard let reopened = UserDefaults(suiteName: suite),
+              let stored = reopened.data(forKey: SoundPlaylistPreferences.key),
+              stored == edited else { throw DeskError.selectionChanged }
+        let book = try SoundPlaylistPreferences.decode(stored)
+        let available = try await shelf.list()
+        guard book.ordered(available, in: playlist).map(\.id) == [second.id, first.id],
+              try Data(contentsOf: try await shelf.url(for:first)) == bytes,
+              try Data(contentsOf: try await shelf.url(for:second)) == variant else { throw DeskError.selectionChanged }
+        do {
+            _ = try SoundPlaylistPreferences.update(original, defaults: reopened) { try $0.delete(playlist) }
+            throw DeskError.selectionChanged
+        } catch SoundShelf.Issue.stale {}
+        guard reopened.data(forKey: SoundPlaylistPreferences.key) == edited else { throw DeskError.selectionChanged }
+        try await debugPlaylistPlayback(shelf: shelf, first: first, second: second, playlist: playlist)
+        let currentRows = try await shelf.list()
+        guard let currentSecond = currentRows.first(where: { $0.id == second.id })
+        else { throw DeskError.selectionChanged }
+        try await shelf.remove(currentSecond)
+        let remaining = try await shelf.list()
+        guard book.ordered(remaining, in: playlist).map(\.id) == [first.id],
+              book[playlist]?.members == [second.id, first.id] else { throw DeskError.selectionChanged }
+        let deleted = try SoundPlaylistPreferences.update(edited, defaults: reopened) { try $0.delete(playlist) }
+        guard try SoundPlaylistPreferences.decode(deleted).playlists.isEmpty,
+              try await shelf.list() == [first],
+              try Data(contentsOf: try await shelf.url(for:first)) == bytes,
+              try Data(contentsOf: source) == variant else { throw DeskError.selectionChanged }
+        let corrupt = Data([0])
+        reopened.set(corrupt, forKey: SoundPlaylistPreferences.key)
+        do {
+            _ = try SoundPlaylistPreferences.update(corrupt, defaults: reopened) { _ = try $0.create(name: "Unexpected") }
+            throw DeskError.selectionChanged
+        } catch SoundShelf.Issue.corrupt {}
+        guard reopened.data(forKey: SoundPlaylistPreferences.key) == corrupt else { throw DeskError.selectionChanged }
+    }
+
+    private func debugPlaylistPlayback(shelf: SoundShelfStore, first: SoundShelf.Item,
+                                       second: SoundShelf.Item, playlist: UUID) async throws {
+        let a = try await shelf.url(for: first), b = try await shelf.url(for: second)
+        let ids = [first.id, second.id]
+        guard var run = SoundPlaylistPlayback(playlistID: playlist, membership: ids, order: ids) else {
+            throw DeskError.selectionChanged
+        }
+        let player = SoundShelfPlayer()
+        let other = SoundShelfPlayer()
+        defer { player.stop(); other.stop() }
+        let firstTicket = run.ticket
+        // Explicit barrier: the favorite request exists before playback, and
+        // cannot finish until the actual decoder completion has been admitted.
+        let (refresh, releaseRefresh) = AsyncStream<Void>.makeStream()
+        let favoriteWork = Task { @MainActor in
+            for await _ in refresh {
+                try Task.checkCancellation()
+                return try await shelf.update(second, title: second.title, tags: second.tags, favorite: !second.favorite)
+            }
+            throw CancellationError()
+        }
+        defer { releaseRefresh.finish(); favoriteWork.cancel() }
+        try player.play(a, id: first.id, title: first.title, at: max(0, first.duration - 0.3), ticket: firstTicket)
+        for _ in 0..<120 where player.finishedTicket != firstTicket {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard player.finishedTicket == firstTicket, !player.isPlaying else { throw DeskError.selectionChanged }
+        // Model the exact benign catalogue admission across the real decoder
+        // finish, then perform a genuine favorite write and list reload.
+        var gate = SoundPlaylistCompletionGate()
+        guard gate.receive(firstTicket, current: run.ticket, permitted: true, work: .catalogue) == .wait,
+              gate.drain(current: run.ticket, permitted: true, work: .catalogue) == .wait
+        else { throw DeskError.selectionChanged }
+        releaseRefresh.yield(())
+        releaseRefresh.finish()
+        let updated = try await favoriteWork.value
+        let catalogue = try await shelf.list()
+        guard catalogue.contains(updated),
+              gate.drain(current: run.ticket, permitted: true, work: .idle) == .advance(firstTicket),
+              gate.drain(current: run.ticket, permitted: true, work: .idle) == .ignore,
+              let next = run.move(.forward, after: firstTicket, membership: ids, available: Set(catalogue.map(\.id))),
+              next.soundID == second.id else { throw DeskError.selectionChanged }
+        _ = try await shelf.update(updated, title: updated.title, tags: updated.tags, favorite: second.favorite)
+        // The outer fixture removes by the current record after the metadata edits.
+
+        // A competing explicit play must never be displaced by automatic
+        // continuation after the first track's successful natural finish.
+        try other.play(a, id: first.id, title: first.title)
+        do {
+            try player.play(b, id: second.id, title: second.title, ticket: next, continuationOnly: true)
+            throw DeskError.selectionChanged
+        } catch {
+            guard other.isPlaying, player.id != second.id else { throw DeskError.selectionChanged }
+        }
+        other.stop()
+        try player.play(b, id: second.id, title: second.title, at: max(0, second.duration - 0.3),
+                        ticket: next, continuationOnly: true)
+        for _ in 0..<120 where player.finishedTicket != next {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard player.finishedTicket == next, !player.isPlaying,
+              run.move(.forward, after: next, membership: ids, available: Set(ids)) == nil
+        else { throw DeskError.selectionChanged }
+
+        // Pausing ahead of the terminal sample must not emit a finish ticket.
+        guard let paused = SoundPlaylistPlayback(playlistID: playlist, membership: ids, order: ids) else {
+            throw DeskError.selectionChanged
+        }
+        try player.play(a, id: first.id, title: first.title, at: max(0, first.duration - 0.8), ticket: paused.ticket)
+        player.pause()
+        try await Task.sleep(for: .milliseconds(950))
+        guard player.finishedTicket == nil, !player.isPlaying else { throw DeskError.selectionChanged }
     }
 
     func debugSequenceWorkspace() async throws -> String {
