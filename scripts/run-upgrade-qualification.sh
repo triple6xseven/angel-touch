@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Optional dedicated qualification on an existing macOS runner. Creates and
+# deletes only its own disposable Simulator; does not alter the regular CI gate.
+set -euo pipefail
+[[ $# -eq 4 ]] || { echo "Usage: $0 candidate.app output-directory runtime-id device-type-id" >&2; exit 2; }
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+APP=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+mkdir -p "$2"; OUT=$(cd "$2" && pwd)
+RUNTIME=$3; DEVICE_TYPE=$4
+BUNDLE=io.github.triple6xseven.zxctouch
+BASELINE=313d6f22bf30c510c49f671dace7a0929d3ed6ad
+[[ "$(uname -s)" == Darwin && -f "$APP/AngelTouch" && -f "$APP/Info.plist" ]] || { echo 'A built macOS Simulator app is required.' >&2; exit 2; }
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" == "$BUNDLE" ]]
+# Shallow CI callers must explicitly fetch the pinned source before invoking.
+# No network or substitute baseline is selected by this script.
+git -C "$ROOT" cat-file -e "$BASELINE^{commit}" || { echo "Pinned Build297 source is not available; fetch $BASELINE first." >&2; exit 2; }
+[[ ! -e "$OUT/upgrade-before.json" && ! -e "$OUT/Angel-native-upgrade.xcresult" ]]
+SCRATCH=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/angel-upgrade.XXXXXX")
+DEVICE=""
+cleanup() {
+  if [[ -n "$DEVICE" ]]; then
+    xcrun simctl shutdown "$DEVICE" >/dev/null 2>&1 || true
+    xcrun simctl delete "$DEVICE" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$SCRATCH"
+}
+trap cleanup EXIT
+mkdir "$SCRATCH/baseline"
+git -C "$ROOT" archive "$BASELINE" | tar -xf - -C "$SCRATCH/baseline"
+(
+  cd "$SCRATCH/baseline"
+  bash scripts/generate-xcode-project.sh
+  xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouch -configuration Debug \
+    -destination 'generic/platform=iOS Simulator' -derivedDataPath "$SCRATCH/old-build" \
+    CURRENT_PROJECT_VERSION=297 CODE_SIGNING_ALLOWED=NO build
+) 2>&1 | tee "$OUT/upgrade-baseline-build.log"
+OLD="$SCRATCH/old-build/Build/Products/Debug-iphonesimulator/AngelTouch.app"
+test -f "$OLD/AngelTouch"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$OLD/Info.plist")" == "$BUNDLE" ]]
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$OLD/Info.plist")" == 297 ]]
+printf 'rebuilt-simulator-baseline=%s\ncandidate-source=%s\ncandidate-tree=%s\nruntime=%s\n' \
+  "$BASELINE" "$(git -C "$ROOT" rev-parse HEAD)" "$(git -C "$ROOT" rev-parse HEAD^{tree})" "$RUNTIME" > "$OUT/upgrade-build-identity.txt"
+shasum -a 256 "$OLD/AngelTouch" "$APP/AngelTouch" >> "$OUT/upgrade-build-identity.txt"
+DEVICE=$(xcrun simctl create "Angel Touch Upgrade CI ${RANDOM}" "$DEVICE_TYPE" "$RUNTIME")
+xcrun simctl boot "$DEVICE"
+xcrun simctl bootstatus "$DEVICE" -b
+xcrun simctl install "$DEVICE" "$OLD"
+DATA=$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE" data)
+wait_count() {
+  python3 - "$DATA" "$1" <<'PY'
+import pathlib, sys, time
+root = pathlib.Path(sys.argv[1]) / 'Library' / 'Application Support' / 'ZXCWorkspace'
+expected = int(sys.argv[2])
+for _ in range(180):
+    found = list(root.glob('draft-*.json'))
+    if len(found) == expected and all(p.stat().st_size > 0 for p in found):
+        sys.exit(0)
+    if len(found) > expected:
+        sys.exit('Unexpected extra baseline drafts')
+    time.sleep(1)
+sys.exit('Old app did not persist its fixture')
+PY
+}
+# These two existing Build297 debug routes use its native importer and save
+# routines to write real photo/video projects, not files fabricated by the new app.
+xcrun simctl launch "$DEVICE" "$BUNDLE" --angel-activity-dock-ui-test
+wait_count 1
+xcrun simctl terminate "$DEVICE" "$BUNDLE"
+xcrun simctl launch "$DEVICE" "$BUNDLE" --angel-gesture-ui-test
+wait_count 2
+xcrun simctl terminate "$DEVICE" "$BUNDLE"
+python3 "$ROOT/scripts/verify_upgrade_fixtures.py" capture "$DATA" "$OUT/upgrade-before.json"
+# This is the actual installation boundary: no uninstall, erase or container copy.
+xcrun simctl install "$DEVICE" "$APP"
+[[ "$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE" data)" == "$DATA" ]]
+python3 "$ROOT/scripts/verify_upgrade_fixtures.py" verify "$DATA" "$OUT/upgrade-before.json" > "$OUT/upgrade-after-install.json"
+xcrun simctl launch "$DEVICE" "$BUNDLE" --angel-picker-seed
+python3 - "$DATA/tmp/angel-picker-seed/ready" <<'PY'
+import pathlib, sys, time
+p=pathlib.Path(sys.argv[1])
+for _ in range(180):
+    if p.is_file() and p.read_text()=='ready': sys.exit(0)
+    time.sleep(1)
+sys.exit('Candidate photo seed failed')
+PY
+xcrun simctl addmedia "$DEVICE" "$DATA/tmp/angel-picker-seed/QA-no-border.png"
+xcrun simctl addmedia "$DEVICE" "$DATA/tmp/angel-picker-seed/QA-motion.mov"
+xcrun simctl terminate "$DEVICE" "$BUNDLE"
+UI_DERIVED_DATA=$(cd "$(dirname "$APP")/../../.." && pwd)
+cd "$ROOT"
+xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouchUpgrade -configuration Debug \
+  -destination "id=$DEVICE" -derivedDataPath "$UI_DERIVED_DATA" \
+  -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
+  -resultBundlePath "$OUT/Angel-native-upgrade.xcresult" \
+  -only-testing:AngelTouchUpgradeUITests/UpgradePlaybackTests/testNativeInPlaceUpgradeOldProjectsAndFreshImport \
+  CODE_SIGNING_ALLOWED=NO test 2>&1 | tee "$OUT/Angel-native-upgrade.log"
+grep -E 'testNativeInPlaceUpgradeOldProjectsAndFreshImport.*passed' "$OUT/Angel-native-upgrade.log"
+[[ "$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE" data)" == "$DATA" ]]
+python3 "$ROOT/scripts/verify_upgrade_fixtures.py" verify "$DATA" "$OUT/upgrade-before.json" > "$OUT/upgrade-after-open.json"
+python3 "$ROOT/scripts/verify_upgrade_fixtures.py" receipt "$DATA" "$OUT/upgrade-before.json" \
+  --log "$OUT/Angel-native-upgrade.log" > "$OUT/upgrade-receipt.json"
