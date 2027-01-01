@@ -47,7 +47,7 @@ final class DirectorRhythmPlannerTests: XCTestCase {
         let evidence = try XCTUnwrap(DirectorEvidence(scope: scope, tape: tape, captions: nil, quality: quality))
         let shots = [shot(range(0,2400)), shot(range(3600,2400), fixed: true), shot(range(7200,3900), fixed: true)]
         let baseline = DirectorDraft(scope: scope, mode: .cinematicMusic, budget: .seconds15,
-            selection: .init(pinned: Set(shots.dropFirst().map(\.range))), alternatives: shots, shots: shots)
+            selection: .init(pinned: Set(shots.dropFirst().map(\.range))), alternatives: shots, shots: shots, evidenceSnapshot: evidence)
         let audio = MediaAsset(filename: "pulse.wav", kind: .audio, durationTicks: 8700)
         let bed = Clip(assetID: audio.id, sourceDurationTicks: 8700, track: 1)
         let soundScope = try XCTUnwrap(DirectorSoundtrackScope(asset: audio, clip: bed))
@@ -158,7 +158,7 @@ final class DirectorRhythmPlannerTests: XCTestCase {
         var shots = (0..<5).map { i in shot(range(Int64(i)*3600+600, 1800), fixed: i == 4) }
         let pin = shots[4].range
         let before = DirectorDraft(scope: scope, mode: .cinematicMusic, budget: .seconds15,
-                                   selection: .init(pinned: [pin]), alternatives: shots, shots: shots)
+                                   selection: .init(pinned: [pin]), alternatives: shots, shots: shots, evidenceSnapshot: evidence)
         let audio = MediaAsset(filename: "diagnostic.wav", kind: .audio, durationTicks: 9000)
         let bed = Clip(assetID: audio.id, sourceDurationTicks: 9000, track: 1)
         let audioScope = try XCTUnwrap(DirectorSoundtrackScope(asset: audio, clip: bed))
@@ -188,7 +188,7 @@ final class DirectorRhythmPlannerTests: XCTestCase {
         shots[0] = DirectorShot(range: shots[0].range, representativeTick: shots[0].representativeTick,
                                 score: 0.9, reasons: [.corroboratedActivity, .eventAnchor])
         let protected = DirectorDraft(scope: scope, mode: .cinematicMusic, budget: .seconds15,
-                                      selection: .init(pinned: [pin]), alternatives: shots, shots: shots)
+                                      selection: .init(pinned: [pin]), alternatives: shots, shots: shots, evidenceSnapshot: evidence)
         let safe = try DirectorRhythmPlanner.refine(baseline: protected, evidence: evidence, soundtrack: projected)
         XCTAssertEqual(safe.shots.first?.range, shots[0].range)
     }
@@ -200,7 +200,7 @@ final class DirectorRhythmPlannerTests: XCTestCase {
         let evidence = try XCTUnwrap(DirectorEvidence(scope: scope, tape: tape, captions: []))
         let shots = [shot(range(0,1800)), shot(range(3600,1800))]
         let draft = DirectorDraft(scope: scope, mode: .cinematicMusic, budget: .seconds15,
-                                  selection: .init(), alternatives: shots, shots: shots)
+                                  selection: .init(), alternatives: shots, shots: shots, evidenceSnapshot: evidence)
         let audio = MediaAsset(filename: "owned.wav", kind: .audio, durationTicks: 6000)
         let bed = Clip(assetID: audio.id, sourceStartTicks: 600, sourceDurationTicks: 3000,
                        timelineStartTicks: 5000, track: 1)
@@ -333,7 +333,7 @@ final class DirectorRhythmPlannerTests: XCTestCase {
             captions: [.init(startTicks: 2300, durationTicks: 200, text: "Edited cue")]))
         let shots = [shot(range(600,1800)), shot(range(3600,1800))]
         let stale = DirectorDraft(scope: scope, mode: .cinematicMusic, budget: .seconds15,
-                                  selection: .init(), alternatives: shots, shots: shots)
+                                  selection: .init(), alternatives: shots, shots: shots, evidenceSnapshot: evidence)
         let audio = MediaAsset(filename: "owned.wav", kind: .audio, durationTicks: 6000)
         let bed = Clip(assetID: audio.id, sourceDurationTicks: 6000, track: 1)
         let audioScope = try XCTUnwrap(DirectorSoundtrackScope(asset: audio, clip: bed))
@@ -342,7 +342,7 @@ final class DirectorRhythmPlannerTests: XCTestCase {
         XCTAssertThrowsError(try DirectorRhythmPlanner.refine(baseline: stale, evidence: evidence, soundtrack: projected))
         let huge = shot(DirectorRange(start: 0,end: Int64.max)!)
         let malformed = DirectorDraft(scope: scope, mode: .cinematicMusic, budget: .seconds15,
-                                      selection: .init(), alternatives: [huge], shots: [huge,huge])
+                                      selection: .init(), alternatives: [huge], shots: [huge,huge], evidenceSnapshot: evidence)
         XCTAssertThrowsError(try DirectorRhythmPlanner.refine(baseline: malformed, evidence: evidence, soundtrack: projected))
     }
 

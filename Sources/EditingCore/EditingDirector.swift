@@ -41,6 +41,9 @@ public struct DirectorDraft: Equatable, Sendable {
     public let selection: DirectorSelection
     public let alternatives: [DirectorShot]
     public let shots: [DirectorShot]
+    /// Immutable, bounded planning evidence. Arrays share storage with the scan
+    /// until copied; source scope alone cannot identify a changed observation.
+    let evidenceSnapshot: DirectorEvidence
     public var durationTicks: Int64 { shots.reduce(0) { $0 + $1.range.duration } }
     public var shortfallTicks: Int64 { budget.ticks - durationTicks }
 
@@ -366,7 +369,8 @@ public enum EditingDirector {
         try Task.checkCancellation()
         let shots = (fixed + selected.map { shortlist[$0] }).sorted { $0.range.start < $1.range.start }
         return DirectorDraft(scope: e.scope, mode: mode, budget: budget, selection: selection,
-                             alternatives: (fixed + alternativePool).sorted { $0.range.start < $1.range.start }, shots: shots)
+                             alternatives: (fixed + alternativePool).sorted { $0.range.start < $1.range.start }, shots: shots,
+                             evidenceSnapshot: e)
     }
 
     /// Reuse the exact existing bounded optimizer twice. Duration-only
@@ -421,6 +425,7 @@ public enum EditingDirector {
                                   score: new.score, reasons: new.reasons + [.userPinned])
         return DirectorDraft(scope: draft.scope, mode: draft.mode, budget: draft.budget,
                              selection: selection, alternatives: draft.alternatives,
-                             shots: (kept + [pinned]).sorted { $0.range.start < $1.range.start })
+                             shots: (kept + [pinned]).sorted { $0.range.start < $1.range.start },
+                             evidenceSnapshot: draft.evidenceSnapshot)
     }
 }

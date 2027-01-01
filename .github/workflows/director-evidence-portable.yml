@@ -17,6 +17,10 @@ jobs:
       - name: Reproduce historical recovery and montage failures
         run: |
           set -eu
+          previous=07fd8c2a6e9400173390d722aadb02eb9a85542e
+          for file in Sources/EditingCore/DirectorRhythmPlanner.swift Tests/EditingCoreTests/DirectorRhythmPlannerTests.swift Tests/EditingCoreTests/DirectorRhythmReviewTests.swift; do
+            git -c safe.directory="$PWD" show "$previous:$file" > "$file"
+          done
           old=51ce0269c13f18f13dd2ada50263eae5dae47401
           for file in BatchCutoutDiskStore EditingDirector DirectorRhythmReview DirectorRhythmMontage; do
             git -c safe.directory="$PWD" show "$old:Sources/EditingCore/$file.swift" > "Sources/EditingCore/$file.swift"
@@ -28,6 +32,14 @@ jobs:
           for name in testNoncanonicalPendingNamesNeverConferOwnership testNewCaptionCrossingOldRefinedBoundaryRefusesReview testReviewRefusesAppendEndOverflowBeforeOfferingApply; do
             grep -E "Test Case .*$name.*failed" /tmp/director-before.log
           done
-          git -c safe.directory="$PWD" restore --source=HEAD -- Sources/EditingCore/BatchCutoutDiskStore.swift Sources/EditingCore/EditingDirector.swift Sources/EditingCore/DirectorRhythmReview.swift Sources/EditingCore/DirectorRhythmMontage.swift
+          git -c safe.directory="$PWD" restore --source="$previous" -- Sources/EditingCore/BatchCutoutDiskStore.swift Sources/EditingCore/EditingDirector.swift Sources/EditingCore/DirectorRhythmReview.swift Sources/EditingCore/DirectorRhythmMontage.swift
+          # Exact previous planner and baseline, with the new API-level test.
+          if swift test --filter testReanalysisCannotReuseObsoleteShotReasonsOrScores > /tmp/director-stale-before.log 2>&1; then
+            cat /tmp/director-stale-before.log; exit 1
+          fi
+          cat /tmp/director-stale-before.log
+          grep -E 'Test Case .*testReanalysisCannotReuseObsoleteShotReasonsOrScores.*failed' /tmp/director-stale-before.log
+          test "$(grep -c 'XCTAssertThrowsError failed: did not throw error' /tmp/director-stale-before.log)" -eq 6
+          git -c safe.directory="$PWD" restore --source=HEAD -- Sources/EditingCore/EditingDirector.swift Sources/EditingCore/DirectorRhythmPlanner.swift Tests/EditingCoreTests/DirectorRhythmPlannerTests.swift Tests/EditingCoreTests/DirectorRhythmReviewTests.swift
           git -c safe.directory="$PWD" diff --exit-code
       - run: swift test

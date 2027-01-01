@@ -16,7 +16,7 @@ final class DirectorRhythmReviewTests: XCTestCase {
                          reasons: i == 0 ? [.visualQuality] : [.userPinned])
         }
         let baseline = DirectorDraft(scope: scope, mode: .cinematicMusic, budget: .seconds15,
-            selection: .init(pinned: Set(ranges.dropFirst())), alternatives: shots, shots: shots)
+            selection: .init(pinned: Set(ranges.dropFirst())), alternatives: shots, shots: shots, evidenceSnapshot: evidence)
         let audio = MediaAsset(filename: "pulse.wav", kind: .audio, durationTicks: soundDuration)
         let bed = Clip(assetID: audio.id, sourceDurationTicks: soundDuration, track: 1)
         let soundScope = try XCTUnwrap(DirectorSoundtrackScope(asset: audio, clip: bed))

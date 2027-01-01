@@ -28,3 +28,13 @@ Native mounts, file-identity revalidation and the v14 dynamic-caption codec
 remain separate integrator tasks. No Mac job is triggered by this branch.
 
 Additional guards: direct baseline and rhythm builders reject cuts through newly edited caption groups; the rhythm builder rejects overflowing absolute append endpoints. Cutout recovery and discard recognize only exact generated item directory names (not permissive UUID spellings or omitted separators); interrupted receipt writes remain in a known private pending path. No filesystem power-loss or native decoding claim.
+
+Rhythm refinement now binds each generated, manually reviewed or replaced draft
+to the exact immutable, canonical DirectorEvidence used to score it. A same-scope
+rescan with missing or degraded observations cannot reuse obsolete reasons or
+scores; it must rebuild the baseline explicitly. Equivalent re-admission of
+the same observations is accepted. Value-semantic arrays can share their storage
+with the existing bounded scan; this is not a new scan, persisted cache, byte
+identity check or device memory benchmark. Native file/host revision checks
+remain mandatory. The isolated test compares all three draft paths on missing
+and degraded quality against the pinned previous planner.

@@ -248,7 +248,8 @@ public enum DirectorRhythmPlanner {
                                score: score, reasons: reasons))
         }
         return DirectorDraft(scope: evidence.scope, mode: .cinematicMusic, budget: budget,
-                             selection: selection, alternatives: shots, shots: shots)
+                             selection: selection, alternatives: shots, shots: shots,
+                             evidenceSnapshot: evidence)
     }
 
     /// New draft generation applies a pacing preset to the existing visual
@@ -271,6 +272,9 @@ public enum DirectorRhythmPlanner {
                               soundtrack: DirectorSoundtrackProjection,
                               pacing: DirectorPacing = .balanced) throws -> DirectorRhythmProposal {
         try Task.checkCancellation()
+        // Original shot scores and reasons belong to exactly the observations
+        // that produced the baseline. Do not mix them with a later scan.
+        guard baseline.evidenceSnapshot == evidence else { throw DirectorError.staleSource }
         let protection = evidence.speech + evidence.discontinuities
         guard baseline.scope == evidence.scope, baseline.scope.assetID != soundtrack.sourceScope.assetID,
               baseline.shots.count <= maximumChoices, baseline.selection.pinned.count <= maximumChoices,
