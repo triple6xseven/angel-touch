@@ -271,15 +271,18 @@ struct StudioControls: View {
             }
             HStack(spacing: 6) {
                 cropAction("Rotate",icon:"rotate.right") { session.change { $0.edit.rotateCropClockwise() } }
+                    .accessibilityIdentifier("photo.crop.rotate")
                 cropAction("Flip",icon:"arrow.left.and.right.righttriangle.left.righttriangle.right") {
                     session.change { $0.edit.flipCropHorizontally() }
                 }
+                    .accessibilityIdentifier("photo.crop.flip")
                 cropAction("Reset",icon:"scope") {
                     session.change {
                         $0.edit.crop = .original; $0.edit.freeCrop = nil
                         $0.edit.offsetX = 0; $0.edit.offsetY = 0; $0.edit.zoom = 1
                     }
                 }
+                    .accessibilityIdentifier("photo.crop.reset")
             }
             if session.edit.crop != .free {
                 slider("Zoom", \.zoom, 1...4, reset: 1)

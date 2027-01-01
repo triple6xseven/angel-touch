@@ -122,6 +122,7 @@ struct ActivityDockItem: Identifiable {
             if let message = crops.issue { detail.append(NSLocalizedString(message, comment: "")) }
             if status.uncertain { detail.append(actText("Check Photos before saving again.")) }
             if status.ready > 0 { detail.append(actFormat("Crops ready · %lld", Int64(status.ready))) }
+            if status.noBorder > 0 { detail.append(String(localized:"\(status.noBorder) photos need no border crop")) }
             if status.failed > 0 { detail.append(actFormat("Could not check · %lld", Int64(status.failed))) }
             var pause: Action?
             if status.canPause, let id = batch?.id {

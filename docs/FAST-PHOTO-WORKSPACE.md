@@ -15,6 +15,30 @@ derived from the unsaved recipes instead of the currently displayed photo.
 The large recoverable Fast Crop
 queue (up to 50) remains accessible from the same Home card.
 
+
+## Large queue review — next qualification
+
+Tap **Review photos** or any owned result row to compare the original and
+cropped output. Compare adapts to portrait/landscape, with full original or
+cropped preview available independently. Previous/next follows the original
+selection order and skips entries without an owned source or currently saving.
+An unchanged or unverified photo has its original preview only. Review neither
+writes Photos nor retries a save. The existing per-row manual edit and share
+buttons remain available when leaving review. Include or exclude individual
+ready outputs from **Save N selected copies** without deleting their local
+results. This session-only selection is separate from original edits. Copy
+admission captures the exact ordered IDs and journal before requesting Photos
+permission; an interrupted save quarantines only that admitted subset.
+
+Only one 960px-bounded preview pair is retained. The actor validates the exact
+journal, private regular file, byte count and oriented dimensions before
+previewing; a stale selection or unavailable local file cannot display another
+row's result. The preview uses the same source frame index as the border scan.
+Native acceptance requires actual original 320×180 and cropped 320×167 pixels,
+no-border original-only, stale-save rejection, and mounted next/previous/Done
+navigation through a disposable queue. Portable navigation tests are green;
+new native evidence is required before release.
+
 A session-owned serial Vision worker uses the existing MagneticCutout adapter
 and PhotoRenderer, rather than a second segmentation engine. Owned 8-bit grayscale matte PNGs are keyed by immutable source and
 subject selection. The ten all-subject results have a reserved budget,

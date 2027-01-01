@@ -1001,3 +1001,43 @@
 "Choose missing photos again" = "Choose missing photos again";
 "Check selected replacements" = "Check selected replacements";
 "%lld / %lld resolved" = "%lld / %lld resolved";
+"Review photo before saving" = "Review photo before saving";
+"Review photo %lld" = "Review photo %lld";
+"Original only" = "Original only";
+"Compare" = "Compare";
+"Review display" = "Review display";
+"Preview unavailable for this local photo" = "Preview unavailable for this local photo";
+"Preparing preview" = "Preparing preview";
+"Previous photo" = "Previous photo";
+"Next photo" = "Next photo";
+"Review only. Originals and saved copies are unchanged." = "Review only. Originals and saved copies are unchanged.";
+"Review crops" = "Review crops";
+"Review %lld photos" = "Review %lld photos";
+"Include in copy save" = "Include in copy save";
+"Include all copies" = "Include all copies";
+"%lld excluded from copy save" = "%lld excluded from copy save";
+"Copy selection lasts during this session. Original edits are a separate action." = "Copy selection lasts during this session. Original edits are a separate action.";
+"Save %lld selected copies" = "Save %lld selected copies";
+"Included" = "Included";
+"Excluded" = "Excluded";
+
+"The last project did not finish opening. Open Projects to retry or create a backup." = "The last project did not finish opening. Open Projects to retry or create a backup.";
+"Last opening interrupted · Retry or create a backup" = "Last opening interrupted · Retry or create a backup";
+
+"Preparing crop queue" = "Preparing crop queue";
+"Continue in background" = "Continue in background";
+"Check %lld photos" = "Check %lld photos";
+"%lld photos need no border crop" = "%lld photos need no border crop";
+"Crop queue · %lld/%lld checked" = "Crop queue · %lld/%lld checked";
+"Crop queue · Review issue" = "Crop queue · Review issue";
+"Save a photo project" = "Save a photo project";
+"Saving to Projects adds the rendered photo as a still clip. The video preview fills transparent areas with black." = "Saving to Projects adds the rendered photo as a still clip. The video preview fills transparent areas with black.";
+"The photo's project has changed. Share the photo or open Photo Studio again." = "The photo's project has changed. Share the photo or open Photo Studio again.";
+"Finish the current project task, then retry saving the photo." = "Finish the current project task, then retry saving the photo.";
+
+"Pinch to magnify the preview. Drag with two fingers to move the enlarged photo." = "Pinch to magnify the preview. Drag with two fingers to move the enlarged photo.";
+"Fit photo" = "Fit photo";
+"Finishing cancellation of the previous media task" = "Finishing cancellation of the previous media task";
+"Retrying preview" = "Retrying preview";
+"Video preview unavailable. Your project is saved." = "Video preview unavailable. Your project is saved.";
+"Retry preview" = "Retry preview";

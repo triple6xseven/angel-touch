@@ -87,11 +87,14 @@ private final class TransportClock: ObservableObject {
         let itemID: ObjectIdentifier?
         let playing: Bool
         let canPlay: Bool
+        let failed: Bool
     }
 
-    @Published private(set) var snapshot = Snapshot(tick: nil, itemID: nil, playing: false, canPlay: false)
+    @Published private(set) var snapshot = Snapshot(tick: nil, itemID: nil, playing: false, canPlay: false, failed:false)
     private weak var player: AVPlayer?
     private var observation: TransportObservation?
+    private var itemStatus: NSKeyValueObservation?
+    private var observedItemID: ObjectIdentifier?
     private var generation = UUID()
     private var lastPeriodicUpdate: TimeInterval = -.infinity
     private var trailingRefreshPending = false
@@ -139,12 +142,25 @@ private final class TransportClock: ObservableObject {
 
     func refresh() {
         if let player, let current = player.currentItem {
+            let identity=ObjectIdentifier(current)
+            if identity != observedItemID {
+                itemStatus?.invalidate()
+                observedItemID=identity
+                let token=generation
+                itemStatus=current.observe(\.status,options:[.new]) { [weak self] item,_ in
+                    Task { @MainActor in
+                        guard let self,self.generation==token,self.player?.currentItem === item else {return}
+                        self.refresh()
+                    }
+                }
+            }
             let next = Snapshot(tick: TransportTicks.fromPlayerTime(player.currentTime()),
-                                itemID: ObjectIdentifier(current),
+                                itemID: identity,
                                 playing: player.timeControlStatus != .paused,
-                                canPlay: current.status != .failed)
+                                canPlay: current.status != .failed,failed:current.status == .failed)
             if next != snapshot { snapshot = next }
         } else {
+            itemStatus?.invalidate();itemStatus=nil;observedItemID=nil
             setEmpty()
         }
     }
@@ -154,12 +170,13 @@ private final class TransportClock: ObservableObject {
         lastPeriodicUpdate = -.infinity
         trailingRefreshPending = false
         observation = nil
+        itemStatus?.invalidate();itemStatus=nil;observedItemID=nil
         player = nil
         setEmpty()
     }
 
     private func setEmpty() {
-        let empty = Snapshot(tick: nil, itemID: nil, playing: false, canPlay: false)
+        let empty = Snapshot(tick: nil, itemID: nil, playing: false, canPlay: false, failed:false)
         if empty != snapshot { snapshot = empty }
     }
 }
@@ -176,14 +193,17 @@ struct EditorTransport: View {
     let seekPending: Bool
     let compact: Bool
     let seek: (Int64) -> Void
+    let retryPreview: (() -> Void)?
 
     init(player: AVPlayer, durationTicks: Int64, seekPending: Bool,
-         compact: Bool = false, seek: @escaping (Int64) -> Void) {
+         compact: Bool = false, seek: @escaping (Int64) -> Void,
+         retryPreview:(() -> Void)?=nil) {
         self.player = player
         self.durationTicks = durationTicks
         self.seekPending = seekPending
         self.compact = compact
         self.seek = seek
+        self.retryPreview=retryPreview
     }
 
     @StateObject private var clock = TransportClock()
@@ -208,7 +228,17 @@ struct EditorTransport: View {
 
     var body: some View {
         Group {
-            if compact && !typeSize.isAccessibilitySize {
+            if clock.snapshot.failed {
+                VStack(alignment:.leading,spacing:4) {
+                    Label("Video preview unavailable. Your project is saved.",systemImage:"exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let retryPreview {
+                        Button("Retry preview",systemImage:"arrow.clockwise",action:retryPreview)
+                            .buttonStyle(.bordered).frame(minHeight:44)
+                            .accessibilityIdentifier("preview.retry")
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading)
+            } else if compact && !typeSize.isAccessibilitySize {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
                         playControl.frame(width: 48)
@@ -448,3 +478,30 @@ struct EditorTransport: View {
         }.buttonStyle(.plain).accessibilityLabel(title)
     }
 }
+
+
+#if DEBUG
+@MainActor
+enum TransportFailureQualification {
+    static func run(validURL:URL) async throws -> String {
+        let clock=TransportClock(),player=AVPlayer()
+        let missing=FileManager.default.temporaryDirectory.appendingPathComponent("invalid-preview-"+UUID().uuidString+".mov")
+        player.replaceCurrentItem(with:AVPlayerItem(url:missing))
+        clock.attach(player)
+        defer {clock.detach();player.pause();player.replaceCurrentItem(with:nil)}
+        for _ in 0..<375 where !clock.snapshot.failed {try await Task.sleep(for:.milliseconds(40))}
+        guard clock.snapshot.failed,!clock.snapshot.canPlay else {
+            throw NSError(domain:"Angel.TransportFailure",code:1,userInfo:[NSLocalizedDescriptionKey:"Failed item status not observed"])
+        }
+        let failedID=clock.snapshot.itemID
+        player.replaceCurrentItem(with:AVPlayerItem(url:validURL))
+        for _ in 0..<375 where player.currentItem?.status != .readyToPlay || clock.snapshot.itemID == failedID || clock.snapshot.failed {
+            try await Task.sleep(for:.milliseconds(40))
+        }
+        guard player.currentItem?.status == .readyToPlay,clock.snapshot.itemID != failedID,!clock.snapshot.failed,clock.snapshot.canPlay else {
+            throw NSError(domain:"Angel.TransportFailure",code:2,userInfo:[NSLocalizedDescriptionKey:"New item did not clear failed status"])
+        }
+        return "PREVIEW_ITEM_STATUS_V1: actual failed AVPlayerItem arrives asynchronously; new ready item clears failure and stale callbacks cannot own it."
+    }
+}
+#endif

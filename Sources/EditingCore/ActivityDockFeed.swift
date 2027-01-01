@@ -101,6 +101,7 @@ public struct ActivityDockFeed: Sendable, Equatable {
         public let ready: Int
         public let uncertain: Bool
         public let failed: Int
+        public let noBorder: Int
         public let canPause: Bool
 
         public init?(batch: FastCropBatch?, running: Bool, saving: Bool, hasIssue: Bool) {
@@ -109,12 +110,14 @@ public struct ActivityDockFeed: Sendable, Equatable {
             uncertain = !saving && entries.contains { $0.phase == .saveUnknown || $0.phase == .saving }
             failed = entries.filter { $0.phase == .failed }.count
             ready = batch?.readyIDs.count ?? 0
+            noBorder = batch?.noBorderCount ?? 0
             canPause = batch != nil && running && !saving && unchecked
             if hasIssue || uncertain { phase = .warning }
             else if running || saving { phase = .working }
             else if failed > 0 { phase = .warning }
             else if unchecked { phase = .paused }
             else if ready > 0 { phase = .ready }
+            else if noBorder > 0 { phase = .info }
             else { return nil }
             count = running && !saving && phase == .working ? Count(batch?.scannedCount, of: entries.count) : nil
         }

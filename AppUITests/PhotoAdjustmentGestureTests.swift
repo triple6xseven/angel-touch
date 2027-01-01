@@ -102,6 +102,100 @@ final class PhotoAdjustmentGestureTests: XCTestCase {
         undo.tap()
         guard wait("Crop gesture did not undo as one edit",{crop.value as? String=="0,0,128,101"}) else{return}
     }
+    func testNativePhotoRotationKeepsControls() {
+        continueAfterFailure=false
+        XCUIDevice.shared.orientation = .portrait
+        let app=XCUIApplication()
+        app.launchArguments=["--angel-photo-switch-ui-test","--angel-glass-demo","--angel-slider-legacy","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch()
+        let stage=app.descendants(matching:.any)["photo.preview.stage"]
+        guard wait("Photo fixture not mounted",timeout:100,{stage.exists && stage.frame.height>100}),select("crop",app:app) else{return}
+        let rotate=app.buttons["photo.crop.rotate"], flip=app.buttons["photo.crop.flip"], reset=app.buttons["photo.crop.reset"]
+        let zoom=app.buttons["photo.adjustment.value.Zoom"]
+        let crop=app.descendants(matching:.any)["photo.crop.frame"]
+        guard wait("Crop actions are not all reachable before rotation",{rotate.isHittable && flip.isHittable && reset.isHittable && zoom.isHittable && crop.value as? String=="0,0,128,101"}) else{return}
+        let before=stage.frame,actions=rotate.frame
+        rotate.tap()
+        guard wait("Rotation shrank stage or hid controls",{
+            crop.value as? String=="0,0,101,128" &&
+            abs(stage.frame.height-before.height)<1 && abs(rotate.frame.minY-actions.minY)<1 &&
+            rotate.isHittable && flip.isHittable && reset.isHittable && zoom.isHittable
+        }) else{return}
+        let undo=app.buttons["photo.undo"];undo.tap()
+        XCTAssertTrue(wait("Undo did not restore the original crop",{crop.value as? String=="0,0,128,101" && abs(stage.frame.height-before.height)<1}))
+    }
+
+    private func inspectionValue(_ view:XCUIElement)->[Double]? {
+        guard let value=view.value as? String else{return nil}
+        let parts=value.split(separator:";").compactMap{Double($0)}
+        return parts.count==3 ? parts : nil
+    }
+
+    func testNativePhotoPinchIsInspectionNotEditing() {
+        continueAfterFailure=false
+        XCUIDevice.shared.orientation = .portrait
+        defer {XCUIDevice.shared.orientation = .portrait}
+        let app=XCUIApplication()
+        app.launchArguments=["--angel-photo-switch-ui-test","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch()
+        let preview=app.descendants(matching:.any)["photo.preview.inspection"]
+        guard wait("Plain preview is not mounted",timeout:100,{preview.isHittable && self.inspectionValue(preview)?.first==1}),
+              select("looks",app:app) else{return}
+        let undo=app.buttons["photo.undo"]
+        XCTAssertFalse(undo.isEnabled)
+        preview.pinch(withScale:2,velocity:1)
+        guard wait("Photo pinch did not enlarge",{(self.inspectionValue(preview)?.first ?? 1)>1.25}),
+              let before=inspectionValue(preview) else{return}
+        let start=preview.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        start.press(forDuration:0.08,thenDragTo:start.withOffset(CGVector(dx:35,dy:0)))
+        guard wait("Photo inspection pan did not move focus",{
+            guard let current=self.inspectionValue(preview) else{return false}
+            return abs(current[1]-before[1])>0.01
+        }),let saved=inspectionValue(preview) else{return}
+        XCUIDevice.shared.orientation = .landscapeRight
+        guard wait("Landscape inspection lost the stored focus",{preview.frame.width>preview.frame.height && self.inspectionValue(preview)==saved}) else{return}
+        XCUIDevice.shared.orientation = .portrait
+        guard wait("Returning portrait lost the stored focus",{preview.frame.height>100 && self.inspectionValue(preview)==saved}),
+              select("cutout",app:app) else{return}
+        let erase=app.buttons["Erase"]
+        guard wait("Erase control unavailable",{erase.isHittable}) else{return}
+        erase.tap()
+        let prior=self.inspectionValue(preview)?.first ?? 1
+        preview.pinch(withScale:1.4,velocity:1)
+        guard wait("Pinch while Erase active failed",{(self.inspectionValue(preview)?.first ?? 1)>prior+0.1}) else{return}
+        XCTAssertFalse(undo.isEnabled,"Inspection created an edit or mask stroke")
+        guard select("retouch",app:app) else{return}
+        let retouch=app.descendants(matching:.any)["photo.retouch.inspection"]
+        guard wait("Retouch image missing",{retouch.isHittable && self.inspectionValue(retouch)?.first==1}) else{return}
+        retouch.pinch(withScale:2,velocity:1)
+        XCTAssertTrue(wait("Retouch pinch not applied",{(self.inspectionValue(retouch)?.first ?? 1)>1.25}))
+        XCTAssertFalse(undo.isEnabled,"Retouch navigation created a repair")
+    }
+
+    func testNativeExportStaysStableAndOpensOnFirstTapDuringPreview() {
+        continueAfterFailure=false
+        XCUIDevice.shared.orientation = .portrait
+        let app=XCUIApplication()
+        app.launchArguments=["--angel-export-stability-ui-test","--angel-slider-classic","--angel-slider-legacy","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch()
+        let header=app.buttons["photo.export.header"]
+        let slider=app.descendants(matching:.any)["photo.adjustment.Exposure"]
+        let readout=app.buttons["photo.adjustment.value.Exposure"]
+        guard wait("Export stability fixture missing",timeout:100,{header.isHittable && header.isEnabled && slider.isHittable && self.value(readout)==0}) else{return}
+        let frame=header.frame
+        let point=slider.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        point.press(forDuration:0.08,thenDragTo:point.withOffset(CGVector(dx:slider.frame.width*0.25,dy:0)))
+        guard wait("Preview never entered the held rendering state",{header.value as? String=="preparing-preview" && (self.value(readout) ?? 0)>0.1 && header.isEnabled}) else{return}
+        XCTAssertEqual(header.frame.minX,frame.minX,accuracy:1)
+        XCTAssertEqual(header.frame.minY,frame.minY,accuracy:1)
+        XCTAssertEqual(header.frame.width,frame.width,accuracy:1)
+        XCTAssertEqual(header.frame.height,frame.height,accuracy:1)
+        header.tap()
+        XCTAssertTrue(wait("One Export tap did not open the actual result menu",timeout:60,{
+            app.navigationBars["Export photo"].exists && app.buttons["Share or save to Files"].exists
+        }))
+    }
+
     private func appCropValid(_ crop: XCUIElement) -> Bool {
         guard let text=crop.value as? String else{return false}
         let numbers=text.split(separator:",").compactMap{Int($0)}

@@ -36,6 +36,26 @@ public struct PlayerViewportZoom: Equatable, Sendable {
         return copy
     }
 
+    /// The fitted, enlarged image in viewport coordinates. Pointer hits in
+    /// letterbox margins are not source pixels and must never become edits.
+    public func imageRect(media: CGSize, viewport: CGSize) -> CGRect {
+        guard media.width.isFinite,media.height.isFinite,viewport.width.isFinite,viewport.height.isFinite,
+              media.width>0,media.height>0,viewport.width>0,viewport.height>0 else {return .zero}
+        let shown=displayed(media:media,viewport:viewport)
+        let fit=Self.fitted(media,in:viewport)
+        let size=CGSize(width:fit.width*shown.scale,height:fit.height*shown.scale)
+        let shift=shown.offset(media:media,viewport:viewport)
+        return CGRect(x:(viewport.width-size.width)/2+shift.width,
+                      y:(viewport.height-size.height)/2+shift.height,width:size.width,height:size.height)
+    }
+
+    public func normalizedImagePoint(at point:CGPoint,media:CGSize,viewport:CGSize)->CGPoint? {
+        let rect=imageRect(media:media,viewport:viewport)
+        guard !rect.isEmpty,CGRect(origin:.zero,size:viewport).contains(point),
+              rect.contains(point) else {return nil}
+        return CGPoint(x:(point.x-rect.minX)/rect.width,y:(point.y-rect.minY)/rect.height)
+    }
+
     public func offset(media: CGSize, viewport: CGSize) -> CGSize {
         let fit = Self.fitted(media, in: viewport)
         return CGSize(width: (0.5-focusX) * fit.width * scale,

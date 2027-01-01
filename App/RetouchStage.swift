@@ -148,6 +148,8 @@ struct RetouchStage: View {
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(comparing ? "Before retouch" : "Retouch photo")
+                .accessibilityIdentifier("photo.retouch.inspection")
+                .accessibilityValue(Text(verbatim:"\(zoom);\(pan.width);\(pan.height)"))
                 .accessibilityHint("Tap or paint in Auto mode. Use Edit Spots to adjust individual spots. Pan moves the enlarged view.")
             }
         }
@@ -218,6 +220,20 @@ struct RetouchStage: View {
             }
         }
         switch event {
+        case .magnify(let factor,let anchor):
+            clearStroke()
+            guard factor.isFinite,factor>0,viewSize.width>0,viewSize.height>0 else {return}
+            let prior=max(1,zoom), next=min(5,max(1,prior*factor))
+            let ratio=next/prior
+            let x=anchor.x-viewSize.width/2,y=anchor.y-viewSize.height/2
+            let requested=CGSize(width:(viewport.pan.width-x)*ratio+x,
+                                 height:(viewport.pan.height-y)*ratio+y)
+            zoom=next
+            pan=RetouchViewport(view:viewSize,image:imageSize,zoom:next,requestedPan:requested).pan
+        case .pan(let delta):
+            clearStroke()
+            pan=RetouchViewport(view:viewSize,image:imageSize,zoom:zoom,
+                                requestedPan:CGSize(width:viewport.pan.width+delta.x,height:viewport.pan.height+delta.y)).pan
         case .cancelled:
             clearStroke()
         case .began(let location):
