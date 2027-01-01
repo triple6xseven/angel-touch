@@ -110,7 +110,7 @@ private enum DeskError: LocalizedError {
         case .movieDestinationExists: return "The temporary movie destination already exists. Try exporting again."
         case .invalidBeatSource: return "Select a forward-playing video or audio clip to find beats."
         case .staleBeatGuide: return "The beat guide is no longer current. Select its source and find beats again."
-        case .noNearbyBeat: return "No beat marker is within 200 ms of the playhead and strictly inside the selected clip. Navigate closer to a marker or use Split here."
+        case .noNearbyBeat: return "No cuttable observed beat is within 200 ms of the playhead inside the selected clip. Navigate closer to a compatible marker or use Split here."
         case .seekInProgress: return "Wait for the current timeline seek to finish before using a beat marker."
         case .staleAudioMix: return "The selected source clip changed. Open Audio mix again."
         case .staleColorGrade: return "The selected source clip changed. Open Color grade again."
@@ -861,7 +861,7 @@ private final class CutDesk: ObservableObject {
             // run() has paused playback; capture once, then split at the
             // confirmed project tick. There is no seek-then-read operation.
             guard let clip = selection, let tick = playheadTick(),
-                  let marker = guide.nearest(to: tick, within: 120, inside: clip),
+                  let marker = guide.nearestCuttable(to: tick, within: 120, inside: clip),
                   marker > clip.timelineStartTicks,
                   marker < clip.timelineStartTicks + clip.timelineDurationTicks,
                   abs(marker - tick) <= 120 else { throw DeskError.noNearbyBeat }

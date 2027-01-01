@@ -420,7 +420,7 @@
 "The temporary movie destination already exists. Try exporting again." = "The temporary movie destination already exists. Try exporting again.";
 "Select a forward-playing video or audio clip to find beats." = "Select a forward-playing video or audio clip to find beats.";
 "The beat guide is no longer current. Select its source and find beats again." = "The beat guide is no longer current. Select its source and find beats again.";
-"No beat marker is within 200 ms of the playhead and strictly inside the selected clip. Navigate closer to a marker or use Split here." = "No beat marker is within 200 ms of the playhead and strictly inside the selected clip. Navigate closer to a marker or use Split here.";
+"No cuttable observed beat is within 200 ms of the playhead inside the selected clip. Navigate closer to a compatible marker or use Split here." = "No cuttable observed beat is within 200 ms of the playhead inside the selected clip. Navigate closer to a compatible marker or use Split here.";
 "Wait for the current timeline seek to finish before using a beat marker." = "Wait for the current timeline seek to finish before using a beat marker.";
 "The selected source clip changed. Open Audio mix again." = "The selected source clip changed. Open Audio mix again.";
 "Select the second picture clip at an adjacent cut on the primary timeline." = "Select the second picture clip at an adjacent cut on the primary timeline.";

@@ -88,6 +88,36 @@ public struct BeatGuide: Equatable, Sendable {
         return best
     }
 
+    /// Nearest actually observed beat that can split this target exactly.
+    /// Search outward in distance order; ties favor the earlier beat.
+    /// Incompatible speed-grid markers remain visible for navigation.
+    public func nearestCuttable(to tick: Int64, within maxDistance: Int64, inside target: Clip) -> Int64? {
+        guard tick >= 0, maxDistance >= 0 else { return nil }
+        let candidates = markers(inside: target)
+        guard !candidates.isEmpty else { return nil }
+        let pivot = min(candidates.endIndex, max(candidates.startIndex, firstIndex(for: tick, strictlyAfter: false)))
+        var earlier = pivot - 1
+        var later = pivot
+        while earlier >= candidates.startIndex || later < candidates.endIndex {
+            // Ordered subtraction is exact: both tick and markers are nonnegative.
+            let leftDistance = earlier >= candidates.startIndex ? tick - candidates[earlier] : nil
+            let rightDistance = later < candidates.endIndex ? candidates[later] - tick : nil
+            let marker: Int64
+            if let leftDistance, leftDistance <= maxDistance,
+               rightDistance.map({ leftDistance <= $0 }) ?? true {
+                marker = candidates[earlier]
+                earlier -= 1
+            } else if let rightDistance, rightDistance <= maxDistance {
+                marker = candidates[later]
+                later += 1
+            } else {
+                break
+            }
+            if permitsCut(at: marker, inside: target) { return marker }
+        }
+        return nil
+    }
+
     /// Observed markers strictly inside the target, retaining the original
     /// timeline timestamps. A slice avoids copying the complete beat guide.
     public func markers(inside target: Clip) -> ArraySlice<Int64> {

@@ -67,6 +67,73 @@ final class BeatGuideTests: XCTestCase {
         XCTAssertFalse(measured.permitsCut(at: 4, inside: target))
     }
 
+    func testNearestCuttableRetainsObservedMarkersAndSkipsIncompatibleSpeedGrid() throws {
+        var source = clip(start: 2, duration: 1200)
+        source.playbackSpeed = .double
+        let guide = try XCTUnwrap(BeatGuide(analysis: analysis([1, 972.0/600]), sourceClip: source))
+        XCTAssertEqual(guide.timelineTicks, [302, 488])
+        var target = clip(duration: 200)
+        target.playbackSpeed = .quarter
+        XCTAssertEqual(guide.nearest(to: 390, within: 120, inside: target), 302)
+        XCTAssertFalse(guide.permitsCut(at: 302, inside: target))
+        XCTAssertTrue(guide.permitsCut(at: 488, inside: target))
+        XCTAssertEqual(guide.nearestCuttable(to: 390, within: 120, inside: target), 488)
+        XCTAssertNil(guide.nearestCuttable(to: 390, within: 97, inside: target))
+        XCTAssertNil(guide.nearestCuttable(to: 302, within: 0, inside: target))
+        XCTAssertEqual(guide.nearestCuttable(to: 488, within: 0, inside: target), 488)
+        XCTAssertNil(guide.nearestCuttable(to: -1, within: Int64.max, inside: target))
+        XCTAssertNil(guide.nearestCuttable(to: 390, within: -1, inside: target))
+
+        let tie = try XCTUnwrap(BeatGuide(analysis: analysis([304.0/600, 488.0/600]), sourceClip: clip()))
+        XCTAssertEqual(tie.nearestCuttable(to: 396, within: 92, inside: target), 304)
+        XCTAssertNil(tie.nearestCuttable(to: 396, within: 91, inside: target))
+        let bounds = try XCTUnwrap(BeatGuide(analysis: analysis([0, 4.0/600, 8.0/600]), sourceClip: clip()))
+        var short = clip(duration: 2);short.playbackSpeed = .quarter
+        XCTAssertEqual(bounds.nearestCuttable(to: 8, within: 4, inside: short), 4)
+    }
+
+    func testCuttableBeatSplitsOnceAndPreservesAudioAndUndo() throws {
+        let audio=MediaAsset(filename:"rhythm.wav",kind:.audio,durationTicks:1200)
+        let video=MediaAsset(filename:"picture.mov",kind:.video,durationTicks:200)
+        var source=Clip(assetID:audio.id,sourceDurationTicks:1200,timelineStartTicks:2,track:1)
+        source.playbackSpeed = .double
+        var target=Clip(assetID:video.id,sourceDurationTicks:200)
+        target.playbackSpeed = .quarter
+        let guide=try XCTUnwrap(BeatGuide(analysis:analysis([1,972.0/600]),sourceClip:source))
+        let original=Project(assets:[audio,video],clips:[source,target])
+        var history=try ProjectHistory(original)
+        XCTAssertNil(guide.nearestCuttable(to:390,within:97,inside:target))
+        XCTAssertEqual(history.current,original)
+        let chosen=try XCTUnwrap(guide.nearestCuttable(to:390,within:120,inside:target))
+        try history.edit { value in _ = try value.split(clipID:target.id,atTimelineTick:chosen) }
+        XCTAssertEqual(chosen,488)
+        let pieces=history.current.clips.filter { $0.assetID==video.id }.sorted {$0.timelineStartTicks<$1.timelineStartTicks}
+        XCTAssertEqual(pieces.map(\.timelineStartTicks),[0,488])
+        XCTAssertEqual(pieces.map(\.sourceDurationTicks),[122,78])
+        XCTAssertTrue(history.current.clips.contains(source))
+        let edited=history.current
+        history.undo(); XCTAssertEqual(history.current,original)
+        history.redo(); XCTAssertEqual(history.current,edited)
+    }
+
+    func testCuttableNeighborMatchesEnumerationAcrossSpeedGrids() throws {
+        let ticks:[Int64]=[2,3,5,8,13,17,18,19,25,30]
+        let guide=try XCTUnwrap(BeatGuide(analysis:analysis(ticks.map{Double($0)/600}),sourceClip:clip(duration:31)))
+        for speed:PlaybackSpeed? in [nil,.quarter,.half,.double,.quadruple] {
+            for origin in Int64(0)...12 {
+                var target=clip(start:origin,duration:12)
+                target.playbackSpeed=speed
+                for query in Int64(0)...40 {
+                    for radius in [Int64(0),1,3,20,Int64.max] {
+                        let expected=ticks.filter { abs($0-query)<=radius && guide.permitsCut(at:$0,inside:target) }
+                            .min { a,b in abs(a-query)==abs(b-query) ? a<b : abs(a-query)<abs(b-query) }
+                        XCTAssertEqual(guide.nearestCuttable(to:query,within:radius,inside:target),expected)
+                    }
+                }
+            }
+        }
+    }
+
     func testPreviousNextAreStrictAndSafeAtInt64Extremes() throws {
         let guide = try XCTUnwrap(BeatGuide(analysis: analysis([0, 0.5, 1]), sourceClip: clip(start: 15)))
         XCTAssertEqual(guide.timelineTicks, [15, 315, 615])
