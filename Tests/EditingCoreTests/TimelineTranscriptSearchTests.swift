@@ -79,6 +79,22 @@ final class TimelineTranscriptSearchTests: XCTestCase {
         XCTAssertThrowsError(try TimelineTranscriptSearch(project:Project(assets:[large],clips:[a,b]))) {XCTAssertEqual($0 as? TimelineTranscriptSearchError,.budgetExceeded)}
     }
 
+    func testCollapsedProjectionWorkIsBoundedWithoutChargingTrimmedAwayCues() throws {
+        let source = MediaAsset(filename: "w.mov", kind: .video, durationTicks: 16_388,
+            captionCues: (0..<4096).map { CaptionCue(startTicks: Int64($0 * 4 + 1), durationTicks: 1, text: "gap") })
+        let clips = (0..<17).map { Clip(assetID: source.id, sourceDurationTicks: 16_384,
+            timelineStartTicks: Int64($0 * 4096), playbackSpeed: .quadruple) }
+        let project = Project(assets: [source], clips: clips)
+        XCTAssertEqual(try TimelineTranscriptSearch(project: Project(assets: [source], clips: Array(clips.prefix(16)))).cueCount, 0)
+        XCTAssertTrue(try CaptionTimeline.projected(project: project).isEmpty)
+        XCTAssertThrowsError(try TimelineTranscriptSearch(project: project)) {
+            XCTAssertEqual($0 as? TimelineTranscriptSearchError, .budgetExceeded)
+        }
+        let tail = (0..<17).map { Clip(assetID: source.id, sourceStartTicks: 16_384, sourceDurationTicks: 4,
+            timelineStartTicks: Int64($0), playbackSpeed: .quadruple) }
+        XCTAssertEqual(try TimelineTranscriptSearch(project: Project(assets: [source], clips: tail)).cueCount, 0)
+    }
+
     func testCancelledPrepareAndQueryReturnNoPartialResults()async throws {
         let empty=Project(),index=try TimelineTranscriptSearch(project:empty)
         let cancelled=await Task.detached {

@@ -12,6 +12,22 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          fetch-depth: 0
       - run: swift --version
+      - name: Reproduce the two previous failures on pinned source
+        run: |
+          set -eu
+          old=0129f24d7d0d88b59493c03458bc6208e6f8cd2e
+          for file in AudioSyncSuggestion TimelineTranscriptSearch; do
+            git show "$old:Sources/EditingCore/$file.swift" > "Sources/EditingCore/$file.swift"
+          done
+          if swift test --filter 'testSharedClicksCannotOutvoteLocallyUncorrelatedBackground|testCollapsedProjectionWorkIsBoundedWithoutChargingTrimmedAwayCues' > /tmp/hunter-before.log 2>&1; then
+            cat /tmp/hunter-before.log; exit 1
+          fi
+          cat /tmp/hunter-before.log
+          grep -E 'Test Case .*testSharedClicksCannotOutvoteLocallyUncorrelatedBackground.*failed' /tmp/hunter-before.log
+          grep -E 'Test Case .*testCollapsedProjectionWorkIsBoundedWithoutChargingTrimmedAwayCues.*failed' /tmp/hunter-before.log
+          git restore --source=HEAD -- Sources/EditingCore/AudioSyncSuggestion.swift Sources/EditingCore/TimelineTranscriptSearch.swift
+          git diff --exit-code
       - run: swift test
       - run: swiftc -frontend -parse App/AudioSyncNativeScan.swift Qualification/NLEHunter/AudioSyncHost/Host.swift Qualification/NLEHunter/AudioSyncTests/AudioSyncNativeTests.swift

@@ -97,7 +97,7 @@ sequence's immutable, validated Project, with explicit picture-only scope.
   Cut times, order and repeated-source relationships still disclose editing
   information; this is not anonymity.
 * 512 assets, 2,048 cuts, 32,768 cues and 16 MiB input text admission before
-  validation, <4,096 child nodes, maximum 8 MiB JSON, cancellation before
+  validation, at most 4,096 Track children, maximum 8 MiB JSON, cancellation before
   and after encoding. These are bounds, not measured iPhone RSS.
 * No file side effects. The native host must pin project ID, workspace epoch,
   active sequence, exact selected Project, operation token and local alias map
@@ -228,3 +228,8 @@ must still freshly check the physical source and matte files. The regression
 fixture exercises both endpoints, the old over-admission calculation and
 actual validator, the audio intersection, JSON reopening, and a stale mask
 record. This is portable graph qualification, not an installed Slip UI.
+
+### Additional portable safeguards
+
+- Audio Sync requires correlation >= 0.85 in at least three quarters of every winning window, not merely simultaneous variation. Three loud coincident clicks over otherwise shifted low-variance signals must abstain. This is not waveform identity or guaranteed alignment.
+- Timeline transcript search counts up to 65,536 intersected source cues before canonical projection, including intervals that collapse at speed; trimmed-away cues do not consume the cap. This bounds admitted intersection work, not device latency.

@@ -154,17 +154,22 @@ public enum AudioSyncSuggestion {
             guard abs(best.lag) != margin else { return .refused(.searchBoundary) }
             let runnerUp = scores[1]
             guard best.correlation - runnerUp.correlation >= 0.10 else { return .refused(.ambiguous) }
-            // One shared click can dominate Pearson. Require variation in
-            // at least three disjoint quarters of the actual winning window.
-            var informative = 0
+            // A shared click can dominate whole-window Pearson even when both
+            // signals vary independently elsewhere. Require local agreement
+            // in at least three disjoint quarters of the winning window.
+            var informative = 0, corroborating = 0
             for quarter in 0..<4 {
                 var moments = Moments()
                 for i in (start+quarter*25)..<(start+(quarter+1)*25) {
                     if let a = reference.bins[i], let b = candidate.bins[i+best.lag] { moments.add(a,b) }
                 }
-                if moments.count >= 20, moments.varied { informative += 1 }
+                if moments.count >= 20, let correlation = moments.correlation {
+                    informative += 1
+                    if correlation >= 0.85 { corroborating += 1 }
+                }
             }
             guard informative >= 3 else { return .refused(.insufficientVariation) }
+            guard corroborating >= 3 else { return .refused(.weakEvidence) }
             winners.append(best.lag)
             evidence.append(.init(referenceStartBin: start, pairedBins: best.paired,
                                   correlation: best.correlation, runnerUpCorrelation: runnerUp.correlation))

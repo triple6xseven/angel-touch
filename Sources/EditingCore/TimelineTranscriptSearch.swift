@@ -23,6 +23,7 @@ public struct TimelineTranscriptSearch: Sendable {
     public static let maximumAssets = 512
     public static let maximumClips = 16_384
     public static let maximumSourceCues = 32_768
+    public static let maximumSourceIntersections = 65_536
     public static let maximumSourceTextBytes = 16 * 1024 * 1024
     public static let maximumQueryBytes = 512
     public static let maximumPageSize = 128
@@ -70,6 +71,10 @@ public struct TimelineTranscriptSearch: Sendable {
                 sourceBytes+=size
             }
         }
+        // Each overlapping source interval costs work even when its projected
+        // duration collapses to zero. Count before calling the canonical mapper.
+        try project.validate()
+        try Self.checkIntersectionBudget(project)
         let projected: [TimelineCaption]
         do { projected=try CaptionTimeline.projected(project:project,limit:Self.maximumCues) }
         catch CaptionTimelineError.tooManyCaptions { throw TimelineTranscriptSearchError.budgetExceeded }
@@ -111,6 +116,30 @@ public struct TimelineTranscriptSearch: Sendable {
         }
         try Task.checkCancellation()
         return Page(hits:hits,next:nil)
+    }
+
+    private static func checkIntersectionBudget(_ project: Project) throws {
+        var catalog: [UUID: [CaptionCue]] = [:]
+        for asset in project.assets { catalog[asset.id] = asset.captionCues }
+        func lowerBound(_ cues: [CaptionCue], _ tick: Int64) -> Int {
+            var low = 0, high = cues.count
+            while low < high {
+                let mid = low + (high - low) / 2
+                if cues[mid].startTicks < tick { low = mid + 1 } else { high = mid }
+            }
+            return low
+        }
+        var remaining = maximumSourceIntersections
+        for clip in project.clips {
+            try Task.checkCancellation()
+            guard let cues = catalog[clip.assetID], !cues.isEmpty, let map = clip.timeMap else { continue }
+            let first = lowerBound(cues, map.sourceStart)
+            let end = lowerBound(cues, map.sourceEnd)
+            var count = end - first
+            if first > 0, try cues[first - 1].checkedEndTicks() > map.sourceStart { count += 1 }
+            guard count <= remaining else { throw TimelineTranscriptSearchError.budgetExceeded }
+            remaining -= count
+        }
     }
 
     private static func normalize(_ value:String)->String {

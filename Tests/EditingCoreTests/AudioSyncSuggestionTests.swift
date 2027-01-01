@@ -101,6 +101,28 @@ final class AudioSyncSuggestionTests: XCTestCase {
         XCTAssertEqual(try AudioSyncSuggestion.analyze(reference:scan(clicks),candidate:scan(clicks)),.refused(.insufficientVariation))
     }
 
+    func testSharedClicksCannotOutvoteLocallyUncorrelatedBackground() throws {
+        // Independent, low-variance background is genuinely shifted. One loud
+        // simultaneous click in each search window used to make lag zero win.
+        let cases: [(UInt32, Int, Int)] = [(123456, 37, 35), (9114, -29, 66), (77113, 122, 41)]
+        for (seed, lag, offset) in cases {
+            var state = seed
+            let clean: [Double] = (0..<2500).map { _ in
+                state = 1664525 &* state &+ 1013904223
+                return 0.1 + 0.09 * Double(state) / 4294967296
+            }
+            var reference = clean
+            var candidate = clean.indices.map { clean[($0 - lag + clean.count) % clean.count] }
+            let good = try AudioSyncSuggestion.analyze(reference: scan(reference.map(Optional.some)),
+                                                       candidate: scan(candidate.map(Optional.some)))
+            guard case let .proposal(proposal) = good else { return XCTFail("Clean control: \(good)") }
+            XCTAssertEqual(proposal.lagBins, lag)
+            for start in [250, 1200, 2150] { reference[start + offset] = 1; candidate[start + offset] = 1 }
+            XCTAssertEqual(try AudioSyncSuggestion.analyze(reference: scan(reference.map(Optional.some)),
+                candidate: scan(candidate.map(Optional.some))), .refused(.weakEvidence))
+        }
+    }
+
     func testDroppedPeriodicAliasCannotAppearUnique() throws {
         let pattern = signal(19)
         let a: [Double?] = (0..<2500).map { $0%20<4 ? nil : pattern[$0%19] }
