@@ -1,10 +1,11 @@
 import json
+import plistlib
 from pathlib import Path
 import tempfile
 import unittest
 import uuid
 
-from verify_upgrade_fixtures import capture, verify, qualification_receipt
+from verify_upgrade_fixtures import capture, verify, qualification_receipt, binary_identity, test_product
 
 
 class UpgradeFixtureTests(unittest.TestCase):
@@ -54,6 +55,37 @@ class UpgradeFixtureTests(unittest.TestCase):
         fresh.unlink()
         with self.assertRaisesRegex(ValueError, "Missing or empty fixture"):
             qualification_receipt(self.root, self.before, log)
+
+    def test_product_rejects_other_target_and_duplicate_specs(self):
+        products = self.root / "products"
+        app = products / "Debug-iphonesimulator" / "AngelTouch.app"
+        app.mkdir(parents=True)
+        other = products / "Other.app"
+        other.mkdir()
+        spec = products / "Upgrade.xctestrun"
+        with spec.open("wb") as f:
+            plistlib.dump({"TestConfigurations": [{"TestTargets": [{"UITargetAppPath":
+                "__TESTROOT__/Debug-iphonesimulator/AngelTouch.app"}]}]}, f)
+        self.assertEqual(test_product(products, app), spec)
+        with self.assertRaisesRegex(ValueError, "another app"):
+            test_product(products, other)
+        (products / "Duplicate.xctestrun").write_bytes(spec.read_bytes())
+        with self.assertRaisesRegex(ValueError, "one generated"):
+            test_product(products, app)
+
+    def test_binary_identity_rejects_reinstalled_or_missing_executable(self):
+        old, new = "a" * 64, "b" * 64
+        evidence = "\n".join([f"baseline-executable={old}", f"baseline-installed={old}",
+                              f"candidate-executable={new}", f"candidate-installed={new}",
+                              f"candidate-before-tests={new}", f"candidate-after-tests={new}"])
+        self.assertTrue(binary_identity(evidence)["sameExecutableBeforeAndAfterXCTest"])
+        for key in ("candidate-installed", "candidate-before-tests", "candidate-after-tests"):
+            with self.assertRaisesRegex(ValueError, key):
+                binary_identity(evidence.replace(f"{key}={new}", f"{key}={old}"))
+        with self.assertRaisesRegex(ValueError, "candidate-after-tests"):
+            binary_identity(evidence.rsplit("\n", 1)[0])
+        with self.assertRaisesRegex(ValueError, "indistinguishable"):
+            binary_identity(evidence.replace(new, old))
 
     def test_exact_persisted_bytes_and_extra_fresh_import(self):
         self.fixture("image")  # an additional fresh picker import is allowed

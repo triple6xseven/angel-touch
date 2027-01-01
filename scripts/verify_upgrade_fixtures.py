@@ -7,6 +7,7 @@ reopened both. Native playback evidence is a separate required witness.
 import argparse
 import hashlib
 import json
+import plistlib
 import re
 from pathlib import Path
 import uuid
@@ -104,14 +105,57 @@ def qualification_receipt(root, before, log):
             "freshImportID": fresh_id, "oldBytesUnchanged": True}
 
 
+def test_product(products, app):
+    """Bind the unique generated test specification to the overlaid app."""
+    products, app = products.resolve(strict=True), app.resolve(strict=True)
+    specs = list(products.glob("*.xctestrun"))
+    require(len(specs) == 1, "Expected one generated upgrade test specification")
+    spec = specs[0]
+    def target_paths(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "UITargetAppPath":
+                    yield value
+                else:
+                    yield from target_paths(value)
+        elif isinstance(node, list):
+            for element in node:
+                yield from target_paths(element)
+    with spec.open("rb") as stream:
+        paths = list(target_paths(plistlib.load(stream)))
+    require(len(paths) == 1 and isinstance(paths[0], str), "Expected one UI target app path")
+    target = Path(paths[0].replace("__TESTROOT__", str(spec.parent)))
+    require(target.is_absolute() and target.resolve(strict=True) == app,
+            "Test specification targets another app")
+    return spec
+
+
+def binary_identity(raw):
+    pairs = [line.split("=", 1) for line in raw.splitlines() if line]
+    require(all(len(pair) == 2 for pair in pairs), "Malformed build identity record")
+    data = dict(pairs)
+    require(len(data) == len(pairs), "Duplicate build identity key")
+    old, new = data.get("baseline-executable", ""), data.get("candidate-executable", "")
+    require(all(re.fullmatch(r"[a-f0-9]{64}", h) for h in (old, new)) and old != new,
+            "Missing or indistinguishable baseline/candidate executable")
+    require(data.get("baseline-installed") == old, "Baseline installed executable mismatch")
+    for key in ("candidate-installed", "candidate-before-tests", "candidate-after-tests"):
+        require(data.get(key) == new, "Candidate executable mismatch at " + key)
+    return {"baselineSHA256": old, "candidateSHA256": new,
+            "sameExecutableBeforeAndAfterXCTest": True}
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("mode", choices=("capture", "verify", "receipt"))
+    cli.add_argument("mode", choices=("capture", "verify", "receipt", "test-product"))
     cli.add_argument("container", type=Path)
     cli.add_argument("manifest", type=Path)
     cli.add_argument("--log", type=Path)
+    cli.add_argument("--identity", type=Path)
     args = cli.parse_args()
-    if args.mode == "capture":
+    if args.mode == "test-product":
+        print(test_product(args.container, args.manifest))
+    elif args.mode == "capture":
         manifest = capture(args.container)
         # Never replace an already captured baseline receipt.
         with args.manifest.open("x", encoding="utf-8") as out:
@@ -119,9 +163,12 @@ def main():
     elif args.mode == "verify":
         print(json.dumps(verify(args.container, json.loads(args.manifest.read_text())), sort_keys=True))
     else:
-        require(args.log is not None, "Native XCTest log required")
-        print(json.dumps(qualification_receipt(args.container, json.loads(args.manifest.read_text()),
-                                               args.log.read_text(errors="replace")), sort_keys=True))
+        require(args.log is not None and args.identity is not None, "Native XCTest log and build identity required")
+        result = qualification_receipt(args.container, json.loads(args.manifest.read_text()),
+                                       args.log.read_text(errors="replace"))
+        result["binaryIdentity"] = binary_identity(args.identity.read_text())
+        result["scope"] = "Two flat, single-source, three-clip drafts from a rebuilt Build297 Simulator app"
+        print(json.dumps(result, sort_keys=True))
 
 
 if __name__ == "__main__":
