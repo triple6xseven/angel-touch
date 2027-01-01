@@ -1001,3 +1001,7 @@
 "Choose missing photos again" = "Выбрать недостающие фото";
 "Check selected replacements" = "Проверить выбранные фото";
 "%lld / %lld resolved" = "Обработано %lld из %lld";
+
+"The last project did not finish opening. Open Projects to retry or create a backup." = "Последний проект не успел открыться. Откройте «Проекты», чтобы повторить попытку или создать резервную копию.";
+
+"Last opening interrupted · Retry or create a backup" = "Последнее открытие прервано · Повторите или создайте резервную копию";

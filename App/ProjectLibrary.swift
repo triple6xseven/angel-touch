@@ -47,6 +47,7 @@ struct ProjectLibrary<TaskControl: View>: View {
     @Environment(\.editorPalette) private var palette
     let drafts: [WorkspaceDraft]
     let busy: String?
+    let interruptedProjectID: String?
     let newProject: () -> Void
     let home: () -> Void
     let settings: () -> Void
@@ -278,7 +279,9 @@ struct ProjectLibrary<TaskControl: View>: View {
                 HStack(spacing: 12) {
                     if !typeSize.isAccessibilitySize {
                         Group {
-                            if let cover = draft.cover {
+                            if draft.id == interruptedProjectID {
+                                Image(systemName: "exclamationmark.triangle").font(.title2).foregroundStyle(.orange)
+                            } else if let cover = draft.cover {
                                 TimelineThumbnailView(asset: cover.asset, sourceTick: cover.tick, purpose: .projectCover)
                             } else {
                                 Image(systemName: draft.clipCount == nil ? "exclamationmark.triangle"
@@ -292,6 +295,10 @@ struct ProjectLibrary<TaskControl: View>: View {
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         Text(draft.title).font(.headline).lineLimit(2)
+                        if draft.id == interruptedProjectID {
+                            Text("Last opening interrupted · Retry or create a backup")
+                                .font(.caption).foregroundStyle(.orange)
+                        }
                         if let count = draft.clipCount {
                             let metadata = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3)) : AnyLayout(HStackLayout(spacing: 8))
                             metadata {

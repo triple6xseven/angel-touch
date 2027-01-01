@@ -199,6 +199,12 @@ private final class CutDesk: ObservableObject {
     @Published var backupCheck: BackupCheckRequest?
     private var projectID = WorkspaceProjects.legacyID
     private let recordsLastProject: Bool
+    private var openingAttempt: ProjectOpenAttempt?
+    private var openingJournal: URL? { try? WorkspaceProjects.folder().appendingPathComponent("opening.json") }
+    var interruptedProjectID: String? {
+        guard recordsLastProject, let url = openingJournal else { return nil }
+        return ProjectOpenAttempt.read(at: url)?.projectID
+    }
     init(recordsLastProject: Bool = true) { self.recordsLastProject = recordsLastProject }
     private func rememberCurrentProject() {
         if recordsLastProject { WorkspaceStartup.remember(projectID) }
@@ -329,6 +335,11 @@ private final class CutDesk: ObservableObject {
     }
 
     func closeProject() {
+        if let attempt = openingAttempt, attempt.projectID == projectID, let url = openingJournal, isProjectOpen {
+            // A deliberate navigation away is not an interrupted launch.
+            try? attempt.finish(at: url)
+        }
+        openingAttempt = nil
         timelineSession = TimelineEditSession()
         workspaceEpoch = UUID()
         isProjectOpen = false
@@ -390,6 +401,9 @@ private final class CutDesk: ObservableObject {
         guard !isProjectOpen, operation == nil else { return }
         backupCheck = nil
         await run("Opening project", allowClosed: true) { [self] in
+            if recordsLastProject, let url = openingJournal {
+                openingAttempt = try ProjectOpenAttempt.begin(id, at: url)
+            }
             let next = try WorkspaceProjects.readDocument(id)
             try await replace(next.activeProject, selecting: nil, persist: false)
             projectID = id
@@ -398,7 +412,33 @@ private final class CutDesk: ObservableObject {
             setHistory(try ProjectDocumentHistory(next, capacity: 30))
             workspaceEpoch = UUID()
             isProjectOpen = true
+            if let attempt = openingAttempt, let journal = openingJournal {
+                let epoch = workspaceEpoch
+                // The native player and the mounted editor may initialize
+                // asynchronously. Leave the receipt armed until a ready
+                // preview has survived an initial settling interval.
+                Task { @MainActor [weak self] in
+                    for _ in 0..<50 {
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                        guard let self, self.workspaceEpoch == epoch, self.openingAttempt == attempt,
+                              self.isProjectOpen else { return }
+                        if self.project.clips.isEmpty || self.player.currentItem?.status == .readyToPlay {
+                            try? await Task.sleep(nanoseconds: 1_000_000_000)
+                            guard self.workspaceEpoch == epoch, self.openingAttempt == attempt,
+                                  self.isProjectOpen else { return }
+                            if self.project.clips.isEmpty || self.player.currentItem?.status == .readyToPlay {
+                                try? attempt.finish(at: journal)
+                                self.openingAttempt = nil
+                                return
+                            }
+                        }
+                    }
+                }
+            }
         }
+        // Keep the durable warning after a failed/cancelled preparation,
+        // but do not carry the in-memory ticket into another new project.
+        if !isProjectOpen { openingAttempt = nil }
     }
 
     func deleteProject(_ id: String) async {
@@ -719,7 +759,13 @@ private final class CutDesk: ObservableObject {
 #endif
         // In the default path do not list, decode or prepare any saved
         // project, cover, player item or media. Home is immediately visible.
-        guard let id = WorkspaceStartup.resumeID() else { return }
+        // Only consult the receipt after explicit resume opt-in; a default
+        // launch must not touch the private project directory.
+        guard WorkspaceStartup.resumeID() != nil else { return }
+        guard let id = WorkspaceStartup.resumeID(interruptedID: interruptedProjectID) else {
+            note = String(localized: "The last project did not finish opening. Open Projects to retry or create a backup.")
+            return
+        }
         guard let url = try? WorkspaceProjects.url(for: id),
               let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
               info.isRegularFile == true, info.isSymbolicLink == false else {
@@ -3048,9 +3094,18 @@ struct EditorView: View {
             if startupTest.contains("--angel-startup-private") {
                 UserDefaults.standard.removeObject(forKey: WorkspaceStartup.resumeKey)
                 WorkspaceStartup.remember(WorkspaceProjects.legacyID)
-            } else if startupTest.contains("--angel-startup-resume") {
+            } else if startupTest.contains("--angel-startup-resume") || startupTest.contains("--angel-startup-interrupted") {
                 UserDefaults.standard.set(true, forKey: WorkspaceStartup.resumeKey)
                 WorkspaceStartup.remember(WorkspaceProjects.legacyID)
+                // These disposable, independently launched fixtures control
+                // only their own legacy opening receipt.
+                if let path = try? WorkspaceProjects.folder().appendingPathComponent("opening.json") {
+                    if startupTest.contains("--angel-startup-interrupted") {
+                        _ = try? ProjectOpenAttempt.begin(WorkspaceProjects.legacyID, at: path)
+                    } else if let prior = ProjectOpenAttempt.read(at: path), prior.projectID == WorkspaceProjects.legacyID {
+                        try? prior.finish(at: path)
+                    }
+                }
             }
 #endif
             await desk.restore()
@@ -3062,6 +3117,25 @@ struct EditorView: View {
                     let marker = FileManager.default.temporaryDirectory.appendingPathComponent("angel-fast-crop-home-ready")
                     try? Data("ready".utf8).write(to: marker, options: .atomic)
                 }
+            }
+            if startupTest.contains("--angel-startup-interrupted") {
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent("angel-startup-interrupted-ready")
+                let legacy = WorkspaceProjects.legacyID
+                let before = try? Data(contentsOf: WorkspaceProjects.url(for: legacy))
+                var ok = before != nil && desk.interruptedProjectID == legacy &&
+                    !desk.isProjectOpen && desk.project.clips.isEmpty && desk.player.currentItem == nil && desk.drafts.isEmpty
+                if ok {
+                    await desk.openProject(legacy) // explicit manual retry, not automatic startup
+                    for _ in 0..<70 {
+                        if desk.interruptedProjectID == nil { break }
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                    }
+                    let after = try? Data(contentsOf: WorkspaceProjects.url(for: legacy))
+                    ok = desk.isProjectOpen && !desk.project.clips.isEmpty && desk.player.currentItem?.status == .readyToPlay &&
+                        desk.interruptedProjectID == nil && before == after
+                }
+                UserDefaults.standard.removeObject(forKey: WorkspaceStartup.resumeKey)
+                try? Data((ok ? "LEGACY_OPEN_RECOVERY_V1" : "failed").utf8).write(to: file, options: .atomic)
             }
             if startupTest.contains("--angel-startup-private") || startupTest.contains("--angel-startup-resume") {
                 let resume = startupTest.contains("--angel-startup-resume")
@@ -4582,6 +4656,7 @@ struct EditorView: View {
 
     private var projectsHome: some View {
         ProjectLibrary(drafts: desk.drafts, busy: desk.busy,
+                       interruptedProjectID: desk.interruptedProjectID,
                        newProject: { Task { await desk.newProject() } },
                        home: returnHomeFromProjects,
                        settings: { showSettings = true },

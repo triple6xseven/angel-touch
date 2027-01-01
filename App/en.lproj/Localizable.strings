@@ -1001,3 +1001,7 @@
 "Choose missing photos again" = "Choose missing photos again";
 "Check selected replacements" = "Check selected replacements";
 "%lld / %lld resolved" = "%lld / %lld resolved";
+
+"The last project did not finish opening. Open Projects to retry or create a backup." = "The last project did not finish opening. Open Projects to retry or create a backup.";
+
+"Last opening interrupted · Retry or create a backup" = "Last opening interrupted · Retry or create a backup";

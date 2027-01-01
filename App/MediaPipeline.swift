@@ -533,6 +533,30 @@ enum MediaPipeline {
         return AVURLAsset(url: path, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
     }
 
+    private static func regularNonemptyFile(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              values.isRegularFile == true, values.isSymbolicLink == false,
+              let bytes = values.fileSize, bytes > 0 else { return false }
+        return true
+    }
+
+    private static func usableStillProxy(_ asset: AVURLAsset, at url: URL) async throws -> Bool {
+        guard regularNonemptyFile(url) else { return false }
+        do {
+            try Task.checkCancellation()
+            guard let track = try await asset.loadTracks(withMediaType: .video).first else { return false }
+            let range = try await track.load(.timeRange)
+            let size = try await track.load(.naturalSize)
+            try Task.checkCancellation()
+            return range.isValid && range.start.isNumeric && range.duration.isNumeric &&
+                range.duration > .zero && size.width.isFinite && size.height.isFinite &&
+                size.width > 0 && size.height > 0
+        } catch {
+            try Task.checkCancellation()
+            return false
+        }
+    }
+
     static func prepare(_ project: Project, fullResolutionStills: Bool = false) async throws -> PreparedMedia {
         try project.validate()
         guard !project.clips.isEmpty else { throw PipelineIssue.empty }
@@ -642,8 +666,31 @@ enum MediaPipeline {
                     try Task.checkCancellation()
                     }
                 }
-                guard FileManager.default.fileExists(atPath: url.path) else { throw PipelineIssue.missing }
-                av = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+                if asset.kind == .image {
+                    // Older drafts own the original, not the derived render proxy.
+                    // A missing, empty or unreadable proxy must not prevent reopening
+                    // a valid document. Recover into this composition's temporary
+                    // storage; never replace the saved source or a prior proxy.
+                    let candidate = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+                    if try await usableStillProxy(candidate, at: url) {
+                        av = candidate
+                    } else {
+                        try Task.checkCancellation()
+                        guard url.lastPathComponent == "still.mov" else { throw PipelineIssue.cannotRender }
+                        guard regularNonemptyFile(orig) else { throw PipelineIssue.missing }
+                        if temporaryFiles == nil { temporaryFiles = try RenderTemporaryFiles() }
+                        guard let temporaryFiles else { throw PipelineIssue.cannotRender }
+                        let recovered = temporaryFiles.directory.appendingPathComponent("recovered-" + asset.id.uuidString + ".mov")
+                        try await writeStillMovie(imageAt: orig, to: recovered)
+                        try Task.checkCancellation()
+                        let rebuilt = AVURLAsset(url: recovered, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+                        guard try await usableStillProxy(rebuilt, at: recovered) else { throw PipelineIssue.cannotRender }
+                        av = rebuilt
+                    }
+                } else {
+                    guard FileManager.default.fileExists(atPath: url.path) else { throw PipelineIssue.missing }
+                    av = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+                }
                 opened[asset.id] = av
             }
             let source = CMTimeRange(start: tick(timeMap.sourceStart), duration: tick(timeMap.sourceDuration))

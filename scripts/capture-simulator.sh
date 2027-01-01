@@ -93,7 +93,7 @@ launch() {
   local result started=$SECONDS
   printf 'Simulator launch at %ss: %s\n' "$started" "$*" >&2
   case "${1:-}" in
-    ""|--angel-startup-private|--angel-startup-resume|--angel-fast-crop-home-demo|--angel-markup-demo|--angel-home-demo|--angel-export-studio-smoke)
+    ""|--angel-startup-private|--angel-startup-resume|--angel-startup-interrupted|--angel-fast-crop-home-demo|--angel-markup-demo|--angel-home-demo|--angel-export-studio-smoke)
       result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" "$@")
       ;;
     *)
@@ -330,6 +330,8 @@ for marker in ("ADJUSTMENT_RULER_V1", "RULER_SCROLL_ARBITRATION_V1"):
         sys.exit("Native adjustment ruler proof missing: " + marker)
 if not any("PROJECT_COVER_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native high-resolution project cover proof missing")
+if not any("LEGACY_PHOTO_PROXY_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native legacy photo proxy recovery proof missing")
 print("Native highlight smoke receipt passed")
 PYTEST
 # This PNG is a decoded frame of the real captioned MP4, not a UI
@@ -614,6 +616,11 @@ launch --angel-startup-resume
 wait_file "$DATA/tmp/angel-startup-resume-ready" 120
 [[ "$(cat "$DATA/tmp/angel-startup-resume-ready")" == ready ]]
 cp "$DATA/tmp/angel-startup-resume-ready" "$OUT/Angel-startup-resume.txt"
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-startup-interrupted
+wait_file "$DATA/tmp/angel-startup-interrupted-ready" 120
+[[ "$(cat "$DATA/tmp/angel-startup-interrupted-ready")" == LEGACY_OPEN_RECOVERY_V1 ]]
+cp "$DATA/tmp/angel-startup-interrupted-ready" "$OUT/Angel-startup-interrupted.txt"
 
 # Actual native settings and project navigation screens, with the same custom
 # glass path on iOS 18+; verify the appearance survives a fresh process.
