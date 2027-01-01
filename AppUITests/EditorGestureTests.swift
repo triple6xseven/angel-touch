@@ -138,6 +138,12 @@ final class EditorGestureTests: XCTestCase {
         }
         let oldLabel = first.label
         let from = first.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        // A hold alone must not create history or move the clip before
+        // the subsequent real drag.
+        from.press(forDuration: 0.4)
+        guard wait("Stationary hold changed the timeline", {
+            first.label == oldLabel && !undo.isEnabled
+        }) else { return }
         let dx = first.frame.width * 1.5
         let target = from.withOffset(CGVector(dx: dx, dy: otherLane.frame.midY - first.frame.midY))
         from.press(forDuration: 0.4, thenDragTo: target)
@@ -179,6 +185,42 @@ final class EditorGestureTests: XCTestCase {
         guard wait("Clip actions cannot reopen after closing",{menuDone.exists && menuDone.isHittable}) else{return}
         menuDone.tap()
         guard wait("Second dismissal did not restore the editor",{!menuDone.exists && badge.exists && badge.isHittable}) else{return}
+
+        // Open the shipping Find command, not a seeded search result. This
+        // fixture has exactly one graded clip; the other two use the same file.
+        let commands = app.buttons["timeline.commands"]
+        guard reveal(commands, in: app) else { XCTFail("Timeline commands unavailable"); return }
+        commands.tap()
+        let search = app.searchFields.firstMatch
+        guard wait("Command search unavailable", {search.exists && search.isHittable}) else{return}
+        search.tap()
+        search.typeText("Find in timeline")
+        let find = app.buttons["timeline.perform.find"]
+        guard wait("Find command unavailable", {find.exists && find.isHittable && find.isEnabled}) else{return}
+        find.tap()
+        let scope = app.buttons["timeline.find.all"]
+        let filter = app.descendants(matching: .any)["timeline.find.feature"]
+        guard wait("Find did not open with live filters", {scope.exists && filter.exists && filter.isHittable}) else{return}
+        filter.tap()
+        let color = app.buttons["Color grade"]
+        guard wait("Color-grade filter not accessible", {color.exists && color.isHittable}) else{return}
+        color.tap()
+        let result = app.buttons["timeline.find.reveal.0.600"]
+        let others = ["timeline.find.reveal.0.1500", "timeline.find.reveal.2.2400"]
+        let count = app.descendants(matching: .any)["timeline.find.count"]
+        guard wait("Find and the clip badge must agree on active edits", {
+            count.exists && count.label.lowercased() == "1 results · timeline order" &&
+                result.exists && result.isHittable && result.label.contains("Color grade") &&
+                result.label.contains("Trim") && others.allSatisfy{ !app.buttons[$0].exists }
+        }) else{return}
+        let found = XCTAttachment(screenshot: app.screenshot())
+        found.name = "Actual timeline Find filtered to active color grade"
+        found.lifetime = .keepAlways; add(found)
+        result.tap()
+        guard wait("Reveal did not return to selected clip", {
+            !scope.exists && badge.exists && badge.value as? String == "2" &&
+                !app.buttons["workspace.undo"].isEnabled
+        }) else{return}
     }
 
 }
