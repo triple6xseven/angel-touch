@@ -132,3 +132,6 @@
 "Add %lld matching sounds" = "Add %lld matching sounds";
 
 "Some captured sounds are no longer available. Close and reopen the playlist selection." = "Some captured sounds are no longer available. Close and reopen the playlist selection.";
+"Add %lld displayed sounds to timeline" = "Add %lld displayed sounds to timeline";
+"Adds independent copies in playlist order at the end of the audio lane. Undo once removes the batch." = "Adds independent copies in playlist order at the end of the audio lane. Undo once removes the batch.";
+"Filter to at most 12 sounds and 512 MiB to add them together." = "Filter to at most 12 sounds and 512 MiB to add them together.";

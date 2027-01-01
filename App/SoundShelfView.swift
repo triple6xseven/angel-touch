@@ -16,6 +16,7 @@ struct SoundShelfView: View {
         case favorite(Item)
         case remove(Item)
         case insert(Item, SoundShelfInsertion)
+        case insertBatch(SoundTimelineAdmission, @MainActor @Sendable ([URL]) async throws -> Void)
 
         var canCancel: Bool {
             if case .refresh = self { return false }
@@ -90,6 +91,19 @@ struct SoundShelfView: View {
                         }
                         if let playlistID, let list = playlists?[playlistID] {
                             playlistTransport(list)
+                            if let insertBatch=insertion?.insertBatch,results.count>1 {
+                                if let admitted=try? SoundTimelineAdmission(results) {
+                                    Button(soundFormat("Add %lld displayed sounds to timeline",Int64(admitted.items.count)),systemImage:"plus.square.on.square") {
+                                        endPlaylist();player.stop();begin(.insertBatch(admitted,insertBatch))
+                                    }.frame(minHeight:44).disabled(busy)
+                                        .accessibilityIdentifier("sound.playlist.insertBatch")
+                                    Text(soundText("Adds independent copies in playlist order at the end of the audio lane. Undo once removes the batch."))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                } else {
+                                    Text(soundText("Filter to at most 12 sounds and 512 MiB to add them together."))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                         }
                     }.listRowBackground(palette.panel)
                 }
@@ -685,6 +699,13 @@ struct SoundShelfView: View {
             let url = try await store.url(for: item)
             guard !Task.isCancelled, job?.id == step.id, phase == .active else { throw CancellationError() }
             try await captured.insert(url)
+            return .inserted
+        case .insertBatch(let admission, let insert):
+            let requestID=step.id
+            try await store.insertTimelineBatch(admission) { urls in
+                guard !Task.isCancelled,job?.id==requestID,phase == .active else { throw CancellationError() }
+                try await insert(urls)
+            }
             return .inserted
         }
     }

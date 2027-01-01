@@ -36,8 +36,15 @@ func soundIssue(_ error: Error) -> String {
 /// validate the live project before saving, and copy the library file.
 struct SoundShelfInsertion: Sendable {
     let insert: @MainActor @Sendable (URL) async throws -> Void
+    let insertBatch: (@MainActor @Sendable ([URL]) async throws -> Void)?
     init(_ insert: @escaping @MainActor @Sendable (URL) async throws -> Void) {
         self.insert = insert
+        insertBatch = nil
+    }
+    init(insert: @escaping @MainActor @Sendable (URL) async throws -> Void,
+         insertBatch: @escaping @MainActor @Sendable ([URL]) async throws -> Void) {
+        self.insert = insert
+        self.insertBatch = insertBatch
     }
 }
 

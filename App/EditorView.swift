@@ -938,15 +938,21 @@ private final class CutDesk: ObservableObject {
     /// The shelf resolves the selected file revision before calling this.
     /// The epoch and sequence identity are captured at the original action.
     func importShelfSound(_ url:URL,epoch:UUID,sequenceID:UUID) async throws {
+        try await importShelfSounds([url],epoch:epoch,sequenceID:sequenceID)
+    }
+
+    func importShelfSounds(_ urls:[URL],epoch:UUID,sequenceID:UUID) async throws {
         try Task.checkCancellation()
         guard isProjectOpen,workspaceEpoch==epoch,activeSequenceID==sequenceID else{throw CancellationError()}
         guard operation==nil,!backgroundRenderActive else{throw SoundShelf.Issue.busy}
-        guard SoundShelfStorage.local(url) else{throw SoundShelf.Issue.unavailable}
+        guard !urls.isEmpty,urls.count<=SoundTimelineAdmission.maximumCount,Set(urls).count==urls.count
+        else{throw SoundShelf.Issue.full}
+        guard urls.allSatisfy({SoundShelfStorage.local($0)}) else{throw SoundShelf.Issue.unavailable}
         var outcome:Result<Void,Error> = .failure(CancellationError())
         await run("Importing media") { [self] in
             do {
                 guard isProjectOpen,workspaceEpoch==epoch,activeSequenceID==sequenceID else{throw CancellationError()}
-                try await append([url]){source in
+                try await append(urls){source in
                     let copy=try await MediaPipeline.importFile(source)
                     guard !Task.isCancelled,copy.kind == .audio,isProjectOpen,
                           workspaceEpoch==epoch,activeSequenceID==sequenceID else{
@@ -1924,7 +1930,55 @@ private final class CutDesk: ObservableObject {
         guard test.project==groupBefore,test.timelineSession.selectedIDs==selection.ids else{throw DeskError.selectionChanged}
         await test.undo(true)
         guard test.project==plan.projectAfter,test.timelineSession.selectedIDs==plan.after.ids else{throw DeskError.selectionChanged}
-        return "SOUND_SHELF_BATCH_IMPORT_V1: three selected local files, one atomic WAV copy, one duplicate, one invalid, zero unprocessed; cancellation retained one committed copy and skipped the next; original bytes unchanged. | SOUND_PLAYLISTS_V1: actual independent local WAVs, persistent ordered playlist references reloaded, stale preference write refused, missing sound skipped, playlist deletion kept original and remaining library sound. | SOUND_PLAYLIST_BULK_V1: actual two owned WAV references appended in one persistent metadata edit, preserved prior order, skipped existing reference, refused stale displayed membership, removal kept catalogue intact. | SOUND_PLAYLIST_ADMISSION_V1: actual captured two WAVs, deleted second before commit, refused both new playlist and new append without any preference write, refreshed approval added remaining WAV and kept historical reference. | SOUND_PLAYLIST_PLAYBACK_V1: two real WAV natural finishes, exact completion tickets, ordered advance, end stop, no completion after pause, automatic continuation refused while another explicit player owns playback. | SOUND_PLAYLIST_COMPLETION_V1: real natural finish held behind a benign catalogue refresh, actual favorite write and list reload, one exact-ticket drain; next real sound completed. | SOUND_SHELF_HOST_V1: stale same-document sequence insertion refused, one independent project audio copy, Undo/Redo, reopened after shelf removal. | CREATOR_BATCH_HOST_V1: production duplicate group and exact sequence-scoped selection Undo/Redo."
+        // Import a captured playlist order as one actual host transaction.
+        // Delete a captured member first: no partial project copy is admitted.
+        let batchShelf=SoundShelfStore(root:scratch.appendingPathComponent("Timeline batch library",isDirectory:true))
+        let variantURL=scratch.appendingPathComponent("Playlist variant.wav")
+        let variantBytes=try Data(contentsOf:variantURL)
+        guard variantBytes != bytes else {throw DeskError.selectionChanged}
+        let a=try await batchShelf.add(source,title:"Batch first")
+        let b=try await batchShelf.add(variantURL,title:"Batch second")
+        let stale=try SoundTimelineAdmission([b,a])
+        guard let beforeBatch=test.sequenceDocument else {throw DeskError.selectionChanged}
+        let epoch=test.workspaceEpoch
+        try await batchShelf.remove(a)
+        do {
+            try await batchShelf.insertTimelineBatch(stale) { urls in
+                try await test.importShelfSounds(urls,epoch:epoch,sequenceID:second)
+            }
+            throw DeskError.selectionChanged
+        } catch SoundShelf.Issue.stale {}
+        guard test.sequenceDocument==beforeBatch else {throw DeskError.selectionChanged}
+        let fresh=try await batchShelf.add(source,title:"Batch first refreshed")
+        let admission=try SoundTimelineAdmission([b,fresh])
+        let priorIDs=Set(test.project.clips.map(\.id))
+        let end=test.project.clips.filter{$0.track==1}.map{$0.timelineStartTicks+$0.timelineDurationTicks}.max() ?? 0
+        try await batchShelf.insertTimelineBatch(admission) { urls in
+            try await test.importShelfSounds(urls,epoch:epoch,sequenceID:second)
+        }
+        let added=test.project.clips.filter{!priorIDs.contains($0.id)}.sorted{$0.timelineStartTicks<$1.timelineStartTicks}
+        guard added.count==2,let afterBatch=test.sequenceDocument,
+              let firstCopy=test.project.assets.first(where:{$0.id==added[0].assetID}),
+              let secondCopy=test.project.assets.first(where:{$0.id==added[1].assetID}) else{throw DeskError.selectionChanged}
+        owned.append(contentsOf:[firstCopy,secondCopy])
+        guard added[0].track==1,added[1].track==1,
+              added[0].timelineStartTicks==end,added[1].timelineStartTicks==end+added[0].timelineDurationTicks,
+              try Data(contentsOf:MediaPipeline.mediaURL(for:firstCopy))==variantBytes,
+              try Data(contentsOf:MediaPipeline.mediaURL(for:secondCopy))==bytes,
+              try await batchShelf.list().count==2 else{throw DeskError.selectionChanged}
+        await test.undo(false)
+        guard test.sequenceDocument==beforeBatch else{throw DeskError.selectionChanged}
+        await test.undo(true)
+        guard test.sequenceDocument==afterBatch else{throw DeskError.selectionChanged}
+        try await batchShelf.remove(b);try await batchShelf.remove(fresh)
+        test.closeProject()
+        await test.openProject(documentID)
+        guard test.sequenceDocument==afterBatch,
+              try Data(contentsOf:MediaPipeline.mediaURL(for:firstCopy))==variantBytes,
+              try Data(contentsOf:MediaPipeline.mediaURL(for:secondCopy))==bytes,
+              try Data(contentsOf:source)==bytes,try Data(contentsOf:variantURL)==variantBytes
+        else{throw DeskError.selectionChanged}
+        return "SOUND_SHELF_BATCH_IMPORT_V1: three selected local files, one atomic WAV copy, one duplicate, one invalid, zero unprocessed; cancellation retained one committed copy and skipped the next; original bytes unchanged. | SOUND_PLAYLISTS_V1: actual independent local WAVs, persistent ordered playlist references reloaded, stale preference write refused, missing sound skipped, playlist deletion kept original and remaining library sound. | SOUND_PLAYLIST_BULK_V1: actual two owned WAV references appended in one persistent metadata edit, preserved prior order, skipped existing reference, refused stale displayed membership, removal kept catalogue intact. | SOUND_PLAYLIST_ADMISSION_V1: actual captured two WAVs, deleted second before commit, refused both new playlist and new append without any preference write, refreshed approval added remaining WAV and kept historical reference. | SOUND_PLAYLIST_PLAYBACK_V1: two real WAV natural finishes, exact completion tickets, ordered advance, end stop, no completion after pause, automatic continuation refused while another explicit player owns playback. | SOUND_PLAYLIST_COMPLETION_V1: real natural finish held behind a benign catalogue refresh, actual favorite write and list reload, one exact-ticket drain; next real sound completed. | SOUND_SHELF_HOST_V1: stale same-document sequence insertion refused, one independent project audio copy, Undo/Redo, reopened after shelf removal. | CREATOR_BATCH_HOST_V1: production duplicate group and exact sequence-scoped selection Undo/Redo. | SOUND_PLAYLIST_TIMELINE_V1: captured second then first WAV, stale deleted member refused without project change, two independent exact copies appended in order in one history edge, one Undo/Redo, reopened after library removal; originals unchanged."
     }
 
     private func debugPlaylistPreferences(shelf: SoundShelfStore, first: SoundShelf.Item,
@@ -3716,10 +3770,13 @@ struct EditorView: View {
     private var soundInsertion: SoundShelfInsertion? {
         guard desk.isProjectOpen,let sequenceID=desk.activeSequenceID else{return nil}
         let epoch=desk.workspaceEpoch
-        return SoundShelfInsertion { [weak host=desk] url in
+        return SoundShelfInsertion(insert:{ [weak host=desk] url in
             guard let host else{throw CancellationError()}
             try await host.importShelfSound(url,epoch:epoch,sequenceID:sequenceID)
-        }
+        },insertBatch:{ [weak host=desk] urls in
+            guard let host else{throw CancellationError()}
+            try await host.importShelfSounds(urls,epoch:epoch,sequenceID:sequenceID)
+        })
     }
 
     private var studioAppender: ((URL) async throws -> Void)? {

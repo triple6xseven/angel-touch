@@ -74,6 +74,23 @@ actor SoundShelfStore {
         try await run { try $0.verifiedURL(item) }
     }
 
+    /// All selected files are verified under one lease before project import.
+    /// Keep that lease until the independent project copies and one save finish.
+    func insertTimelineBatch(_ admission: SoundTimelineAdmission,
+                             insert: @escaping @MainActor @Sendable ([URL]) async throws -> Void) async throws {
+        try await run { storage in
+            defer { withExtendedLifetime(storage) {} }
+            try admission.validate(available: storage.snapshot().items)
+            var urls: [URL] = []
+            for item in admission.items {
+                try Task.checkCancellation()
+                urls.append(try storage.verifiedURL(item))
+            }
+            try Task.checkCancellation()
+            try await insert(urls)
+        }
+    }
+
     /// Keep the library lease across the synchronous main-actor preference
     /// commit, so another window cannot delete a requested sound in the gap.
     func commitPlaylistAddition(_ commit: @escaping @MainActor @Sendable (Set<UUID>) throws -> Data) async throws -> Data {

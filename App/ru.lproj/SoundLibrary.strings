@@ -132,3 +132,6 @@
 "Add %lld matching sounds" = "Добавить найденные звуки: %lld";
 
 "Some captured sounds are no longer available. Close and reopen the playlist selection." = "Некоторые выбранные звуки недоступны. Закройте меню и заново выберите звуки.";
+"Add %lld displayed sounds to timeline" = "Добавить на таймлайн: %lld звуков";
+"Adds independent copies in playlist order at the end of the audio lane. Undo once removes the batch." = "Независимые копии в порядке плейлиста добавляются в конец аудиодорожки. Одно действие «Отменить» убирает всю группу.";
+"Filter to at most 12 sounds and 512 MiB to add them together." = "Отфильтруйте до 12 звуков и 512 МиБ для добавления одной группой.";

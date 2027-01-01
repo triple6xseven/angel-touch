@@ -53,3 +53,23 @@ On **Add to timeline**, capture the current insertion callback and item synchron
 1. In draft A, place a 1,200-tick audio source at tick 300 with double speed on track 1. Insert the six-second diagnostic WAV once. Expect one selected clip at tick 900 lasting 3,600 ticks. Check matching source bytes in a fresh project-owned directory. Undo once restores A. Redo once restores the same asset ID. Remove the shelf entry, reopen A and verify playback.
 2. Pause URL verification in A. Switch to draft B and resume the captured callback. Both drafts must remain unchanged, with no B history entry or modal dismissal. Repeat by closing A during the copy, allowing cancellation to drain before opening B.
 3. Inject a failed project save. Check unchanged project and undo state, removal of only the uncommitted import, intact shelf bytes and a retryable sheet. A successful retry inserts exactly once.
+
+## Ordered playlist insertion — next qualification
+
+In an open project, choose a playlist and use **Add N displayed sounds to
+timeline**. The captured order respects the playlist and the current search,
+tag and favorite filters. A single explicit action imports up to 12 items and
+512 MiB without truncating; larger selections must be filtered first.
+All captured item revisions and file digests are checked under one local
+library lease before copying. The existing sequence-scoped host appends
+independent audio copies at the end of the audio lane in one project save
+and one Undo. The imported project does not depend on the playlist or library
+remaining available. A missing or changed member, a stale sequence or a
+cancelled/failed import must not leave a partial edit.
+
+Portable admission and ordered-history tests cover duplicate, stale and size
+bounds and the one-Undo model. The new native `SOUND_PLAYLIST_TIMELINE_V1`
+receipt requires two different real WAVs in reversed capture order, a deleted
+member rejected before copy, exact independent file bytes, single Undo/Redo
+and reopening after both shelf items are removed. Native qualification is
+required before publication.
