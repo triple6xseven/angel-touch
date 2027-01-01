@@ -36,6 +36,7 @@ final class EditorGestureTests: XCTestCase {
     func testNativePinchTrimMoveAndUndo() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
         let app = XCUIApplication()
         app.launchArguments = ["--angel-gesture-ui-test", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
@@ -64,6 +65,43 @@ final class EditorGestureTests: XCTestCase {
             guard let changed = self.readZoom(preview) else { return false }
             return abs(changed[1] - beforePan[1]) > 0.01 && abs(changed[0] - beforePan[0]) < 0.02
         }) else { return }
+        // A temporary portrait fit centers the unavailable vertical axis.
+        // Rotating back must restore the actual inspected point, not just scale.
+        XCUIDevice.shared.orientation = .landscapeRight
+        guard wait("Full-screen preview did not rotate to landscape", {
+            preview.exists && preview.frame.width > preview.frame.height && self.readZoom(preview) != nil
+        }) else { return }
+        guard let landscapeBefore = readZoom(preview) else { XCTFail("Missing landscape zoom state"); return }
+        preview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.49))
+            .press(forDuration: 0.08, thenDragTo: preview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.67)))
+        guard wait("Landscape preview did not pan vertically", {
+            guard let changed = self.readZoom(preview) else { return false }
+            return abs(changed[2] - landscapeBefore[2]) > 0.03 &&
+                abs(changed[0] - landscapeBefore[0]) < 0.02
+        }) else { return }
+        guard let inspected = readZoom(preview) else { XCTFail("Missing inspected focus"); return }
+        XCUIDevice.shared.orientation = .portrait
+        guard wait("Portrait preview did not temporarily center the fitting axis", {
+            guard preview.exists, preview.frame.height > preview.frame.width,
+                  let shown = self.readZoom(preview) else { return false }
+            return abs(shown[2] - 0.5) < 0.005 &&
+                abs(shown[0] - inspected[0]) < 0.02
+        }) else { return }
+        XCUIDevice.shared.orientation = .landscapeRight
+        guard wait("Rotation lost the inspected source point", {
+            guard preview.exists, preview.frame.width > preview.frame.height,
+                  let shown = self.readZoom(preview) else { return false }
+            return abs(shown[2] - inspected[2]) < 0.005 &&
+                abs(shown[0] - inspected[0]) < 0.02
+        }) else { return }
+        let rotation = XCTAttachment(screenshot: app.screenshot())
+        rotation.name = "Restored landscape focus"
+        rotation.lifetime = .keepAlways; add(rotation)
+        XCUIDevice.shared.orientation = .portrait
+        guard wait("Full-screen preview did not return to portrait", {
+            preview.exists && preview.frame.height > preview.frame.width
+        }) else { return }
+
         app.buttons["preview.fullscreen.reset"].tap()
         guard wait("Reset did not restore zoom", { self.readZoom(preview)?.first == 1 }) else { return }
         close.tap()
@@ -100,6 +138,12 @@ final class EditorGestureTests: XCTestCase {
         }
         let oldLabel = first.label
         let from = first.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        // A hold alone must not create history or move the clip before
+        // the subsequent real drag.
+        from.press(forDuration: 0.4)
+        guard wait("Stationary hold changed the timeline", {
+            first.label == oldLabel && !undo.isEnabled
+        }) else { return }
         let dx = first.frame.width * 1.5
         let target = from.withOffset(CGVector(dx: dx, dy: otherLane.frame.midY - first.frame.midY))
         from.press(forDuration: 0.4, thenDragTo: target)
@@ -141,6 +185,42 @@ final class EditorGestureTests: XCTestCase {
         guard wait("Clip actions cannot reopen after closing",{menuDone.exists && menuDone.isHittable}) else{return}
         menuDone.tap()
         guard wait("Second dismissal did not restore the editor",{!menuDone.exists && badge.exists && badge.isHittable}) else{return}
+
+        // Open the shipping Find command, not a seeded search result. This
+        // fixture has exactly one graded clip; the other two use the same file.
+        let commands = app.buttons["timeline.commands"]
+        guard reveal(commands, in: app) else { XCTFail("Timeline commands unavailable"); return }
+        commands.tap()
+        let search = app.searchFields.firstMatch
+        guard wait("Command search unavailable", {search.exists && search.isHittable}) else{return}
+        search.tap()
+        search.typeText("Find in timeline")
+        let find = app.buttons["timeline.perform.find"]
+        guard wait("Find command unavailable", {find.exists && find.isHittable && find.isEnabled}) else{return}
+        find.tap()
+        let scope = app.buttons["timeline.find.all"]
+        let filter = app.descendants(matching: .any)["timeline.find.feature"]
+        guard wait("Find did not open with live filters", {scope.exists && filter.exists && filter.isHittable}) else{return}
+        filter.tap()
+        let color = app.buttons["Color grade"]
+        guard wait("Color-grade filter not accessible", {color.exists && color.isHittable}) else{return}
+        color.tap()
+        let result = app.buttons["timeline.find.reveal.0.600"]
+        let others = ["timeline.find.reveal.0.1500", "timeline.find.reveal.2.2400"]
+        let count = app.descendants(matching: .any)["timeline.find.count"]
+        guard wait("Find and the clip badge must agree on active edits", {
+            count.exists && count.label.lowercased() == "1 results · timeline order" &&
+                result.exists && result.isHittable && result.label.contains("Color grade") &&
+                result.label.contains("Trim") && others.allSatisfy{ !app.buttons[$0].exists }
+        }) else{return}
+        let found = XCTAttachment(screenshot: app.screenshot())
+        found.name = "Actual timeline Find filtered to active color grade"
+        found.lifetime = .keepAlways; add(found)
+        result.tap()
+        guard wait("Reveal did not return to selected clip", {
+            !scope.exists && badge.exists && badge.value as? String == "2" &&
+                !app.buttons["workspace.undo"].isEnabled
+        }) else{return}
     }
 
 }

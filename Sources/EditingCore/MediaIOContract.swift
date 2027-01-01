@@ -168,16 +168,57 @@ public struct MediaIOPhotoDimensions: Equatable, Sendable {
 public struct MediaIOOwnedStage: Sendable {
     public let directory: URL
     public let file: URL
-    private init(directory: URL, file: URL) { self.directory=directory; self.file=file }
+    private struct DirectoryIdentity: Equatable, Sendable {
+        let device: UInt64
+        let inode: UInt64
+        init(_ value: stat) {
+            device = UInt64(truncatingIfNeeded: value.st_dev)
+            inode = UInt64(truncatingIfNeeded: value.st_ino)
+        }
+    }
+    private let parentIdentity: DirectoryIdentity
+    private let stageIdentity: DirectoryIdentity
+    private init(directory: URL, file: URL, parent: DirectoryIdentity, stage: DirectoryIdentity) {
+        self.directory = directory; self.file = file
+        parentIdentity = parent; stageIdentity = stage
+    }
+
+    private static func identity(of url: URL) throws -> DirectoryIdentity? {
+        var info = stat()
+        let rc = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }; return lstat(path, &info)
+        }
+        if rc != 0 {
+            let reason = errno
+            if reason == ENOENT { return nil }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(reason))
+        }
+        guard (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) else { throw MediaIOIssue.badPath }
+        return DirectoryIdentity(info)
+    }
+
+    /// Detect a sequential replacement of the registered workspace or stage.
+    /// Callers still serialize all mutations; this isn't an adversarial race lock.
+    private func checkedStage() throws -> Bool {
+        guard try Self.identity(of: directory.deletingLastPathComponent()) == parentIdentity else {
+            throw MediaIOIssue.badPath
+        }
+        guard let current = try Self.identity(of: directory) else { return false }
+        guard current == stageIdentity else { throw MediaIOIssue.failedVerification }
+        return true
+    }
 
     public static func create(in parent: URL, filename: String) throws -> Self {
         guard parent.isFileURL, isSafeName(filename) else { throw MediaIOIssue.badPath }
         let p = parent.standardizedFileURL
-        let info = try p.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey])
-        guard info.isDirectory == true, info.isSymbolicLink != true else { throw MediaIOIssue.badPath }
+        guard let parentIdentity = try identity(of: p) else { throw MediaIOIssue.badPath }
         let directory=p.appendingPathComponent(".angel-media-io-"+UUID().uuidString,isDirectory:true)
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false)
-        return .init(directory:directory,file:directory.appendingPathComponent(filename,isDirectory:false))
+        guard try identity(of: p) == parentIdentity, let stageIdentity = try identity(of: directory) else {
+            throw MediaIOIssue.failedVerification
+        }
+        return .init(directory:directory,file:directory.appendingPathComponent(filename,isDirectory:false),
+                     parent:parentIdentity,stage:stageIdentity)
     }
 
     public static func isSafeName(_ name: String) -> Bool {
@@ -186,9 +227,9 @@ public struct MediaIOOwnedStage: Sendable {
 
     /// Logical byte length, not allocated disk blocks or complete media proof.
     public func verifiedBytes() throws -> Int64 {
-        let d = try directory.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey])
+        guard try checkedStage() else { throw MediaIOIssue.badPath }
         let f = try file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
-        guard d.isDirectory == true,d.isSymbolicLink != true,f.isRegularFile == true,f.isSymbolicLink != true,
+        guard f.isRegularFile == true,f.isSymbolicLink != true,
               let bytes=f.fileSize,bytes>0 else { throw MediaIOIssue.badPath }
         return Int64(bytes)
     }
@@ -217,14 +258,7 @@ public struct MediaIOOwnedStage: Sendable {
     /// Strict retirement for transaction callers. The stage directory is
     /// private and app-owned; nobody else may mutate it during retirement.
     public func discardChecked() throws {
-        var info=stat()
-        let rc=directory.withUnsafeFileSystemRepresentation{path -> Int32 in guard let path else{return -1};return lstat(path,&info)}
-        if rc != 0 {
-            let reason=errno
-            if reason==ENOENT{return}
-            throw NSError(domain:NSPOSIXErrorDomain,code:Int(reason))
-        }
-        guard (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) else{throw MediaIOIssue.badPath}
+        guard try checkedStage() else { return }
         try FileManager.default.removeItem(at:directory)
     }
     public func discard() { try? discardChecked() }

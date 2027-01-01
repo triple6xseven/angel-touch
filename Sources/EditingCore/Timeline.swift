@@ -163,6 +163,8 @@ public struct Project: Codable, Equatable, Sendable {
     public static let pictureEffectFormatVersion: Int = 9
     public static let pictureEffectStackFormatVersion: Int = 10
     public static let subjectMatteFormatVersion: Int = 11
+    public static let creativeTransitionFormatVersion: Int = 12
+    public static let multiZoneFormatVersion: Int = 13
 
     public var assets: [MediaAsset]
     public var clips: [Clip]
@@ -194,11 +196,11 @@ public struct Project: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let version = try c.decode(Int.self, forKey: .version)
         guard [Self.formatVersion, Self.transitionFormatVersion, Self.extendedPhotoFormatVersion,
-               Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion, Self.velocityFormatVersion, Self.pictureEffectFormatVersion, Self.pictureEffectStackFormatVersion, Self.subjectMatteFormatVersion].contains(version),
+               Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion, Self.velocityFormatVersion, Self.pictureEffectFormatVersion, Self.pictureEffectStackFormatVersion, Self.subjectMatteFormatVersion, Self.creativeTransitionFormatVersion, Self.multiZoneFormatVersion].contains(version),
               try c.decode(Int32.self, forKey: .timescale) == Self.timescale
         else { throw TimelineError.unsupportedFormat }
         if version == Self.transitionFormatVersion ||
-            ([Self.extendedPhotoFormatVersion, Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion, Self.velocityFormatVersion, Self.pictureEffectFormatVersion, Self.pictureEffectStackFormatVersion, Self.subjectMatteFormatVersion].contains(version) && c.contains(.transitions)) {
+            ([Self.extendedPhotoFormatVersion, Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion, Self.velocityFormatVersion, Self.pictureEffectFormatVersion, Self.pictureEffectStackFormatVersion, Self.subjectMatteFormatVersion, Self.creativeTransitionFormatVersion, Self.multiZoneFormatVersion].contains(version) && c.contains(.transitions)) {
             transitions = try c.decode([ClipTransition].self, forKey: .transitions)
             guard !transitions.isEmpty else { throw TimelineError.unsupportedFormat }
         } else {
@@ -222,7 +224,9 @@ public struct Project: Codable, Equatable, Sendable {
             assets = try c.decode([MediaAsset].self, forKey: .assets)
             clips = try c.decode([Clip].self, forKey: .clips)
         }
-        guard assets.contains(where: { $0.kind == .subjectMatte }) == (version == Self.subjectMatteFormatVersion),
+        guard clips.contains(where: { !($0.visualLayout?.extraWindows.isEmpty ?? true) }) == (version == Self.multiZoneFormatVersion),
+              version > Self.creativeTransitionFormatVersion || transitions.contains(where: { $0.style != .black }) == (version == Self.creativeTransitionFormatVersion),
+              version > Self.subjectMatteFormatVersion || assets.contains(where: { $0.kind == .subjectMatte }) == (version == Self.subjectMatteFormatVersion),
               version > Self.pictureEffectStackFormatVersion || clips.contains(where: { $0.pictureEffectStack != nil }) == (version == Self.pictureEffectStackFormatVersion),
               version > Self.pictureEffectFormatVersion || clips.contains(where: { $0.pictureEffect != nil }) == (version == Self.pictureEffectFormatVersion),
               version > Self.velocityFormatVersion || clips.contains(where: { $0.velocityPlan != nil }) == (version == Self.velocityFormatVersion),
@@ -233,7 +237,7 @@ public struct Project: Codable, Equatable, Sendable {
         else { throw TimelineError.unsupportedFormat }
         canvasWidth = try c.decode(Int.self, forKey: .canvasWidth)
         canvasHeight = try c.decode(Int.self, forKey: .canvasHeight)
-        guard [Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion, Self.velocityFormatVersion, Self.pictureEffectFormatVersion, Self.pictureEffectStackFormatVersion, Self.subjectMatteFormatVersion].contains(version) || (version == Self.extendedPhotoFormatVersion) == isExtendedPhotoProject
+        guard [Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion, Self.velocityFormatVersion, Self.pictureEffectFormatVersion, Self.pictureEffectStackFormatVersion, Self.subjectMatteFormatVersion, Self.creativeTransitionFormatVersion, Self.multiZoneFormatVersion].contains(version) || (version == Self.extendedPhotoFormatVersion) == isExtendedPhotoProject
         else { throw TimelineError.unsupportedFormat }
         try validate()
     }
@@ -250,7 +254,9 @@ public struct Project: Codable, Equatable, Sendable {
         try validate()
         var c = encoder.container(keyedBy: CodingKeys.self)
         let version: Int
-        if assets.contains(where: { $0.kind == .subjectMatte }) { version = Self.subjectMatteFormatVersion }
+        if clips.contains(where: { !($0.visualLayout?.extraWindows.isEmpty ?? true) }) { version = Self.multiZoneFormatVersion }
+        else if transitions.contains(where: { $0.style != .black }) { version = Self.creativeTransitionFormatVersion }
+        else if assets.contains(where: { $0.kind == .subjectMatte }) { version = Self.subjectMatteFormatVersion }
         else if clips.contains(where: { $0.pictureEffectStack != nil }) { version = Self.pictureEffectStackFormatVersion }
         else if clips.contains(where: { $0.pictureEffect != nil }) { version = Self.pictureEffectFormatVersion }
         else if clips.contains(where: { $0.velocityPlan != nil }) { version = Self.velocityFormatVersion }

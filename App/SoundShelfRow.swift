@@ -17,6 +17,7 @@ struct SoundShelfRow: View {
     let showDetails: () -> Void
     let remove: () -> Void
     let insert: (() -> Void)?
+    let playlist: () -> Void
 
     @Environment(\.editorPalette) private var palette
     @Environment(\.dynamicTypeSize) private var type
@@ -116,6 +117,8 @@ struct SoundShelfRow: View {
             Button(soundText("Add to timeline"), systemImage: "plus.circle", action: insert)
                 .accessibilityIdentifier("sound.menu.insert")
         }
+        Button(soundText("Add to playlist"), systemImage: "music.note.list", action: playlist)
+            .accessibilityIdentifier("sound.menu.playlist")
         Button(favoriteLabel, systemImage: item.favorite ? "star.slash" : "star", action: favorite)
             .accessibilityIdentifier("sound.menu.favorite")
         Button(tagText("Library name and tags"), systemImage: "tag", action: edit)

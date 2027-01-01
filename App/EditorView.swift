@@ -510,6 +510,10 @@ private final class CutDesk: ObservableObject {
         let canvasWidth: Int
         let canvasHeight: Int
         let pinOffset: Int64
+        var framingContext: FramingEditContext {
+            FramingEditContext(clip:clip,asset:asset,epoch:epoch,
+                               canvasWidth:canvasWidth,canvasHeight:canvasHeight)
+        }
     }
 
     struct CropReview {
@@ -1261,32 +1265,15 @@ private final class CutDesk: ObservableObject {
         }
     }
 
-    func toggleDip() async {
-        guard let clip = selection else { return }
+    func applyTransition(_ clip:Clip,style:ClipTransition.Style,duration:Int64?,expected:Project,epoch:UUID) async {
         await run("Preparing transition") { [self] in
-            var value = project
-            if value.transitions.contains(where: { $0.toClipID == clip.id }) {
-                try value.setDip(into: clip.id, durationTicks: nil)
-            } else {
-                guard let previous = value.previousPicture(before: clip.id) else {
-                    note = "Select the second picture clip at an adjacent cut on the primary timeline."
-                    return
-                }
-                let half = min(180, previous.timelineDurationTicks / 2, clip.timelineDurationTicks / 2)
-                guard half >= 40 else {
-                    note = "The adjacent clips are too short for a transition."
-                    return
-                }
-                do { try value.setDip(into: clip.id, durationTicks: half * 2) }
-                catch {
-                    note = "This fade would overlap another transition. Remove it or lengthen the clips."
-                    return
-                }
-            }
-            try await commit(value, selecting: clip.id)
-            // Show the beginning of the transition rather than its black midpoint.
-            if let t = value.transitions.first(where: { $0.toClipID == clip.id }),
-               let w = value.dipWindow(t) { seek(to: w.start) }
+            guard workspaceEpoch == epoch, project == expected, selection == clip else { throw DeskError.selectionChanged }
+            var value=project
+            do {try value.setTransition(into:clip.id,durationTicks:duration,style:style)}
+            catch {note="Choose adjacent picture clips and a shorter transition.";return}
+            try await commit(value,selecting:clip.id)
+            if let transition=value.transitions.first(where:{$0.toClipID==clip.id}),
+               let window=value.dipWindow(transition) {seek(to:window.start)}
         }
     }
 
@@ -1386,8 +1373,10 @@ private final class CutDesk: ObservableObject {
         var value = project
         value.clips[index].visualLayout = layout
         // Switching canvas and framing is one undoable edit, not two.
-        if switchToPortrait, clip.visualLayout?.webcam == nil, layout?.webcam != nil {
-            value.canvasWidth = 1080; value.canvasHeight = 1920
+        if let current = EditingSize(width: value.canvasWidth, height: value.canvasHeight) {
+            let output = FramingInteraction.outputCanvas(current: current,
+                enteringStack: switchToPortrait && clip.visualLayout?.webcam == nil && layout?.webcam != nil)
+            value.canvasWidth = output.width; value.canvasHeight = output.height
         }
         try await commit(value, selecting: clip.id)
     }
@@ -1538,17 +1527,20 @@ private final class CutDesk: ObservableObject {
         }
     }
 
-    func applyFraming(_ clip: Clip, layout: ClipVisualLayout?) async {
+    func applyFraming(_ source: ScanSource, layout: ClipVisualLayout?) async {
         await run("Preparing framed clip") { [self] in
-            try await frameEdit(clip: clip, layout: layout, switchToPortrait: true)
+            guard cropIsCurrent(source,requireSelection:true) else { throw DeskError.selectionChanged }
+            try await frameEdit(clip:source.clip,layout:layout,switchToPortrait:true)
         }
     }
-    private func cropIsCurrent(_ source: ScanSource) -> Bool {
-        guard source.epoch == workspaceEpoch, isProjectOpen,
-              project.clips.contains(source.clip), project.assets.contains(source.asset),
-              let key = source.key, sourceKey(source.clip, source.asset, wholeFile: true) == key
+
+    private func cropIsCurrent(_ source: ScanSource, requireSelection: Bool = false) -> Bool {
+        guard isProjectOpen,
+              source.framingContext.matches(project:project,epoch:workspaceEpoch,
+                                            selected:selection,requireSelection:requireSelection),
+              let key = source.key, sourceKey(source.clip, source.asset, wholeFile:true) == key
         else { return false }
-        return source.canvasWidth == project.canvasWidth && source.canvasHeight == project.canvasHeight
+        return true
     }
 
     /// Reading pixels does not lock the timeline. Only an explicit reviewed
@@ -1571,7 +1563,7 @@ private final class CutDesk: ObservableObject {
             }
             let old = source.clip.visualLayout
             guard let next = ClipVisualLayout(primary: region, webcam: old?.webcam,
-                                              cameraFraction: old?.cameraFraction ?? 0.30)
+                                              cameraFraction: old?.cameraFraction ?? 0.30, extraWindows: old?.extraWindows ?? [])
             else { throw DeskError.invalidFraming }
             guard next != old else {
                 scanNotice = "This crop already matches the selected clip."
@@ -1890,6 +1882,7 @@ private final class CutDesk: ObservableObject {
               try Data(contentsOf:try await cancelShelf.url(for:cancelItems[0]))==bytes
         else{throw DeskError.selectionChanged}
         let verifiedURL=try await shelf.url(for:item)
+        try await debugPlaylistPreferences(shelf: shelf, first: item, bytes: bytes, scratch: scratch)
         await test.createSequence(title:"Second edit")
         guard let second=test.activeSequenceID,second != first,
               let before=test.sequenceDocument,test.workspaceEpoch != oldEpoch else{throw DeskError.selectionChanged}
@@ -1931,7 +1924,135 @@ private final class CutDesk: ObservableObject {
         guard test.project==groupBefore,test.timelineSession.selectedIDs==selection.ids else{throw DeskError.selectionChanged}
         await test.undo(true)
         guard test.project==plan.projectAfter,test.timelineSession.selectedIDs==plan.after.ids else{throw DeskError.selectionChanged}
-        return "SOUND_SHELF_BATCH_IMPORT_V1: three selected local files, one atomic WAV copy, one duplicate, one invalid, zero unprocessed; cancellation retained one committed copy and skipped the next; original bytes unchanged. | SOUND_SHELF_HOST_V1: stale same-document sequence insertion refused, one independent project audio copy, Undo/Redo, reopened after shelf removal. | CREATOR_BATCH_HOST_V1: production duplicate group and exact sequence-scoped selection Undo/Redo."
+        return "SOUND_SHELF_BATCH_IMPORT_V1: three selected local files, one atomic WAV copy, one duplicate, one invalid, zero unprocessed; cancellation retained one committed copy and skipped the next; original bytes unchanged. | SOUND_PLAYLISTS_V1: actual independent local WAVs, persistent ordered playlist references reloaded, stale preference write refused, missing sound skipped, playlist deletion kept original and remaining library sound. | SOUND_PLAYLIST_PLAYBACK_V1: two real WAV natural finishes, exact completion tickets, ordered advance, end stop, no completion after pause, automatic continuation refused while another explicit player owns playback. | SOUND_PLAYLIST_COMPLETION_V1: real natural finish held behind a benign catalogue refresh, actual favorite write and list reload, one exact-ticket drain; next real sound completed. | SOUND_SHELF_HOST_V1: stale same-document sequence insertion refused, one independent project audio copy, Undo/Redo, reopened after shelf removal. | CREATOR_BATCH_HOST_V1: production duplicate group and exact sequence-scoped selection Undo/Redo."
+    }
+
+    private func debugPlaylistPreferences(shelf: SoundShelfStore, first: SoundShelf.Item,
+                                          bytes: Data, scratch: URL) async throws {
+        // Use an isolated preferences domain and a second valid WAV with a
+        // different PCM byte. Never read or modify the user's preferences.
+        let suite = "Angel-Playlist-Smoke-" + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else { throw DeskError.selectionChanged }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        guard bytes.count > 48 else { throw DeskError.selectionChanged }
+        var variant = bytes; variant[48] ^= 1
+        let source = scratch.appendingPathComponent("Playlist variant.wav")
+        try variant.write(to: source, options: .withoutOverwriting)
+        let second = try await shelf.add(source, title: "Playlist variant")
+        let playlist = UUID()
+        let original = try SoundPlaylistPreferences.update(Data(), defaults: defaults) {
+            _ = try $0.create(name: "Drive", id: playlist, members: [first.id, second.id])
+        }
+        let edited = try SoundPlaylistPreferences.update(original, defaults: defaults) {
+            try $0.move(in: playlist, from: IndexSet(integer: 1), to: 0)
+        }
+        guard let reopened = UserDefaults(suiteName: suite),
+              let stored = reopened.data(forKey: SoundPlaylistPreferences.key),
+              stored == edited else { throw DeskError.selectionChanged }
+        let book = try SoundPlaylistPreferences.decode(stored)
+        let available = try await shelf.list()
+        guard book.ordered(available, in: playlist).map(\.id) == [second.id, first.id],
+              try Data(contentsOf: try await shelf.url(for:first)) == bytes,
+              try Data(contentsOf: try await shelf.url(for:second)) == variant else { throw DeskError.selectionChanged }
+        do {
+            _ = try SoundPlaylistPreferences.update(original, defaults: reopened) { try $0.delete(playlist) }
+            throw DeskError.selectionChanged
+        } catch SoundShelf.Issue.stale {}
+        guard reopened.data(forKey: SoundPlaylistPreferences.key) == edited else { throw DeskError.selectionChanged }
+        try await debugPlaylistPlayback(shelf: shelf, first: first, second: second, playlist: playlist)
+        let currentRows = try await shelf.list()
+        guard let currentSecond = currentRows.first(where: { $0.id == second.id })
+        else { throw DeskError.selectionChanged }
+        try await shelf.remove(currentSecond)
+        let remaining = try await shelf.list()
+        guard book.ordered(remaining, in: playlist).map(\.id) == [first.id],
+              book[playlist]?.members == [second.id, first.id] else { throw DeskError.selectionChanged }
+        let deleted = try SoundPlaylistPreferences.update(edited, defaults: reopened) { try $0.delete(playlist) }
+        guard try SoundPlaylistPreferences.decode(deleted).playlists.isEmpty,
+              try await shelf.list() == [first],
+              try Data(contentsOf: try await shelf.url(for:first)) == bytes,
+              try Data(contentsOf: source) == variant else { throw DeskError.selectionChanged }
+        let corrupt = Data([0])
+        reopened.set(corrupt, forKey: SoundPlaylistPreferences.key)
+        do {
+            _ = try SoundPlaylistPreferences.update(corrupt, defaults: reopened) { _ = try $0.create(name: "Unexpected") }
+            throw DeskError.selectionChanged
+        } catch SoundShelf.Issue.corrupt {}
+        guard reopened.data(forKey: SoundPlaylistPreferences.key) == corrupt else { throw DeskError.selectionChanged }
+    }
+
+    private func debugPlaylistPlayback(shelf: SoundShelfStore, first: SoundShelf.Item,
+                                       second: SoundShelf.Item, playlist: UUID) async throws {
+        let a = try await shelf.url(for: first), b = try await shelf.url(for: second)
+        let ids = [first.id, second.id]
+        guard var run = SoundPlaylistPlayback(playlistID: playlist, membership: ids, order: ids) else {
+            throw DeskError.selectionChanged
+        }
+        let player = SoundShelfPlayer()
+        let other = SoundShelfPlayer()
+        defer { player.stop(); other.stop() }
+        let firstTicket = run.ticket
+        // Explicit barrier: the favorite request exists before playback, and
+        // cannot finish until the actual decoder completion has been admitted.
+        let (refresh, releaseRefresh) = AsyncStream<Void>.makeStream()
+        let favoriteWork = Task { @MainActor in
+            for await _ in refresh {
+                try Task.checkCancellation()
+                return try await shelf.update(second, title: second.title, tags: second.tags, favorite: !second.favorite)
+            }
+            throw CancellationError()
+        }
+        defer { releaseRefresh.finish(); favoriteWork.cancel() }
+        try player.play(a, id: first.id, title: first.title, at: max(0, first.duration - 0.3), ticket: firstTicket)
+        for _ in 0..<120 where player.finishedTicket != firstTicket {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard player.finishedTicket == firstTicket, !player.isPlaying else { throw DeskError.selectionChanged }
+        // Model the exact benign catalogue admission across the real decoder
+        // finish, then perform a genuine favorite write and list reload.
+        var gate = SoundPlaylistCompletionGate()
+        guard gate.receive(firstTicket, current: run.ticket, permitted: true, work: .catalogue) == .wait,
+              gate.drain(current: run.ticket, permitted: true, work: .catalogue) == .wait
+        else { throw DeskError.selectionChanged }
+        releaseRefresh.yield(())
+        releaseRefresh.finish()
+        let updated = try await favoriteWork.value
+        let catalogue = try await shelf.list()
+        guard catalogue.contains(updated),
+              gate.drain(current: run.ticket, permitted: true, work: .idle) == .advance(firstTicket),
+              gate.drain(current: run.ticket, permitted: true, work: .idle) == .ignore,
+              let next = run.move(.forward, after: firstTicket, membership: ids, available: Set(catalogue.map(\.id))),
+              next.soundID == second.id else { throw DeskError.selectionChanged }
+        _ = try await shelf.update(updated, title: updated.title, tags: updated.tags, favorite: second.favorite)
+        // The outer fixture removes by the current record after the metadata edits.
+
+        // A competing explicit play must never be displaced by automatic
+        // continuation after the first track's successful natural finish.
+        try other.play(a, id: first.id, title: first.title)
+        do {
+            try player.play(b, id: second.id, title: second.title, ticket: next, continuationOnly: true)
+            throw DeskError.selectionChanged
+        } catch {
+            guard other.isPlaying, player.id != second.id else { throw DeskError.selectionChanged }
+        }
+        other.stop()
+        try player.play(b, id: second.id, title: second.title, at: max(0, second.duration - 0.3),
+                        ticket: next, continuationOnly: true)
+        for _ in 0..<120 where player.finishedTicket != next {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard player.finishedTicket == next, !player.isPlaying,
+              run.move(.forward, after: next, membership: ids, available: Set(ids)) == nil
+        else { throw DeskError.selectionChanged }
+
+        // Pausing ahead of the terminal sample must not emit a finish ticket.
+        guard let paused = SoundPlaylistPlayback(playlistID: playlist, membership: ids, order: ids) else {
+            throw DeskError.selectionChanged
+        }
+        try player.play(a, id: first.id, title: first.title, at: max(0, first.duration - 0.8), ticket: paused.ticket)
+        player.pause()
+        try await Task.sleep(for: .milliseconds(950))
+        guard player.finishedTicket == nil, !player.isPlaying else { throw DeskError.selectionChanged }
     }
 
     func debugSequenceWorkspace() async throws -> String {
@@ -2174,6 +2295,49 @@ private final class CutDesk: ObservableObject {
         guard test.project == staleBaseline, test.project.clips.contains(a),
               try Data(contentsOf: url) == bytes else { throw DeskError.selectionChanged }
         test.choose(a)
+        test.note=nil
+        await test.applyFraming(captured,layout:review.layout)
+        guard test.project==staleBaseline,test.note==DeskError.selectionChanged.localizedDescription,
+              let direct=test.captureScanSource(forCrop:true) else {throw DeskError.selectionChanged}
+        test.choose(b)
+        test.note=nil
+        await test.applyFraming(direct,layout:review.layout)
+        guard test.project==staleBaseline,test.note==DeskError.selectionChanged.localizedDescription
+        else {throw DeskError.selectionChanged}
+        test.choose(a)
+        await test.applyFraming(direct,layout:review.layout)
+        guard test.selection?.visualLayout==review.layout else {throw DeskError.invalidFraming}
+        await test.undo(false)
+        guard test.project==staleBaseline,let priorSession=test.captureScanSource(forCrop:true),
+              priorSession.clip==a
+        else {throw DeskError.selectionChanged}
+        test.closeProject()
+        await test.openProject(id)
+        test.choose(a)
+        guard test.project==staleBaseline,test.selection==a,test.workspaceEpoch != priorSession.epoch
+        else {throw DeskError.selectionChanged}
+        test.note=nil
+        await test.applyFraming(priorSession,layout:review.layout)
+        guard test.project==staleBaseline,test.note==DeskError.selectionChanged.localizedDescription,
+              try Data(contentsOf:url)==bytes else {throw DeskError.selectionChanged}
+        // A first stack on either clip must preserve the already chosen
+        // portrait canvas, and undo only that layout on the active sequence.
+        guard let stack = ClipVisualLayout(primary: review.layout.primary, webcam: .full),
+              let firstStack = test.captureScanSource(forCrop: true) else { throw DeskError.invalidFraming }
+        await test.applyFraming(firstStack, layout: stack)
+        guard test.project.canvasWidth == 720, test.project.canvasHeight == 1280,
+              test.selection?.visualLayout == stack else { throw DeskError.invalidFraming }
+        let oneStack = test.project
+        test.choose(b)
+        guard let secondStack = test.captureScanSource(forCrop: true) else { throw DeskError.invalidFraming }
+        await test.applyFraming(secondStack, layout: stack)
+        guard test.project.canvasWidth == 720, test.project.canvasHeight == 1280,
+              test.selection?.visualLayout == stack else { throw DeskError.invalidFraming }
+        await test.undo(false)
+        guard test.project == oneStack else { throw DeskError.selectionChanged }
+        await test.undo(false)
+        guard test.project == staleBaseline, try Data(contentsOf: url) == bytes else { throw DeskError.selectionChanged }
+        test.choose(a)
         await test.applyMotion(a,preset:.pushIn)
         guard let moving=test.selection,moving.motion != nil,
               let sourceWithMotion=test.captureScanSource(forCrop:true) else {throw DeskError.invalidFraming}
@@ -2188,7 +2352,7 @@ private final class CutDesk: ObservableObject {
         guard test.selection?.visualLayout==motionReview.layout,test.selection?.motion != nil else {throw DeskError.invalidFraming}
         await test.undo(false)
         guard test.project==motionBaseline,try Data(contentsOf:url)==bytes else {throw DeskError.selectionChanged}
-        return "SMART_CROP_BACKGROUND_V1: actual local 320×180 photo, source A decoded while B selected; pending crop kept project unchanged until explicit Apply to A, original bytes and B unchanged, Undo exact; stale canvas rejected. | FRAMING_ADMISSION_V1: actual reviewed photo with motion refused MultiView without false success or canvas mutation; single crop applied and Undo exact."
+        return "SMART_CROP_BACKGROUND_V1: actual local 320×180 photo, source A decoded while B selected; pending crop kept project unchanged until explicit Apply to A, original bytes and B unchanged, Undo exact; stale canvas rejected. | FRAMING_ADMISSION_V1: actual reviewed photo with motion refused MultiView without false success or canvas mutation; single crop applied and Undo exact. FRAMING_SNAPSHOT_V1: actual direct framing refuses stale canvas, changed selection and reopened workspace; fresh request applies once, Undo restores exact project and original bytes. FRAMING_CANVAS_PRESERVATION_V1: actual two consecutive stacked edits retain 720×1280 and independent one-step Undos, original bytes unchanged."
     }
 
     func debugBackgroundMovieExport() async throws -> String {
@@ -2645,9 +2809,10 @@ private struct PhotoDurationPanel: View {
     }
 }
 private struct FramingSheet: Identifiable {
-    let clip: Clip
-    let asset: MediaAsset
+    let source: CutDesk.ScanSource
     var cropReview: CutDesk.CropReview? = nil
+    var clip: Clip { source.clip }
+    var asset: MediaAsset { source.asset }
     var id: UUID { clip.id }
 }
 
@@ -3078,7 +3243,7 @@ struct EditorView: View {
             if ProcessInfo.processInfo.arguments.contains("--angel-framing-demo"),
                let clip=desk.project.clips.first(where:{ desk.asset($0)?.kind == .video }),
                let asset=desk.asset(clip) {
-                desk.choose(clip);framing=FramingSheet(clip:clip,asset:asset)
+                desk.choose(clip); openFraming(clip,asset:asset)
             }
             if ProcessInfo.processInfo.arguments.contains("--angel-slider-ui-test") {
                 do {
@@ -3376,11 +3541,11 @@ struct EditorView: View {
         }
         .sheet(item: $framing) { request in
             RegionEditor(clip: request.clip, asset: request.asset,
-                         canvasSize: EditingSize(width:desk.project.canvasWidth,height:desk.project.canvasHeight),
+                         canvasSize: EditingSize(width:request.source.canvasWidth,height:request.source.canvasHeight),
                          initialLayout: request.cropReview?.layout) { layout in
                 Task {
                     if let review = request.cropReview { await desk.applyReviewedCrop(review, layout: layout) }
-                    else { await desk.applyFraming(request.clip, layout: layout) }
+                    else { await desk.applyFraming(request.source, layout: layout) }
                 }
             }.preferredColorScheme(.dark)
         }
@@ -3887,7 +4052,7 @@ struct EditorView: View {
         case .duplicate: Task { await desk.duplicate() }
         case .smartCrop: startSmartCrop()
         case .framing:
-            desk.player.pause(); framing = FramingSheet(clip: clip, asset: asset)
+            openFraming(clip,asset:asset)
         case .colorGrade:
             desk.player.pause(); colorGradeRequest = ColorGradeRequest(clip: clip, asset: asset)
         case .videoEffects:
@@ -4687,6 +4852,8 @@ struct EditorView: View {
             }.padding(.horizontal, 9).frame(minHeight: 44)
                 .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
         }.buttonStyle(.plain).accessibilityLabel("Canvas size")
+            .accessibilityValue(Text("\(desk.project.canvasWidth) × \(desk.project.canvasHeight)"))
+            .accessibilityIdentifier("workspace.canvas.size")
     }
 
     private var emptyPreview: some View {
@@ -5102,10 +5269,20 @@ struct EditorView: View {
         }
     }
 
+    private func openFraming(_ clip:Clip,asset:MediaAsset) {
+        guard let source=desk.captureScanSource(forCrop:true),source.clip==clip,
+              source.asset==asset,source.key != nil else {
+            desk.note=DeskError.selectionChanged.localizedDescription
+            return
+        }
+        desk.player.pause()
+        framing=FramingSheet(source:source)
+    }
+
     private func openCropReview() {
         guard let review = desk.takeCropReview() else { return }
         desk.player.pause()
-        framing = FramingSheet(clip: review.source.clip, asset: review.source.asset, cropReview: review)
+        framing = FramingSheet(source:review.source,cropReview:review)
     }
 
     private var captionMenu: some View {
@@ -5327,11 +5504,9 @@ struct EditorView: View {
                     .frame(minWidth: typeSize.isAccessibilitySize ? nil : 100)
             }
             if desk.asset(clip)?.kind != .audio && clip.track == 0 {
-                let applied = desk.project.transitions.contains { $0.toClipID == clip.id }
-                tool(applied ? "Remove fade" : "Fade through black", icon: "circle.lefthalf.filled",
-                     accent: applied ? palette.mint : palette.lavender) {
-                    Task { await desk.toggleDip() }
-                }.accessibilityHint("Picture-only transition at the incoming cut; duration and sound stay unchanged")
+                TransitionTile(project:desk.project,clip:clip,epoch:desk.workspaceEpoch) { selected,style,duration,expected,epoch in
+                    Task { await desk.applyTransition(selected,style:style,duration:duration,expected:expected,epoch:epoch) }
+                }
             }
             tool("Remove", icon: "minus.circle", accent: Color(red: 1, green: 0.52, blue: 0.54)) {
                 Task { await desk.remove() }
@@ -5398,12 +5573,17 @@ struct EditorView: View {
             }
             tool("Framing", icon: "rectangle.split.1x2") {
                 if let asset = desk.asset(clip) {
-                    desk.player.pause(); framing = FramingSheet(clip: clip, asset: asset)
+                    openFraming(clip,asset:asset)
                 }
             }
             if clip.visualLayout != nil {
                 tool("Reset frame", icon: "arrow.counterclockwise") {
-                    Task { await desk.applyFraming(clip, layout: nil) }
+                    guard let source=desk.captureScanSource(forCrop:true),source.clip==clip,
+                          source.key != nil else {
+                        desk.note=DeskError.selectionChanged.localizedDescription
+                        return
+                    }
+                    Task { await desk.applyFraming(source,layout:nil) }
                 }
             }
         case .ai:

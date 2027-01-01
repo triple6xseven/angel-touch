@@ -145,6 +145,40 @@ final class MediaIOContractTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf:original),Data([42]))
     }
 
+    func testReplacedStageAndParentAreNotOwnedByStaleLease() throws {
+        let folder = try root(); defer { try? FileManager.default.removeItem(at: folder) }
+        let fm = FileManager.default
+        let workspace = folder.appendingPathComponent("workspace", isDirectory: true)
+        try fm.createDirectory(at: workspace, withIntermediateDirectories: false)
+        let stage = try MediaIOOwnedStage.create(in: workspace, filename: "media.bin")
+        try Data([1, 2, 3]).write(to: stage.file)
+        let original = workspace.appendingPathComponent("saved-original", isDirectory: true)
+        try fm.moveItem(at: stage.directory, to: original)
+        try fm.createDirectory(at: stage.directory, withIntermediateDirectories: false)
+        try Data([99]).write(to: stage.file)
+        let destination = workspace.appendingPathComponent("published.bin")
+        XCTAssertThrowsError(try stage.verifiedBytes()) { XCTAssertEqual($0 as? MediaIOIssue, .failedVerification) }
+        XCTAssertThrowsError(try stage.publish(to: destination))
+        XCTAssertFalse(fm.fileExists(atPath: destination.path))
+        XCTAssertThrowsError(try stage.discardChecked()) { XCTAssertEqual($0 as? MediaIOIssue, .failedVerification) }
+        XCTAssertTrue(fm.fileExists(atPath: stage.file.path))
+        if fm.fileExists(atPath: stage.file.path) { XCTAssertEqual(try Data(contentsOf: stage.file), Data([99])) }
+        XCTAssertEqual(try Data(contentsOf: original.appendingPathComponent("media.bin")), Data([1, 2, 3]))
+
+        let legitimate = try MediaIOOwnedStage.create(in: workspace, filename: "other.bin")
+        try Data([7]).write(to: legitimate.file)
+        let moved = folder.appendingPathComponent("old-workspace", isDirectory: true)
+        try fm.moveItem(at: workspace, to: moved)
+        try fm.createDirectory(at: workspace, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try legitimate.discardChecked()) { XCTAssertEqual($0 as? MediaIOIssue, .badPath) }
+        let retained = moved.appendingPathComponent(legitimate.directory.lastPathComponent).appendingPathComponent("other.bin")
+        XCTAssertEqual(try Data(contentsOf: retained), Data([7]))
+        let fresh = try MediaIOOwnedStage.create(in: workspace, filename: "fresh.bin")
+        try Data([5]).write(to: fresh.file)
+        try fresh.discardChecked(); try fresh.discardChecked()
+        XCTAssertFalse(fm.fileExists(atPath: fresh.directory.path))
+    }
+
     func testCancellationNeverPublishes() async throws {
         let fm=FileManager.default, folder=try root(); defer { try? fm.removeItem(at:folder) }
         let stage=try MediaIOOwnedStage.create(in:folder,filename:"x.mp4"); defer { stage.discard() }

@@ -86,3 +86,5 @@ catalog once across two sequences, never using an internal matte as a picture
 cover. Existing portable qualification runs on the separate index branch
 without triggering Media I/O's native fixture. Native file conversion remains
 separate.
+
+The private stage lease binds both its parent workspace and generated directory device/inode at creation. A later sequential replacement is neither readable, publishable nor removable by that stale lease; ordinary successful retirement remains idempotent while its registered parent remains present. This is serialized application ownership, not a race-proof shared-directory sandbox.
