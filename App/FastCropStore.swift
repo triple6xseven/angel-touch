@@ -61,6 +61,7 @@ actor FastCropStore {
         guard info.isRegularFile==true,info.isSymbolicLink==false,let size=info.fileSize,size<=64*1024 else { throw Issue.invalid }
         var batch=try JSONDecoder().decode(FastCropBatch.self,from:Data(contentsOf:path))
         batch.recoverInterruptedSave()
+        try batch.recoverMovedSources(in:folder(batch))
         batch.loseUnavailableProviders()
         try save(batch)
         return batch
@@ -74,6 +75,13 @@ actor FastCropStore {
         catch { try? fm.removeItem(at:directory); throw error }
     }
 
+    func replaceMissing(count: Int, expected: FastCropBatch)throws->(FastCropBatch,[UUID]) {
+        guard var batch=current,batch==expected,
+              let ids=batch.replaceMissingSources(count:count) else { throw Issue.invalid }
+        try save(batch)
+        return (batch,ids)
+    }
+
     func stage(_ id:UUID, source:URL)throws->FastCropBatch {
         try Task.checkCancellation()
         guard var batch=current else { throw Issue.invalid }
@@ -85,6 +93,8 @@ actor FastCropStore {
         guard !fm.fileExists(atPath:dest.path),!fm.fileExists(atPath:scratch.path) else { throw Issue.invalid }
         defer { try? fm.removeItem(at:scratch) }
         try fm.copyItem(at:source,to:scratch)
+        let copied=try scratch.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+        guard copied.isRegularFile==true,copied.isSymbolicLink==false,copied.fileSize==size else { throw Issue.invalid }
         try Task.checkCancellation()
         try fm.moveItem(at:scratch,to:dest)
         do { try save(batch); return batch }
@@ -280,7 +290,65 @@ extension FastCropStore {
         try await afterCrash.clear()
         guard try Data(contentsOf:bottom)==bottomBytes,try Data(contentsOf:plain)==plainBytes,
               try Data(contentsOf:dark)==darkBytes,try Data(contentsOf:ambiguous)==ambiguousBytes else { throw Issue.invalid }
-        return "FAST_CROP_BATCH_V1: actual 320×180 bottom-only 13px black border → 320×167 PNG, final retained red row, no-border/dark full-bleed/ambiguous edge unchanged with no extra output, durable staged input resume, interrupted save never repeated, source bytes unchanged."
+        // A 50-photo interrupted batch: seven owned inputs survive, 43
+        // provider handles do not. Retain the checked outputs across explicit
+        // reselection, including an independently verified uncertain save.
+        let large=try await afterCrash.create(count:50)
+        let firstSeven=Array(large.items.prefix(7).map(\.id))
+        for (index,id) in firstSeven.enumerated() {
+            _=try await afterCrash.stage(id,source:index<2 ? bottom : plain)
+        }
+        let restart=FastCropStore(root:local)
+        guard let recoveredLarge=try await restart.restore(),recoveredLarge.reselectableIDs.count==43,
+              recoveredLarge.stagedIDs==firstSeven,recoveredLarge.scannedCount==0 else { throw Issue.invalid }
+        _=try await restart.process(firstSeven[0])
+        _=try await restart.prepareSave()
+        let resumeLarge=FastCropStore(root:local)
+        guard let interrupted=try await resumeLarge.restore(),interrupted.items[0].phase == .saveUnknown
+        else { throw Issue.invalid }
+        var result=interrupted
+        for id in firstSeven.dropFirst() { result=try await resumeLarge.process(id) }
+        guard result.scannedCount==7,result.resolvedCount==50,result.failedCount==43,
+              result.readyIDs==[firstSeven[1]],result.reselectableIDs.count==43,
+              let previous=try await resumeLarge.publicFiles()[firstSeven[1]] else { throw Issue.invalid }
+        let previousBytes=try Data(contentsOf:previous)
+        let (replacement,ids)=try await resumeLarge.replaceMissing(count:2,expected:result)
+        guard ids.count==2,Set(ids).isDisjoint(with:Set(large.items.map(\.id))),
+              replacement.items.prefix(7).elementsEqual(result.items.prefix(7)),
+              replacement.reselectableIDs.count==41,replacement.scannedCount==7,
+              replacement.awaitingIDs==ids else { throw Issue.invalid }
+        do {
+            _=try await resumeLarge.replaceMissing(count:1,expected:result)
+            throw Issue.missing
+        } catch Issue.invalid {}
+        _=try await resumeLarge.stage(ids[0],source:bottom)
+        _=try await resumeLarge.fail(ids[1])
+        let updated=try await resumeLarge.process(ids[0])
+        guard updated.scannedCount==8,updated.failedCount==42,updated.resolvedCount==50,
+              updated.items[0].phase == .saveUnknown,updated.readyIDs==[firstSeven[1],ids[0]],
+              try Data(contentsOf:previous)==previousBytes,
+              try Data(contentsOf:bottom)==bottomBytes,try Data(contentsOf:plain)==plainBytes else { throw Issue.invalid }
+        try await resumeLarge.clear()
+        // Replay the precise process-loss window after a complete private
+        // rename but before the journal transaction. The second input is
+        // only a scratch, not a finished copy; never count or decode it.
+        let moved=try await resumeLarge.create(count:3)
+        let movedIDs=moved.items.map(\.id)
+        let directory=local.appendingPathComponent(moved.id.uuidString,isDirectory:true)
+        let owned=directory.appendingPathComponent(movedIDs[0].uuidString+".source")
+        let partial=directory.appendingPathComponent(movedIDs[1].uuidString+".source.pending")
+        try FileManager.default.copyItem(at:bottom,to:owned)
+        try FileManager.default.copyItem(at:plain,to:partial)
+        let crashWindow=FastCropStore(root:local)
+        guard let recoveredMoved=try await crashWindow.restore(),recoveredMoved.stagedIDs==[movedIDs[0]],
+              recoveredMoved.reselectableIDs==Array(movedIDs.dropFirst()),recoveredMoved.scannedCount==0,
+              try Data(contentsOf:owned)==bottomBytes else { throw Issue.invalid }
+        let recoveredCrop=try await crashWindow.process(movedIDs[0])
+        guard recoveredCrop.items[0].crop==PixelRect(x:0,y:0,width:320,height:167),
+              recoveredCrop.scannedCount==1,recoveredCrop.failedCount==2,
+              try Data(contentsOf:bottom)==bottomBytes,try Data(contentsOf:plain)==plainBytes else { throw Issue.invalid }
+        try await crashWindow.clear()
+        return "FAST_CROP_BATCH_V1: actual 320×180 bottom-only 13px black border → 320×167 PNG, final retained red row, no-border/dark full-bleed/ambiguous edge unchanged with no extra output, durable staged input resume, interrupted save never repeated, source bytes unchanged. | FAST_CROP_RESELECT_V1: 50 selected, seven actual local PNG checks and 43 missing after relaunch; reselected two fresh slots, one recovered crop and one failed input, prior ready PNG unchanged, uncertain save never retried, original bytes unchanged. | FAST_CROP_MOVED_SOURCE_V1: actual completed private PNG move recovered after simulated journal interruption; incomplete scratch refused; verified 320×167 crop, source bytes unchanged."
     }
 }
 #endif

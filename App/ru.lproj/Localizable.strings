@@ -991,3 +991,13 @@
 "Source pixels" = "Пиксели источника";
 "Timeline canvas" = "Холст таймлайна";
 "Apply resizes the active timeline canvas to 9:16." = "При применении холст текущего таймлайна станет 9:16.";
+
+"%lld / %lld checked" = "Проверено %lld из %lld";
+"%lld ready to save · %lld not verified" = "%lld готово к сохранению · %lld не проверено";
+"%lld not verified" = "%lld не проверено";
+"Unverified images were not counted as checked. Local source copies can be edited manually." = "Непроверенные изображения не учитываются в числе проверенных. Локальные копии можно отредактировать вручную.";
+"%lld missing photos can be replaced" = "Можно заменить недостающие фото: %lld";
+"Choose the missing images again, or choose different ones. Checked results and prior saves stay in this queue." = "Выберите недостающие или другие изображения. Проверенные результаты и предыдущие сохранения останутся в очереди.";
+"Choose missing photos again" = "Выбрать недостающие фото";
+"Check selected replacements" = "Проверить выбранные фото";
+"%lld / %lld resolved" = "Обработано %lld из %lld";
