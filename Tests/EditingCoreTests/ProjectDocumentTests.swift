@@ -133,6 +133,38 @@ extension ProjectDocumentTests {
         XCTAssertEqual(try history.current.project(sequenceID: second).clips.count, 1)
     }
 
+    func testBatchBookmarksStayOnExactHistoryEdgeAcrossSequenceSwitch() throws {
+        let original=try fixture()
+        var document=try ProjectDocument(legacy:original)
+        let first=document.activeSequenceID
+        let second=try document.duplicate(first,title:"Alt")
+        let current=document.activeProject
+        let selection=TimelineSelection(ids:Set(current.clips.map(\.id)),primaryID:current.clips[0].id,playheadTick:0)
+        let plan=try TimelineBatchEditPlan(project:current,selection:selection,action:.duplicate)
+        var history=try ProjectDocumentHistory(document)
+        let bookmark=ProjectDocumentHistory.BatchBookmark(sequenceID:second,before:plan.before,after:plan.after)
+        try history.edit(batch:bookmark){try $0.commitActive(plan.projectAfter,expectedSequenceID:second)}
+        XCTAssertEqual(history.undoBatch?.sequenceID,second)
+        XCTAssertEqual(history.undoBatch?.before.ids,plan.before.ids)
+        try history.select(first)
+        history.undo()
+        XCTAssertEqual(history.current.activeSequenceID,first)
+        XCTAssertEqual(history.current.activeProject,original)
+        XCTAssertEqual(history.redoBatch?.sequenceID,second)
+        XCTAssertEqual(history.redoBatch?.after.ids,plan.after.ids)
+        history.redo()
+        XCTAssertEqual(history.current.activeProject,original)
+        XCTAssertEqual(try history.current.project(sequenceID:second),plan.projectAfter)
+        try history.edit { value in
+            var edit=value.activeProject;edit.canvasWidth=640
+            try value.commitActive(edit,expectedSequenceID:first)
+        }
+        XCTAssertNil(history.undoBatch)
+        history.undo()
+        XCTAssertEqual(history.undoBatch?.sequenceID,second)
+        XCTAssertNil(history.redoBatch)
+    }
+
     func testHistoryImpactIncludesEverySequenceReferencingChangedSharedMedia() throws {
         let original = try fixture()
         var document = try ProjectDocument(legacy: original)

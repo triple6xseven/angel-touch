@@ -179,16 +179,36 @@ public actor MediaIOProjectIndex {
         let id:String
         let stamp:Stamp
     }
+    /// The enumerator's error callback may occur while Foundation is walking
+    /// its own state. Capture a failure without ever publishing a partial page.
+    private final class DirectoryFailure: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        func report() { lock.lock(); value = true; lock.unlock() }
+        var occurred: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return value
+        }
+    }
+
     private func collect(root:URL,generation:UUID,recentLimit:Int?)throws->MediaIORecentProjectPage {
         try Task.checkCancellation()
         guard root.isFileURL,try root.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey]).isDirectory==true,
               try root.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink != true else{throw MediaIOIssue.badPath}
-        let urls=try FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:nil).sorted{$0.lastPathComponent<$1.lastPathComponent}
-        guard urls.count<=8192 else{throw MediaIOIssue.limit}
+        // Do not request and sort an unbounded array before applying the cap.
+        // Count every direct entry (including ignored/hidden entries), but
+        // retain only admitted regular draft files. Never descend into folders.
+        let failure = DirectoryFailure()
+        guard let entries = FileManager.default.enumerator(at:root,includingPropertiesForKeys:nil,
+            options:[.skipsSubdirectoryDescendants],errorHandler:{ _,_ in failure.report(); return false })
+        else {throw MediaIOIssue.badPath}
         var admitted:[Candidate]=[]
-        admitted.reserveCapacity(urls.count)
-        for url in urls {
+        var visited=0
+        while let entry=entries.nextObject() {
             try Task.checkCancellation()
+            guard visited<8192 else{throw MediaIOIssue.limit}
+            visited+=1
+            guard let url=entry as? URL else{throw MediaIOIssue.badPath}
             let name=url.lastPathComponent,id:String
             if name=="project.json"{id="legacy"}
             else if name.hasPrefix("draft-"),url.pathExtension=="json",UUID(uuidString:String(url.deletingPathExtension().lastPathComponent.dropFirst(6))) != nil{id=String(url.deletingPathExtension().lastPathComponent.dropFirst(6))}
@@ -196,12 +216,16 @@ public actor MediaIOProjectIndex {
             guard let key=Self.stamp(url)else{continue}
             admitted.append(.init(url:url,id:id,stamp:key))
         }
+        guard !failure.occurred else{throw MediaIOIssue.badPath}
         let count=admitted.count
         if let recentLimit {
             admitted.sort{lhs,rhs in
                 lhs.stamp.date==rhs.stamp.date ? lhs.id<rhs.id : lhs.stamp.date>rhs.stamp.date
             }
             admitted=Array(admitted.prefix(recentLimit))
+        } else {
+            // Preserve the established cache-retention ordering on full refresh.
+            admitted.sort{$0.url.lastPathComponent<$1.url.lastPathComponent}
         }
         var nextDocs:[String:Document]=[:],nextTitles:[String:Title]=[:],rows:[MediaIOProjectRow]=[]
         var decodes=0,reads=0

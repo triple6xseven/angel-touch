@@ -24,7 +24,26 @@ import EditingCore
 
     func select(_ url:URL) {
         start("Copying and inspecting selected file…") { root in
-            let opened=try await MediaIOConverter.open(url,in:root)
+            var refusal: MediaIOEBMLProbe.Evidence?
+            let opened: MediaIOInput
+            do {
+                opened=try await MediaIOConverter.open(url,in:root,onVideoRefusal:{refusal=$0.evidence})
+            } catch {
+                if error is MediaIOStageRetirementFailure { throw error }
+                if Task.isCancelled || self.closed { throw CancellationError() }
+                guard let refusal else { throw error }
+                // Header declarations are not playback or codec support.
+                let format=refusal.documentType == .webm ? "WebM" : "Matroska"
+                let detail: String
+                if let tracks=refusal.tracks {
+                    let shown=tracks.prefix(4).map { track in
+                        track.declaredVFWFourCC.map { "\(track.codecID) (\($0))" } ?? track.codecID
+                    }.joined(separator:", ")
+                    detail="\(format) header declares \(shown)" + (tracks.count>4 ? " (+\(tracks.count-4) more)." : ".")
+                } else { detail="\(format) header seen; track declarations not established in the first 64 KiB." }
+                self.status="\(error.localizedDescription) \(detail) Playback compatibility is not established." + (self.input != nil ? " Previous original remains selected." : "")
+                return
+            }
             if Task.isCancelled || self.closed {
                 do {try opened.stage.discardChecked()}
                 catch {throw MediaIOStageRetirementFailure(stage:opened.stage,message:"Canceled; temporary cleanup requires retry.")}

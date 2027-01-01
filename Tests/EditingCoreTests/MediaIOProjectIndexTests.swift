@@ -465,6 +465,72 @@ final class MediaIOProjectIndexTests:XCTestCase {
         let replaced=try await index.refresh(root:root,generation:UUID())
         XCTAssertEqual(replaced.documentDecodes,1);XCTAssertEqual(replaced.rows.first?.clipCount,0)
     }
+    func testDirectEntryBudgetIncludesIgnoredAndHiddenEntriesWithoutDescending() async throws {
+        let fm=FileManager.default,root=fm.temporaryDirectory.appendingPathComponent("angel-index-bound-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:root,withIntermediateDirectories:false);defer{try? fm.removeItem(at:root)}
+        let document=root.appendingPathComponent("project.json")
+        try JSONEncoder().encode(Project()).write(to:document,options:.atomic)
+        let nested=root.appendingPathComponent("nested",isDirectory:true)
+        try fm.createDirectory(at:nested,withIntermediateDirectories:false)
+        // Nested draft-like files must never be discovered or counted.
+        for _ in 0..<4 {
+            try Data().write(to:nested.appendingPathComponent("draft-"+UUID().uuidString+".json"))
+        }
+        // Exactly 8192 direct entries: document + folder + 8190 ignored names.
+        for i in 0..<8190 {
+            try Data().write(to:root.appendingPathComponent(i==0 ? ".ignored-hidden" : "ignored-"+String(i)))
+        }
+        let index=MediaIOProjectIndex()
+        let atLimit=try await index.recent(root:root,generation:UUID())
+        XCTAssertEqual(atLimit.admittedCount,1)
+        XCTAssertEqual(atLimit.snapshot.documentDecodes,1)
+        XCTAssertEqual(atLimit.snapshot.rows.map(\.id),["legacy"])
+        let extra=root.appendingPathComponent(".over-limit")
+        try Data().write(to:extra)
+        do {
+            _=try await index.refresh(root:root,generation:UUID())
+            XCTFail("8193 direct entries accepted")
+        } catch MediaIOIssue.limit {}
+        try fm.removeItem(at:extra)
+        let recovered=try await index.refresh(root:root,generation:UUID())
+        XCTAssertEqual(recovered.rows,atLimit.snapshot.rows)
+        XCTAssertEqual(recovered.documentDecodes,0)
+    }
+
+    func testSubjectMatteCatalogIsIncludedOnceButNeverBecomesProjectCover() async throws {
+        let fm=FileManager.default,root=fm.temporaryDirectory.appendingPathComponent("angel-index-matte-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:root,withIntermediateDirectories:false);defer{try? fm.removeItem(at:root)}
+        let original=MediaAsset(filename:"foreground.mov",kind:.video,durationTicks:2400)
+        let alpha=MediaAsset(filename:"coverage.mov",kind:.subjectMatte,durationTicks:1200)
+        let matte=try XCTUnwrap(SubjectMatte(assetID:alpha.id,sourceStartTicks:300,sourceDurationTicks:1200))
+        let clip=Clip(assetID:original.id,sourceStartTicks:300,sourceDurationTicks:600,subjectMatte:matte)
+        let project=Project(assets:[original,alpha],clips:[clip])
+        var document=try ProjectDocument(legacy:project)
+        let first=document.activeSequenceID
+        let second=try document.create(title:"Empty",canvasWidth:1080,canvasHeight:1920)
+        let url=root.appendingPathComponent("project.json")
+        try JSONEncoder().encode(document).write(to:url,options:.atomic)
+        let index=MediaIOProjectIndex()
+        let empty=try await index.refresh(root:root,generation:UUID())
+        let emptyRow=try XCTUnwrap(empty.rows.first)
+        XCTAssertEqual(document.activeSequenceID,second)
+        XCTAssertEqual(emptyRow.clipCount,1)
+        XCTAssertNil(emptyRow.coverAsset)
+        XCTAssertEqual(emptyRow.footprintInputs?.mediaReferences.map(\.id),[original.id,alpha.id])
+        try document.select(first)
+        let bytes=try JSONEncoder().encode(document)
+        try bytes.write(to:url,options:.atomic)
+        let active=try await index.refresh(root:root,generation:UUID())
+        let row=try XCTUnwrap(active.rows.first)
+        XCTAssertEqual(active.documentDecodes,1)
+        XCTAssertEqual(row.clipCount,1)
+        XCTAssertEqual(row.coverAsset?.id,original.id)
+        XCTAssertEqual(row.coverTick,300)
+        XCTAssertEqual(row.footprintInputs?.documentBytes,Int64(bytes.count))
+        XCTAssertEqual(row.footprintInputs?.mediaReferences.map(\.id),[original.id,alpha.id])
+        XCTAssertEqual(try Data(contentsOf:url),bytes)
+    }
+
     func testMultiSequenceDocumentIndexMatchesHostAndInvalidatesActiveSequence() async throws {
         let fm=FileManager.default,root=fm.temporaryDirectory.appendingPathComponent("angel-index-sequences-"+UUID().uuidString,isDirectory:true)
         try fm.createDirectory(at:root,withIntermediateDirectories:false);defer{try? fm.removeItem(at:root)}

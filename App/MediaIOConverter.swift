@@ -53,8 +53,10 @@ private final class MediaIOCoordination: @unchecked Sendable {
         return root
     }
 
-    static func open(_ source: URL, in root: URL, writeLimit: Int64? = nil) async throws -> MediaIOInput {
+    static func open(_ source: URL, in root: URL, writeLimit: Int64? = nil,
+                     onVideoRefusal: (@MainActor (MediaIOEBMLProbe.StagedInspection)->Void)? = nil) async throws -> MediaIOInput {
         let stage = try MediaIOOwnedStage.create(in:root,filename:source.lastPathComponent)
+        var refusalEvidence: MediaIOEBMLProbe.StagedInspection?
         do {
             let coordination=MediaIOCoordination()
             let worker=Task.detached(priority:.userInitiated) { try copyBorrowed(source,to:stage.file,coordination:coordination,writeLimit:writeLimit) }
@@ -64,7 +66,18 @@ private final class MediaIOCoordination: @unchecked Sendable {
             let probe:MediaIOProbe
             if let photo = try await photoProbe(stage.file,bytes:count) { probe=photo }
             else {
-                let video=try await videoFacts(stage.file,decodeProbe:true)
+                let video: VideoFacts
+                do { video=try await videoFacts(stage.file,decodeProbe:true) }
+                catch {
+                    let original=error
+                    // Optional evidence only on native video admission refusal.
+                    // Read the existing private stage off-main, never the provider.
+                    if onVideoRefusal != nil, !Task.isCancelled, !(original is CancellationError) {
+                        let diagnostic=Task.detached(priority:.utility) { try MediaIOEBMLProbe.inspect(staged:stage) }
+                        refusalEvidence=try? await withTaskCancellationHandler(operation:{try await diagnostic.value},onCancel:{diagnostic.cancel()})
+                    }
+                    throw original
+                }
                 probe = .init(kind:.video,type:"Video",width:video.width,height:video.height,bytes:count,
                               detail:"\(video.videoCodes.map(fourCC).joined(separator:", ")) · \(video.audioChannels) audio channel(s) · \(String(format:"%.2f",video.duration)) s · initial picture and any audio probed; hardware capability: \(video.videoCodes.allSatisfy{ VTIsHardwareDecodeSupported($0) } ? "yes" : "not reported")")
             }
@@ -74,6 +87,11 @@ private final class MediaIOCoordination: @unchecked Sendable {
             let original=error
             do {try stage.discardChecked()}
             catch {throw MediaIOStageRetirementFailure(stage:stage,message:"Staging failed (\(original.localizedDescription)); temporary cleanup requires retry (\(error.localizedDescription)).")}
+            // The caller can display metadata, but never changes the native
+            // error identity or hides any checked retirement failure.
+            if !Task.isCancelled, let refusalEvidence, refusalEvidence.evidence != nil {
+                onVideoRefusal?(refusalEvidence)
+            }
             throw original
         }
     }
@@ -293,13 +311,30 @@ private final class MediaIOCoordination: @unchecked Sendable {
         guard !(try await asset.load(.hasProtectedContent)),try await asset.load(.isReadable) else {throw MediaIOIssue.unsupported}
         guard let track=try await asset.loadTracks(withMediaType:.audio).first else { throw MediaIOIssue.failedVerification }
         let range=try await track.load(.timeRange)
+        // timeRange can begin with an empty edit rather than a media sample.
+        // Probe the first actual target mapping, not a guessed later instant.
+        // The probe remains bounded to 200 ms and never retimes the source.
+        let segments=try await track.load(.segments)
+        guard range.isValid,range.start.isNumeric,range.duration.isNumeric,
+              range.duration > .zero,segments.count<=30_000 else{throw MediaIOIssue.failedVerification}
+        var first:CMTimeRange?
+        for segment in segments where !segment.isEmpty {
+            try Task.checkCancellation()
+            let portion=CMTimeRangeGetIntersection(range,otherRange:segment.timeMapping.target)
+            guard portion.isValid,portion.start.isNumeric,portion.duration.isNumeric,portion.duration > .zero else{continue}
+            if first.map({portion.start<$0.start}) ?? true {first=portion}
+        }
+        // Some admitted native tracks have no edit mappings. Preserve the
+        // previous direct track-range probe, which must still decode PCM.
+        let nonempty=segments.isEmpty ? Optional(range):first
+        guard let available=nonempty else{throw MediaIOIssue.failedVerification}
         try Task.checkCancellation()
         let reader=try AVAssetReader(asset:asset)
         let output=AVAssetReaderTrackOutput(track:track,outputSettings:[AVFormatIDKey:kAudioFormatLinearPCM])
         output.alwaysCopiesSampleData=false
         guard reader.canAdd(output) else { throw MediaIOIssue.failedVerification }
         reader.add(output)
-        reader.timeRange=CMTimeRange(start:range.start,duration:CMTimeMinimum(range.duration,CMTime(value:1,timescale:5)))
+        reader.timeRange=CMTimeRange(start:available.start,duration:CMTimeMinimum(available.duration,CMTime(value:1,timescale:5)))
         defer { reader.cancelReading() }
         guard reader.startReading(),let sample=output.copyNextSampleBuffer(),CMSampleBufferGetNumSamples(sample)>0,
               CMSampleBufferGetDataBuffer(sample) != nil,let description=CMSampleBufferGetFormatDescription(sample),

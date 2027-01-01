@@ -59,6 +59,7 @@ jobs:
           xcrun simctl install "$UDID" "$RUNNER_TEMP/media-io-build/Build/Products/Debug-iphonesimulator/MediaIOFixture.app"
           DATA=$(xcrun simctl get_app_container "$UDID" io.github.triple6xseven.mediaiofixture data)
           mkdir -p "$DATA/Documents/CodecCorpus"
+          rm -f -- "$DATA/Documents/media-io-receipt.json"
           # Exact original diagnostic files tracked only under test fixtures, not the application bundle.
           shasum -a 256 -c MediaIOCodecFixtures/SHA256SUMS
           cp MediaIOCodecFixtures/*.mp4 MediaIOCodecFixtures/*.mov MediaIOCodecFixtures/*.webm MediaIOCodecFixtures/*.mkv "$DATA/Documents/CodecCorpus/"

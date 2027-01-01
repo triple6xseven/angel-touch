@@ -15,11 +15,13 @@ public struct DirectMovePlan: Equatable, Sendable {
     public let clip: Clip
     public let tracks: [Int]
     private let occupied: [Int: [Occupant]]
+    private let projectEnd: Int64
 
     public init?(project: Project, clipID: UUID) {
         guard (try? project.validate()) != nil,
               let clip = project.clips.first(where: { $0.id == clipID }) else { return nil }
         self.clip = clip
+        projectEnd = project.clips.map { $0.timelineStartTicks + $0.timelineDurationTicks }.max() ?? 0
         tracks = Array(Set(project.clips.map(\.track))).sorted()
         occupied = Dictionary(grouping: project.clips.filter { $0.id != clipID }, by: \.track)
             .mapValues { clips in
@@ -38,6 +40,26 @@ public struct DirectMovePlan: Equatable, Sendable {
             if lane[mid].end <= start { lo = mid + 1 } else { hi = mid }
         }
         return lo == lane.count || lane[lo].start >= end
+    }
+
+    /// A named GAP is the exact current empty interval, not merely a legal
+    /// start. Unlike a free drag, this action cannot consume time outside it.
+    public func placement(inGap gap: Range<Int64>, track: Int) -> Placement? {
+        guard tracks.contains(track), gap.lowerBound >= 0,
+              gap.upperBound - gap.lowerBound >= clip.timelineDurationTicks else { return nil }
+        var lane = occupied[track] ?? []
+        let clipEnd = clip.timelineStartTicks + clip.timelineDurationTicks
+        if clip.track == track { lane.append(Occupant(start: clip.timelineStartTicks, end: clipEnd)) }
+        lane.sort { $0.start < $1.start }
+        var cursor: Int64 = 0
+        for item in lane {
+            if cursor < item.start, gap == cursor..<item.start {
+                return placement(start: gap.lowerBound, track: track, pointsPerTick: 1, magnet: false)
+            }
+            cursor = max(cursor,item.end)
+        }
+        guard cursor < projectEnd, gap == cursor..<projectEnd else { return nil }
+        return placement(start: gap.lowerBound, track: track, pointsPerTick: 1, magnet: false)
     }
 
     /// Snap either edge to the preceding/following clip or project start.

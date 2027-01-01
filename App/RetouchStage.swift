@@ -98,9 +98,7 @@ struct RetouchStage: View {
                 let radiusInView = CGFloat(radius) * min(dimensions.width, dimensions.height) *
                     viewport.area.width / CGFloat(image.width)
                 ZStack(alignment: .topLeading) {
-                    Color.black.opacity(0.30)
                     ZStack {
-                        TransparencyGrid()
                         Image(decorative: image, scale: 1).resizable().interpolation(.high)
                     }
                     .frame(width: viewport.area.width, height: viewport.area.height)

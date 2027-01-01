@@ -4,7 +4,7 @@ import Foundation
 /// Values are stable IDs, independent of display language and tool labels.
 public enum QuickTool: String, CaseIterable, Hashable, Sendable {
     case trimDuration, split, duplicate, smartCrop, framing, colorGrade, photoStudio
-    case audioMix, beats, highlights, gameEvents, privacyMask, videoEffects
+    case audioMix, beats, highlights, gameEvents, privacyMask, videoEffects, subjectCutout
 }
 
 public struct QuickPocket: Equatable, Sendable {
