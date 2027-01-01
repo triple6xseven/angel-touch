@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - run: swift --version
       - name: Reproduce old projection with the new regression fixture
         shell: bash
@@ -34,3 +34,4 @@ jobs:
           cat /tmp/caption-projection-before.log
           grep -F 'BASELINE_REVERSED_EMPTY_DYNAMIC_GAP_REJECTED: reversedCaption' /tmp/caption-projection-before.log
       - run: git -c safe.directory="$GITHUB_WORKSPACE" diff --exit-code && swift test
+      - run: swiftc -frontend -parse App/DynamicCaptionPreview.swift App/DynamicCaptionQualification.swift

@@ -21,6 +21,26 @@ import EditingCore
     private static func require(_ value: Bool, _ why: String) throws { if !value { throw Failure(detail: why) } }
 
     static func run() async throws -> String {
+        // The adapter must not floor to the 30fps grid before the scene
+        // checks the actual half-open duration. In particular 41...59 must
+        // remain outside a 41-tick project, and a negative fraction is invalid.
+        for tick in [Int64(39),40,41,59,60] {
+            try require(DynamicCaptionPreviewClock.projectTick(CMTime(value:tick,timescale:600)) == tick,
+                        "preview clock pre-gridded tick \(tick)")
+        }
+        try require(DynamicCaptionPreviewClock.projectTick(CMTime(value:-1,timescale:1200)) == -1,
+                    "negative fractional preview time")
+        try require(DynamicCaptionPreviewClock.projectTick(.invalid) == -1,"invalid preview time")
+        let tailAsset = MediaAsset(filename:"preview-clock-only.mov",kind:.video,durationTicks:41,
+            captionCues:[CaptionCue(startTicks:40,durationTicks:1,text:"tail")])
+        let tail = Project(assets:[tailAsset],clips:[Clip(assetID:tailAsset.id,sourceDurationTicks:41)],
+                           canvasWidth:320,canvasHeight:180)
+        let tailScene = try DynamicCaptionScene.prepare(plan:DynamicCaptionTimeline.prepare(project:tail),width:320,height:180)
+        for tick in [Int64(39),40,41,59,60] {
+            let actual = DynamicCaptionPreviewClock.projectTick(CMTime(value:tick,timescale:600))
+            try require((try tailScene.overlay(atTick:actual) != nil) == (tick == 40),
+                        "partial terminal preview frame \(tick)")
+        }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("angel-dynamic-caption-"+UUID().uuidString,isDirectory:true)
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
         defer { try? FileManager.default.removeItem(at:root) }
