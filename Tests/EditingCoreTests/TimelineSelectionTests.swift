@@ -89,6 +89,36 @@ final class TimelineSelectionTests: XCTestCase {
         XCTAssertTrue(session.markers.isEmpty);XCTAssertNil(session.range)
     }
 
+    func testSequencePlayheadsRestoreOnlySettledPositionsAndClampDormantEdits() throws {
+        let original=sample()
+        var a=try ProjectDocument(legacy:original)
+        let first=a.activeSequenceID
+        var b=a;let second=try b.duplicate(first,title:"B")
+        var positions=TimelineSequencePlayheads()
+        XCTAssertNil(positions.update(from:nil,to:a))
+        XCTAssertNil(positions.update(from:a,to:b,settledOutgoingTick:700))
+        a=b;try a.select(first)
+        XCTAssertEqual(positions.update(from:b,to:a,settledOutgoingTick:300),700)
+        // B is edited while A is displayed. The old B position is clamped
+        // to the current length; its clip identities still survive.
+        var changed=a;try changed.select(second)
+        var shorter=changed.activeProject
+        shorter.clips.removeAll { $0.timelineStartTicks>0 }
+        shorter.clips[0].sourceDurationTicks=400
+        try changed.commitActive(shorter,expectedSequenceID:second);try changed.select(first)
+        XCTAssertNil(positions.update(from:a,to:changed))
+        a=changed;b=changed;try b.select(second)
+        XCTAssertEqual(positions.update(from:a,to:b,settledOutgoingTick:nil),200)
+        XCTAssertNil(positions.update(from:b,to:a,settledOutgoingTick:100),"Unsettled A must not restore a stale point")
+        // Reopening, newly duplicated or removed sequences have no parked tick.
+        XCTAssertNil(positions.update(from:nil,to:a))
+        XCTAssertNil(positions.update(from:a,to:b,settledOutgoingTick:500))
+        var without=b;try without.remove(first)
+        XCTAssertNil(positions.update(from:b,to:without))
+        var new=without;_ = try new.create(title:"Fresh",canvasWidth:320,canvasHeight:180,id:first)
+        XCTAssertNil(positions.update(from:without,to:new,settledOutgoingTick:80))
+    }
+
     func testSingleClipCommandsFollowOnlyTheVisibleSelection() throws {
         let p = sample()
         let (host, other) = (p.clips[0].id, p.clips[1].id)

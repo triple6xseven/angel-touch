@@ -280,6 +280,7 @@ private final class CutDesk: ObservableObject {
     private var persistedDocument: ProjectDocument?
     @Published var timelineSession = TimelineEditSession()
     private var sequenceWorkingTools = TimelineSequenceWorkingTools()
+    private var sequencePlayheads = TimelineSequencePlayheads()
     @Published private(set) var sequenceDocument: ProjectDocument?
     var sequences: [TimelineSequence] { sequenceDocument?.sequences ?? [] }
     var activeSequenceID: UUID? { sequenceDocument?.activeSequenceID }
@@ -332,6 +333,7 @@ private final class CutDesk: ObservableObject {
     func closeProject() {
         timelineSession = TimelineEditSession()
         sequenceWorkingTools = TimelineSequenceWorkingTools()
+        sequencePlayheads = TimelineSequencePlayheads()
         workspaceEpoch = UUID()
         isProjectOpen = false
         player.pause()
@@ -624,8 +626,10 @@ private final class CutDesk: ObservableObject {
                           preservingPlayhead: preservingPlayhead, document: next.current)
         setHistory(next)
     }
-    private func setHistory(_ value: ProjectDocumentHistory) {
+    private func setHistory(_ value: ProjectDocumentHistory, playheads: TimelineSequencePlayheads? = nil) {
         history = value
+        if let playheads { sequencePlayheads = playheads }
+        else { sequencePlayheads.update(from:sequenceDocument,to:value.current) }
         var session = timelineSession
         sequenceWorkingTools.update(&session,from:sequenceDocument,to:value.current)
         timelineSession = session
@@ -652,15 +656,17 @@ private final class CutDesk: ObservableObject {
             try change(&next)
             guard next.current != old else { return }
             let switching = old.activeSequenceID != next.current.activeSequenceID
-            let unchangedPlayhead = switching ? nil : playheadTick()
+            let settled = seekPending ? nil : playheadTick()
+            var positions = sequencePlayheads
+            let restored = positions.update(from:old,to:next.current,settledOutgoingTick:settled)
             try await replace(next.current.activeProject, selecting: switching ? nil : selectedID,
-                              preservingPlayhead: unchangedPlayhead, document: next.current)
+                              preservingPlayhead: switching ? restored : settled, document: next.current)
             if switching {
                 workspaceEpoch = UUID()
                 beatResult = nil; beatNotice = nil; scanNotice = nil
                 movieExports.removeAll(); quickExports.removeAll(); exportedSRT = nil
             }
-            setHistory(next)
+            setHistory(next,playheads:positions)
         }
     }
 
@@ -2185,6 +2191,15 @@ private final class CutDesk: ObservableObject {
         let baseline = test.project
         let original = try Data(contentsOf: MediaPipeline.mediaURL(for: source))
         let epoch = test.workspaceEpoch
+        @MainActor func waitPosition(_ tick:Int64) async throws {
+            for _ in 0..<500 {
+                if !test.seekPending,test.playheadTick()==tick {return}
+                try await Task.sleep(for:.milliseconds(20))
+            }
+            throw NSError(domain:"Angel.SequencePlayheadSmoke",code:1,userInfo:[NSLocalizedDescriptionKey:
+                "Expected paused tick \(tick), observed \(test.playheadTick().map(String.init) ?? "unknown"), seek pending=\(test.seekPending)"])
+        }
+        test.seek(to:120);try await waitPosition(120)
         let firstSnapshot = try test.captureBackgroundMovie()
         let firstNote = try test.timelineSession.addMarker(at:120,color:.gold,note:"First sequence")
         try test.timelineSession.markIn(at:60); try test.timelineSession.markOut(at:240)
@@ -2203,10 +2218,13 @@ private final class CutDesk: ObservableObject {
         let wide = test.project
         guard wide.clips.count == 1, wide.assets == owned, wide.canvasWidth == 640,
               test.player.currentItem != nil else { throw DeskError.selectionChanged }
+        try await waitPosition(0)
+        test.seek(to:300);try await waitPosition(300)
         let secondSnapshot = try test.captureBackgroundMovie()
         let secondNote = try test.timelineSession.addMarker(at:300,color:.mint,note:"Second sequence")
         try test.timelineSession.markIn(at:180); try test.timelineSession.markOut(at:360)
         await test.selectSequence(first)
+        try await waitPosition(120)
         guard test.project == baseline, test.matchesBackgroundMovie(firstSnapshot),
               test.timelineSession.markers.map(\.id)==[firstNote],
               test.timelineSession.range==TimelineRange(startTick:60,endTick:240),
@@ -2226,16 +2244,18 @@ private final class CutDesk: ObservableObject {
               try test.sequenceDocument?.project(sequenceID: second) == wide,
               test.note?.contains("Wide edit") == true else { throw DeskError.selectionChanged }
         await test.selectSequence(second)
+        try await waitPosition(300)
         guard test.project == wide,test.timelineSession.markers.map(\.id)==[secondNote],
               test.timelineSession.range==TimelineRange(startTick:180,endTick:360),
               !test.timelineSession.snapEnabled,test.timelineSession.selectedIDs.isEmpty else { throw DeskError.selectionChanged }
         let doc = try WorkspaceProjects.readDocument(id)
         test.closeProject()
         await test.openProject(id)
+        try await waitPosition(0)
         guard test.sequenceDocument == doc, test.activeSequenceID == second, test.project == wide,
               test.timelineSession.markers.isEmpty,test.timelineSession.range==nil,!test.timelineSession.snapEnabled,
               try Data(contentsOf: MediaPipeline.mediaURL(for: source)) == original else { throw DeskError.selectionChanged }
-        return "SEQUENCE_WORKSPACE_V1: actual imported photo shared by two independent canvases, stale epoch ignored, native player rebuilt, sequence-specific export snapshots, history and persisted reopen intact. | CROSS_SEQUENCE_HISTORY_V1: undo/redo B while viewing A states target, A unchanged. | SEQUENCE_WORKING_TOOLS_V1: separate markers and ranges on both real imported-photo sequences restored on switching, no parked selection, no notes after reopening the project."
+        return "SEQUENCE_WORKSPACE_V1: actual imported photo shared by two independent canvases, stale epoch ignored, native player rebuilt, sequence-specific export snapshots, history and persisted reopen intact. | CROSS_SEQUENCE_HISTORY_V1: undo/redo B while viewing A states target, A unchanged. | SEQUENCE_WORKING_TOOLS_V1: separate markers and ranges on both real imported-photo sequences restored on switching, no parked selection, no notes after reopening the project. | SEQUENCE_PLAYHEAD_V1: actual paused seeks to 120 and 300 ticks, exact independent positions restored after switching, unvisited sequence and reopened document start at the first clip."
     }
 
     func debugBackgroundScan() async throws -> String {

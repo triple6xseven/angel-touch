@@ -528,6 +528,8 @@ if not any("CROSS_SEQUENCE_HISTORY_V1" in observation for observation in receipt
     sys.exit("Native cross-sequence history target proof missing")
 if not any("SEQUENCE_WORKING_TOOLS_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native per-sequence working tools proof missing")
+if not any("SEQUENCE_PLAYHEAD_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native per-sequence playhead proof missing")
 if not any("SOUND_SHELF_HOST_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Missing real sound shelf host receipt")
 if not any("SOUND_SHELF_BATCH_IMPORT_V1" in observation for observation in receipt.get("observations", [])):

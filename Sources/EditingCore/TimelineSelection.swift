@@ -303,3 +303,39 @@ public struct TimelineSequenceWorkingTools: Sendable {
         }
     }
 }
+
+/// Paused, settled navigation positions for the open document only. The
+/// caller stages this value, and adopts it only after successful replacement.
+/// Neither a requested-but-pending seek nor playback is carried between tabs.
+public struct TimelineSequencePlayheads: Sendable {
+    private var parked: [UUID: Int64] = [:]
+    public init() {}
+
+    @discardableResult
+    public mutating func update(from previous: ProjectDocument?, to document: ProjectDocument,
+                                settledOutgoingTick: Int64? = nil) -> Int64? {
+        guard let previous else { parked.removeAll(); return nil }
+        let switching = previous.activeSequenceID != document.activeSequenceID
+        if switching {
+            let outgoing = previous.activeSequenceID
+            let duration = previous.activeProject.clips.compactMap(TimelineRange.init).map(\.endTick).max() ?? 0
+            if let tick = settledOutgoingTick, tick >= 0, duration > 0 {
+                parked[outgoing] = min(tick, duration)
+            } else { parked.removeValue(forKey:outgoing) }
+        }
+        for id in Array(parked.keys) {
+            guard let before = previous.sequences.first(where: { $0.id == id }),
+                  let after = document.sequences.first(where: { $0.id == id }),
+                  let tick = parked[id] else { parked.removeValue(forKey:id); continue }
+            guard before.clips != after.clips else { continue }
+            let anchors = Dictionary(uniqueKeysWithValues: before.clips.map { ($0.id,$0.assetID) })
+            guard after.clips.contains(where: { anchors[$0.id] == $0.assetID }) else {
+                parked.removeValue(forKey:id); continue
+            }
+            let duration = after.clips.compactMap(TimelineRange.init).map(\.endTick).max() ?? 0
+            if duration > 0 { parked[id] = min(tick,duration) } else { parked.removeValue(forKey:id) }
+        }
+        let restored = parked.removeValue(forKey:document.activeSequenceID)
+        return switching ? restored : nil
+    }
+}
