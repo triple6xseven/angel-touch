@@ -70,4 +70,53 @@ final class BatchCutoutProviderLeaseTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: scratch.path).isEmpty)
     }
 
+    func testReplacedProviderDirectoryNeverPublishesOrRetiresReplacement() throws {
+        let root = try root(); defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+        let source = root.appendingPathComponent("original.bin")
+        let scratch = root.appendingPathComponent("copies")
+        let moved = root.appendingPathComponent("moved")
+        let original = Data([1, 2, 3, 4]), foreign = Data([9, 8, 7, 6])
+        try original.write(to: source)
+        var replacement: URL?
+        var lease: BatchCutoutProviderLease?
+        do {
+            lease = try BatchCutoutProviderLease.copy(source, root: scratch, maximumBytes: 4) {
+                let folder = try XCTUnwrap(fm.contentsOfDirectory(at: scratch, includingPropertiesForKeys: nil).first)
+                try fm.moveItem(at: folder, to: moved)
+                try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+                replacement = folder.appendingPathComponent("source.bin")
+                try foreign.write(to: XCTUnwrap(replacement))
+            }
+            XCTAssertNotNil(lease)
+            XCTFail("Replacement must not be published")
+        } catch {
+            XCTAssertEqual(error as? BatchCutoutProviderIssue, .changed)
+        }
+        lease = nil
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(replacement)), foreign)
+        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent("source.bin")), original)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+    }
+
+    func testLeaseReleasePreservesReplacementAfterRootMove() throws {
+        let root = try root(); defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+        let source = root.appendingPathComponent("original.bin")
+        let scratch = root.appendingPathComponent("copies")
+        let moved = root.appendingPathComponent("former-copies")
+        let original = Data([1, 2, 3, 4]), foreign = Data([9, 8, 7, 6])
+        try original.write(to: source)
+        var lease: BatchCutoutProviderLease? = try .copy(source, root: scratch, maximumBytes: 4)
+        let url = try XCTUnwrap(lease?.url)
+        let child = url.deletingLastPathComponent().lastPathComponent
+        try fm.moveItem(at: scratch, to: moved)
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try foreign.write(to: url)
+        lease = nil
+        XCTAssertEqual(try Data(contentsOf: url), foreign)
+        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent(child).appendingPathComponent("source.bin")), original)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+    }
+
 }

@@ -63,3 +63,14 @@ its own correct digest, and a sticker with same-count margin intrusion.
 Keep both original large and small native cases and cancellation; no new
 Mac run or device performance claim. The structural bounds do not validate
 actual decoded positions until the host adapter is mounted and qualified.
+
+Provider staging now binds the dedicated scratch root and newly created lease
+directory to their directory device/inode identities. A moved/replaced
+directory cannot publish a lease pointing at the replacement, and failed
+copy or lease release will not retire a different directory at the old name.
+The regression fixtures replace a child during the existing after-open hook
+and replace the root after a successful copy; both retain the foreign bytes,
+the moved owned bytes and the original source. Normal lease release still
+cleans its own copy. This does not claim atomic protection against concurrent
+filesystem mutation or certify a URL acquired before later replacement:
+the host must keep its private staging root under exclusive ownership.

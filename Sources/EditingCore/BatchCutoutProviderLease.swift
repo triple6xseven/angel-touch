@@ -24,8 +24,19 @@ public enum BatchCutoutProviderIssue: LocalizedError, Equatable, Sendable {
 public final class BatchCutoutProviderLease: Sendable {
     public let url: URL
     private let directory: URL
-    private init(url: URL, directory: URL) { self.url = url; self.directory = directory }
-    deinit { try? FileManager.default.removeItem(at: directory) }
+    private let root: URL
+    private let rootIdentity: DirectoryIdentity
+    private let directoryIdentity: DirectoryIdentity
+
+    private init(url: URL, directory: URL, root: URL,
+                 rootIdentity: DirectoryIdentity, directoryIdentity: DirectoryIdentity) {
+        self.url = url; self.directory = directory; self.root = root
+        self.rootIdentity = rootIdentity; self.directoryIdentity = directoryIdentity
+    }
+    deinit {
+        Self.retire(directory, root: root, rootIdentity: rootIdentity,
+                    directoryIdentity: directoryIdentity)
+    }
 
     public static func copy(_ source: URL, root: URL,
                             maximumBytes: Int64 = BatchCutoutJournal.maximumItemBytes) throws -> BatchCutoutProviderLease {
@@ -45,7 +56,7 @@ public final class BatchCutoutProviderLease: Sendable {
         if !fm.fileExists(atPath: root.path) {
             try fm.createDirectory(at: root, withIntermediateDirectories: true)
         }
-        try requireDirectory(root)
+        let rootIdentity = try directoryIdentity(root)
         // One provider copy is admitted at a time by the controller. An
         // old unowned root is not permission to accumulate another batch.
         guard try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).isEmpty else {
@@ -53,8 +64,16 @@ public final class BatchCutoutProviderLease: Sendable {
         }
         let directory = root.appendingPathComponent("provider-" + UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+        let identity = try directoryIdentity(directory)
         var published = false
-        defer { if !published { try? fm.removeItem(at: directory) } }
+        defer {
+            if !published {
+                retire(directory, root: root, rootIdentity: rootIdentity, directoryIdentity: identity)
+            }
+        }
+        guard owns(directory, root: root, rootIdentity: rootIdentity, directoryIdentity: identity) else {
+            throw BatchCutoutProviderIssue.changed
+        }
         let url = directory.appendingPathComponent("source.bin")
         guard fm.createFile(atPath: url.path, contents: nil) else { throw BatchCutoutProviderIssue.unsupportedFile }
         let fd = source.path.withCString { open($0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC) }
@@ -78,7 +97,11 @@ public final class BatchCutoutProviderLease: Sendable {
             throw BatchCutoutProviderIssue.changed
         }
         try Task.checkCancellation()
-        let lease = BatchCutoutProviderLease(url: url, directory: directory)
+        guard owns(directory, root: root, rootIdentity: rootIdentity, directoryIdentity: identity) else {
+            throw BatchCutoutProviderIssue.changed
+        }
+        let lease = BatchCutoutProviderLease(url: url, directory: directory, root: root,
+                                             rootIdentity: rootIdentity, directoryIdentity: identity)
         published = true
         return lease
     }
@@ -124,9 +147,39 @@ public final class BatchCutoutProviderLease: Sendable {
                      changedSeconds: Int64(changed.tv_sec), changedNanos: Int64(changed.tv_nsec))
     }
 
+    private struct DirectoryIdentity: Equatable, Sendable {
+        let device: UInt64
+        let inode: UInt64
+    }
+
+    private static func directoryIdentity(_ url: URL) throws -> DirectoryIdentity {
+        var metadata = stat()
+        guard url.path.withCString({ lstat($0, &metadata) }) == 0,
+              (metadata.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) else {
+            throw BatchCutoutProviderIssue.unsupportedFile
+        }
+        return .init(device: UInt64(truncatingIfNeeded: metadata.st_dev),
+                     inode: UInt64(truncatingIfNeeded: metadata.st_ino))
+    }
+
+    private static func owns(_ directory: URL, root: URL, rootIdentity: DirectoryIdentity,
+                             directoryIdentity identity: DirectoryIdentity) -> Bool {
+        (try? directoryIdentity(root)) == rootIdentity &&
+        (try? directoryIdentity(directory)) == identity
+    }
+
+    // Ordinary sequential replacement must not turn a pathname into
+    // permission to destroy a different directory. This is not a concurrent
+    // filesystem adversary guarantee or an authorization to use stale URLs.
+    private static func retire(_ directory: URL, root: URL, rootIdentity: DirectoryIdentity,
+                               directoryIdentity: DirectoryIdentity) {
+        guard owns(directory, root: root, rootIdentity: rootIdentity,
+                   directoryIdentity: directoryIdentity) else { return }
+        try? FileManager.default.removeItem(at: directory)
+    }
+
     private static func requireDirectory(_ root: URL) throws {
-        let values = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-        guard values.isDirectory == true, values.isSymbolicLink == false else { throw BatchCutoutProviderIssue.unsupportedFile }
+        _ = try directoryIdentity(root)
     }
 
     /// Only call at new controller startup, when no live callback/lease from
