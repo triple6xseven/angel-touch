@@ -86,6 +86,20 @@ public struct SoundPlaylists: Equatable, Sendable {
         self = copy
     }
 
+    @discardableResult
+    public mutating func appendMembers(_ ids:[UUID],in playlist:UUID,expectedMembers:[UUID])throws->Int {
+        guard let i=playlists.firstIndex(where:{$0.id==playlist}),playlists[i].members==expectedMembers,
+              !ids.isEmpty,ids.count<=SoundShelf.maximumItems,Set(ids).count==ids.count else { throw SoundShelf.Issue.stale }
+        let existing=Set(expectedMembers)
+        let additions=ids.filter { !existing.contains($0) }
+        guard !additions.isEmpty else { return 0 }
+        var next=self
+        next.playlists[i].members.append(contentsOf:additions)
+        _=try next.encoded()
+        self=next
+        return additions.count
+    }
+
     public mutating func move(in playlist: UUID, from offsets: IndexSet, to destination: Int) throws {
         guard let i = playlists.firstIndex(where: { $0.id == playlist }) else { throw SoundShelf.Issue.stale }
         let prior = playlists[i].members

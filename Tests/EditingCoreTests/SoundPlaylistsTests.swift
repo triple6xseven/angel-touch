@@ -47,6 +47,30 @@ final class SoundPlaylistsTests: XCTestCase {
         XCTAssertThrowsError(try book.setMembership(ids[0], in: UUID(), included: true))
     }
 
+    func testBulkAppendPreservesOrderSkipsExistingAndRejectsStaleOrPartial() throws {
+        let ids=(0..<6).map { _ in UUID() }
+        var book=SoundPlaylists()
+        let list=try book.create(name:"Drive",members:[ids[2],ids[0]])
+        let original=book
+        XCTAssertThrowsError(try book.appendMembers([ids[1],ids[1]],in:list,expectedMembers:[ids[2],ids[0]]))
+        XCTAssertThrowsError(try book.appendMembers([ids[1]],in:list,expectedMembers:[ids[0],ids[2]]))
+        XCTAssertEqual(book,original)
+        XCTAssertEqual(try book.appendMembers([ids[0],ids[4],ids[2],ids[1]],in:list,expectedMembers:[ids[2],ids[0]]),2)
+        XCTAssertEqual(book[list]?.members,[ids[2],ids[0],ids[4],ids[1]])
+        let changed=book
+        XCTAssertEqual(try book.appendMembers([ids[4],ids[2]],in:list,expectedMembers:changed[list]!.members),0)
+        XCTAssertEqual(book,changed)
+        XCTAssertThrowsError(try book.appendMembers([ids[5]],in:list,expectedMembers:original[list]!.members))
+        XCTAssertEqual(book,changed)
+        XCTAssertEqual(try SoundPlaylists(encoded:book.encoded()),changed)
+        var full=SoundPlaylists()
+        let maximum=(0..<SoundShelf.maximumItems-1).map { _ in UUID() }
+        let limit=try full.create(name:"Full",members:maximum)
+        let before=full
+        XCTAssertThrowsError(try full.appendMembers([ids[0],ids[1]],in:limit,expectedMembers:maximum))
+        XCTAssertEqual(full,before,"capacity error must not admit a partial batch")
+    }
+
     func testCorruptionAndBoundsAreRejectedWithoutOverwriting() throws {
         var book = SoundPlaylists()
         for i in 0..<SoundPlaylists.maximumPlaylists { try book.create(name: "List \(i)") }
@@ -91,6 +115,35 @@ final class SoundPlaylistsTests: XCTestCase {
             _ = try $0.create(name: "Must not overwrite")
         }) { XCTAssertEqual($0 as? SoundShelf.Issue, .corrupt) }
         XCTAssertEqual(defaults.string(forKey: SoundPlaylistPreferences.key), "wrong type")
+    }
+
+    @MainActor
+    func testAdmissionRejectsDeletedNewReferencesWithoutDroppingHistoricalOnes() throws {
+        let suite = "Angel-Playlist-Admission-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let a=UUID(), b=UUID(), c=UUID(), list=UUID(), fresh=UUID()
+        let original=try SoundPlaylistPreferences.update(Data(),defaults:defaults) {
+            _=try $0.create(name:"Existing",id:list,members:[b])
+        }
+        // B disappeared after capture; a new playlist cannot add B.
+        XCTAssertThrowsError(try SoundPlaylistPreferences.update(original,defaults:defaults,availableSoundIDs:[a,c]) {
+            _=try $0.create(name:"Captured",id:fresh,members:[a,b])
+        }) { XCTAssertEqual($0 as? SoundShelf.Issue,.unavailable) }
+        XCTAssertEqual(defaults.data(forKey:SoundPlaylistPreferences.key),original)
+        // The same old B reference is allowed to survive an append of A/C.
+        let saved=try SoundPlaylistPreferences.update(original,defaults:defaults,availableSoundIDs:[a,c]) {
+            _=try $0.appendMembers([c,b,a],in:list,expectedMembers:[b])
+        }
+        XCTAssertEqual(try SoundPlaylistPreferences.decode(saved)[list]?.members,[b,c,a])
+        XCTAssertThrowsError(try SoundPlaylistPreferences.update(saved,defaults:defaults,availableSoundIDs:[a]) {
+            _=try $0.create(name:"Captured",id:fresh,members:[a,c])
+        }) { XCTAssertEqual($0 as? SoundShelf.Issue,.unavailable) }
+        XCTAssertEqual(defaults.data(forKey:SoundPlaylistPreferences.key),saved)
+        let refreshed=try SoundPlaylistPreferences.update(saved,defaults:defaults,availableSoundIDs:[a]) {
+            _=try $0.create(name:"Captured",id:fresh,members:[a])
+        }
+        XCTAssertEqual(try SoundPlaylistPreferences.decode(refreshed)[fresh]?.members,[a])
     }
 
 }

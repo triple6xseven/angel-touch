@@ -12,8 +12,21 @@ final class FastCropController: ObservableObject {
     @Published private(set) var files: [UUID:URL]=[:]
     @Published private(set) var running=false
     @Published private(set) var saving=false
+    @Published private(set) var excludedCopyIDs:Set<UUID>=[]
     @Published var issue:String?
-    private let store=FastCropStore()
+    private let store:FastCropStore
+    init() {
+#if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--angel-fast-crop-review-ui-test") {
+            // Disposable fixture has its own queue, never read or replace a
+            // real batch even if this launch argument is used on a device.
+            let root=FileManager.default.temporaryDirectory.appendingPathComponent("crop-review-"+UUID().uuidString,isDirectory:true)
+            store=FastCropStore(root:root)
+            return
+        }
+#endif
+        store=FastCropStore()
+    }
     private var operation:Task<Void,Never>?
     private enum Input { case picker(PhotosPickerItem), recent(String) }
     private var pending:[UUID:Input]=[:]
@@ -63,7 +76,7 @@ final class FastCropController: ObservableObject {
     private func startInputs(_ selection:[Input]) {
         guard !selection.isEmpty,selection.count<=FastCropBatch.maximumItems,
               batch==nil,operation==nil,!saving else { return }
-        issue=nil;running=true;resumeAfterForeground=false
+        issue=nil;running=true;resumeAfterForeground=false;excludedCopyIDs=[]
         beginGracePeriod()
         operation=Task { [self] in
             defer { running=false;operation=nil;endGracePeriod();resumeIfForeground() }
@@ -181,8 +194,21 @@ final class FastCropController: ObservableObject {
 
     /// Save only verified new PNGs. One authorized Photos transaction; no
     /// change requests for original asset IDs exist in this default mode.
-    func saveCopies() {
-        guard operation==nil,!saving,batch?.readyIDs.isEmpty==false else { return }
+    var selectedCopyIDs:[UUID] { (batch?.readyIDs ?? []).filter { !excludedCopyIDs.contains($0) } }
+
+    func setCopyIncluded(_ included:Bool,id:UUID,expected:FastCropBatch) {
+        guard canReview,batch==expected,expected.readyIDs.contains(id) else { return }
+        if included { excludedCopyIDs.remove(id) } else { excludedCopyIDs.insert(id) }
+    }
+
+    func includeAllCopies(expected:FastCropBatch) {
+        guard canReview,batch==expected else { return }
+        excludedCopyIDs=[]
+    }
+
+    func saveCopies(confirmed:[UUID],expected:FastCropBatch) {
+        guard canReview,batch==expected,selectedCopyIDs==confirmed,
+              let admission=FastCropCopyAdmission(expected:expected,ids:confirmed) else { return }
         saving=true;issue=nil
         beginGracePeriod()
         operation=Task { [self] in
@@ -194,8 +220,16 @@ final class FastCropController: ObservableObject {
                 guard permission == .authorized || permission == .limited else {
                     throw FastCropStore.Issue.unsupported
                 }
-                let (marked,ids,urls)=try await store.prepareSave()
+                guard batch==admission.expected,selectedCopyIDs==admission.ids else { throw FastCropStore.Issue.invalid }
+                let (marked,ids,urls)=try await store.prepareSave(admission)
                 batch=marked
+                // No Photos change block has been called yet. Cancellation
+                // here is a known no-write, so release exactly this admission.
+                do { try Task.checkCancellation() }
+                catch {
+                    batch=try await store.finishSave(ids,success:false)
+                    throw error
+                }
                 // After admission, completion of the Photos transaction must
                 // be journaled even if the app receives cancellation.
                 do {
@@ -270,9 +304,28 @@ final class FastCropController: ObservableObject {
             defer { operation=nil }
             do {
                 try await store.clear()
-                batch=nil;files=[:];pending=[:];originalRefs=[:];issue=nil
+                batch=nil;files=[:];pending=[:];originalRefs=[:];excludedCopyIDs=[];issue=nil
             } catch { issue=error.localizedDescription }
         }
+    }
+
+#if DEBUG
+    func debugInstallReviewFixture() async throws {
+        guard ProcessInfo.processInfo.arguments.contains("--angel-fast-crop-review-ui-test") else { throw FastCropStore.Issue.invalid }
+        batch=try await store.debugReviewFixture()
+        files=try await store.publicFiles()
+        loaded=true
+    }
+#endif
+
+    var canReview:Bool { operation==nil && !running && !saving && batch != nil }
+
+    func review(_ id:UUID,expected:FastCropBatch) async throws->FastCropReviewFrame {
+        guard canReview,batch==expected else { throw FastCropStore.Issue.invalid }
+        let frame=try await store.review(id,expected:expected)
+        try Task.checkCancellation()
+        guard canReview,batch==expected,frame.id==id else { throw FastCropStore.Issue.invalid }
+        return frame
     }
 
     func openSource(_ id:UUID,handler:@escaping (URL)->Void) {
@@ -297,6 +350,7 @@ struct FastCropPanel: View {
     @State private var recentEpoch=UUID()
     @State private var recentTask:Task<Void,Never>?
 
+    @State private var reviewRequest:FastCropReviewRequest?
     @State private var confirmClear=false
     @State private var confirmEdit=false
     @State private var confirmedEditIDs:[UUID]=[]
@@ -319,25 +373,42 @@ struct FastCropPanel: View {
                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         Text("Safe borders only. Uncertain images are left unchanged.")
                             .font(.caption).foregroundStyle(.secondary)
+                        if queue.canReview,let first=batch.reviewableIDs.first {
+                            Button {
+                                reviewRequest=FastCropReviewRequest(batch:batch,start:first)
+                            } label: {
+                                Label("Review \(batch.reviewableIDs.count) photos",systemImage:"eye")
+                                    .frame(maxWidth:.infinity,minHeight:44)
+                            }.buttonStyle(.bordered).accessibilityIdentifier("fastcrop.review.all")
+                        }
                         HStack(spacing:8) {
                             if queue.running {
                                 Button("Pause",systemImage:"pause.fill") { queue.pause() }.buttonStyle(.bordered)
                             } else if !batch.stagedIDs.isEmpty || !batch.awaitingIDs.isEmpty {
                                 Button("Resume",systemImage:"play.fill") { queue.resume() }.buttonStyle(.bordered).disabled(!allowsNewWork)
                             }
-                            if !batch.readyIDs.isEmpty {
-                                if FastCropOutputMode.read(preferredOutput) == .reversibleEdit && !queue.eligibleOriginalIDs.isEmpty {
-                                    Button("Edit \(queue.eligibleOriginalIDs.count) originals",systemImage:"photo.badge.checkmark") {
-                                        confirmedEditIDs=queue.eligibleOriginalIDs;confirmEdit=true
-                                    }.buttonStyle(.borderedProminent).disabled(queue.running || queue.saving || !allowsNewWork)
-                                    Button("Save copies") { queue.saveCopies() }
-                                        .buttonStyle(.bordered).disabled(queue.running || queue.saving || !allowsNewWork)
-                                } else {
-                                    Button("Save \(batch.readyIDs.count) copies",systemImage:"photo.badge.plus") { queue.saveCopies() }
-                                        .buttonStyle(.borderedProminent).disabled(queue.running || queue.saving || !allowsNewWork)
-                                }
-                            }
                             Spacer(minLength:0)
+                        }
+                        if !batch.readyIDs.isEmpty {
+                            if FastCropOutputMode.read(preferredOutput) == .reversibleEdit && !queue.eligibleOriginalIDs.isEmpty {
+                                Button("Edit \(queue.eligibleOriginalIDs.count) originals",systemImage:"photo.badge.checkmark") {
+                                    confirmedEditIDs=queue.eligibleOriginalIDs;confirmEdit=true
+                                }.buttonStyle(.borderedProminent).disabled(queue.running || queue.saving || !allowsNewWork)
+                                copySaveButton(batch:batch).buttonStyle(.bordered)
+                            } else {
+                                copySaveButton(batch:batch).buttonStyle(.borderedProminent)
+                            }
+                        }
+                        if queue.selectedCopyIDs.count<batch.readyIDs.count {
+                            HStack {
+                                Text("\(batch.readyIDs.count-queue.selectedCopyIDs.count) excluded from copy save")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Spacer(minLength:0)
+                                Button("Include all copies") { queue.includeAllCopies(expected:batch) }
+                                    .frame(minHeight:44).disabled(!queue.canReview)
+                            }
+                            Text("Copy selection lasts during this session. Original edits are a separate action.")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                         if !batch.readyIDs.isEmpty,FastCropOutputMode.read(preferredOutput) == .copies,
                            !queue.eligibleOriginalIDs.isEmpty {
@@ -422,6 +493,9 @@ struct FastCropPanel: View {
             }.background(palette.ground.ignoresSafeArea())
                 .navigationTitle("Fast crop").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .sheet(item:$reviewRequest) { request in
+            FastCropReviewPanel(queue:queue,request:request)
         }
         .confirmationDialog("Edit selected originals in Photos?",isPresented:$confirmEdit,titleVisibility:.visible) {
             Button("Edit \(confirmedEditIDs.count) screenshots") { queue.editOriginals(confirmed:confirmedEditIDs) }
@@ -517,13 +591,21 @@ struct FastCropPanel: View {
     private func row(index:Int,item:FastCropBatch.Item)->some View {
         HStack(spacing:8) {
             Text(String(format:"%02d",index+1)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            VStack(alignment:.leading,spacing:3) {
-                Text(title(item.phase)).font(.subheadline.weight(.medium))
-                if let w=item.sourceWidth,let h=item.sourceHeight,let r=item.crop {
-                    Text("\(w)×\(h) → \(r.width)×\(r.height)").font(.caption2.monospacedDigit())
-                }
+            if queue.canReview,let batch=queue.batch,batch.reviewableIDs.contains(item.id) {
+                Button {
+                    reviewRequest=FastCropReviewRequest(batch:batch,start:item.id)
+                } label: {
+                    HStack(spacing:6) {
+                        rowDetails(item)
+                        Spacer(minLength:0)
+                        Image(systemName:"eye").foregroundStyle(palette.mint)
+                    }.frame(minHeight:44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("Review photo before saving")
+                    .accessibilityIdentifier("fastcrop.review.row.\(index+1)")
+            } else {
+                rowDetails(item)
+                Spacer(minLength:0)
             }
-            Spacer(minLength:0)
             if let file=queue.files[item.id] {
                 ShareLink(item:file) { Image(systemName:"square.and.arrow.up").frame(width:44,height:44) }
                     .accessibilityLabel("Share cropped copy")
@@ -535,6 +617,26 @@ struct FastCropPanel: View {
                 .accessibilityLabel("Edit original copy manually")
             }
         }.padding(8).background(palette.raised,in:RoundedRectangle(cornerRadius:10))
+    }
+
+    private func copySaveButton(batch:FastCropBatch)->some View {
+        let ids=queue.selectedCopyIDs
+        return Button {
+            queue.saveCopies(confirmed:ids,expected:batch)
+        } label: {
+            Label("Save \(ids.count) selected copies",systemImage:"photo.badge.plus")
+                .frame(maxWidth:.infinity,minHeight:44)
+        }.disabled(ids.isEmpty || !queue.canReview || !allowsNewWork)
+            .accessibilityIdentifier("fastcrop.save.selected")
+    }
+
+    private func rowDetails(_ item:FastCropBatch.Item)->some View {
+        VStack(alignment:.leading,spacing:3) {
+            Text(title(item.phase)).font(.subheadline.weight(.medium))
+            if let w=item.sourceWidth,let h=item.sourceHeight,let r=item.crop {
+                Text("\(w)×\(h) → \(r.width)×\(r.height)").font(.caption2.monospacedDigit())
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading)
     }
 
     private func title(_ status:FastCropBatch.Phase)->LocalizedStringKey {
