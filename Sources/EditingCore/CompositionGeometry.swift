@@ -105,6 +105,31 @@ public enum CompositionGeometry {
         return PlacedRegion(source: visible, destination: dest, mirrored: mirrored)
     }
 
+    /// One shared integer output grid, equally divided across the upper row.
+    /// No seams, overlaps or empty cells (including odd canvas widths).
+    public static func stackedViews(layout: ClipVisualLayout, canvasSize: EditingSize) -> [LayoutLayer]? {
+        let windows = layout.upperWindows
+        guard !windows.isEmpty, canvasSize.width >= windows.count,
+              let boundary = Int(exactly: (layout.cameraFraction * Double(canvasSize.height)).rounded()),
+              boundary > 0, boundary < canvasSize.height else { return nil }
+        let fraction = Double(boundary) / Double(canvasSize.height)
+        let baseWidth = canvasSize.width / windows.count
+        let remainder = canvasSize.width % windows.count
+        var left = 0
+        var result: [LayoutLayer] = []
+        for (index, region) in windows.enumerated() {
+            let width = baseWidth + (index < remainder ? 1 : 0)
+            guard let frame = CanvasFrame(x: Double(left) / Double(canvasSize.width),
+                y: 0, width: Double(width) / Double(canvasSize.width), height: fraction) else { return nil }
+            result.append(LayoutLayer(role:.webcam, source:region, destination:frame))
+            left += width
+        }
+        guard left == canvasSize.width,
+              let primary = CanvasFrame(x:0,y:fraction,width:1,height:1-fraction) else { return nil }
+        result.append(LayoutLayer(role:.gameplay,source:layout.primary,destination:primary))
+        return result
+    }
+
     /// Two independent views of the SAME time-synchronized source. Only one
     /// audio track should be used. The caller chooses both input crop regions.
     public static func portraitStack(

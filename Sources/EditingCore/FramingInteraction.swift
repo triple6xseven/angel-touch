@@ -1,9 +1,43 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 
+/// Transient identity of the source and canvas that were shown in Framing.
+/// Never stored in project files. A separate file fingerprint is checked by
+/// the platform host before it commits the edit.
+public struct FramingEditContext: Equatable, Sendable {
+    public let clip: Clip
+    public let asset: MediaAsset
+    public let epoch: UUID
+    public let canvasWidth: Int
+    public let canvasHeight: Int
+
+    public init(clip: Clip, asset: MediaAsset, epoch: UUID, canvasWidth: Int, canvasHeight: Int) {
+        self.clip=clip; self.asset=asset; self.epoch=epoch
+        self.canvasWidth=canvasWidth; self.canvasHeight=canvasHeight
+    }
+
+    /// Reviewed background scans can target their original clip while the
+    /// user selects a different one. Direct Framing requires its selection.
+    public func matches(project: Project, epoch currentEpoch: UUID,
+                        selected: Clip?, requireSelection: Bool) -> Bool {
+        epoch == currentEpoch && clip.assetID == asset.id && asset.kind != .audio &&
+        project.canvasWidth == canvasWidth && project.canvasHeight == canvasHeight &&
+        project.clips.contains(clip) && project.assets.contains(asset) &&
+        (!requireSelection || selected == clip)
+    }
+}
+
 /// Framing admission and direct manipulation use the same source grid as
 /// the precision controls. No display-space values are stored in a project.
 public enum FramingInteraction {
+    /// Adding the first stacked layout can suggest a portrait canvas, but an
+    /// existing portrait sequence already has a deliberate output resolution.
+    /// The preview and commit must use this same admission rule.
+    public static func outputCanvas(current: EditingSize, enteringStack: Bool) -> EditingSize {
+        guard enteringStack, current.width >= current.height else { return current }
+        return EditingSize(width: 1080, height: 1920) ?? current
+    }
+
     public static func permits(layout: ClipVisualLayout?, hasMotion: Bool) -> Bool {
         layout?.webcam == nil || !hasMotion
     }

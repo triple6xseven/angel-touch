@@ -30,14 +30,16 @@ struct FloatingInspector<Content: View>: View {
     }
 
     var body: some View {
-        let moving = moveBase == base ? base.moved(dx: Double((move ?? .zero).width), dy: Double((move ?? .zero).height)) : base
+        let moveResolution = moveBase == base && resizeBase == nil ? base.resolveMove(
+            dx: Double((move ?? .zero).width), dy: Double((move ?? .zero).height),
+            magnet: magnet, mode: mode, divider: divider, inspectorOnRight: inspectorOnRight) : nil
+        let moving = moveResolution?.preview ?? base
         let live = resizeBase == base ? moving.resized(dx: Double((resize ?? .zero).width), dy: Double((resize ?? .zero).height)) : moving
         let maximized = mode == .maximized
         let minimized = mode == .minimized
         let width = maximized ? base.containerWidth - 12 : live.width
         let height = maximized ? base.containerHeight - 12 : (minimized ? 44 : live.height)
-        let dockingCandidate = live.shouldDock(magnet: magnet, mode: mode,
-            horizontalDrag: Double((move ?? .zero).width), divider: divider, inspectorOnRight: inspectorOnRight)
+        let dockingCandidate = moveResolution?.docks == true
         let x = maximized ? 6.0 : live.x
         let y = maximized ? 6.0 : live.y
         VStack(spacing: 0) {
@@ -102,16 +104,16 @@ struct FloatingInspector<Content: View>: View {
                 .onChanged { _ in if mode != .maximized && moveBase == nil { moveBase = base } }
                 .onEnded { value in
                     defer { moveBase = nil }
-                    guard moveBase == base, abs(value.translation.width) + abs(value.translation.height) >= 1 else { return }
-                    let moved = base.moved(dx: Double(value.translation.width),
-                                           dy: Double(value.translation.height), snap: magnet)
-                    if moved.shouldDock(magnet: magnet, mode: mode,
-                                        horizontalDrag: Double(value.translation.width),
-                                        divider: divider, inspectorOnRight: inspectorOnRight) {
-                        dock()
-                    } else { commit(moved) }
+                    guard moveBase == base, resizeBase == nil, mode != .maximized,
+                          abs(value.translation.width) + abs(value.translation.height) >= 1 else { return }
+                    let resolution = base.resolveMove(dx: Double(value.translation.width),
+                        dy: Double(value.translation.height), magnet: magnet, mode: mode,
+                        divider: divider, inspectorOnRight: inspectorOnRight)
+                    if resolution.docks { dock() }
+                    else { commit(resolution.resting) }
                 })
             .accessibilityLabel("Move floating tools")
+            .accessibilityIdentifier("workspace.floating.title")
             .accessibilityAction(named: Text("Dock tools")) { dock() }
     }
 

@@ -234,7 +234,7 @@ enum MediaPipeline {
         }
     }
 
-    // A logical timeline lane may need two simultaneous pictures, so the
+    // A logical timeline lane may need up to four simultaneous pictures, so the
     // AVFoundation track identity includes the picture index. Audio has its
     // own map and is inserted only once even when the picture is duplicated.
     private struct PictureLane: Hashable {
@@ -541,9 +541,10 @@ enum MediaPipeline {
         }
         guard let resolution = CanvasResolution(width: project.canvasWidth, height: project.canvasHeight)
         else { throw PipelineIssue.unsupported("Use even dimensions within the 7680 × 4320 UHD 8K pixel budget.") }
-        let hasGradeCandidate = project.clips.contains { ($0.colorGrade.map { !$0.isNeutral } ?? false) || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlate != nil || $0.subjectMatte != nil || $0.hasPictureEffects }
+        let creativeTransitions = project.transitions.contains { $0.style != .black }
+        let hasGradeCandidate = creativeTransitions || project.clips.contains { ($0.colorGrade.map { !$0.isNeutral } ?? false) || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlate != nil || $0.subjectMatte != nil || $0.hasPictureEffects }
         if hasGradeCandidate, resolution.exceedsUHD {
-            throw PipelineIssue.unsupported("Color grade, green screen, privacy masks, subject cutout and background repair currently support up to 4K. Choose a smaller canvas; effects are never silently removed.")
+            throw PipelineIssue.unsupported("Color grade, green screen, privacy masks, subject cutout, background repair and creative transitions currently support up to 4K. Choose a smaller canvas; effects are never silently removed.")
         }
         let preflight = fullResolutionStills && resolution.exceedsUHD
         if preflight { try await requireHighResolutionEncoder(resolution) }
@@ -627,8 +628,7 @@ enum MediaPipeline {
                     // intermediate simply because the still is large.
                     let regions = project.clips.filter { $0.assetID == asset.id }.compactMap(\.visualLayout)
                     let fractions = regions.flatMap { layout in
-                        [layout.primary.width, layout.primary.height] +
-                        (layout.webcam.map { [$0.width, $0.height] } ?? [])
+                        layout.sourceRegions.flatMap { [$0.width, $0.height] }
                     }
                     let fraction = max(0.01, fractions.min() ?? 1)
                     let wanted = min(Double(maxEdge), Double(resolution.maximumDimension) / fraction)
@@ -753,7 +753,7 @@ enum MediaPipeline {
                         let geometry = try ClipGeometry.layers(layout: clip.visualLayout,
                             naturalSize: info.naturalSize, preferredTransform: info.preferredTransform,
                             canvasSize: canvas)
-                        guard !geometry.isEmpty, geometry.count <= 2 else { throw PipelineIssue.malformed }
+                        guard !geometry.isEmpty, geometry.count <= 2 + ClipVisualLayout.maximumExtraWindows else { throw PipelineIssue.malformed }
                         if geometry.contains(where: { $0.sourceCrop != nil }), !info.supportsPixelCrop {
                             throw PipelineIssue.unsupported("Cropping requires a video with stable square-pixel dimensions.")
                         }
@@ -786,7 +786,7 @@ enum MediaPipeline {
                         admittedMatte=GradeSubjectMatteSource(trackID:dest.trackID,size:maskSize)
                     } else {admittedMatte=nil}
                     let grade: ClipColorGrade? = clip.colorGrade.flatMap { $0.isNeutral ? nil : $0 }
-                    // Both views use exactly the same source interval and grade;
+                    // All views use exactly the same source interval and grade;
                     // splitting the visual never advances, repeats or doubles sound.
                     for (index, picture) in geometry.enumerated() {
                         let key = PictureLane(track: clip.track, layer: index)
@@ -805,7 +805,7 @@ enum MediaPipeline {
                 }
             }
         }
-        let useGradeCompositor = layers.contains { $0.grade != nil || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlatePatch != nil || $0.subjectMatte != nil || !$0.pictureEffects.isEmpty }
+        let useGradeCompositor = creativeTransitions || layers.contains { $0.grade != nil || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlatePatch != nil || $0.subjectMatte != nil || !$0.pictureEffects.isEmpty }
         if useGradeCompositor, !layers.allSatisfy({ $0.supportsGradeGeometry }) {
             // Every currently visible source (graded or not) will use the
             // custom compositor. Reject ambiguous source coordinates instead
