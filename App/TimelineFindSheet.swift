@@ -136,6 +136,7 @@ struct TimelineFindSheet: View {
                 Text(item.title).tag(item)
             }
         }.pickerStyle(.menu).labelsHidden().frame(minHeight: 44)
+          .accessibilityIdentifier("timeline.find.feature")
     }
 
     @ViewBuilder private var sourceControls: some View {
@@ -194,6 +195,7 @@ struct TimelineFindSheet: View {
             }
         } header: {
             Text(proFormat("%lld results · timeline order", Int64(result.hits.count)))
+                .accessibilityIdentifier("timeline.find.count")
         }
     }
 
@@ -240,29 +242,11 @@ struct TimelineFindSheet: View {
     }
 
     private func details(_ clip: Clip) -> String? {
-        var items: [String] = []
-        if clip.velocityPlan != nil { items.append(proText("Velocity")) }
-        if let speed = clip.playbackSpeed { items.append(speed.label) }
-        if clip.reversed { items.append(proText("Reverse")) }
-        if clip.privacyMask != nil { items.append(proText("Privacy mask")) }
-        if clip.chromaKey != nil { items.append(proText("Chroma key")) }
-        if clip.cleanPlate != nil { items.append(proText("Repair")) }
-        if clip.motion != nil { items.append(proText("Motion")) }
-        if clip.visualLayout != nil { items.append(proText("Framing")) }
-        if clip.colorGrade != nil { items.append(proText("Color")) }
-        if clip.audioEnvelope != nil { items.append(proText("Mix")) }
-        for effect in clip.pictureEffects {
-            switch effect.style {
-            case .cinematicGlow: items.append(proText("Cinematic glow"))
-            case .rgbSplit: items.append(proText("RGB split"))
-            case .cameraShake: items.append(proText("Camera shake"))
-            case .cameraMotionBlur: items.append(proText("Camera motion blur"))
-            case .filmGrain: items.append(proText("Film grain"))
-            case .lensVignette: items.append(proText("Lens vignette"))
-            case .tiltShift: items.append(proText("Tilt shift"))
-            }
-        }
-        return items.isEmpty ? nil : items.joined(separator: " · ")
+        guard let edits = index[clip.id]?.adjustments, !edits.isEmpty else { return nil }
+        return edits.map { edit in
+            if edit == .speed, let speed = clip.playbackSpeed { return speed.label }
+            return NSLocalizedString(edit.timelineTitleKey, comment: "")
+        }.joined(separator: " · ")
     }
 
     private func clock(_ ticks: Int64) -> String {

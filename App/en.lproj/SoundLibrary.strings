@@ -91,3 +91,35 @@
 "Dismiss import results" = "Dismiss import results";
 "%lld added · %lld need attention" = "%lld added · %lld need attention";
 "%lld added · %lld duplicates" = "%lld added · %lld duplicates";
+
+"Playlists" = "Playlists";
+"Playlist name" = "Playlist name";
+"Create playlist" = "Create playlist";
+"All sounds" = "All sounds";
+"Manage playlists" = "Manage playlists";
+"Add to playlist" = "Add to playlist";
+"Add sound to playlist" = "Add sound to playlist";
+"Use playlist" = "Use playlist";
+"Playlist order" = "Playlist order";
+"Save name" = "Save name";
+"Add sounds" = "Add sounds";
+"Find sounds to add" = "Find sounds to add";
+"Sound unavailable" = "Sound unavailable";
+"Delete playlist" = "Delete playlist";
+"Delete playlist?" = "Delete playlist?";
+"Sounds and project copies will stay in place." = "Sounds and project copies will stay in place.";
+"Back to playlists" = "Back to playlists";
+"Playlists reference local sounds without duplicating files." = "Playlists reference local sounds without duplicating files.";
+"Tap Edit and drag to reorder. Removing a reference keeps the audio file." = "Tap Edit and drag to reorder. Removing a reference keeps the audio file.";
+"Playlists could not be read" = "Playlists could not be read";
+"Your library files are unchanged. Playlist data has not been overwritten." = "Your library files are unchanged. Playlist data has not been overwritten.";
+"A playlist with that name already exists." = "A playlist with that name already exists.";
+"Playlist limit reached." = "Playlist limit reached.";
+"Playlists changed in another window. Try again." = "Playlists changed in another window. Try again.";
+"Playlist data has not been overwritten." = "Playlist data has not been overwritten.";
+"%lld sounds" = "%lld sounds";
+
+"Play playlist" = "Play playlist";
+"Stop playlist" = "Stop playlist";
+"Shuffle playlist" = "Shuffle playlist";
+"%lld of %lld in queue" = "%lld of %lld in queue";
