@@ -86,6 +86,32 @@ public struct TimelineEditSession: Sendable {
 
     public init() {}
 
+    fileprivate struct WorkingTools: Sendable {
+        var notes: [TimelineMarker]
+        var inTick: Int64?
+        var outTick: Int64?
+        let snapEnabled: Bool
+
+        var isEmpty: Bool { notes.isEmpty && inTick == nil && outTick == nil && !snapEnabled }
+        mutating func limitRange(to duration: Int64) {
+            if let inTick, inTick >= duration { self.inTick = nil }
+            if let outTick, outTick > duration { self.outTick = nil }
+        }
+    }
+
+    fileprivate var workingTools: WorkingTools {
+        WorkingTools(notes: notes,inTick: inTick,outTick: outTick,snapEnabled: snapEnabled)
+    }
+
+    fileprivate mutating func restoreWorkingTools(_ snapshot: WorkingTools) {
+        var value = snapshot
+        value.limitRange(to: duration)
+        notes = value.notes
+        inTick = value.inTick; outTick = value.outTick
+        snapEnabled = value.snapEnabled
+        clearSelection(); lastSnap = nil
+    }
+
     /// Keep notes outside a shortened project for a subsequent Undo.
     public var markers: [TimelineMarker] {
         guard duration > 0 else { return [] }
@@ -227,5 +253,53 @@ public struct TimelineEditSession: Sendable {
     public mutating func removeMarker(id: UUID) {
         notes.removeAll { $0.id == id }
         if lastSnap?.kind == .marker(id) { lastSnap = nil }
+    }
+}
+
+
+/// Ephemeral working notes/range per sequence in one open document. No
+/// placement arrays, media, selection, pending gesture or project file is
+/// retained. A fresh workspace must pass nil as its previous document.
+public struct TimelineSequenceWorkingTools: Sendable {
+    private var parked: [UUID: TimelineEditSession.WorkingTools] = [:]
+    public init() {}
+
+    public mutating func update(_ session: inout TimelineEditSession,
+                                from previous: ProjectDocument?, to document: ProjectDocument) {
+        guard let previous else {
+            parked.removeAll(); session = TimelineEditSession()
+            session.reconcile(with: document.activeProject)
+            return
+        }
+        let switching = previous.activeSequenceID != document.activeSequenceID
+        if switching {
+            let outgoing = session.workingTools
+            if !outgoing.isEmpty { parked[previous.activeSequenceID] = outgoing }
+        }
+        // A document-wide Undo can edit a dormant sequence. Invalidate
+        // unrelated replacements, and never leave a range beyond its end.
+        // The current document already bounds the number of sequences.
+        for id in Array(parked.keys) {
+            guard let before = previous.sequences.first(where: { $0.id == id }),
+                  let after = document.sequences.first(where: { $0.id == id }),
+                  var tools = parked[id] else { parked.removeValue(forKey:id); continue }
+            guard before.clips != after.clips else { continue }
+            let anchors = Dictionary(uniqueKeysWithValues: before.clips.map { ($0.id,$0.assetID) })
+            guard after.clips.contains(where: { anchors[$0.id] == $0.assetID }) else {
+                parked.removeValue(forKey:id); continue
+            }
+            let duration = after.clips.compactMap(TimelineRange.init).map(\.endTick).max() ?? 0
+            tools.limitRange(to: duration)
+            if tools.isEmpty { parked.removeValue(forKey:id) } else { parked[id] = tools }
+        }
+        if switching {
+            session = TimelineEditSession()
+            session.reconcile(with: document.activeProject)
+            if let tools = parked.removeValue(forKey: document.activeSequenceID) {
+                session.restoreWorkingTools(tools)
+            }
+        } else {
+            session.reconcile(with: document.activeProject)
+        }
     }
 }

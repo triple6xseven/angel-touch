@@ -279,6 +279,7 @@ private final class CutDesk: ObservableObject {
     private var history: ProjectDocumentHistory?
     private var persistedDocument: ProjectDocument?
     @Published var timelineSession = TimelineEditSession()
+    private var sequenceWorkingTools = TimelineSequenceWorkingTools()
     @Published private(set) var sequenceDocument: ProjectDocument?
     var sequences: [TimelineSequence] { sequenceDocument?.sequences ?? [] }
     var activeSequenceID: UUID? { sequenceDocument?.activeSequenceID }
@@ -330,6 +331,7 @@ private final class CutDesk: ObservableObject {
 
     func closeProject() {
         timelineSession = TimelineEditSession()
+        sequenceWorkingTools = TimelineSequenceWorkingTools()
         workspaceEpoch = UUID()
         isProjectOpen = false
         player.pause()
@@ -624,10 +626,9 @@ private final class CutDesk: ObservableObject {
     }
     private func setHistory(_ value: ProjectDocumentHistory) {
         history = value
-        if sequenceDocument?.activeSequenceID != value.current.activeSequenceID {
-            timelineSession=TimelineEditSession()
-        }
-        timelineSession.reconcile(with:value.current.activeProject)
+        var session = timelineSession
+        sequenceWorkingTools.update(&session,from:sequenceDocument,to:value.current)
+        timelineSession = session
         sequenceDocument = value.current
         canUndo = value.canUndo
         canRedo = value.canRedo
@@ -2185,9 +2186,14 @@ private final class CutDesk: ObservableObject {
         let original = try Data(contentsOf: MediaPipeline.mediaURL(for: source))
         let epoch = test.workspaceEpoch
         let firstSnapshot = try test.captureBackgroundMovie()
+        let firstNote = try test.timelineSession.addMarker(at:120,color:.gold,note:"First sequence")
+        try test.timelineSession.markIn(at:60); try test.timelineSession.markOut(at:240)
+        test.timelineSession.snapEnabled = true
+        test.timelineSession.selectTrack(0,in:baseline)
         await test.createSequence(title: "Wide edit")
         guard let second = test.activeSequenceID, second != first, test.sequences.count == 2,
               test.project.clips.isEmpty, test.project.assets == owned, test.workspaceEpoch != epoch,
+              test.timelineSession.markers.isEmpty,test.timelineSession.range == nil,!test.timelineSession.snapEnabled,
               !test.matchesBackgroundMovie(firstSnapshot) else { throw DeskError.selectionChanged }
         // Old async media picker callbacks cannot add to a newly selected timeline.
         await test.addExistingAsset(source.id, epoch: epoch)
@@ -2198,8 +2204,13 @@ private final class CutDesk: ObservableObject {
         guard wide.clips.count == 1, wide.assets == owned, wide.canvasWidth == 640,
               test.player.currentItem != nil else { throw DeskError.selectionChanged }
         let secondSnapshot = try test.captureBackgroundMovie()
+        let secondNote = try test.timelineSession.addMarker(at:300,color:.mint,note:"Second sequence")
+        try test.timelineSession.markIn(at:180); try test.timelineSession.markOut(at:360)
         await test.selectSequence(first)
         guard test.project == baseline, test.matchesBackgroundMovie(firstSnapshot),
+              test.timelineSession.markers.map(\.id)==[firstNote],
+              test.timelineSession.range==TimelineRange(startTick:60,endTick:240),
+              test.timelineSession.snapEnabled,test.timelineSession.selectedIDs.isEmpty,!test.timelineSession.isSelecting,
               !test.matchesBackgroundMovie(secondSnapshot),
               test.undoImpact == .sequence(id: second, title: "Wide edit") else { throw DeskError.selectionChanged }
         // Real commands while A is being viewed must affect B, not A, and
@@ -2215,13 +2226,16 @@ private final class CutDesk: ObservableObject {
               try test.sequenceDocument?.project(sequenceID: second) == wide,
               test.note?.contains("Wide edit") == true else { throw DeskError.selectionChanged }
         await test.selectSequence(second)
-        guard test.project == wide else { throw DeskError.selectionChanged }
+        guard test.project == wide,test.timelineSession.markers.map(\.id)==[secondNote],
+              test.timelineSession.range==TimelineRange(startTick:180,endTick:360),
+              !test.timelineSession.snapEnabled,test.timelineSession.selectedIDs.isEmpty else { throw DeskError.selectionChanged }
         let doc = try WorkspaceProjects.readDocument(id)
         test.closeProject()
         await test.openProject(id)
         guard test.sequenceDocument == doc, test.activeSequenceID == second, test.project == wide,
+              test.timelineSession.markers.isEmpty,test.timelineSession.range==nil,!test.timelineSession.snapEnabled,
               try Data(contentsOf: MediaPipeline.mediaURL(for: source)) == original else { throw DeskError.selectionChanged }
-        return "SEQUENCE_WORKSPACE_V1: actual imported photo shared by two independent canvases, stale epoch ignored, native player rebuilt, sequence-specific export snapshots, history and persisted reopen intact. | CROSS_SEQUENCE_HISTORY_V1: undo/redo B while viewing A states target, A unchanged."
+        return "SEQUENCE_WORKSPACE_V1: actual imported photo shared by two independent canvases, stale epoch ignored, native player rebuilt, sequence-specific export snapshots, history and persisted reopen intact. | CROSS_SEQUENCE_HISTORY_V1: undo/redo B while viewing A states target, A unchanged. | SEQUENCE_WORKING_TOOLS_V1: separate markers and ranges on both real imported-photo sequences restored on switching, no parked selection, no notes after reopening the project."
     }
 
     func debugBackgroundScan() async throws -> String {

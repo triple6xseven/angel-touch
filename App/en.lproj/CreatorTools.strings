@@ -185,7 +185,7 @@
 "Set OUT at playhead" = "Set OUT at playhead";
 "OUT must come after IN and the start of the project." = "OUT must come after IN and the start of the project.";
 "Working range" = "Working range";
-"Markers and the working range are temporary. Switching layouts or closing this timeline can clear them. They leave media and export unchanged." = "Markers and the working range are temporary. Switching layouts or closing this timeline can clear them. They leave media and export unchanged.";
+"Each sequence keeps its markers and working range while this project is open. Closing the project clears them. They leave media and export unchanged." = "Each sequence keeps its markers and working range while this project is open. Closing the project clears them. They leave media and export unchanged.";
 "Go to %@ · %@" = "Go to %@ · %@";
 "Markers" = "Markers";
 "Add at playhead" = "Add at playhead";

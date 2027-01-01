@@ -12,6 +12,83 @@ final class TimelineSelectionTests: XCTestCase {
         ])
     }
 
+    func testWorkingToolsStayWithSequenceWithoutTransferOfSelection() throws {
+        let original = sample()
+        var document = try ProjectDocument(legacy: original)
+        let a = document.activeSequenceID
+        var session = TimelineEditSession(), tools = TimelineSequenceWorkingTools()
+        tools.update(&session, from: nil, to: document)
+        let first = try session.addMarker(at: 700, color: .gold, note: "First")
+        try session.markIn(at: 90); try session.markOut(at: 900)
+        session.snapEnabled = true; session.selectTrack(0, in: original)
+        var next = document
+        let b = try next.create(title: "Second", canvasWidth: 320, canvasHeight: 180)
+        tools.update(&session, from: document, to: next); document = next
+        XCTAssertTrue(session.markers.isEmpty); XCTAssertNil(session.range); XCTAssertFalse(session.snapEnabled)
+        var picture = document.activeProject
+        _ = try picture.appendExistingAsset(original.assets[0].id)
+        next = document; try next.commitActive(picture, expectedSequenceID: b)
+        tools.update(&session, from: document, to: next); document = next
+        let second = try session.addMarker(at: 100, color: .mint, note: "Second")
+        try session.markIn(at: 10); try session.markOut(at: 800)
+        next = document; try next.select(a)
+        tools.update(&session, from: document, to: next); document = next
+        XCTAssertEqual(session.markers.map(\.id), [first])
+        XCTAssertEqual(session.range, TimelineRange(startTick:90,endTick:900))
+        XCTAssertTrue(session.snapEnabled); XCTAssertTrue(session.selectedIDs.isEmpty); XCTAssertFalse(session.isSelecting)
+        // A document-wide edit can shorten an inactive sequence. Its old
+        // range is no longer a valid action when we return.
+        next = document; try next.select(b)
+        var shortened = next.activeProject
+        shortened.clips[0].sourceDurationTicks = 400
+        try next.commitActive(shortened, expectedSequenceID:b); try next.select(a)
+        tools.update(&session, from:document,to:next); document = next
+        next = document; try next.select(b)
+        tools.update(&session, from:document,to:next); document = next
+        XCTAssertEqual(session.markers.map(\.id), [second]); XCTAssertEqual(session.inTick,10); XCTAssertNil(session.outTick)
+        XCTAssertFalse(session.snapEnabled); XCTAssertTrue(session.selectedIDs.isEmpty)
+        next = document; try next.remove(b)
+        tools.update(&session, from:document,to:next); document = next
+        XCTAssertEqual(session.markers.map(\.id), [first])
+        next = document; _ = try next.create(title:"New",canvasWidth:320,canvasHeight:180,id:b)
+        tools.update(&session, from:document,to:next); document = next
+        XCTAssertTrue(session.markers.isEmpty); XCTAssertNil(session.range)
+        tools.update(&session, from:nil,to:document)
+        XCTAssertTrue(session.markers.isEmpty); XCTAssertFalse(session.snapEnabled)
+    }
+
+    func testParkedToolsRejectUnrelatedReplacementAndNeverFollowDuplicate() throws {
+        let original = sample()
+        var document = try ProjectDocument(legacy:original)
+        let a = document.activeSequenceID
+        var session = TimelineEditSession(), tools = TimelineSequenceWorkingTools()
+        tools.update(&session,from:nil,to:document)
+        _ = try session.addMarker(at:100,color:.gold,note:"Only A")
+        try session.markIn(at:10); try session.markOut(at:200)
+        var next = document
+        let b = try next.duplicate(a,title:"Duplicate")
+        tools.update(&session,from:document,to:next); document=next
+        XCTAssertEqual(document.activeSequenceID,b)
+        XCTAssertTrue(session.markers.isEmpty); XCTAssertNil(session.range)
+        let bNote = try session.addMarker(at:150,color:.mint,note:"Only B")
+        // Replace all of A's clip identities while B is displayed, even
+        // though its source assets and time coordinates remain identical.
+        next=document; try next.select(a)
+        var changed = next.activeProject
+        for i in changed.clips.indices { changed.clips[i].id = UUID() }
+        try next.commitActive(changed,expectedSequenceID:a);try next.select(b)
+        tools.update(&session,from:document,to:next);document=next
+        XCTAssertEqual(session.markers.map(\.id),[bNote])
+        next=document;try next.select(a)
+        tools.update(&session,from:document,to:next);document=next
+        XCTAssertTrue(session.markers.isEmpty); XCTAssertNil(session.range)
+        // Reopening even the exact same document must not recover B's note.
+        tools.update(&session,from:nil,to:document)
+        next=document;try next.select(b)
+        tools.update(&session,from:document,to:next)
+        XCTAssertTrue(session.markers.isEmpty);XCTAssertNil(session.range)
+    }
+
     func testSingleClipCommandsFollowOnlyTheVisibleSelection() throws {
         let p = sample()
         let (host, other) = (p.clips[0].id, p.clips[1].id)

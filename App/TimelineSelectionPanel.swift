@@ -115,7 +115,7 @@ struct TimelineSelectionPanel: View {
         } header: {
             Text(proText("Working range"))
         } footer: {
-            Text(proText("Markers and the working range are temporary. Switching layouts or closing this timeline can clear them. They leave media and export unchanged."))
+            Text(proText("Each sequence keeps its markers and working range while this project is open. Closing the project clears them. They leave media and export unchanged."))
         }
     }
 

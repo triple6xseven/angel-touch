@@ -185,7 +185,7 @@
 "Set OUT at playhead" = "Поставить OUT у курсора";
 "OUT must come after IN and the start of the project." = "Точка OUT должна быть позже IN и начала проекта.";
 "Working range" = "Рабочий диапазон";
-"Markers and the working range are temporary. Switching layouts or closing this timeline can clear them. They leave media and export unchanged." = "Маркеры и диапазон временные. При смене режима или закрытии таймлайна они могут сброситься. Исходники и экспорт сохранятся без изменений.";
+"Each sequence keeps its markers and working range while this project is open. Closing the project clears them. They leave media and export unchanged." = "Маркеры и рабочий диапазон сохраняются отдельно для каждой последовательности, пока проект открыт. При закрытии проекта они очищаются. Медиа и экспорт не изменяются.";
 "Go to %@ · %@" = "Перейти к %@ · %@";
 "Markers" = "Маркеры";
 "Add at playhead" = "Добавить у курсора";
