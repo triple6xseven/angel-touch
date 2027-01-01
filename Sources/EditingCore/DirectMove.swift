@@ -16,6 +16,7 @@ public struct DirectMovePlan: Equatable, Sendable {
     public let tracks: [Int]
     private let occupied: [Int: [Occupant]]
     private let projectEnd: Int64
+    private let magnetStarts: [Int64]
 
     public init?(project: Project, clipID: UUID) {
         guard (try? project.validate()) != nil,
@@ -28,18 +29,46 @@ public struct DirectMovePlan: Equatable, Sendable {
                 clips.map { Occupant(start: $0.timelineStartTicks, end: $0.timelineStartTicks + $0.timelineDurationTicks) }
                     .sorted { $0.start < $1.start }
             }
+        // Every other clip's cut is an alignment point, not just cuts on
+        // the destination track. Precompute possible leading positions
+        // for either edge once, excluding the moving clip itself.
+        let length = clip.timelineDurationTicks
+        let latest = Int64.max - length
+        var starts: Set<Int64> = [0]
+        for lane in occupied.values {
+            for item in lane {
+                for cut in [item.start, item.end] {
+                    if cut <= latest { starts.insert(cut) }
+                    if cut >= length { starts.insert(cut - length) }
+                }
+            }
+        }
+        magnetStarts = starts.sorted()
     }
 
     private func legal(_ start: Int64, track: Int) -> Bool {
         guard tracks.contains(track), start >= 0, start <= Int64.max - clip.timelineDurationTicks else { return false }
+        return blocker(at: start, lane: occupied[track] ?? []) == nil
+    }
+
+    private func blocker(at start: Int64, lane: [Occupant]) -> Occupant? {
         let end = start + clip.timelineDurationTicks
-        let lane = occupied[track] ?? []
         var lo = 0, hi = lane.count
         while lo < hi {
             let mid = lo + (hi-lo)/2
             if lane[mid].end <= start { lo = mid + 1 } else { hi = mid }
         }
-        return lo == lane.count || lane[lo].start >= end
+        guard lo < lane.count, lane[lo].start < end else { return nil }
+        return lane[lo]
+    }
+
+    private func lowerBound(_ tick: Int64) -> Int {
+        var lo = 0, hi = magnetStarts.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if magnetStarts[mid] < tick { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
     }
 
     /// A named GAP is the exact current empty interval, not merely a legal
@@ -62,31 +91,37 @@ public struct DirectMovePlan: Equatable, Sendable {
         return placement(start: gap.lowerBound, track: track, pointsPerTick: 1, magnet: false)
     }
 
-    /// Snap either edge to the preceding/following clip or project start.
-    /// Other placements must be legal; a collision is not a request to ripple.
+    /// Snap either edge to a cut on any track or project start.
+    /// Only the destination lane determines collisions; no ripple or source edit.
     public func placement(start: Int64, track: Int, pointsPerTick: Double,
                           magnet: Bool = true, held: Placement? = nil) -> Placement? {
         guard tracks.contains(track), pointsPerTick.isFinite, pointsPerTick > 0 else { return nil }
         let raw = min(Int64.max - clip.timelineDurationTicks, max(0, start))
         func distance(_ a: Int64) -> Double { Double(a >= raw ? a - raw : raw - a) * pointsPerTick }
-        if magnet, let held, held.track == track, held.magnet, distance(held.start) <= 12, legal(held.start, track: track) { return held }
+        if magnet, let held, held.track == track, held.magnet, legal(held.start, track: track), distance(held.start) <= 12 { return held }
         if magnet {
             let lane = occupied[track] ?? []
-            var candidates: [Int64] = [0]
-            // Candidate starts near the requested leading or trailing edge.
-            for target in [raw, raw + clip.timelineDurationTicks] {
-                var lo = 0, hi = lane.count
-                while lo < hi {
-                    let mid = lo + (hi-lo)/2
-                    if lane[mid].end < target { lo = mid + 1 } else { hi = mid }
+            let pivot = lowerBound(raw)
+            // Walk in each direction only as far as the screen-space radius.
+            // An occupied clip invalidates a continuous range of candidate
+            // starts; jump over that range instead of examining every cut.
+            func nearest(forward: Bool) -> Int64? {
+                var i = forward ? pivot : pivot - 1
+                while magnetStarts.indices.contains(i) {
+                    let candidate = magnetStarts[i]
+                    guard distance(candidate) <= 7 else { return nil }
+                    guard let blocked = blocker(at: candidate, lane: lane) else { return candidate }
+                    if forward {
+                        i = lowerBound(blocked.end)
+                    } else {
+                        guard blocked.start >= clip.timelineDurationTicks else { return nil }
+                        let lastLegal = blocked.start - clip.timelineDurationTicks
+                        i = lowerBound(lastLegal + 1) - 1
+                    }
                 }
-                for i in [lo-1, lo, lo+1] where lane.indices.contains(i) {
-                    let item = lane[i]
-                    candidates.append(item.end)
-                    if item.start >= clip.timelineDurationTicks { candidates.append(item.start - clip.timelineDurationTicks) }
-                }
+                return nil
             }
-            if let best = candidates.filter({ distance($0) <= 7 && legal($0, track: track) })
+            if let best = [nearest(forward: false), nearest(forward: true)].compactMap({ $0 })
                 .min(by: { distance($0) == distance($1) ? $0 < $1 : distance($0) < distance($1) }) {
                 return .init(track: track, start: best, magnet: true)
             }
