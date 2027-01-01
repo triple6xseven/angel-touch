@@ -36,6 +36,7 @@ final class EditorGestureTests: XCTestCase {
     func testNativePinchTrimMoveAndUndo() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
         let app = XCUIApplication()
         app.launchArguments = ["--angel-gesture-ui-test", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
@@ -64,6 +65,43 @@ final class EditorGestureTests: XCTestCase {
             guard let changed = self.readZoom(preview) else { return false }
             return abs(changed[1] - beforePan[1]) > 0.01 && abs(changed[0] - beforePan[0]) < 0.02
         }) else { return }
+        // A temporary portrait fit centers the unavailable vertical axis.
+        // Rotating back must restore the actual inspected point, not just scale.
+        XCUIDevice.shared.orientation = .landscapeRight
+        guard wait("Full-screen preview did not rotate to landscape", {
+            preview.exists && preview.frame.width > preview.frame.height && self.readZoom(preview) != nil
+        }) else { return }
+        guard let landscapeBefore = readZoom(preview) else { XCTFail("Missing landscape zoom state"); return }
+        preview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.49))
+            .press(forDuration: 0.08, thenDragTo: preview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.67)))
+        guard wait("Landscape preview did not pan vertically", {
+            guard let changed = self.readZoom(preview) else { return false }
+            return abs(changed[2] - landscapeBefore[2]) > 0.03 &&
+                abs(changed[0] - landscapeBefore[0]) < 0.02
+        }) else { return }
+        guard let inspected = readZoom(preview) else { XCTFail("Missing inspected focus"); return }
+        XCUIDevice.shared.orientation = .portrait
+        guard wait("Portrait preview did not temporarily center the fitting axis", {
+            guard preview.exists, preview.frame.height > preview.frame.width,
+                  let shown = self.readZoom(preview) else { return false }
+            return abs(shown[2] - 0.5) < 0.005 &&
+                abs(shown[0] - inspected[0]) < 0.02
+        }) else { return }
+        XCUIDevice.shared.orientation = .landscapeRight
+        guard wait("Rotation lost the inspected source point", {
+            guard preview.exists, preview.frame.width > preview.frame.height,
+                  let shown = self.readZoom(preview) else { return false }
+            return abs(shown[2] - inspected[2]) < 0.005 &&
+                abs(shown[0] - inspected[0]) < 0.02
+        }) else { return }
+        let rotation = XCTAttachment(screenshot: app.screenshot())
+        rotation.name = "Restored landscape focus"
+        rotation.lifetime = .keepAlways; add(rotation)
+        XCUIDevice.shared.orientation = .portrait
+        guard wait("Full-screen preview did not return to portrait", {
+            preview.exists && preview.frame.height > preview.frame.width
+        }) else { return }
+
         app.buttons["preview.fullscreen.reset"].tap()
         guard wait("Reset did not restore zoom", { self.readZoom(preview)?.first == 1 }) else { return }
         close.tap()

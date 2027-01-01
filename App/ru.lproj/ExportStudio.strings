@@ -9,7 +9,7 @@
 "Move %@ down in the queue" = "Переместить «%@» ниже в очереди";
 "Your next background MP4 starts these jobs first. A retry of that exact project version and format counts as the requested export." = "При следующем фоновом экспорте сначала обработаются эти задания. Повторный экспорт той же версии проекта в том же формате не создаёт лишнюю копию.";
 "History" = "История";
-"Full timelines only. Up to 1080p, six pending jobs, twelve entries and 2 GiB of saved movies. Use regular Export for larger canvases. iOS may stop long exports in the background." = "Экспортируется вся шкала времени. Лимиты: до 1080p, 6 заданий в очереди, 12 записей и 2 ГиБ готовых видео. Для большего разрешения используйте обычный экспорт. В фоне iOS может прервать долгий экспорт.";
+"Full timelines only. Up to 1080p, six pending jobs, twelve entries and 2 GiB of saved movies. Use regular Export for larger canvases. iOS may stop long exports in the background." = "Экспортируется вся шкала времени. Лимиты: до 1080p, 6 заданий в очереди, 12 записей и 2 ГиБ готовых видео. Для большего разрешения используйте обычный экспорт. В фоне iOS может прервать долгий экспорт. После изменения маски приватности начните новый экспорт и просмотрите видео перед отправкой.";
 "Export Studio" = "Студия экспорта";
 "Done" = "Готово";
 "Delete this local MP4 and its history entry?" = "Удалить этот MP4 с устройства и убрать запись из истории?";
@@ -40,7 +40,7 @@
 "Clean MP4" = "MP4 без субтитров";
 "Captioned MP4" = "MP4 с субтитрами";
 "Current source snapshot" = "Текущая версия проекта";
-"Saved source snapshot" = "Сохранённая версия проекта";
+"Saved source snapshot" = "Сохранённая версия · поздние правки не включены";
 "A retry uses the saved edit. Later changes stay in your project." = "При повторе используется сохранённая версия монтажа. Более поздние правки остаются в проекте.";
 "Queue retry" = "Повторить в очереди";
 "Reuses the original files and the saved edit." = "Использует исходные файлы и сохранённую версию монтажа.";

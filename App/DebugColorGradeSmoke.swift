@@ -374,7 +374,55 @@ enum DebugColorGradeSmoke {
                      baselineURL:documents.appendingPathComponent("ZXC-lens-off.png"),gradedURL:documents.appendingPathComponent("ZXC-lens-vignette.png"))
         try savePair(baseline:a,graded:c,temporaryDirectory:root,
                      baselineURL:documents.appendingPathComponent("ZXC-lens-off.png"),gradedURL:documents.appendingPathComponent("ZXC-lens-tilt.png"))
-        return "LENS_EFFECTS_V1: actual MP4 vignette edge \(edgeA.mean)→\(edgeB.mean), center retained; tilt-shift center contrast \(sharpCenter)→\(heldCenter), outer contrast \(sharpEdge)→\(softEdge), preview parity, black bars and original unchanged. Artistic focus, no depth model."
+        let transitionReceipt=try await qualifyCreativeTransitions(asset:asset,original:original,bytes:bytes,root:root,documents:documents)
+        return "LENS_EFFECTS_V1: actual MP4 vignette edge \(edgeA.mean)→\(edgeB.mean), center retained; tilt-shift center contrast \(sharpCenter)→\(heldCenter), outer contrast \(sharpEdge)→\(softEdge), preview parity, black bars and original unchanged. Artistic focus, no depth model. " + transitionReceipt
+    }
+
+    private static func qualifyCreativeTransitions(asset:MediaAsset,original:URL,bytes:Data,root:URL,documents:URL) async throws -> String {
+        let audioURL=root.appendingPathComponent("transition-diagnostic.wav")
+        try DebugAudioMixSmoke.writeDiagnosticWave(audioURL,frequency:440,early:0.15,later:0.15,length:4)
+        let audio=try await MediaPipeline.importFile(audioURL)
+        defer {try? MediaPipeline.discardUncommittedImport(audio)}
+        let sourceAudio=try MediaPipeline.mediaURL(for:audio),audioBytes=try Data(contentsOf:sourceAudio)
+        let clips=(0..<4).map {Clip(assetID:asset.id,sourceDurationTicks:600,timelineStartTicks:Int64($0)*600)}
+        let sound=Clip(assetID:audio.id,sourceDurationTicks:2400,track:1)
+        var project=Project(assets:[asset,audio],clips:clips+[sound],canvasWidth:side,canvasHeight:side)
+        try project.setTransition(into:clips[1].id,durationTicks:240,style:.white)
+        try project.setTransition(into:clips[2].id,durationTicks:240,style:.softBlur)
+        try project.setTransition(into:clips[3].id,durationTicks:240,style:.zoom)
+        let reopened=try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(project))
+        guard project==reopened,reopened.clips==clips+[sound] else {throw Failure(detail:"Creative transitions changed source timing.")}
+        let prepared=try await MediaPipeline.prepare(reopened),player=prepared.makePlayerItem()
+        let preview=AVAssetImageGenerator(asset:player.asset)
+        preview.videoComposition=player.videoComposition;setExactTime(preview)
+        let movie=root.appendingPathComponent("creative-transitions.mp4")
+        try await MediaPipeline.export(prepared,to:movie)
+        let av=AVURLAsset(url:movie),length=try await av.load(.duration).seconds
+        let dec=generator(movie)
+        let base=try await frame(dec,tick:0),white=try await frame(dec,tick:600)
+        let blur=try await frame(dec,tick:1200),zoom=try await frame(dec,tick:1800)
+        let pw=try await frame(preview,tick:600),pb=try await frame(preview,tick:1200),pz=try await frame(preview,tick:1800)
+        let centralWhite=try pixel(white,x:160,y:160),previewWhite=try pixel(pw,x:160,y:160)
+        func contrast(_ f:CGImage)throws->Double {
+            let a=try pixel(f,x:45,y:160),b=try pixel(f,x:55,y:160)
+            return abs(a.mean-b.mean)
+        }
+        let baseContrast=try contrast(base),blurContrast=try contrast(blur),previewContrast=try contrast(pb)
+        let baseEdge=try pixel(base,x:12,y:160),zoomEdge=try pixel(zoom,x:12,y:160),previewEdge=try pixel(pz,x:12,y:160)
+        let audioBefore=try await DebugAudioMixSmoke.rms(movie,start:0.2)
+        let audioDuring=try await DebugAudioMixSmoke.rms(movie,start:1.9)
+        guard abs(length-4)<0.08,centralWhite.mean>235,centralWhite.distance(to:previewWhite)<15,
+              baseContrast>120,blurContrast<baseContrast*0.55,abs(blurContrast-previewContrast)<25,
+              abs(zoomEdge.mean-baseEdge.mean)>20,zoomEdge.distance(to:previewEdge)<20,
+              audioBefore>0.04,(0.85...1.15).contains(audioDuring/audioBefore),
+              try Data(contentsOf:original)==bytes,try Data(contentsOf:sourceAudio)==audioBytes else {
+            throw Failure(detail:"Creative transition proof white \(centralWhite.mean), blur \(baseContrast)/\(blurContrast), zoom \(baseEdge.mean)/\(zoomEdge.mean), audio \(audioBefore)/\(audioDuring), duration \(length).")
+        }
+        try savePair(baseline:white,graded:blur,temporaryDirectory:root,
+                     baselineURL:documents.appendingPathComponent("ZXC-transition-white.png"),gradedURL:documents.appendingPathComponent("ZXC-transition-blur.png"))
+        try savePair(baseline:base,graded:zoom,temporaryDirectory:root,
+                     baselineURL:documents.appendingPathComponent("ZXC-transition-base.png"),gradedURL:documents.appendingPathComponent("ZXC-transition-zoom.png"))
+        return "CREATIVE_TRANSITIONS_V1: actual 4s MP4 white \(centralWhite.mean), blur \(baseContrast)→\(blurContrast), zoom edge \(baseEdge.mean)→\(zoomEdge.mean), preview parity and PCM \(audioBefore)/\(audioDuring); original and clock preserved."
     }
 
     private static func qualifyTimedGlow(in root: URL, documents: URL) async throws -> String {
