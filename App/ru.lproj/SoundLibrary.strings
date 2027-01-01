@@ -123,3 +123,10 @@
 "Stop playlist" = "Остановить плейлист";
 "Shuffle playlist" = "Случайный порядок";
 "%lld of %lld in queue" = "%lld из %lld в очереди";
+"Add %lld displayed sounds to playlist" = "Добавить звуки из списка: %lld";
+"%lld captured sounds in display order" = "Выбрано звуков в порядке списка: %lld";
+"%lld more sounds" = "Ещё звуков: %lld";
+"Add sounds to playlist" = "Добавить звуки в плейлист";
+"The selection was captured when you opened this view. Existing playlist order is preserved." = "Выбор сохранён при открытии. Порядок существующего плейлиста не изменится.";
+"Add %lld" = "Добавить: %lld";
+"Add %lld matching sounds" = "Добавить найденные звуки: %lld";

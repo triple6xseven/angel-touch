@@ -123,3 +123,10 @@
 "Stop playlist" = "Stop playlist";
 "Shuffle playlist" = "Shuffle playlist";
 "%lld of %lld in queue" = "%lld of %lld in queue";
+"Add %lld displayed sounds to playlist" = "Add %lld displayed sounds to playlist";
+"%lld captured sounds in display order" = "%lld captured sounds in display order";
+"%lld more sounds" = "%lld more sounds";
+"Add sounds to playlist" = "Add sounds to playlist";
+"The selection was captured when you opened this view. Existing playlist order is preserved." = "The selection was captured when you opened this view. Existing playlist order is preserved.";
+"Add %lld" = "Add %lld";
+"Add %lld matching sounds" = "Add %lld matching sounds";

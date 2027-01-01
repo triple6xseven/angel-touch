@@ -47,6 +47,9 @@ private struct ShelfInsertionKey: EnvironmentKey {
 private struct ShelfStoreKey: EnvironmentKey {
     static let defaultValue = SoundShelfStore.shared
 }
+private struct PlaylistDefaultsKey: EnvironmentKey {
+    static let defaultValue = UserDefaults.standard
+}
 extension EnvironmentValues {
     var soundShelfInsertion: SoundShelfInsertion? {
         get { self[ShelfInsertionKey.self] }
@@ -55,6 +58,10 @@ extension EnvironmentValues {
     var soundShelfStore: SoundShelfStore {
         get { self[ShelfStoreKey.self] }
         set { self[ShelfStoreKey.self] = newValue }
+    }
+    var soundPlaylistDefaults:UserDefaults {
+        get { self[PlaylistDefaultsKey.self] }
+        set { self[PlaylistDefaultsKey.self]=newValue }
     }
 }
 

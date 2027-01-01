@@ -62,7 +62,7 @@ struct SoundShelfView: View {
     @State private var showingBatchReceipt = false
     @AppStorage(SoundPlaylistPreferences.key) private var playlistBytes = Data()
     @State private var playlistID: UUID?
-    @State private var playlistSeed: UUID?
+    @State private var playlistSeed: [UUID]?
     @State private var managingPlaylists = false
     @State private var playlistRun: SoundPlaylistPlayback?
     @State private var completionGate = SoundPlaylistCompletionGate()
@@ -82,6 +82,12 @@ struct SoundShelfView: View {
                 if loaded {
                     Section {
                         playlistControls
+                        if results.count>1 {
+                            Button(soundFormat("Add %lld displayed sounds to playlist",Int64(results.count)),systemImage:"text.badge.plus") {
+                                openPlaylists(members:results.map(\.id))
+                            }.frame(minHeight:44).disabled(busy)
+                                .accessibilityIdentifier("sound.playlist.fromResults")
+                        }
                         if let playlistID, let list = playlists?[playlistID] {
                             playlistTransport(list)
                         }
@@ -220,7 +226,7 @@ struct SoundShelfView: View {
             }
         }
         .sheet(isPresented: $managingPlaylists) {
-            SoundPlaylistPanel(bytes: $playlistBytes, selected: $playlistID, sounds: allSounds, seed: playlistSeed)
+            SoundPlaylistPanel(bytes: $playlistBytes, selected: $playlistID, sounds:allSounds,catalogue:catalogue,seed:playlistSeed)
         }
         .onChange(of: playlistBytes, initial: true) { _, data in
             // Decode once per preference revision, not on each player/UI update.
@@ -311,11 +317,17 @@ struct SoundShelfView: View {
         }.disabled(busy)
     }
 
-    private func openPlaylists(seed: UUID? = nil) {
+    private func openPlaylists(seed: UUID? = nil,members:[UUID]?=nil) {
         guard !busy else { return }
+        let intended=members ?? seed.map { [$0] }
+        if let intended {
+            let available=Set(allSounds.map(\.id))
+            guard !intended.isEmpty,Set(intended).count==intended.count,
+                  intended.allSatisfy(available.contains) else { return }
+        }
         endPlaylist()
-        playlistSeed = seed
-        managingPlaylists = true
+        playlistSeed=intended
+        managingPlaylists=true
     }
 
     private func playlistTransport(_ list: SoundPlaylists.Playlist) -> some View {

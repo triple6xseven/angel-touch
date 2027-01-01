@@ -28,9 +28,25 @@ Press **L** with timeline keyboard focus or open **Sound library** from the comm
 - After either audio export, use **Add to sound library** to keep an independent copy. The library stores up to 2,048 sounds or 8 GiB total, with a 2 GiB individual limit. Matching content is detected even if renamed.
 - Tap a sound to listen. Seek, skip five seconds, switch sounds in the filtered list, or tap A and then B to loop at least 0.1 seconds for audition. Collapse the player while browsing. Closing the library, leaving the foreground, losing headphones and interruptions stop or pause audition. The A–B markers are temporary listening controls.
 - Use the ellipsis to rename a sound, add tags, mark it as a favorite, share a copy or remove it. Library labels remain separate from embedded file metadata. Share or drag transfers only the original audio file, which may contain personal metadata. Check the recipient and destination yourself.
-- Use **Share audio** and **Save to Files**, then import that copy into any project. Direct **Add to timeline** appears only with a configured editor host. The [insertion contract](SOUND_LIBRARY_HOST.md) is exercised by the isolated fixture. It uses the editor's ordinary import and one undoable history operation. The shared editor still needs its owner's connection. Deleting the library entry leaves existing project copies alone.
+- Use **Share audio** and **Save to Files**, then import that copy into any project. Direct **Add to timeline** appears only with a configured editor host. The [insertion contract](SOUND_LIBRARY_HOST.md) uses the editor's ordinary import and one undoable history operation; the production host was qualified in build 288 and again in build 295. Deleting the library entry leaves existing project copies alone.
 
 See the [media roadmap](ROADMAP_MEDIA.md) for conversion, quality controls, metadata editing, EQ and lock-screen playback.
+
+
+### Playlists
+
+[Build 295](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-295) supports named ordered playlists, local persistent references, foreground play/shuffle/next/previous, and explicit Stop. A playlist does not duplicate the original file. Natural completion and the favorite-refresh race are checked by the native receipt; background and lock-screen playback remain separate work.
+
+The next candidate adds **Add N displayed sounds to playlist**. Filter by title,
+tag, file type or favorite, choose a sort order, then capture those exact displayed
+IDs and choose an existing playlist or a new name. Existing members remain in
+place and new references append in captured order. In Manage playlists, search
+for matching sounds and add them together in one local preference transaction.
+Duplicate references are skipped; a stale displayed order or capacity error
+refuses the whole edit. The preview of the captured selection is visible before
+creation. No media bytes are copied, uploaded, or modified. Native persistence
+and a mounted favorite-filter workflow are required before this next candidate
+is promoted to the public release.
 
 ### Edit file information
 

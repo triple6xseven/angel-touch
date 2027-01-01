@@ -47,6 +47,30 @@ final class SoundPlaylistsTests: XCTestCase {
         XCTAssertThrowsError(try book.setMembership(ids[0], in: UUID(), included: true))
     }
 
+    func testBulkAppendPreservesOrderSkipsExistingAndRejectsStaleOrPartial() throws {
+        let ids=(0..<6).map { _ in UUID() }
+        var book=SoundPlaylists()
+        let list=try book.create(name:"Drive",members:[ids[2],ids[0]])
+        let original=book
+        XCTAssertThrowsError(try book.appendMembers([ids[1],ids[1]],in:list,expectedMembers:[ids[2],ids[0]]))
+        XCTAssertThrowsError(try book.appendMembers([ids[1]],in:list,expectedMembers:[ids[0],ids[2]]))
+        XCTAssertEqual(book,original)
+        XCTAssertEqual(try book.appendMembers([ids[0],ids[4],ids[2],ids[1]],in:list,expectedMembers:[ids[2],ids[0]]),2)
+        XCTAssertEqual(book[list]?.members,[ids[2],ids[0],ids[4],ids[1]])
+        let changed=book
+        XCTAssertEqual(try book.appendMembers([ids[4],ids[2]],in:list,expectedMembers:changed[list]!.members),0)
+        XCTAssertEqual(book,changed)
+        XCTAssertThrowsError(try book.appendMembers([ids[5]],in:list,expectedMembers:original[list]!.members))
+        XCTAssertEqual(book,changed)
+        XCTAssertEqual(try SoundPlaylists(encoded:book.encoded()),changed)
+        var full=SoundPlaylists()
+        let maximum=(0..<SoundShelf.maximumItems-1).map { _ in UUID() }
+        let limit=try full.create(name:"Full",members:maximum)
+        let before=full
+        XCTAssertThrowsError(try full.appendMembers([ids[0],ids[1]],in:limit,expectedMembers:maximum))
+        XCTAssertEqual(full,before,"capacity error must not admit a partial batch")
+    }
+
     func testCorruptionAndBoundsAreRejectedWithoutOverwriting() throws {
         var book = SoundPlaylists()
         for i in 0..<SoundPlaylists.maximumPlaylists { try book.create(name: "List \(i)") }
