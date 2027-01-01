@@ -111,6 +111,57 @@ final class SourceSlipEditTests: XCTestCase {
         XCTAssertThrowsError(try SourceSlipEdit.prepare(in:Project(assets:[project.assets[0]],clips:[a]),clipID:a.id,sourceStartTicks:160)) {XCTAssertEqual($0 as? SourceSlipError,.unsupportedClip)}
     }
 
+    func testMatteHandlesMatchValidatedCoverageAndRejectReplacedCoverageAsset() throws {
+        let source = MediaAsset(filename: "foreground.mov", kind: .video, durationTicks: 2400)
+        let mask = MediaAsset(filename: "mask.mov", kind: .subjectMatte, durationTicks: 1200)
+        let matte = try XCTUnwrap(SubjectMatte(assetID: mask.id, sourceStartTicks: 300, sourceDurationTicks: 1200))
+        let clip = Clip(assetID: source.id, sourceStartTicks: 360, sourceDurationTicks: 600, subjectMatte: matte)
+        let project = Project(assets: [source, mask], clips: [clip])
+        try project.validate()
+
+        // Before: the source-only handle formula advertised 0...1800,
+        // although the actual project validator rejects 299 and 901.
+        let oldRange: ClosedRange<Int64> = 0...(source.durationTicks - clip.sourceDurationTicks)
+        for start in [Int64(299), 901] {
+            XCTAssertTrue(oldRange.contains(start))
+            var invalid = project
+            invalid.clips[0].sourceStartTicks = start
+            XCTAssertThrowsError(try invalid.validate()) {
+                XCTAssertEqual($0 as? TimelineError, .invalidSubjectMatte)
+            }
+            XCTAssertThrowsError(try SourceSlipEdit.prepare(in: project, clipID: clip.id, sourceStartTicks: start)) {
+                XCTAssertEqual($0 as? SourceSlipError, .outsideHandles)
+            }
+        }
+        // Both actual inclusive handle endpoints are admissible without
+        // changing the zero-origin matte, source asset or timeline.
+        for start in [Int64(300), 900] {
+            let edit = try SourceSlipEdit.prepare(in: project, clipID: clip.id, sourceStartTicks: start)
+            XCTAssertEqual(edit.availableStarts, 300...900)
+            let applied = try edit.applying(to: project)
+            XCTAssertEqual(applied.clips[0].sourceStartTicks, start)
+            XCTAssertEqual(applied.clips[0].subjectMatte, matte)
+            XCTAssertEqual(applied.assets, project.assets)
+            XCTAssertEqual(applied.clips[0].timelineDurationTicks, clip.timelineDurationTicks)
+            XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(applied)), applied)
+        }
+
+        let reviewed = try SourceSlipEdit.prepare(in: project, clipID: clip.id, sourceStartTicks: 600)
+        var stale = project
+        stale.assets[1].filename = "different-mask.mov"
+        try stale.validate() // same ID, kind and length is still graph-valid
+        XCTAssertThrowsError(try reviewed.applying(to: stale)) {
+            XCTAssertEqual($0 as? SourceSlipError, .staleTarget)
+        }
+
+        var anchored = project
+        anchored.clips[0].audioEnvelope = try XCTUnwrap(ClipAudioEnvelope(sourceStartTicks: 360,
+            sourceDurationTicks: 1020, gainPercent: 80, fadeInTicks: 0, fadeOutTicks: 0))
+        let intersection = try SourceSlipEdit.prepare(in: anchored, clipID: clip.id, sourceStartTicks: 780)
+        XCTAssertEqual(intersection.availableStarts, 360...780)
+        XCTAssertEqual(try intersection.applying(to: anchored).clips[0].audioEnvelope, anchored.clips[0].audioEnvelope)
+    }
+
     func testAudioConstantRateAndStaleProtection()throws {
         let sound=MediaAsset(filename:"track.wav",kind:.audio,durationTicks:1200)
         let speed=PlaybackSpeed.double

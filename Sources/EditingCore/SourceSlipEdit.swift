@@ -25,6 +25,7 @@ public struct SourceSlipEdit: Equatable, Sendable {
     private let assetFilename: String
     private let assetDuration: Int64
     private let assetKind: MediaAsset.Kind
+    private let matteAsset: MediaAsset?
 
     /// Existing time-dependent edits retain their absolute source anchors.
     /// A slip cannot silently restart a fade, retime a camera path, or reveal
@@ -34,7 +35,7 @@ public struct SourceSlipEdit: Equatable, Sendable {
         try project.validate()
         guard let clip = project.clips.first(where: { $0.id == clipID }) else { throw TimelineError.missingClip }
         guard let asset = project.assets.first(where: { $0.id == clip.assetID }) else { throw TimelineError.missingAsset }
-        guard asset.kind != .image, !clip.reversed else { throw SourceSlipError.unsupportedClip }
+        guard (asset.kind == .video || asset.kind == .audio), !clip.reversed else { throw SourceSlipError.unsupportedClip }
         guard clip.privacyMask == nil, clip.cleanPlate == nil else { throw SourceSlipError.sourceReviewRequired }
         let duration = clip.sourceDurationTicks
         var first: Int64 = 0, last = asset.durationTicks - duration
@@ -46,7 +47,15 @@ public struct SourceSlipEdit: Equatable, Sendable {
             first = max(first, audio.sourceStartTicks)
             last = min(last, audio.sourceEndTicks - duration)
         }
-        // A valid current clip is already within both anchor intervals.
+        // A foreground matte has an immutable source-time coverage, not
+        // a mask that may be stretched across the newly exposed handles.
+        var matteAsset: MediaAsset? = nil
+        if let matte = clip.subjectMatte {
+            first = max(first, matte.sourceStartTicks)
+            last = min(last, matte.sourceStartTicks + matte.sourceDurationTicks - duration)
+            matteAsset = project.assets.first(where: { $0.id == matte.assetID })
+        }
+        // A validated current clip is inside every retained anchor interval.
         guard first <= last, sourceStartTicks >= first, sourceStartTicks <= last else { throw SourceSlipError.outsideHandles }
         var replacement = clip
         replacement.sourceStartTicks = sourceStartTicks
@@ -55,12 +64,13 @@ public struct SourceSlipEdit: Equatable, Sendable {
         candidate.clips[index] = replacement
         try candidate.validate()
         return Self(original: clip, replacement: replacement, availableStarts: first...last,
-                    assetFilename: asset.filename, assetDuration: asset.durationTicks, assetKind: asset.kind)
+                    assetFilename: asset.filename, assetDuration: asset.durationTicks, assetKind: asset.kind,
+                    matteAsset: matteAsset)
     }
 
     /// Recheck the reviewed clip against the live graph. Unrelated edits and
     /// current asset captions are retained, never overwritten by a stale copy.
-    /// A native host must separately revalidate physical source identity and
+    /// A native host must separately revalidate physical source and matte identity, plus
     /// any active project/revision before an asynchronous preview/apply.
     public func applying(to project: Project) throws -> Project {
         try project.validate()
@@ -69,6 +79,9 @@ public struct SourceSlipEdit: Equatable, Sendable {
               let asset = project.assets.first(where: { $0.id == original.assetID }),
               asset.filename == assetFilename, asset.durationTicks == assetDuration, asset.kind == assetKind
         else { throw SourceSlipError.staleTarget }
+        if let matteAsset, !project.assets.contains(matteAsset) {
+            throw SourceSlipError.staleTarget
+        }
         var candidate = project
         candidate.clips[index] = replacement
         try candidate.validate()

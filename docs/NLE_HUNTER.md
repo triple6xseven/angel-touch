@@ -214,3 +214,17 @@ preserves the intended source pictures at those common boundaries, and all
 gaps. This is a downstream importer limitation in this fixture, not a reason
 to falsify OTIO timestamps or silently transcode originals. No production
 proxy/relink feature, VFR/audio equivalence, or other editor claim follows.
+
+### Subject-matte source-slip compatibility
+
+On the published Build 288 project model, a verified foreground matte
+covers a bounded source interval. A 2400-tick source with a 600-tick clip
+and matte coverage [300,1500) previously advertised starts 0...1800,
+even though the graph refuses 299 and 901. The slip review now intersects
+the matte's actual coverage (300...900) with the existing audio/motion
+handles. It also refuses a changed matte catalog record (even an otherwise
+valid replacement filename with the same ID and duration). A native host
+must still freshly check the physical source and matte files. The regression
+fixture exercises both endpoints, the old over-admission calculation and
+actual validator, the audio intersection, JSON reopening, and a stale mask
+record. This is portable graph qualification, not an installed Slip UI.
