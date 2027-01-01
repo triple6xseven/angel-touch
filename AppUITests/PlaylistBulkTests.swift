@@ -1,9 +1,15 @@
 import XCTest
 
 final class PlaylistBulkTests:XCTestCase {
-    private func wait(_ message:String,timeout:TimeInterval=40,_ predicate:@escaping ()->Bool)->Bool {
+    private func wait(_ message:String,timeout:TimeInterval=40,app:XCUIApplication?=nil,_ predicate:@escaping ()->Bool)->Bool {
         let condition=NSPredicate {_,_ in predicate()}
         let result=XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:condition,object:nil)],timeout:timeout)
+        if result != .completed, let app {
+            let tree=app.debugDescription
+            print("PLAYLIST_BULK_AX_FAILURE: \(message)\n\(tree)")
+            let snapshot=XCTAttachment(screenshot:app.screenshot())
+            snapshot.name="Playlist · failure · "+message;snapshot.lifetime = .keepAlways;add(snapshot)
+        }
         XCTAssertEqual(result,.completed,message)
         return result == .completed
     }
@@ -20,7 +26,7 @@ final class PlaylistBulkTests:XCTestCase {
         guard wait("Favorite filter did not reduce selection",{bulk.label.contains("2") && bulk.isHittable}) else {return}
         bulk.tap()
         let name=app.textFields["sound.playlists.name"],create=app.buttons["sound.playlists.create"]
-        guard wait("Captured playlist setup did not open",{name.exists && app.staticTexts["2 captured sounds in display order"].exists}) else {return}
+        guard wait("Captured playlist setup did not open",app:app,{name.exists && app.staticTexts["2 captured sounds in display order"].exists}) else {return}
         XCTAssertTrue(app.staticTexts["Kick one"].exists && app.staticTexts["Kick two"].exists)
         XCTAssertFalse(app.staticTexts["Voice note"].exists)
         let capture=XCTAttachment(screenshot:app.screenshot());capture.name="Create playlist from filtered sounds";capture.lifetime = .keepAlways;add(capture)

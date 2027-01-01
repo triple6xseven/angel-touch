@@ -494,7 +494,7 @@ struct FastCropPanel: View {
                 .navigationTitle("Fast crop").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done") { dismiss() } } }
         }
-        .sheet(item:$reviewRequest) { request in
+        .fullScreenCover(item:$reviewRequest) { request in
             FastCropReviewPanel(queue:queue,request:request)
         }
         .confirmationDialog("Edit selected originals in Photos?",isPresented:$confirmEdit,titleVisibility:.visible) {
@@ -506,6 +506,9 @@ struct FastCropPanel: View {
         .preferredColorScheme(.dark)
         .onChange(of: queue.batch?.id) { _,_ in replacement=[] }
         .onDisappear {
+            // A full-screen review temporarily hides this queue; it is not
+            // a dismissal of the source-selection workspace.
+            if reviewRequest != nil { return }
             recentEpoch=UUID()
             recentTask?.cancel();recentTask=nil
             recentLoading=false;recentCandidates=[]

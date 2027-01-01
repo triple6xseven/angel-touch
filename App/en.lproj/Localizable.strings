@@ -1018,3 +1018,5 @@
 "%lld excluded from copy save" = "%lld excluded from copy save";
 "Copy selection lasts during this session. Original edits are a separate action." = "Copy selection lasts during this session. Original edits are a separate action.";
 "Save %lld selected copies" = "Save %lld selected copies";
+"Included" = "Included";
+"Excluded" = "Excluded";

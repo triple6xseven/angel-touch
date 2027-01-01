@@ -62,8 +62,15 @@ struct SoundShelfView: View {
     @State private var showingBatchReceipt = false
     @AppStorage(SoundPlaylistPreferences.key) private var playlistBytes = Data()
     @State private var playlistID: UUID?
-    @State private var playlistSeed: [UUID]?
-    @State private var managingPlaylists = false
+    // Present the exact intent atomically. A Boolean sheet can read an
+    // earlier seed during its first presentation (including nil).
+    private struct PlaylistPresentation: Identifiable {
+        let id = UUID()
+        let seed: [UUID]?
+        let sounds: [Item]
+        let catalogue: SoundShelfSearch
+    }
+    @State private var playlistPresentation: PlaylistPresentation?
     @State private var playlistRun: SoundPlaylistPlayback?
     @State private var completionGate = SoundPlaylistCompletionGate()
 
@@ -225,8 +232,9 @@ struct SoundShelfView: View {
                 }
             }
         }
-        .sheet(isPresented: $managingPlaylists,onDismiss: { begin(.refresh) }) {
-            SoundPlaylistPanel(bytes: $playlistBytes, selected: $playlistID, sounds:allSounds,catalogue:catalogue,seed:playlistSeed,store:store)
+        .sheet(item: $playlistPresentation,onDismiss: { begin(.refresh) }) { request in
+            SoundPlaylistPanel(bytes: $playlistBytes, selected: $playlistID, sounds:request.sounds,
+                               catalogue:request.catalogue,seed:request.seed,store:store)
         }
         .onChange(of: playlistBytes, initial: true) { _, data in
             // Decode once per preference revision, not on each player/UI update.
@@ -269,7 +277,7 @@ struct SoundShelfView: View {
         .onChange(of: phase) { _, value in
             if value != .active { endPlaylist(); player.pause() }
             else if !busy && !choosingFile && editing == nil && details == nil &&
-                processing == nil && converting == nil && deleting == nil && !managingPlaylists { begin(.refresh) }
+                processing == nil && converting == nil && deleting == nil && playlistPresentation == nil { begin(.refresh) }
         }
         .onDisappear { endPlaylist(); stopDrop(); player.stop() }
     }
@@ -326,8 +334,7 @@ struct SoundShelfView: View {
                   intended.allSatisfy(available.contains) else { return }
         }
         endPlaylist()
-        playlistSeed=intended
-        managingPlaylists=true
+        playlistPresentation=PlaylistPresentation(seed:intended,sounds:allSounds,catalogue:catalogue)
     }
 
     private func playlistTransport(_ list: SoundPlaylists.Playlist) -> some View {
@@ -359,7 +366,7 @@ struct SoundShelfView: View {
     }
 
     private var playlistMayPlay: Bool {
-        phase == .active && !choosingFile && !managingPlaylists && !showingBatchReceipt &&
+        phase == .active && !choosingFile && playlistPresentation == nil && !showingBatchReceipt &&
             editing == nil && details == nil && converting == nil && processing == nil && deleting == nil
     }
 

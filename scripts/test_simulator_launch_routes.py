@@ -56,7 +56,9 @@ xcrun() {
         self.assertLess(speed, combined)
         self.assertLess(combined, mounted)
         self.assertLess(mounted, expensive)
-        self.assertIn('[[ "$MOUNTED_GESTURES_STATUS" -eq 0 ]]', script)
+        ui_gate = script.index('[[ "$MOUNTED_GESTURES_STATUS" -eq 0 ]]')
+        self.assertLess(mounted, ui_gate)
+        self.assertLess(ui_gate, expensive)
         self.assertEqual(script.count("launch --angel-export-studio-smoke"), 1)
         self.assertEqual(script.count("launch --angel-speed-smoke"), 1)
 

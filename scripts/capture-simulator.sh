@@ -265,6 +265,9 @@ DATA=$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE_ID" data)
 # same runner. Preserve failure evidence, then reset only the disposable app.
 MOUNTED_GESTURES_STATUS=0
 run_mounted_gestures || MOUNTED_GESTURES_STATUS=$?
+# The always-upload step retains the actual XCTest log, recordings and
+# result bundle on failure. Do not spend another render pass on a red UI.
+[[ "$MOUNTED_GESTURES_STATUS" -eq 0 ]] || { echo 'Mounted gesture qualification failed; inspect retained XCTest result' >&2; exit 1; }
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" >/dev/null 2>&1 || true
 xcrun simctl uninstall "$DEVICE" "$BUNDLE_ID"
 xcrun simctl install "$DEVICE" "$APP"
@@ -813,7 +816,3 @@ wait_file "$DATA/tmp/angel-sequence-ready" 100
 sleep 2
 screenshot "$OUT/31-independent-sequences.png"
 cp "$DATA/tmp/angel-sequence-ready" "$OUT/Angel-sequence-ready.txt"
-
-
-# Both mounted interaction and independent render receipts must qualify.
-[[ "$MOUNTED_GESTURES_STATUS" -eq 0 ]] || { echo 'Mounted gesture qualification failed; inspect retained XCTest result' >&2; exit 1; }

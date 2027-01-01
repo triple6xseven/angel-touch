@@ -46,19 +46,19 @@ final class FastCropReviewTests:XCTestCase {
         XCTAssertFalse(before.frame.isEmpty,"Original picture has no frame")
         XCTAssertFalse(after.frame.isEmpty,"Cropped picture has no frame")
         XCTAssertFalse(before.frame.intersects(after.frame),"Paired pictures must own separate frames")
-        let include=app.switches["fastcrop.review.include"]
-        guard wait("Copy selection switch missing",{include.exists && include.isHittable && include.value as? String=="1"}) else {return}
+        let include=app.buttons["fastcrop.review.include"]
+        guard wait("Copy selection button missing",{include.exists && include.isHittable && include.value as? String=="Included"}) else {return}
         include.tap()
-        guard wait("First crop remained included",{include.value as? String=="0"}) else {return}
+        guard wait("First crop remained included",app:app,{include.value as? String=="Excluded"}) else {return}
         let pair=XCTAttachment(screenshot:app.screenshot());pair.name="Fast Crop · before and after";pair.lifetime = .keepAlways;add(pair)
         next.tap()
         guard wait("Original-only row not mounted",{before.exists && !after.exists && previous.isEnabled && !next.isEnabled}) else {return}
         let unchanged=XCTAttachment(screenshot:app.screenshot());unchanged.name="Fast Crop · unchanged original";unchanged.lifetime = .keepAlways;add(unchanged)
         previous.tap()
         guard wait("Paired row not restored",{before.exists && after.exists && next.isEnabled && !previous.isEnabled}) else {return}
-        guard wait("Excluded selection did not persist across review navigation",{include.exists && include.value as? String=="0"}) else {return}
+        guard wait("Excluded selection did not persist across review navigation",app:app,{include.exists && include.value as? String=="Excluded"}) else {return}
         let done=app.navigationBars["Review crops"].buttons["Done"]
-        guard wait("Review close not reachable",{done.isHittable}) else {return}
+        guard wait("Review close not reachable",app:app,{done.isHittable}) else {return}
         done.tap()
         guard wait("Queue not restored after review",{review.exists && !before.exists}) else {return}
         let save=app.buttons["fastcrop.save.selected"]

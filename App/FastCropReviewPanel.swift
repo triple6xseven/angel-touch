@@ -8,7 +8,7 @@ struct FastCropReviewRequest: Identifiable {
 }
 
 /// The comparison is read-only and owns just one bounded pair at a time.
-/// No additional provider requests or automatic saving occur in this sheet.
+/// No additional provider requests or automatic saving occur in this review.
 struct FastCropReviewPanel: View {
     @Environment(\.editorPalette) private var palette
     @Environment(\.dismiss) private var dismiss
@@ -88,12 +88,21 @@ struct FastCropReviewPanel: View {
                 }
                 if request.batch.readyIDs.contains(selected) {
                     let rowID=selected
-                    Toggle("Include in copy save",isOn:Binding(
-                        get:{queue.selectedCopyIDs.contains(rowID)},
-                        set:{ included in
-                            if selected==rowID { queue.setCopyIncluded(included,id:rowID,expected:request.batch) }
-                        }))
-                        .frame(minHeight:44).disabled(!queue.canReview)
+                    let included=queue.selectedCopyIDs.contains(rowID)
+                    Button {
+                        guard selected==rowID else {return}
+                        queue.setCopyIncluded(!included,id:rowID,expected:request.batch)
+                    } label: {
+                        HStack {
+                            Text("Include in copy save")
+                            Spacer()
+                            Image(systemName:included ? "checkmark.circle.fill" : "circle")
+                                .font(.title2).foregroundStyle(included ? palette.lavender : Color.secondary)
+                        }.frame(minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(!queue.canReview)
+                        .accessibilityLabel("Include in copy save")
+                        .accessibilityValue(Text(included ? String(localized:"Included") : String(localized:"Excluded")))
+                        .accessibilityAddTraits(included ? .isSelected : [])
                         .accessibilityIdentifier("fastcrop.review.include")
                 } else {
                     Color.clear.frame(height:44).accessibilityHidden(true)
