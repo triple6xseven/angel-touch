@@ -136,6 +136,7 @@ struct TimelineFindSheet: View {
                 Text(item.title).tag(item)
             }
         }.pickerStyle(.menu).labelsHidden().frame(minHeight: 44)
+          .accessibilityIdentifier("timeline.find.feature")
     }
 
     @ViewBuilder private var sourceControls: some View {
@@ -194,6 +195,7 @@ struct TimelineFindSheet: View {
             }
         } header: {
             Text(proFormat("%lld results · timeline order", Int64(result.hits.count)))
+                .accessibilityIdentifier("timeline.find.count")
         }
     }
 
