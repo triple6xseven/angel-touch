@@ -118,3 +118,8 @@
 "Playlists changed in another window. Try again." = "Playlists changed in another window. Try again.";
 "Playlist data has not been overwritten." = "Playlist data has not been overwritten.";
 "%lld sounds" = "%lld sounds";
+
+"Play playlist" = "Play playlist";
+"Stop playlist" = "Stop playlist";
+"Shuffle playlist" = "Shuffle playlist";
+"%lld of %lld in queue" = "%lld of %lld in queue";

@@ -517,6 +517,8 @@ if not any("SOUND_SHELF_BATCH_IMPORT_V1" in observation for observation in recei
     sys.exit("Missing real sound shelf batch import receipt")
 if not any("SOUND_PLAYLISTS_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Missing local playlist persistence receipt")
+if not any("SOUND_PLAYLIST_PLAYBACK_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Missing real foreground playlist playback receipt")
 if not any("CREATOR_BATCH_HOST_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Missing real batch host receipt")
 if not any("BACKGROUND_IMPORT_V1" in observation for observation in receipt.get("observations", [])):

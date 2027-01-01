@@ -1924,7 +1924,7 @@ private final class CutDesk: ObservableObject {
         guard test.project==groupBefore,test.timelineSession.selectedIDs==selection.ids else{throw DeskError.selectionChanged}
         await test.undo(true)
         guard test.project==plan.projectAfter,test.timelineSession.selectedIDs==plan.after.ids else{throw DeskError.selectionChanged}
-        return "SOUND_SHELF_BATCH_IMPORT_V1: three selected local files, one atomic WAV copy, one duplicate, one invalid, zero unprocessed; cancellation retained one committed copy and skipped the next; original bytes unchanged. | SOUND_PLAYLISTS_V1: actual independent local WAVs, persistent ordered playlist references reloaded, stale preference write refused, missing sound skipped, playlist deletion kept original and remaining library sound. | SOUND_SHELF_HOST_V1: stale same-document sequence insertion refused, one independent project audio copy, Undo/Redo, reopened after shelf removal. | CREATOR_BATCH_HOST_V1: production duplicate group and exact sequence-scoped selection Undo/Redo."
+        return "SOUND_SHELF_BATCH_IMPORT_V1: three selected local files, one atomic WAV copy, one duplicate, one invalid, zero unprocessed; cancellation retained one committed copy and skipped the next; original bytes unchanged. | SOUND_PLAYLISTS_V1: actual independent local WAVs, persistent ordered playlist references reloaded, stale preference write refused, missing sound skipped, playlist deletion kept original and remaining library sound. | SOUND_PLAYLIST_PLAYBACK_V1: two real WAV natural finishes, exact completion tickets, ordered advance, end stop, no completion after pause, automatic continuation refused while another explicit player owns playback. | SOUND_SHELF_HOST_V1: stale same-document sequence insertion refused, one independent project audio copy, Undo/Redo, reopened after shelf removal. | CREATOR_BATCH_HOST_V1: production duplicate group and exact sequence-scoped selection Undo/Redo."
     }
 
     private func debugPlaylistPreferences(shelf: SoundShelfStore, first: SoundShelf.Item,
@@ -1959,6 +1959,7 @@ private final class CutDesk: ObservableObject {
             throw DeskError.selectionChanged
         } catch SoundShelf.Issue.stale {}
         guard reopened.data(forKey: SoundPlaylistPreferences.key) == edited else { throw DeskError.selectionChanged }
+        try await debugPlaylistPlayback(shelf: shelf, first: first, second: second, playlist: playlist)
         try await shelf.remove(second)
         let remaining = try await shelf.list()
         guard book.ordered(remaining, in: playlist).map(\.id) == [first.id],
@@ -1975,6 +1976,54 @@ private final class CutDesk: ObservableObject {
             throw DeskError.selectionChanged
         } catch SoundShelf.Issue.corrupt {}
         guard reopened.data(forKey: SoundPlaylistPreferences.key) == corrupt else { throw DeskError.selectionChanged }
+    }
+
+    private func debugPlaylistPlayback(shelf: SoundShelfStore, first: SoundShelf.Item,
+                                       second: SoundShelf.Item, playlist: UUID) async throws {
+        let a = try await shelf.url(for: first), b = try await shelf.url(for: second)
+        let ids = [first.id, second.id]
+        guard var run = SoundPlaylistPlayback(playlistID: playlist, membership: ids, order: ids) else {
+            throw DeskError.selectionChanged
+        }
+        let player = SoundShelfPlayer()
+        let other = SoundShelfPlayer()
+        defer { player.stop(); other.stop() }
+        let firstTicket = run.ticket
+        try player.play(a, id: first.id, title: first.title, at: max(0, first.duration - 0.3), ticket: firstTicket)
+        for _ in 0..<120 where player.finishedTicket != firstTicket {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard player.finishedTicket == firstTicket, !player.isPlaying,
+              let next = run.move(.forward, after: firstTicket, membership: ids, available: Set(ids)),
+              next.soundID == second.id else { throw DeskError.selectionChanged }
+
+        // A competing explicit play must never be displaced by automatic
+        // continuation after the first track's successful natural finish.
+        try other.play(a, id: first.id, title: first.title)
+        do {
+            try player.play(b, id: second.id, title: second.title, ticket: next, continuationOnly: true)
+            throw DeskError.selectionChanged
+        } catch {
+            guard other.isPlaying, player.id != second.id else { throw DeskError.selectionChanged }
+        }
+        other.stop()
+        try player.play(b, id: second.id, title: second.title, at: max(0, second.duration - 0.3),
+                        ticket: next, continuationOnly: true)
+        for _ in 0..<120 where player.finishedTicket != next {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard player.finishedTicket == next, !player.isPlaying,
+              run.move(.forward, after: next, membership: ids, available: Set(ids)) == nil
+        else { throw DeskError.selectionChanged }
+
+        // Pausing ahead of the terminal sample must not emit a finish ticket.
+        guard let paused = SoundPlaylistPlayback(playlistID: playlist, membership: ids, order: ids) else {
+            throw DeskError.selectionChanged
+        }
+        try player.play(a, id: first.id, title: first.title, at: max(0, first.duration - 0.8), ticket: paused.ticket)
+        player.pause()
+        try await Task.sleep(for: .milliseconds(950))
+        guard player.finishedTicket == nil, !player.isPlaying else { throw DeskError.selectionChanged }
     }
 
     func debugSequenceWorkspace() async throws -> String {

@@ -118,3 +118,8 @@
 "Playlists changed in another window. Try again." = "Плейлисты изменились в другом окне. Повторите попытку.";
 "Playlist data has not been overwritten." = "Данные плейлистов не перезаписаны.";
 "%lld sounds" = "Звуков: %lld";
+
+"Play playlist" = "Включить плейлист";
+"Stop playlist" = "Остановить плейлист";
+"Shuffle playlist" = "Случайный порядок";
+"%lld of %lld in queue" = "%lld из %lld в очереди";
