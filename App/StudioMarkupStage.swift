@@ -18,7 +18,6 @@ struct StudioMarkupStage: View {
     @State private var timer: Task<Void, Never>?
     @State private var token = UUID()
     @State private var snapUntil = Date.distantPast
-    @State private var pendingMark: MarkupStroke?
 
     var body: some View {
         GeometryReader { area in
@@ -32,9 +31,12 @@ struct StudioMarkupStage: View {
                 ZStack {
                     ZStack {
                         Image(decorative: image, scale: 1).resizable().interpolation(.high)
+                        let pending = session.unpaintedMarkup ?? []
+                        let live = touchAnchor != nil && session.markupAnchor() == touchAnchor ? (snapped ?? draft) : nil
                         Canvas { context, _ in
-                            let temporary = snapped ?? draft ?? (session.rendering ? pendingMark : nil)
-                            if let temporary {
+                            // Paint exactly the suffix not in the accepted raster,
+                            // then the current uncommitted gesture last.
+                            for temporary in pending + (live.map { [$0] } ?? []) {
                                 var transform = MarkupPainter.projection(geometry, factor: factor)
                                 if let path = MarkupPainter.path(temporary, size: source).copy(using: &transform) {
                                     context.stroke(Path(path),
@@ -58,7 +60,7 @@ struct StudioMarkupStage: View {
                 .frame(width: area.size.width, height: area.size.height).clipped()
                 .accessibilityLabel("Markup preview")
                 .onChange(of: area.size) { _, _ in cancel() }
-                .onChange(of: geometry) { _, _ in cancel(); pendingMark = nil }
+                .onChange(of: geometry) { _, _ in cancel() }
             } else if let image=session.preview {
                 // A crop render may still be running. Preserve the last
                 // accepted pixels; do not mount a touch surface on stale geometry.
@@ -78,16 +80,12 @@ struct StudioMarkupStage: View {
         .onChange(of: color) { _, _ in cancel() }
         .onChange(of: width) { _, _ in cancel() }
         .onChange(of: session.recipe) { _, _ in
-            // A submitted mark already lives in this recipe; the pending
-            // decoration survives only until the replacement frame arrives.
-            cancel()
-            if let pendingMark, !session.recipe.markup.contains(pendingMark) { self.pendingMark = nil }
+            // An earlier commit may be delivered by SwiftUI after the next
+            // touch begins. Cancel only if that touch's exact anchor changed.
+            if let touchAnchor, session.markupAnchor() != touchAnchor { cancel() }
         }
-        .onChange(of: session.rendering) { _, active in
-            if !active { pendingMark = nil }
-        }
-        .onChange(of: phase) { _, active in if active != .active { cancel(); pendingMark = nil } }
-        .onDisappear { cancel(); pendingMark = nil }
+        .onChange(of: phase) { _, active in if active != .active { cancel() } }
+        .onDisappear { cancel() }
     }
 
     private var draft: MarkupStroke? {
@@ -156,9 +154,7 @@ struct StudioMarkupStage: View {
                 if points.count < MarkupStroke.maximumPoints { points.append(q) }
                 else { points[points.count - 1] = q }
             }
-            if let mark = snapped ?? draft, session.commitMarkup(mark, anchor: anchor) {
-                pendingMark = mark
-            }
+            if let mark = snapped ?? draft { _ = session.commitMarkup(mark, anchor: anchor) }
         case .cancelled: cancel()
         }
     }

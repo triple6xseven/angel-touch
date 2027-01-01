@@ -460,6 +460,7 @@ assert "MASK_INFERENCE_V1" in history["maskInference"], history
 assert "PHOTO_WORKSPACE_V1" in history["photoWorkflow"], history
 assert "PHOTO_STATUS_OVERLAY_V1" in history["photoStatusLayout"], history
 assert "PHOTO_SWITCH_FRAME_V1" in history["photoWorkflow"], history
+assert "PHOTO_MARKUP_CONTINUITY_V1" in history["photoWorkflow"], history
 assert smoke.get("ok") is True, smoke
 observations = " ".join(smoke.get("observations", []))
 for marker in ("RETOUCH_V1", "LIGHT_MATCH_V1", "RETOUCH_SCALE_V1", "RETOUCH_DETAIL_V1",

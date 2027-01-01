@@ -7,6 +7,19 @@ final class MarkupTests:XCTestCase {
         let points=pts.map{MarkupPoint(x:$0.0/400,y:$0.1/200)!}
         return MarkupStroke(kind:.ink,points:points,color:.pink,width:0.012)!
     }
+    func testPendingMarkupUsesExactOrderedPrefixWithoutDoublePaint() {
+        let a=stroke([(20,20),(90,20)])
+        let b=stroke([(20,50),(90,50)])
+        let current=[a,b,a]
+        XCTAssertEqual(MarkupDocument.unpaintedSuffix(rendered:[],current:current,compatibleBase:true),current)
+        XCTAssertEqual(MarkupDocument.unpaintedSuffix(rendered:[a],current:current,compatibleBase:true),[b,a])
+        XCTAssertEqual(MarkupDocument.unpaintedSuffix(rendered:[a,b],current:current,compatibleBase:true),[a])
+        XCTAssertEqual(MarkupDocument.unpaintedSuffix(rendered:current,current:current,compatibleBase:true),[])
+        XCTAssertNil(MarkupDocument.unpaintedSuffix(rendered:[b],current:current,compatibleBase:true))
+        XCTAssertNil(MarkupDocument.unpaintedSuffix(rendered:current,current:[a,b],compatibleBase:true))
+        XCTAssertNil(MarkupDocument.unpaintedSuffix(rendered:[a],current:current,compatibleBase:false))
+        XCTAssertNil(MarkupDocument.unpaintedSuffix(rendered:[],current:Array(repeating:a,count:129),compatibleBase:true))
+    }
     func testHoldRecognitionAndCounterexamples() throws {
         let line=stroke([(20,20),(70,21),(120,20)])
         XCTAssertEqual(line.straightened(aspect:2)?.kind,.line)
