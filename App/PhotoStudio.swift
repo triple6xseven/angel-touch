@@ -8,6 +8,7 @@ struct PhotoStudio: View {
     @Environment(\.editorPalette) private var palette
     let request: StudioRequest
     let addToTimeline: ((URL) async throws -> Void)?
+    var saveAsProject = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -49,7 +50,7 @@ struct PhotoStudio: View {
             Button("Keep editing", role: .cancel) {}
         } message: { Text("Photo edits are temporary. Save or share a PNG to keep a copy.") }
         .sheet(item: $session.result, onDismiss: { if addedToTimeline { dismiss() } }) { result in
-            StudioShare(result: result, append: addToTimeline) {
+            StudioShare(result: result, append: addToTimeline, saveAsProject: saveAsProject) {
                 addedToTimeline = true
                 session.result = nil
             }.presentationDetents([.large])
@@ -396,6 +397,7 @@ struct PhotoStudio: View {
 private struct StudioShare: View {
     let result: StudioResult
     let append: ((URL) async throws -> Void)?
+    let saveAsProject: Bool
     let onAdded: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var saving = false
@@ -440,14 +442,14 @@ private struct StudioShare: View {
                                 } catch { issue = error.localizedDescription }
                             }
                         } label: {
-                            Label("Add a copy to timeline", systemImage: "rectangle.stack.badge.plus")
-                        }.disabled(saving)
+                            Label(LocalizedStringKey(saveAsProject ? "Save a photo project" : "Add a copy to timeline"), systemImage: "rectangle.stack.badge.plus")
+                        }.disabled(saving).accessibilityIdentifier("photo.export.project")
                     }
                 } header: {
                     Text("PNG • \(result.width) × \(result.height) px")
                 } footer: {
                     Text(LocalizedStringKey(append != nil
-                         ? "The PNG keeps transparency. The video timeline fills transparent areas with black."
+                         ? "Saving to Projects adds the rendered photo as a still clip. The video preview fills transparent areas with black."
                          : "The PNG keeps transparency. Save a copy before closing the studio."))
                 }
                 if let issue { Text(NSLocalizedString(issue, comment: "")).font(.footnote).foregroundStyle(.secondary) }

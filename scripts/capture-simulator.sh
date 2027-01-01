@@ -13,8 +13,8 @@ OUT="$2"
 mkdir -p "$OUT"
 BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
 
-# Choose the newest installed compatible runtime and prefer a common iPhone
-# display size. Use the existing definitions only as a template for a fresh VM.
+# Prefer an installed iOS 18 runtime for the supported-device regression
+# checks. Otherwise use the newest installed compatible runtime. Use the existing definitions only as a template for a fresh VM.
 selection=$(xcrun simctl list devices available --json | python3 -c '
 import json, re, sys
 choices = []
@@ -32,7 +32,8 @@ for runtime, devices in json.load(sys.stdin)["devices"].items():
             choices.append((ver, preference, name, runtime, kind))
 if not choices:
     sys.exit("No available iPhone template for iOS 18+ simulator; install a compatible runtime in Xcode.")
-_, _, _, runtime, kind = max(choices)
+ios18 = [entry for entry in choices if entry[0][0] == 18]
+_, _, _, runtime, kind = max(ios18 or choices)
 print(runtime, kind)
 ')
 read -r RUNTIME DEVICE_TYPE <<< "$selection"
@@ -93,7 +94,7 @@ launch() {
   local result started=$SECONDS
   printf 'Simulator launch at %ss: %s\n' "$started" "$*" >&2
   case "${1:-}" in
-    ""|--angel-startup-private|--angel-startup-resume|--angel-fast-crop-home-demo|--angel-markup-demo|--angel-home-demo|--angel-export-studio-smoke)
+    ""|--angel-startup-private|--angel-startup-resume|--angel-startup-interrupted|--angel-picker-seed|--angel-fast-crop-home-demo|--angel-markup-demo|--angel-home-demo|--angel-export-studio-smoke)
       result=$(xcrun simctl launch "$DEVICE" "$BUNDLE_ID" "$@")
       ;;
     *)
@@ -168,6 +169,15 @@ run_mounted_gestures() {
   grep -Ei 'testNativeAdjustmentDragAcrossThemes.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativeCropCornerAndUndo.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativeMultiZoneSelectionReorderAndApply.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  grep -Ei 'testNativeFastCropReviewNavigation.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  grep -Ei 'testNativePlaylistFromFilteredSounds.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  grep -Ei 'testNativeVideoEditorRealPhotoAndVideoImportReopen.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  grep -Ei 'testNativeFastCropStartStaysVisible.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  grep -Ei 'testNativePhotoProjectSaveFromLibrary.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  grep -Ei 'testNativePhotoRotationKeepsControls.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  printf '%s\n' 'REAL_PHOTOS_IMPORT_UI_V1: actual Photos picker selects photo and video, commits each and reopens after relaunch. FAST_CROP_START_UI_V1: real photo selected, no-border check remains mounted, completed queue discoverable after explicit close. PHOTO_PROJECT_SAVE_UI_V1: real Photo Studio from Projects saves rendered photo into new editable timeline. PHOTO_ROTATION_LAYOUT_UI_V1: real Rotate and Undo preserve inspector geometry and reachable controls.' > "$OUT/Angel-native-stabilization-tests.txt" || return 1
+  printf '%s\n' 'SOUND_PLAYLIST_BULK_UI_V1: actual XCTest filters an isolated three-sound library to two favorites, captures displayed sounds, creates a named playlist, clears favorite filter and verifies only the captured two remain.' > "$OUT/Angel-native-playlist-bulk-tests.txt" || return 1
+  printf '%s\n' 'FAST_CROP_REVIEW_UI_V1: actual XCTest opens paired original/cropped previews, moves to original-only next row, skips missing input, returns to pair and closes without saving.' > "$OUT/Angel-native-fast-crop-review-tests.txt" || return 1
   printf '%s\n' 'MULTIZONE_GESTURE_UI_V1: actual XCTest selects four source windows, drags the fourth crop, reorders, removes, re-adds, applies and undoes once.' > "$OUT/Angel-native-multizone-tests.txt" || return 1
   printf '%s\n' 'ADJUSTMENT_GESTURE_UI_V1: actual XCTest verifies four theme/ruler combinations, real exposure change and single Undo/Redo.' > "$OUT/Angel-native-ruler-gesture-tests.txt" || return 1
   printf '%s\n' 'CROP_TOUCH_UI_V1: actual XCTest drags one mounted corner and undoes exactly; four-contact geometry is separately tested in EditingCore.' > "$OUT/Angel-native-crop-touch-tests.txt" || return 1
@@ -260,7 +270,17 @@ DATA=$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE_ID" data)
 # Run mounted interaction independently before the long render suite on this
 # same runner. Preserve failure evidence, then reset only the disposable app.
 MOUNTED_GESTURES_STATUS=0
+# Seed only this disposable Simulator's actual Photos library. The mounted
+# test selects these assets through the system picker, not an injected item.
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" >/dev/null 2>&1 || true
+launch --angel-picker-seed
+wait_file "$DATA/tmp/angel-picker-seed/ready" 120
+xcrun simctl addmedia "$DEVICE" "$DATA/tmp/angel-picker-seed/QA-no-border.png" "$DATA/tmp/angel-picker-seed/QA-motion.mov"
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" >/dev/null 2>&1 || true
 run_mounted_gestures || MOUNTED_GESTURES_STATUS=$?
+# The always-upload step retains the actual XCTest log, recordings and
+# result bundle on failure. Do not spend another render pass on a red UI.
+[[ "$MOUNTED_GESTURES_STATUS" -eq 0 ]] || { echo 'Mounted gesture qualification failed; inspect retained XCTest result' >&2; exit 1; }
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" >/dev/null 2>&1 || true
 xcrun simctl uninstall "$DEVICE" "$BUNDLE_ID"
 xcrun simctl install "$DEVICE" "$APP"
@@ -293,6 +313,10 @@ if not any("FAST_CROP_RESELECT_V1" in observation for observation in receipt.get
     sys.exit("Fast crop 50-input recovery and reselection fixture missing")
 if not any("FAST_CROP_MOVED_SOURCE_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Fast crop completed-move recovery fixture missing")
+if not any("FAST_CROP_REVIEW_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Fast crop actual before/after review fixture missing")
+if not any("FAST_CROP_COPY_SUBSET_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Fast crop exact selected-save receipt missing")
 for marker in ("CINEMATIC_LOOKS_V1", "MARKUP_PNG_V1", "MARKUP_CROP_V2", "PIXELSNAP_NESTED_V2", "QUICK_PHOTO_V1", "QUICK_PHOTO_TARGET_V1", "QUICK_PHOTO_COPY_QUEUE_V1", "CAMERA_PATH_V1", "BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "MULTIZONE_FOUR_V1", "MULTIZONE_REORDER_RENDER_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1", "PROJECT_SIZE_V1", "SEQUENCE_BACKUP_V1"):
     if not any(marker in observation for observation in receipt.get("observations", [])):
         sys.exit("Missing required photo integration proof: " + marker)
@@ -330,6 +354,10 @@ for marker in ("ADJUSTMENT_RULER_V1", "RULER_SCROLL_ARBITRATION_V1"):
         sys.exit("Native adjustment ruler proof missing: " + marker)
 if not any("PROJECT_COVER_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native high-resolution project cover proof missing")
+if not any("LEGACY_PHOTO_PROXY_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native legacy photo proxy recovery proof missing")
+if not any("SHARED_PLATE_RECOVERY_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native shared generated plate recovery proof missing")
 print("Native highlight smoke receipt passed")
 PYTEST
 # This PNG is a decoded frame of the real captioned MP4, not a UI
@@ -522,6 +550,10 @@ if not any("SOUND_SHELF_BATCH_IMPORT_V1" in observation for observation in recei
     sys.exit("Missing real sound shelf batch import receipt")
 if not any("SOUND_PLAYLISTS_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Missing local playlist persistence receipt")
+if not any("SOUND_PLAYLIST_BULK_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Missing exact bulk playlist membership receipt")
+if not any("SOUND_PLAYLIST_ADMISSION_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Missing live sound availability admission receipt")
 if not any("SOUND_PLAYLIST_PLAYBACK_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Missing real foreground playlist playback receipt")
 if not any("SOUND_PLAYLIST_COMPLETION_V1" in observation for observation in receipt.get("observations", [])):
@@ -614,6 +646,11 @@ launch --angel-startup-resume
 wait_file "$DATA/tmp/angel-startup-resume-ready" 120
 [[ "$(cat "$DATA/tmp/angel-startup-resume-ready")" == ready ]]
 cp "$DATA/tmp/angel-startup-resume-ready" "$OUT/Angel-startup-resume.txt"
+xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
+launch --angel-startup-interrupted
+wait_file "$DATA/tmp/angel-startup-interrupted-ready" 120
+[[ "$(cat "$DATA/tmp/angel-startup-interrupted-ready")" == LEGACY_OPEN_RECOVERY_V1 ]]
+cp "$DATA/tmp/angel-startup-interrupted-ready" "$OUT/Angel-startup-interrupted.txt"
 
 # Actual native settings and project navigation screens, with the same custom
 # glass path on iOS 18+; verify the appearance survives a fresh process.
@@ -801,7 +838,3 @@ wait_file "$DATA/tmp/angel-sequence-ready" 100
 sleep 2
 screenshot "$OUT/31-independent-sequences.png"
 cp "$DATA/tmp/angel-sequence-ready" "$OUT/Angel-sequence-ready.txt"
-
-
-# Both mounted interaction and independent render receipts must qualify.
-[[ "$MOUNTED_GESTURES_STATUS" -eq 0 ]] || { echo 'Mounted gesture qualification failed; inspect retained XCTest result' >&2; exit 1; }

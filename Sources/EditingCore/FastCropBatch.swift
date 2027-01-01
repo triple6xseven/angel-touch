@@ -40,9 +40,21 @@ public struct FastCropBatch: Codable, Equatable, Sendable {
     public var scannedCount: Int { items.filter { $0.phase.finishedScan && $0.phase != .failed }.count }
     public var resolvedCount: Int { items.filter { $0.phase.finishedScan }.count }
     public var failedCount: Int { items.filter { $0.phase == .failed }.count }
+    public var noBorderCount: Int { items.filter { $0.phase == .noBorder }.count }
     public var reselectableIDs: [UUID] {
         items.filter { $0.phase == .failed && $0.bytes == 0 && $0.crop == nil &&
             $0.sourceWidth == nil && $0.sourceHeight == nil }.map(\.id)
+    }
+    /// Review only locally owned, non-writing rows. No provider re-fetch
+    /// or Photos mutation is implied by navigating this list.
+    public var reviewableIDs:[UUID] {
+        items.filter { $0.bytes>0 && $0.phase != .awaitingSource && $0.phase != .saving }.map(\.id)
+    }
+    public func reviewNeighbor(of id:UUID,direction:Int)->UUID? {
+        guard direction == -1 || direction == 1 else { return nil }
+        let ids=reviewableIDs
+        guard let index=ids.firstIndex(of:id),ids.indices.contains(index+direction) else { return nil }
+        return ids[index+direction]
     }
     public var readyIDs: [UUID] { items.filter { $0.phase == .cropped }.map(\.id) }
     public var stagedIDs: [UUID] { items.filter { $0.phase == .staged }.map(\.id) }
@@ -197,5 +209,22 @@ public struct FastCropBatch: Codable, Equatable, Sendable {
         var c=encoder.container(keyedBy:CodingKeys.self)
         try c.encode(id,forKey:.id)
         try c.encode(items,forKey:.items)
+    }
+}
+
+/// Immutable local approval captured before asking Photos permission.
+public struct FastCropCopyAdmission: Equatable, Sendable {
+    public let expected:FastCropBatch
+    public let ids:[UUID]
+    public init?(expected:FastCropBatch,ids:[UUID]) {
+        guard !ids.isEmpty,!expected.items.contains(where:{$0.phase == .saving}),
+              ids == expected.readyIDs.filter(Set(ids).contains) else { return nil }
+        self.expected=expected;self.ids=ids
+    }
+    public func admittedBatch(current:FastCropBatch)->FastCropBatch? {
+        guard current==expected else { return nil }
+        var marked=current
+        guard marked.beginSaving(ids) else { return nil }
+        return marked
     }
 }

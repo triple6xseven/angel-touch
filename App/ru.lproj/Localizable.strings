@@ -1001,3 +1001,36 @@
 "Choose missing photos again" = "Выбрать недостающие фото";
 "Check selected replacements" = "Проверить выбранные фото";
 "%lld / %lld resolved" = "Обработано %lld из %lld";
+"Review photo before saving" = "Проверить фото перед сохранением";
+"Review photo %lld" = "Проверка фото %lld";
+"Original only" = "Только оригинал";
+"Compare" = "Сравнить";
+"Review display" = "Режим сравнения";
+"Preview unavailable for this local photo" = "Предпросмотр этого локального фото недоступен";
+"Preparing preview" = "Подготовка предпросмотра";
+"Previous photo" = "Предыдущее фото";
+"Next photo" = "Следующее фото";
+"Review only. Originals and saved copies are unchanged." = "Только просмотр. Оригиналы и сохранённые копии не изменяются.";
+"Review crops" = "Проверка обрезки";
+"Review %lld photos" = "Проверить фото: %lld";
+"Include in copy save" = "Включить в сохранение копий";
+"Include all copies" = "Включить все копии";
+"%lld excluded from copy save" = "Исключено из сохранения копий: %lld";
+"Copy selection lasts during this session. Original edits are a separate action." = "Выбор копий действует в этом сеансе. Правка оригиналов — отдельное действие.";
+"Save %lld selected copies" = "Сохранить выбранные копии: %lld";
+"Included" = "Включено";
+"Excluded" = "Исключено";
+
+"The last project did not finish opening. Open Projects to retry or create a backup." = "Последний проект не успел открыться. Откройте «Проекты», чтобы повторить попытку или создать резервную копию.";
+"Last opening interrupted · Retry or create a backup" = "Последнее открытие прервано · Повторите или создайте резервную копию";
+
+"Preparing crop queue" = "Подготовка очереди обрезки";
+"Continue in background" = "Продолжить в фоне";
+"Check %lld photos" = "Проверить фото: %lld";
+"%lld photos need no border crop" = "Фото без лишних рамок: %lld";
+"Crop queue · %lld/%lld checked" = "Очередь обрезки · проверено %lld/%lld";
+"Crop queue · Review issue" = "Очередь обрезки · проверить ошибку";
+"Save a photo project" = "Сохранить фотопроект";
+"Saving to Projects adds the rendered photo as a still clip. The video preview fills transparent areas with black." = "Сохранение в «Проекты» добавляет готовое фото как неподвижный клип. В видеопредпросмотре прозрачные области заполняются чёрным.";
+"The photo's project has changed. Share the photo or open Photo Studio again." = "Проект фото изменился. Поделитесь фото или снова откройте фоторедактор.";
+"Finish the current project task, then retry saving the photo." = "Дождитесь окончания текущей задачи проекта и повторите сохранение фото.";

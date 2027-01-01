@@ -9,6 +9,7 @@ struct StudioStart<TaskControl: View>: View {
     let projects: () -> Void
     let settings: () -> Void
     let fastCrop: () -> Void
+    var cropQueueLabel: String? = nil
     @ViewBuilder let taskControl: () -> TaskControl
     @State private var choosingMarkup=false
 #if DEBUG
@@ -68,6 +69,7 @@ struct StudioStart<TaskControl: View>: View {
                 }
                 action("Video editor", detail: "Import photos and videos from Photos",
                        symbol: "video.fill", accent: palette.mint, perform: photos)
+                    .accessibilityIdentifier("home.videoEditor")
                 action("Photo studio", detail: "AI cutout, filters and transparent PNG",
                        symbol: "person.crop.rectangle.stack.fill", accent: palette.lavender, perform: studio)
                 VStack(spacing:4) {
@@ -76,13 +78,14 @@ struct StudioStart<TaskControl: View>: View {
                     Button(action:fastCrop) {
                         HStack(spacing:8) {
                             Image(systemName:"square.stack").font(.subheadline)
-                            Text("Background crop · up to 50 photos").font(.caption.weight(.semibold))
+                            Text(cropQueueLabel ?? String(localized:"Background crop · up to 50 photos")).font(.caption.weight(.semibold))
                                 .fixedSize(horizontal:false,vertical:true)
                             Spacer(minLength:0)
                             Image(systemName:"chevron.right").font(.caption)
                         }.frame(minHeight:44).padding(.horizontal,14).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                       .foregroundStyle(palette.mint)
+                      .accessibilityIdentifier("home.fastcrop")
                       .accessibilityHint("Opens the recoverable background crop queue.")
                 }
                 Button(action: files) {

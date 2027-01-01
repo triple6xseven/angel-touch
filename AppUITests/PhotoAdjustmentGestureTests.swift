@@ -102,6 +102,29 @@ final class PhotoAdjustmentGestureTests: XCTestCase {
         undo.tap()
         guard wait("Crop gesture did not undo as one edit",{crop.value as? String=="0,0,128,101"}) else{return}
     }
+    func testNativePhotoRotationKeepsControls() {
+        continueAfterFailure=false
+        XCUIDevice.shared.orientation = .portrait
+        let app=XCUIApplication()
+        app.launchArguments=["--angel-photo-switch-ui-test","--angel-glass-demo","--angel-slider-legacy","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch()
+        let stage=app.descendants(matching:.any)["photo.preview.stage"]
+        guard wait("Photo fixture not mounted",timeout:100,{stage.exists && stage.frame.height>100}),select("crop",app:app) else{return}
+        let rotate=app.buttons["photo.crop.rotate"], flip=app.buttons["photo.crop.flip"], reset=app.buttons["photo.crop.reset"]
+        let zoom=app.buttons["photo.adjustment.value.Zoom"]
+        let crop=app.descendants(matching:.any)["photo.crop.frame"]
+        guard wait("Crop actions are not all reachable before rotation",{rotate.isHittable && flip.isHittable && reset.isHittable && zoom.isHittable && crop.value as? String=="0,0,128,101"}) else{return}
+        let before=stage.frame,actions=rotate.frame
+        rotate.tap()
+        guard wait("Rotation shrank stage or hid controls",{
+            crop.value as? String=="0,0,101,128" &&
+            abs(stage.frame.height-before.height)<1 && abs(rotate.frame.minY-actions.minY)<1 &&
+            rotate.isHittable && flip.isHittable && reset.isHittable && zoom.isHittable
+        }) else{return}
+        let undo=app.buttons["photo.undo"];undo.tap()
+        XCTAssertTrue(wait("Undo did not restore the original crop",{crop.value as? String=="0,0,128,101" && abs(stage.frame.height-before.height)<1}))
+    }
+
     private func appCropValid(_ crop: XCUIElement) -> Bool {
         guard let text=crop.value as? String else{return false}
         let numbers=text.split(separator:",").compactMap{Int($0)}

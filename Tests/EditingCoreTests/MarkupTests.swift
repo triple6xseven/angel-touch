@@ -60,14 +60,16 @@ final class MarkupTests:XCTestCase {
         XCTAssertNil(MarkupPoint(x:.nan,y:0))
         XCTAssertNil(MarkupStroke(kind:.rectangle,points:[line.points[0],line.points[0]],color:.red,width:0.01))
     }
-    func testLandscapePhotoUsesPortraitSlackAndTallSourcePreserved() {
-        let wide=StudioCropLayout.shelfHeight(width:414,height:730,sourceWidth:1600,sourceHeight:739)
-        XCTAssertGreaterThanOrEqual(wide,330)
-        XCTAssertGreaterThanOrEqual(730-wide,376*739/1600+72)
-        let tall=StudioCropLayout.shelfHeight(width:414,height:730,sourceWidth:739,sourceHeight:1600)
-        XCTAssertLessThanOrEqual(tall,206)
-        let short=StudioCropLayout.shelfHeight(width:375,height:300,sourceWidth:1600,sourceHeight:739)
-        XCTAssertLessThanOrEqual(short,186)
+    func testCropShelfDoesNotShrinkWhenPhotoRotates() {
+        for (width,height) in [(375.0,670.0),(414,730),(375,300),(320,240)] {
+            let wide=StudioCropLayout.shelfHeight(width:width,height:height,sourceWidth:1600,sourceHeight:739)
+            let tall=StudioCropLayout.shelfHeight(width:width,height:height,sourceWidth:739,sourceHeight:1600)
+            XCTAssertEqual(wide,tall)
+            XCTAssertLessThanOrEqual(wide,354)
+            XCTAssertGreaterThanOrEqual(height-wide,height*0.48-0.01)
+            if height>=650 { XCTAssertGreaterThanOrEqual(wide,330) }
+            else { XCTAssertLessThanOrEqual(wide,height*0.52+0.01) }
+        }
     }
     func testCropRotationAndStrokeUndoKeepSourceCoordinates() throws {
         let mark=stroke([(100,70),(140,70),(180,70)])

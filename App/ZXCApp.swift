@@ -26,7 +26,14 @@ struct ZXCApp: App {
 
     var body: some Scene {
         WindowGroup {
-            EditorView()
+            Group {
+#if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--angel-playlist-bulk-ui-test") { DebugPlaylistUIHost() }
+                else { EditorView() }
+#else
+                EditorView()
+#endif
+            }
                 .preferredColorScheme(.dark)
                 .environment(\.editorPalette, theme.palette)
                 .tint(theme.palette.mint)

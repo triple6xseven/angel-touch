@@ -33,4 +33,28 @@ final class WorkspaceStartupTests: XCTestCase {
             XCTAssertNil(WorkspaceStartup.resumeID(defaults:defaults))
         }
     }
+    func testInterruptedOpenStopsOnlyMatchingAutoResumeAndStaleCompletion() throws {
+        let suite = "AngelOpenAttemptTests-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let journal = root.appendingPathComponent("opening.json")
+        defaults.set(true, forKey: WorkspaceStartup.resumeKey)
+        WorkspaceStartup.remember("legacy", defaults: defaults)
+        let first = try ProjectOpenAttempt.begin("legacy", at: journal)
+        XCTAssertEqual(ProjectOpenAttempt.read(at: journal), first)
+        XCTAssertNil(WorkspaceStartup.resumeID(defaults: defaults, interruptedID: first.projectID))
+        let retry = try ProjectOpenAttempt.begin("legacy", at: journal)
+        try first.finish(at: journal)
+        XCTAssertEqual(ProjectOpenAttempt.read(at: journal), retry)
+        let other = UUID().uuidString
+        WorkspaceStartup.remember(other, defaults: defaults)
+        XCTAssertEqual(WorkspaceStartup.resumeID(defaults: defaults, interruptedID: retry.projectID), other)
+        try retry.finish(at: journal)
+        XCTAssertNil(ProjectOpenAttempt.read(at: journal))
+        XCTAssertThrowsError(try ProjectOpenAttempt.begin("../private", at: journal))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: journal.path))
+    }
 }

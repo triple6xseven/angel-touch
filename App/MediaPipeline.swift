@@ -521,19 +521,89 @@ enum MediaPipeline {
                              supportsGradeGeometry: supportsGradeGeometry)
     }
 
-    private static func blackSource() async throws -> AVURLAsset {
-        let root = try mediaFolder()
+    /// The black plate is a regenerable app cache, shared by every movie
+    /// preparation. Existence alone does not prove a usable native video.
+    private static func blackSource(root override: URL? = nil) async throws -> AVURLAsset {
+        let root = try override ?? mediaFolder()
         let path = root.appendingPathComponent("black-v1.mov")
-        if !FileManager.default.fileExists(atPath: path.path) {
-            let temp = root.appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
-            defer { try? FileManager.default.removeItem(at: temp) }
-            try await writeStillMovie(imageAt: nil, to: temp)
-            if !FileManager.default.fileExists(atPath: path.path) { try FileManager.default.moveItem(at: temp, to: path) }
+        let fm = FileManager.default
+        func candidate(_ url: URL) -> AVURLAsset {
+            AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         }
-        return AVURLAsset(url: path, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let cached = candidate(path)
+        if try await usableBlackPlate(cached, at: path) { return cached }
+
+        let temp = root.appendingPathComponent("plate-" + UUID().uuidString).appendingPathExtension("mov")
+        defer { try? fm.removeItem(at: temp) }
+        try await writeStillMovie(imageAt: nil, to: temp)
+        let generated = candidate(temp)
+        guard try await usableBlackPlate(generated, at: temp) else { throw PipelineIssue.cannotRender }
+        try Task.checkCancellation()
+        // Other preparations can interleave while AVFoundation loads. Reuse
+        // a valid winner instead of replacing its file. Replace only this
+        // fixed generated regular file, never a project original or symlink.
+        let current = candidate(path)
+        if try await usableBlackPlate(current, at: path) { return current }
+        try Task.checkCancellation()
+        guard (try? fm.destinationOfSymbolicLink(atPath:path.path)) == nil else { throw PipelineIssue.malformed }
+        if fm.fileExists(atPath:path.path) {
+            let values = try path.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink == false else { throw PipelineIssue.malformed }
+            _ = try fm.replaceItemAt(path, withItemAt: temp)
+        } else {
+            try fm.moveItem(at:temp,to:path)
+        }
+        let repaired = candidate(path)
+        guard try await usableBlackPlate(repaired, at: path) else { throw PipelineIssue.cannotRender }
+        return repaired
     }
 
-    static func prepare(_ project: Project, fullResolutionStills: Bool = false) async throws -> PreparedMedia {
+    private static func usableBlackPlate(_ asset: AVURLAsset, at url: URL) async throws -> Bool {
+        guard try await usableStillProxy(asset, at: url) else { return false }
+        do {
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            guard tracks.count == 1, let track = tracks.first,
+                  try await asset.loadTracks(withMediaType:.audio).isEmpty else { return false }
+            let size = try await track.load(.naturalSize)
+            let range = try await track.load(.timeRange)
+            try Task.checkCancellation()
+            return size.width == 16 && size.height == 16 && range.start == .zero &&
+                range.duration == CMTime(value: 3, timescale: 1)
+        } catch {
+            try Task.checkCancellation()
+            return false
+        }
+    }
+
+    private static func regularNonemptyFile(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              values.isRegularFile == true, values.isSymbolicLink == false,
+              let bytes = values.fileSize, bytes > 0 else { return false }
+        return true
+    }
+
+    private static func usableStillProxy(_ asset: AVURLAsset, at url: URL) async throws -> Bool {
+        guard regularNonemptyFile(url) else { return false }
+        do {
+            try Task.checkCancellation()
+            guard let track = try await asset.loadTracks(withMediaType: .video).first else { return false }
+            let range = try await track.load(.timeRange)
+            let size = try await track.load(.naturalSize)
+            try Task.checkCancellation()
+            return range.isValid && range.start.isNumeric && range.duration.isNumeric &&
+                range.duration > .zero && size.width.isFinite && size.height.isFinite &&
+                size.width > 0 && size.height > 0
+        } catch {
+            try Task.checkCancellation()
+            return false
+        }
+    }
+
+    static func prepare(_ project: Project, fullResolutionStills: Bool = false,
+                        debugGeneratedPlateRoot: URL? = nil) async throws -> PreparedMedia {
+#if !DEBUG
+        guard debugGeneratedPlateRoot == nil else { throw PipelineIssue.malformed }
+#endif
         try project.validate()
         guard !project.clips.isEmpty else { throw PipelineIssue.empty }
         guard !project.clips.contains(where: { $0.reversed }) else {
@@ -642,8 +712,31 @@ enum MediaPipeline {
                     try Task.checkCancellation()
                     }
                 }
-                guard FileManager.default.fileExists(atPath: url.path) else { throw PipelineIssue.missing }
-                av = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+                if asset.kind == .image {
+                    // Older drafts own the original, not the derived render proxy.
+                    // A missing, empty or unreadable proxy must not prevent reopening
+                    // a valid document. Recover into this composition's temporary
+                    // storage; never replace the saved source or a prior proxy.
+                    let candidate = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+                    if try await usableStillProxy(candidate, at: url) {
+                        av = candidate
+                    } else {
+                        try Task.checkCancellation()
+                        guard url.lastPathComponent == "still.mov" else { throw PipelineIssue.cannotRender }
+                        guard regularNonemptyFile(orig) else { throw PipelineIssue.missing }
+                        if temporaryFiles == nil { temporaryFiles = try RenderTemporaryFiles() }
+                        guard let temporaryFiles else { throw PipelineIssue.cannotRender }
+                        let recovered = temporaryFiles.directory.appendingPathComponent("recovered-" + asset.id.uuidString + ".mov")
+                        try await writeStillMovie(imageAt: orig, to: recovered)
+                        try Task.checkCancellation()
+                        let rebuilt = AVURLAsset(url: recovered, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+                        guard try await usableStillProxy(rebuilt, at: recovered) else { throw PipelineIssue.cannotRender }
+                        av = rebuilt
+                    }
+                } else {
+                    guard FileManager.default.fileExists(atPath: url.path) else { throw PipelineIssue.missing }
+                    av = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+                }
                 opened[asset.id] = av
             }
             let source = CMTimeRange(start: tick(timeMap.sourceStart), duration: tick(timeMap.sourceDuration))
@@ -815,7 +908,7 @@ enum MediaPipeline {
         }
         // Explicit black plate: leading gaps, gaps after a non-ripple trim, and
         // audio-only edits have real video frames rather than undefined pixels.
-        let backgroundAsset = try await blackSource()
+        let backgroundAsset = try await blackSource(root: debugGeneratedPlateRoot)
         guard let black = try await backgroundAsset.loadTracks(withMediaType: .video).first else { throw PipelineIssue.cannotRender }
         let plate = try lane(PictureLane(track: -1, layer: 0), .video, in: &videoLanes)
         let blackRange = try await black.load(.timeRange)

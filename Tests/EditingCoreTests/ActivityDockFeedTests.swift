@@ -135,4 +135,20 @@ final class ActivityDockFeedTests: XCTestCase {
         XCTAssertTrue(batch.finishSaving([id], success: true))
         XCTAssertNil(Status(batch: batch, running: false, saving: false, hasIssue: false))
     }
+    func testAllNoBorderStaysDiscoverableWithoutClaimingSavedCopies() throws {
+        var batch = try XCTUnwrap(FastCropBatch(count: 2))
+        for id in batch.items.map(\.id) {
+            XCTAssertTrue(batch.markStaged(id, bytes: 42))
+            XCTAssertTrue(batch.markNoBorder(id))
+        }
+        let status = try XCTUnwrap(Status(batch: batch, running: false, saving: false, hasIssue: false))
+        XCTAssertEqual(status.phase, .info)
+        XCTAssertEqual(status.noBorder, 2)
+        XCTAssertEqual(status.ready, 0)
+        XCTAssertEqual(status.failed, 0)
+        XCTAssertNil(status.count)
+        XCTAssertFalse(status.canPause)
+        XCTAssertEqual(batch.scannedCount, 2)
+        XCTAssertEqual(batch.resolvedCount, 2)
+    }
 }

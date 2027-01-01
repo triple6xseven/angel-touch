@@ -4,6 +4,13 @@ import ImageIO
 import UniformTypeIdentifiers
 import EditingCore
 
+/// A bounded pair from the exact selected journal row; never write Photos.
+struct FastCropReviewFrame: Sendable {
+    let id:UUID
+    let original:CGImage
+    let cropped:CGImage?
+}
+
 /// Only one serial local raster is admitted at a time. Never modify or delete
 /// the user-provided Photos asset; paths are derived from our own journal IDs.
 actor FastCropStore {
@@ -172,6 +179,55 @@ actor FastCropStore {
         return u
     }
 
+    /// One image pair on the same actor as staging/processing. Only the
+    /// currently admitted journal can authorize these owned local paths.
+    func review(_ id:UUID,expected:FastCropBatch)throws->FastCropReviewFrame {
+        try Task.checkCancellation()
+        guard let batch=current,batch==expected,batch.reviewableIDs.contains(id),
+              let item=batch.items.first(where:{$0.id==id}),let source=try sourceFile(id) else { throw Issue.invalid }
+        let bytes=try source.resourceValues(forKeys:[.fileSizeKey]).fileSize
+        guard let bytes,Int64(bytes)==item.bytes else { throw Issue.invalid }
+        return try autoreleasepool {
+            let before=try reviewThumbnail(source,expectedWidth:item.sourceWidth,expectedHeight:item.sourceHeight)
+            var after:CGImage?
+            if let rect=item.crop {
+                guard let output=try publicFiles()[id] else { throw Issue.missing }
+                after=try reviewThumbnail(output,expectedWidth:rect.width,expectedHeight:rect.height)
+            }
+            try Task.checkCancellation()
+            return FastCropReviewFrame(id:id,original:before,cropped:after)
+        }
+    }
+
+    private func reviewThumbnail(_ url:URL,expectedWidth:Int?,expectedHeight:Int?)throws->CGImage {
+        try Task.checkCancellation()
+        let info=try url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+        guard info.isRegularFile==true,info.isSymbolicLink==false,let count=info.fileSize,
+              count>0,Int64(count)<=FastCropBatch.maximumItemBytes,
+              let source=CGImageSourceCreateWithURL(url as CFURL,[kCGImageSourceShouldCache:false] as CFDictionary),
+              CGImageSourceGetCount(source)>0 else { throw Issue.missing }
+        // Match MediaAnalysis.exactStillBorderCrop's source index. A multi-
+        // image container must not review a different primary frame.
+        let index=0
+        if let expectedWidth,let expectedHeight {
+            guard let props=CGImageSourceCopyPropertiesAtIndex(source,index,nil) as? [CFString:Any],
+                  let width=props[kCGImagePropertyPixelWidth] as? NSNumber,
+                  let height=props[kCGImagePropertyPixelHeight] as? NSNumber else { throw Issue.invalid }
+            let turn=(props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+            guard (1...8).contains(turn),
+                  (turn>=5 ? height.intValue : width.intValue)==expectedWidth,
+                  (turn>=5 ? width.intValue : height.intValue)==expectedHeight else { throw Issue.invalid }
+        }
+        let limit=960
+        let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,
+            kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:limit,
+            kCGImageSourceShouldCacheImmediately:true]
+        guard let image=CGImageSourceCreateThumbnailAtIndex(source,index,options as CFDictionary),
+              image.width>0,image.height>0,max(image.width,image.height)<=limit else { throw Issue.unsupported }
+        try Task.checkCancellation()
+        return image
+    }
+
     func prepareOriginalEdit(_ mapping:[UUID:String])throws->(FastCropBatch,[FastCropOriginalFile]) {
         guard var batch=current else { throw Issue.invalid }
         let ids=batch.readyIDs.filter { mapping[$0] != nil }
@@ -189,13 +245,15 @@ actor FastCropStore {
         return (batch,files)
     }
 
-    func prepareSave()throws->(FastCropBatch,[UUID],[URL]) {
-        guard var batch=current else { throw Issue.invalid }
-        let ids=batch.readyIDs, files=try publicFiles()
+    func prepareSave(_ admission:FastCropCopyAdmission)throws->(FastCropBatch,[UUID],[URL]) {
+        try Task.checkCancellation()
+        guard let current,let marked=admission.admittedBatch(current:current) else { throw Issue.invalid }
+        let ids=admission.ids,files=try publicFiles()
         let urls=ids.compactMap{files[$0]}
-        guard urls.count==ids.count,batch.beginSaving(ids) else { throw Issue.missing }
-        try save(batch)
-        return (batch,ids,urls)
+        guard urls.count==ids.count else { throw Issue.missing }
+        try Task.checkCancellation()
+        try save(marked)
+        return (marked,ids,urls)
     }
 
     func finishSave(_ ids:[UUID],success:Bool)throws->FastCropBatch {
@@ -216,6 +274,29 @@ actor FastCropStore {
 
 #if DEBUG
 extension FastCropStore {
+    func debugReviewFixture()throws->FastCropBatch {
+        guard customRoot != nil else { throw Issue.invalid }
+        let batch=try create(count:3)
+        for (index,id) in batch.items.prefix(2).map(\.id).enumerated() {
+            let url=try root().appendingPathComponent(UUID().uuidString+".png")
+            defer { try? fm.removeItem(at:url) }
+            guard let context=CGContext(data:nil,width:320,height:180,bitsPerComponent:8,bytesPerRow:320*4,
+              space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else { throw Issue.invalid }
+            context.setFillColor(red:index==0 ? 0.9 : 0.12,green:index==0 ? 0.18 : 0.8,blue:0.15,alpha:1)
+            context.fill(CGRect(x:0,y:0,width:320,height:180))
+            if index==0 { context.setFillColor(red:0,green:0,blue:0,alpha:1);context.fill(CGRect(x:0,y:0,width:320,height:13)) }
+            guard let image=context.makeImage(),let writer=CGImageDestinationCreateWithURL(url as CFURL,UTType.png.identifier as CFString,1,nil) else { throw Issue.invalid }
+            CGImageDestinationAddImage(writer,image,nil)
+            guard CGImageDestinationFinalize(writer) else { throw Issue.invalid }
+            _=try stage(id,source:url)
+            _=try process(id)
+        }
+        let done=try fail(batch.items[2].id)
+        guard done.items[0].crop==PixelRect(x:0,y:0,width:320,height:167),done.items[1].phase == .noBorder,
+              done.reviewableIDs==Array(batch.items.prefix(2).map(\.id)) else { throw Issue.invalid }
+        return done
+    }
+
     /// Actual native PNG decode, single-bottom-edge crop, no-border refusal,
     /// journal reopening and an uncertain Photos-write simulation. No Photos
     /// permission or actual library mutation is needed for this fixture.
@@ -282,8 +363,24 @@ extension FastCropStore {
         guard let rgb=ctx.data?.assumingMemoryBound(to:UInt8.self),rgb[0]>180,rgb[1]<100,rgb[2]<100,
               try Data(contentsOf:bottom)==bottomBytes,try Data(contentsOf:plain)==plainBytes,
               try Data(contentsOf:dark)==darkBytes,try Data(contentsOf:ambiguous)==ambiguousBytes else { throw Issue.invalid }
+        let cropReview=try await resumed.review(a,expected:finished)
+        let plainReview=try await resumed.review(b,expected:finished)
+        guard cropReview.id==a,cropReview.original.width==320,cropReview.original.height==180,
+              let croppedPreview=cropReview.cropped,croppedPreview.width==320,croppedPreview.height==167,
+              plainReview.id==b,plainReview.original.width==320,plainReview.cropped==nil,
+              finished.reviewNeighbor(of:a,direction:1)==b,finished.reviewNeighbor(of:d,direction:1)==nil,
+              try Data(contentsOf:bottom)==bottomBytes,try Data(contentsOf:plain)==plainBytes else { throw Issue.invalid }
+        let borderPixel=RetouchQualification.pixel(cropReview.original,160,179)
+        let retainedPixel=RetouchQualification.pixel(croppedPreview,160,166)
+        guard borderPixel.prefix(3).allSatisfy({$0<5}),retainedPixel[0]>180,retainedPixel[1]<100,
+              retainedPixel[2]<100 else { throw Issue.invalid }
         // Simulate process loss immediately before/after Photos change completion.
-        _=try await resumed.prepareSave()
+        guard let singleApproval=FastCropCopyAdmission(expected:finished,ids:finished.readyIDs) else { throw Issue.invalid }
+        _=try await resumed.prepareSave(singleApproval)
+        do {
+            _=try await resumed.review(a,expected:finished)
+            throw Issue.missing
+        } catch Issue.invalid {}
         let afterCrash=FastCropStore(root:local)
         guard let journal=try await afterCrash.restore(),journal.items[0].phase == .saveUnknown,
               journal.readyIDs.isEmpty else { throw Issue.invalid }
@@ -301,8 +398,9 @@ extension FastCropStore {
         let restart=FastCropStore(root:local)
         guard let recoveredLarge=try await restart.restore(),recoveredLarge.reselectableIDs.count==43,
               recoveredLarge.stagedIDs==firstSeven,recoveredLarge.scannedCount==0 else { throw Issue.invalid }
-        _=try await restart.process(firstSeven[0])
-        _=try await restart.prepareSave()
+        let firstResult=try await restart.process(firstSeven[0])
+        guard let firstApproval=FastCropCopyAdmission(expected:firstResult,ids:firstResult.readyIDs) else { throw Issue.invalid }
+        _=try await restart.prepareSave(firstApproval)
         let resumeLarge=FastCropStore(root:local)
         guard let interrupted=try await resumeLarge.restore(),interrupted.items[0].phase == .saveUnknown
         else { throw Issue.invalid }
@@ -348,7 +446,30 @@ extension FastCropStore {
               recoveredCrop.scannedCount==1,recoveredCrop.failedCount==2,
               try Data(contentsOf:bottom)==bottomBytes,try Data(contentsOf:plain)==plainBytes else { throw Issue.invalid }
         try await crashWindow.clear()
-        return "FAST_CROP_BATCH_V1: actual 320×180 bottom-only 13px black border → 320×167 PNG, final retained red row, no-border/dark full-bleed/ambiguous edge unchanged with no extra output, durable staged input resume, interrupted save never repeated, source bytes unchanged. | FAST_CROP_RESELECT_V1: 50 selected, seven actual local PNG checks and 43 missing after relaunch; reselected two fresh slots, one recovered crop and one failed input, prior ready PNG unchanged, uncertain save never retried, original bytes unchanged. | FAST_CROP_MOVED_SOURCE_V1: actual completed private PNG move recovered after simulated journal interruption; incomplete scratch refused; verified 320×167 crop, source bytes unchanged."
+        let choice=try await crashWindow.create(count:3)
+        var ready=choice
+        for id in choice.items.map(\.id) {
+            _=try await crashWindow.stage(id,source:bottom)
+            ready=try await crashWindow.process(id)
+        }
+        let selected=[choice.items[0].id,choice.items[2].id],excluded=choice.items[1].id
+        guard let approval=FastCropCopyAdmission(expected:ready,ids:selected),
+              let excludedFile=try await crashWindow.publicFiles()[excluded] else { throw Issue.invalid }
+        let excludedBytes=try Data(contentsOf:excludedFile)
+        let (writing,admittedIDs,outputs)=try await crashWindow.prepareSave(approval)
+        guard admittedIDs==selected,outputs.count==2,writing.readyIDs==[excluded],
+              outputs.allSatisfy({$0 != excludedFile}) else { throw Issue.invalid }
+        let recoveredChoice=FastCropStore(root:local)
+        guard let quarantined=try await recoveredChoice.restore(),quarantined.readyIDs==[excluded],
+              quarantined.items[0].phase == .saveUnknown,quarantined.items[2].phase == .saveUnknown,
+              try Data(contentsOf:excludedFile)==excludedBytes else { throw Issue.invalid }
+        do { _=try await recoveredChoice.prepareSave(approval);throw Issue.missing } catch Issue.invalid {}
+        guard let later=FastCropCopyAdmission(expected:quarantined,ids:[excluded]) else { throw Issue.invalid }
+        let (_,remaining,remainingFiles)=try await recoveredChoice.prepareSave(later)
+        guard remaining==[excluded],remainingFiles==[excludedFile] else { throw Issue.invalid }
+        _=try await recoveredChoice.finishSave(remaining,success:true)
+        try await recoveredChoice.clear()
+        return "FAST_CROP_BATCH_V1: actual 320×180 bottom-only 13px black border → 320×167 PNG, final retained red row, no-border/dark full-bleed/ambiguous edge unchanged with no extra output, durable staged input resume, interrupted save never repeated, source bytes unchanged. | FAST_CROP_RESELECT_V1: 50 selected, seven actual local PNG checks and 43 missing after relaunch; reselected two fresh slots, one recovered crop and one failed input, prior ready PNG unchanged, uncertain save never retried, original bytes unchanged. | FAST_CROP_MOVED_SOURCE_V1: actual completed private PNG move recovered after simulated journal interruption; incomplete scratch refused; verified 320×167 crop, source bytes unchanged. | FAST_CROP_REVIEW_V1: actual original 320×180 and cropped 320×167 thumbnails, removed black border and retained red pixel, no-border original-only, ordered next/previous, stale saving journal refused, original bytes unchanged. | FAST_CROP_COPY_SUBSET_V1: actual three cropped PNGs, two exact selected save paths, restart quarantines only admitted two, excluded PNG bytes intact and later separate save admission, stale approval refused; no Photos writes."
     }
 }
 #endif

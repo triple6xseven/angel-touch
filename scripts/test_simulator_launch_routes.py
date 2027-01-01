@@ -15,6 +15,8 @@ class SimulatorLaunchRoutesTests(unittest.TestCase):
             ([], False),
             (["--angel-startup-private"], False),
             (["--angel-startup-resume"], False),
+            (["--angel-startup-interrupted"], False),
+            (["--angel-picker-seed"], False),
             (["--angel-fast-crop-home-demo"], False),
             (["--angel-markup-demo"], False),
             (["--angel-home-demo"], False),
@@ -55,8 +57,15 @@ xcrun() {
         self.assertLess(export, speed)
         self.assertLess(speed, combined)
         self.assertLess(combined, mounted)
+        seed = script.index("launch --angel-picker-seed")
+        addmedia = script.index('xcrun simctl addmedia "$DEVICE"')
+        self.assertLess(combined, seed)
+        self.assertLess(seed, addmedia)
+        self.assertLess(addmedia, mounted)
         self.assertLess(mounted, expensive)
-        self.assertIn('[[ "$MOUNTED_GESTURES_STATUS" -eq 0 ]]', script)
+        ui_gate = script.index('[[ "$MOUNTED_GESTURES_STATUS" -eq 0 ]]')
+        self.assertLess(mounted, ui_gate)
+        self.assertLess(ui_gate, expensive)
         self.assertEqual(script.count("launch --angel-export-studio-smoke"), 1)
         self.assertEqual(script.count("launch --angel-speed-smoke"), 1)
 

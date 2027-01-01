@@ -91,13 +91,15 @@ private enum DeskError: LocalizedError {
     case invalidCaptionSource, staleCaptionReview, noCaptions, captionDestinationExists
     case noBurnCaptions, movieDestinationExists
     case invalidBeatSource, staleBeatGuide, noNearbyBeat, seekInProgress
-    case staleAudioMix, staleColorGrade, staleBackupCheck
+    case staleAudioMix, staleColorGrade, staleBackupCheck, studioDestinationChanged, studioDestinationBusy
     var errorDescription: String? {
         switch self {
         case .empty: return "Add a video, photo or audio file first."
         case .cannotSplit: return "Pause and scrub to a point inside the selected clip, then tap Split."
         case .photosUnavailable: return "Photos could not deliver this item. Try downloading it to your device or selecting it in Files."
         case .selectionChanged: return "The selected clip has changed. Open Framing again."
+        case .studioDestinationChanged: return String(localized:"The photo's project has changed. Share the photo or open Photo Studio again.")
+        case .studioDestinationBusy: return String(localized:"Finish the current project task, then retry saving the photo.")
         case .invalidFraming: return "Choose valid source regions for a photo or video."
         case .motionConflictsWithMultiView: return "Choose None in Motion before switching to MultiView."
         case .invalidHighlightSource: return "Select a forward-playing video clip to scan for highlights."
@@ -198,7 +200,22 @@ private final class CutDesk: ObservableObject {
     @Published private(set) var backupReceipt: URL?
     @Published var backupCheck: BackupCheckRequest?
     private var projectID = WorkspaceProjects.legacyID
+#if DEBUG
+    var pickerTestIdentity: String {
+        guard ProcessInfo.processInfo.arguments.contains("--angel-picker-ui-test"),
+              isProjectOpen, let clip = project.clips.first, let kind = asset(clip)?.kind,
+              let path = try? WorkspaceProjects.url(for: projectID),
+              FileManager.default.fileExists(atPath:path.path) else { return "" }
+        return "picker|\(projectID)|\(kind.rawValue)|\(project.clips.count)"
+    }
+#endif
     private let recordsLastProject: Bool
+    private var openingAttempt: ProjectOpenAttempt?
+    private var openingJournal: URL? { try? WorkspaceProjects.folder().appendingPathComponent("opening.json") }
+    var interruptedProjectID: String? {
+        guard recordsLastProject, let url = openingJournal else { return nil }
+        return ProjectOpenAttempt.read(at: url)?.projectID
+    }
     init(recordsLastProject: Bool = true) { self.recordsLastProject = recordsLastProject }
     private func rememberCurrentProject() {
         if recordsLastProject { WorkspaceStartup.remember(projectID) }
@@ -329,6 +346,11 @@ private final class CutDesk: ObservableObject {
     }
 
     func closeProject() {
+        if let attempt = openingAttempt, attempt.projectID == projectID, let url = openingJournal, isProjectOpen {
+            // A deliberate navigation away is not an interrupted launch.
+            try? attempt.finish(at: url)
+        }
+        openingAttempt = nil
         timelineSession = TimelineEditSession()
         workspaceEpoch = UUID()
         isProjectOpen = false
@@ -390,6 +412,9 @@ private final class CutDesk: ObservableObject {
         guard !isProjectOpen, operation == nil else { return }
         backupCheck = nil
         await run("Opening project", allowClosed: true) { [self] in
+            if recordsLastProject, let url = openingJournal {
+                openingAttempt = try ProjectOpenAttempt.begin(id, at: url)
+            }
             let next = try WorkspaceProjects.readDocument(id)
             try await replace(next.activeProject, selecting: nil, persist: false)
             projectID = id
@@ -398,7 +423,33 @@ private final class CutDesk: ObservableObject {
             setHistory(try ProjectDocumentHistory(next, capacity: 30))
             workspaceEpoch = UUID()
             isProjectOpen = true
+            if let attempt = openingAttempt, let journal = openingJournal {
+                let epoch = workspaceEpoch
+                // The native player and the mounted editor may initialize
+                // asynchronously. Leave the receipt armed until a ready
+                // preview has survived an initial settling interval.
+                Task { @MainActor [weak self] in
+                    for _ in 0..<50 {
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                        guard let self, self.workspaceEpoch == epoch, self.openingAttempt == attempt,
+                              self.isProjectOpen else { return }
+                        if self.project.clips.isEmpty || self.player.currentItem?.status == .readyToPlay {
+                            try? await Task.sleep(nanoseconds: 1_000_000_000)
+                            guard self.workspaceEpoch == epoch, self.openingAttempt == attempt,
+                                  self.isProjectOpen else { return }
+                            if self.project.clips.isEmpty || self.player.currentItem?.status == .readyToPlay {
+                                try? attempt.finish(at: journal)
+                                self.openingAttempt = nil
+                                return
+                            }
+                        }
+                    }
+                }
+            }
         }
+        // Keep the durable warning after a failed/cancelled preparation,
+        // but do not carry the in-memory ticket into another new project.
+        if !isProjectOpen { openingAttempt = nil }
     }
 
     func deleteProject(_ id: String) async {
@@ -719,7 +770,13 @@ private final class CutDesk: ObservableObject {
 #endif
         // In the default path do not list, decode or prepare any saved
         // project, cover, player item or media. Home is immediately visible.
-        guard let id = WorkspaceStartup.resumeID() else { return }
+        // Only consult the receipt after explicit resume opt-in; a default
+        // launch must not touch the private project directory.
+        guard WorkspaceStartup.resumeID() != nil else { return }
+        guard let id = WorkspaceStartup.resumeID(interruptedID: interruptedProjectID) else {
+            note = String(localized: "The last project did not finish opening. Open Projects to retry or create a backup.")
+            return
+        }
         guard let url = try? WorkspaceProjects.url(for: id),
               let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
               info.isRegularFile == true, info.isSymbolicLink == false else {
@@ -963,7 +1020,8 @@ private final class CutDesk: ObservableObject {
     }
 
     func importStudioPhoto(_ url: URL, epoch: UUID) async throws {
-        guard isProjectOpen, workspaceEpoch == epoch, operation == nil else { throw DeskError.selectionChanged }
+        guard isProjectOpen, workspaceEpoch == epoch else { throw DeskError.studioDestinationChanged }
+        guard operation == nil, !backgroundRenderActive else { throw DeskError.studioDestinationBusy }
         var outcome: Result<Void, Error> = .failure(CancellationError())
         await run("Adding photo") { [self] in
             do {
@@ -1924,7 +1982,7 @@ private final class CutDesk: ObservableObject {
         guard test.project==groupBefore,test.timelineSession.selectedIDs==selection.ids else{throw DeskError.selectionChanged}
         await test.undo(true)
         guard test.project==plan.projectAfter,test.timelineSession.selectedIDs==plan.after.ids else{throw DeskError.selectionChanged}
-        return "SOUND_SHELF_BATCH_IMPORT_V1: three selected local files, one atomic WAV copy, one duplicate, one invalid, zero unprocessed; cancellation retained one committed copy and skipped the next; original bytes unchanged. | SOUND_PLAYLISTS_V1: actual independent local WAVs, persistent ordered playlist references reloaded, stale preference write refused, missing sound skipped, playlist deletion kept original and remaining library sound. | SOUND_PLAYLIST_PLAYBACK_V1: two real WAV natural finishes, exact completion tickets, ordered advance, end stop, no completion after pause, automatic continuation refused while another explicit player owns playback. | SOUND_PLAYLIST_COMPLETION_V1: real natural finish held behind a benign catalogue refresh, actual favorite write and list reload, one exact-ticket drain; next real sound completed. | SOUND_SHELF_HOST_V1: stale same-document sequence insertion refused, one independent project audio copy, Undo/Redo, reopened after shelf removal. | CREATOR_BATCH_HOST_V1: production duplicate group and exact sequence-scoped selection Undo/Redo."
+        return "SOUND_SHELF_BATCH_IMPORT_V1: three selected local files, one atomic WAV copy, one duplicate, one invalid, zero unprocessed; cancellation retained one committed copy and skipped the next; original bytes unchanged. | SOUND_PLAYLISTS_V1: actual independent local WAVs, persistent ordered playlist references reloaded, stale preference write refused, missing sound skipped, playlist deletion kept original and remaining library sound. | SOUND_PLAYLIST_BULK_V1: actual two owned WAV references appended in one persistent metadata edit, preserved prior order, skipped existing reference, refused stale displayed membership, removal kept catalogue intact. | SOUND_PLAYLIST_ADMISSION_V1: actual captured two WAVs, deleted second before commit, refused both new playlist and new append without any preference write, refreshed approval added remaining WAV and kept historical reference. | SOUND_PLAYLIST_PLAYBACK_V1: two real WAV natural finishes, exact completion tickets, ordered advance, end stop, no completion after pause, automatic continuation refused while another explicit player owns playback. | SOUND_PLAYLIST_COMPLETION_V1: real natural finish held behind a benign catalogue refresh, actual favorite write and list reload, one exact-ticket drain; next real sound completed. | SOUND_SHELF_HOST_V1: stale same-document sequence insertion refused, one independent project audio copy, Undo/Redo, reopened after shelf removal. | CREATOR_BATCH_HOST_V1: production duplicate group and exact sequence-scoped selection Undo/Redo."
     }
 
     private func debugPlaylistPreferences(shelf: SoundShelfStore, first: SoundShelf.Item,
@@ -1959,6 +2017,25 @@ private final class CutDesk: ObservableObject {
             throw DeskError.selectionChanged
         } catch SoundShelf.Issue.stale {}
         guard reopened.data(forKey: SoundPlaylistPreferences.key) == edited else { throw DeskError.selectionChanged }
+        // Bulk append preserves existing order and admits the captured
+        // visible selection in a single preference transaction.
+        let bulk=UUID()
+        let bulkBase=try SoundPlaylistPreferences.update(edited,defaults:reopened) {
+            _=try $0.create(name:"Bulk review",id:bulk,members:[second.id])
+        }
+        let bulkSaved=try SoundPlaylistPreferences.update(bulkBase,defaults:reopened) { next in
+            guard try next.appendMembers([first.id,second.id],in:bulk,expectedMembers:[second.id])==1 else { throw DeskError.selectionChanged }
+        }
+        guard let bulkData=UserDefaults(suiteName:suite)?.data(forKey:SoundPlaylistPreferences.key),bulkData==bulkSaved,
+              try SoundPlaylistPreferences.decode(bulkData).ordered(available,in:bulk).map(\.id)==[second.id,first.id] else { throw DeskError.selectionChanged }
+        do {
+            _=try SoundPlaylistPreferences.update(bulkSaved,defaults:reopened) {
+                _=try $0.appendMembers([first.id],in:bulk,expectedMembers:[second.id])
+            }
+            throw DeskError.selectionChanged
+        } catch SoundShelf.Issue.stale {}
+        let backToExisting=try SoundPlaylistPreferences.update(bulkSaved,defaults:reopened) {try $0.delete(bulk)}
+        guard backToExisting==edited,try await shelf.list()==available else { throw DeskError.selectionChanged }
         try await debugPlaylistPlayback(shelf: shelf, first: first, second: second, playlist: playlist)
         let currentRows = try await shelf.list()
         guard let currentSecond = currentRows.first(where: { $0.id == second.id })
@@ -1967,6 +2044,40 @@ private final class CutDesk: ObservableObject {
         let remaining = try await shelf.list()
         guard book.ordered(remaining, in: playlist).map(\.id) == [first.id],
               book[playlist]?.members == [second.id, first.id] else { throw DeskError.selectionChanged }
+        // The captured bulk selection still includes a WAV deleted by a
+        // different library window. Refuse both create and new append before
+        // modifying preferences. Existing historical references stay intact.
+        let staleCapture=[first.id,second.id], freshID=UUID()
+        do {
+            _=try await shelf.commitPlaylistAddition { available in
+                try SoundPlaylistPreferences.update(edited,defaults:reopened,availableSoundIDs:available) {
+                    _=try $0.create(name:"Stale bulk",id:freshID,members:staleCapture)
+                }
+            }
+            throw DeskError.selectionChanged
+        } catch SoundShelf.Issue.unavailable {}
+        guard reopened.data(forKey:SoundPlaylistPreferences.key)==edited else { throw DeskError.selectionChanged }
+        let empty=try SoundPlaylistPreferences.update(edited,defaults:reopened) {
+            _=try $0.create(name:"Refreshed bulk",id:freshID)
+        }
+        do {
+            _=try await shelf.commitPlaylistAddition { available in
+                try SoundPlaylistPreferences.update(empty,defaults:reopened,availableSoundIDs:available) {
+                    _=try $0.appendMembers(staleCapture,in:freshID,expectedMembers:[])
+                }
+            }
+            throw DeskError.selectionChanged
+        } catch SoundShelf.Issue.unavailable {}
+        guard reopened.data(forKey:SoundPlaylistPreferences.key)==empty else { throw DeskError.selectionChanged }
+        let refreshed=try await shelf.commitPlaylistAddition { available in
+            try SoundPlaylistPreferences.update(empty,defaults:reopened,availableSoundIDs:available) {
+                _=try $0.appendMembers([first.id],in:freshID,expectedMembers:[])
+            }
+        }
+        let refreshedBook=try SoundPlaylistPreferences.decode(refreshed)
+        guard refreshedBook[freshID]?.members==[first.id],refreshedBook[playlist]?.members==[second.id,first.id] else { throw DeskError.selectionChanged }
+        let reset=try SoundPlaylistPreferences.update(refreshed,defaults:reopened) {try $0.delete(freshID)}
+        guard reset==edited else { throw DeskError.selectionChanged }
         let deleted = try SoundPlaylistPreferences.update(edited, defaults: reopened) { try $0.delete(playlist) }
         guard try SoundPlaylistPreferences.decode(deleted).playlists.isEmpty,
               try await shelf.list() == [first],
@@ -2973,8 +3084,10 @@ struct EditorView: View {
                 } else {
                     projectsHome
                 }
-            } else if count == 0 && desk.sequences.count <= 1 && !desk.canUndo && !desk.canRedo && desk.scanStatus == nil &&
-                        desk.pendingImport == nil && desk.scanNotice == nil {
+            } else if count == 0 && desk.sequences.count <= 1 && !desk.canUndo && !desk.canRedo {
+                // Keep the Home presentation host mounted while the system
+                // picker delivers and stages the first media. Only a
+                // committed clip switches this pristine workspace to editor.
                 startHome
             } else {
             VStack(spacing: 0) {
@@ -3027,6 +3140,40 @@ struct EditorView: View {
         .task {
 #if DEBUG
             let startupTest = ProcessInfo.processInfo.arguments
+#if targetEnvironment(simulator)
+            if startupTest.contains("--angel-picker-seed") {
+                do {
+                    let root = FileManager.default.temporaryDirectory.appendingPathComponent("angel-picker-seed",isDirectory:true)
+                    try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+                    let photo = root.appendingPathComponent("QA-no-border.png")
+                    guard let ctx=CGContext(data:nil,width:320,height:180,bitsPerComponent:8,bytesPerRow:320*4,
+                              space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
+                    else { throw DeskError.photosUnavailable }
+                    ctx.setFillColor(red:0.12,green:0.8,blue:0.15,alpha:1)
+                    ctx.fill(CGRect(x:0,y:0,width:320,height:180))
+                    guard let image=ctx.makeImage(),
+                          let destination=CGImageDestinationCreateWithURL(photo as CFURL,UTType.png.identifier as CFString,1,nil)
+                    else { throw DeskError.photosUnavailable }
+                    CGImageDestinationAddImage(destination,image,nil)
+                    guard CGImageDestinationFinalize(destination) else {throw DeskError.photosUnavailable}
+                    let movie=try await DemoFixture.make()
+                    defer {try? FileManager.default.removeItem(at:movie)}
+                    try FileManager.default.copyItem(at:movie,to:root.appendingPathComponent("QA-motion.mov"))
+                    try Data("ready".utf8).write(to:root.appendingPathComponent("ready"),options:.atomic)
+                } catch { desk.note=error.localizedDescription }
+                return
+            }
+            if startupTest.contains("--angel-picker-ui-test") {
+                UserDefaults.standard.removeObject(forKey:WorkspaceStartup.resumeKey)
+            }
+#endif
+            if startupTest.contains("--angel-fast-crop-review-ui-test") {
+                do {
+                    try await fastCrop.debugInstallReviewFixture()
+                    showFastCrop=true
+                } catch { desk.note="Fast crop review fixture failed: "+error.localizedDescription }
+                return
+            }
             if startupTest.contains("--angel-activity-dock-ui-test") {
                 // Dedicated disposable fixture: do not wait for unrelated
                 // restored crop jobs or the generated video encoder.
@@ -3048,9 +3195,18 @@ struct EditorView: View {
             if startupTest.contains("--angel-startup-private") {
                 UserDefaults.standard.removeObject(forKey: WorkspaceStartup.resumeKey)
                 WorkspaceStartup.remember(WorkspaceProjects.legacyID)
-            } else if startupTest.contains("--angel-startup-resume") {
+            } else if startupTest.contains("--angel-startup-resume") || startupTest.contains("--angel-startup-interrupted") {
                 UserDefaults.standard.set(true, forKey: WorkspaceStartup.resumeKey)
                 WorkspaceStartup.remember(WorkspaceProjects.legacyID)
+                // These disposable, independently launched fixtures control
+                // only their own legacy opening receipt.
+                if let path = try? WorkspaceProjects.folder().appendingPathComponent("opening.json") {
+                    if startupTest.contains("--angel-startup-interrupted") {
+                        _ = try? ProjectOpenAttempt.begin(WorkspaceProjects.legacyID, at: path)
+                    } else if let prior = ProjectOpenAttempt.read(at: path), prior.projectID == WorkspaceProjects.legacyID {
+                        try? prior.finish(at: path)
+                    }
+                }
             }
 #endif
             await desk.restore()
@@ -3062,6 +3218,25 @@ struct EditorView: View {
                     let marker = FileManager.default.temporaryDirectory.appendingPathComponent("angel-fast-crop-home-ready")
                     try? Data("ready".utf8).write(to: marker, options: .atomic)
                 }
+            }
+            if startupTest.contains("--angel-startup-interrupted") {
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent("angel-startup-interrupted-ready")
+                let legacy = WorkspaceProjects.legacyID
+                let before = try? Data(contentsOf: WorkspaceProjects.url(for: legacy))
+                var ok = before != nil && desk.interruptedProjectID == legacy &&
+                    !desk.isProjectOpen && desk.project.clips.isEmpty && desk.player.currentItem == nil && desk.drafts.isEmpty
+                if ok {
+                    await desk.openProject(legacy) // explicit manual retry, not automatic startup
+                    for _ in 0..<70 {
+                        if desk.interruptedProjectID == nil { break }
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                    }
+                    let after = try? Data(contentsOf: WorkspaceProjects.url(for: legacy))
+                    ok = desk.isProjectOpen && !desk.project.clips.isEmpty && desk.player.currentItem?.status == .readyToPlay &&
+                        desk.interruptedProjectID == nil && before == after
+                }
+                UserDefaults.standard.removeObject(forKey: WorkspaceStartup.resumeKey)
+                try? Data((ok ? "LEGACY_OPEN_RECOVERY_V1" : "failed").utf8).write(to: file, options: .atomic)
             }
             if startupTest.contains("--angel-startup-private") || startupTest.contains("--angel-startup-resume") {
                 let resume = startupTest.contains("--angel-startup-resume")
@@ -3416,16 +3591,13 @@ struct EditorView: View {
         .photosPicker(isPresented: $pickingPhotos, selection: $photosItems, maxSelectionCount: 12,
                       selectionBehavior: .ordered, matching: .any(of: [.images, .videos]),
                       preferredItemEncoding: .current)
-        .onChange(of: photosItems) { _, items in
-            guard !items.isEmpty else { return }
-            photosItems = []
-            guard let epoch = pickerEpoch, desk.workspaceEpoch == epoch, desk.isProjectOpen else { return }
-            let intent = firstImportIntent
-            pickerEpoch = nil; firstImportIntent = nil
-            Task {
-                guard desk.workspaceEpoch == epoch else { return }
-                await desk.preparePhotos(items, firstImport: intent)
-            }
+        // A system picker may publish its selection before or after changing
+        // isPresented. Mutating its selection while it still owns the
+        // presentation can invalidate the platform view. Consume once after
+        // both events, independent of their order.
+        .onChange(of: photosItems) { _, _ in consumePhotosAfterDismissal() }
+        .onChange(of: pickingPhotos) { _, visible in
+            if !visible { consumePhotosAfterDismissal() }
         }
         .sheet(isPresented: $showWorkspaceTasks, onDismiss: {
             let action = afterTaskPanel
@@ -3519,7 +3691,8 @@ struct EditorView: View {
             }
         }
         .fullScreenCover(item: $studio) { request in
-            PhotoStudio(request: request, addToTimeline: studioAppender)
+            PhotoStudio(request: request, addToTimeline: studioAppender,
+                        saveAsProject: desk.project.clips.isEmpty)
         }
         .sheet(item: $trimming) { clip in
             let epoch = desk.workspaceEpoch
@@ -3558,7 +3731,7 @@ struct EditorView: View {
         .sheet(isPresented: $showFastCrop, onDismiss: {
             if let url=fastCropEditSource {
                 fastCropEditSource=nil
-                studio=StudioRequest(assetURL:url)
+                openPhotoStudio(StudioRequest(assetURL:url))
             }
         }) {
             FastCropPanel(queue: fastCrop, allowsNewWork: !backgroundMovie.running, editSource: { url in
@@ -4291,8 +4464,16 @@ struct EditorView: View {
             backgroundMovie.jobs.contains(where: { $0.status.queued })
     }
     private var cropUpdates: Bool {
-        guard let batch = fastCrop.batch else { return false }
-        return fastCrop.running || fastCrop.saving || !batch.readyIDs.isEmpty || batch.failedCount>0 || batch.items.contains { $0.phase == .saveUnknown || $0.phase == .saving }
+        // Keep a finished no-border batch or interrupted work discoverable.
+        fastCrop.batch != nil || fastCrop.running || fastCrop.saving || fastCrop.issue != nil
+    }
+    private var cropQueueLabel: String? {
+        if let batch = fastCrop.batch {
+            return String(localized:"Crop queue · \(batch.scannedCount)/\(batch.items.count) checked")
+        }
+        if fastCrop.running { return String(localized:"Preparing crop queue") }
+        if fastCrop.issue != nil { return String(localized:"Crop queue · Review issue") }
+        return nil
     }
     private var taskCount: Int {
         scanResultCount + (desk.scanStatus == nil ? 0 : 1) + (desk.note == nil ? 0 : 1) +
@@ -4441,19 +4622,23 @@ struct EditorView: View {
                             }
                         }
                     }
-                    if cropUpdates, let batch = fastCrop.batch {
+                    if cropUpdates {
                         Button {
                             closeTasks { showFastCrop = true }
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Label(fastCrop.saving ? "Saving crop copies" : "Fast crop", systemImage: "crop")
-                                if fastCrop.running {
-                                    ProgressView(value: Double(batch.resolvedCount), total: Double(batch.items.count)) {
-                                        Text("\(batch.resolvedCount) / \(batch.items.count) resolved").font(.caption2.monospacedDigit())
+                                if let batch = fastCrop.batch {
+                                    if fastCrop.running {
+                                        ProgressView(value: Double(batch.resolvedCount), total: Double(batch.items.count)) {
+                                            Text("\(batch.resolvedCount) / \(batch.items.count) resolved").font(.caption2.monospacedDigit())
+                                        }
                                     }
-                                }
-                                Text("\(batch.scannedCount) / \(batch.items.count) checked").font(.caption.monospacedDigit())
-                                if batch.failedCount>0 { Text("\(batch.failedCount) not verified").font(.caption2).foregroundStyle(.secondary) }
+                                    Text("\(batch.scannedCount) / \(batch.items.count) checked").font(.caption.monospacedDigit())
+                                    if batch.noBorderCount>0 { Text("\(batch.noBorderCount) photos need no border crop").font(.caption2).foregroundStyle(.secondary) }
+                                    if batch.failedCount>0 { Text("\(batch.failedCount) not verified").font(.caption2).foregroundStyle(.secondary) }
+                                } else if fastCrop.running { ProgressView("Preparing crop queue") }
+                                else if let issue = fastCrop.issue { Text(issue).font(.caption).foregroundStyle(.secondary) }
                             }
                         }
                     }
@@ -4497,21 +4682,58 @@ struct EditorView: View {
     private var startHome: some View {
         StudioStart(photos: { importFromHome(photos: true) }, files: { importFromHome(photos: false) },
                     studio: openPhotoStudioFromHome, projects: openProjects,
-                    settings: { showSettings = true }, fastCrop: { showFastCrop = true }, taskControl: { workspaceTaskButton })
+                    settings: { showSettings = true }, fastCrop: { showFastCrop = true }, cropQueueLabel: cropQueueLabel, taskControl: { workspaceTaskButton })
             .disabled(desk.busy != nil)
+            .safeAreaInset(edge:.bottom) {
+                if desk.isProjectOpen && desk.project.clips.isEmpty {
+                    firstImportStatus
+                }
+            }
     }
 
-    private func openPhotoStudioFromHome() {
+    @ViewBuilder private var firstImportStatus: some View {
+        if desk.scanStatus != nil || desk.pendingImport != nil || desk.scanNotice != nil {
+            VStack(alignment:.leading,spacing:8) {
+                if let progress = desk.scanStatus {
+                    EditorTaskBar(title:progress.title,completed:progress.completed,total:progress.total,cancel:desk.cancelScan)
+                }
+                if let batch = desk.pendingImport {
+                    HStack {
+                        Button("Add to timeline · \(batch.assets.count)",systemImage:"plus.circle") {
+                            Task { await desk.applyPreparedImport(expectedID:batch.id) }
+                        }.buttonStyle(.borderedProminent).disabled(desk.busy != nil)
+                            .accessibilityIdentifier("home.import.commit")
+                        Spacer(minLength:4)
+                        Button("Discard import",systemImage:"xmark",action:desk.discardPreparedImport)
+                            .buttonStyle(.bordered).disabled(desk.busy != nil)
+                    }
+                }
+                if let notice = desk.scanNotice {
+                    HStack {
+                        Text(notice).font(.caption).foregroundStyle(.secondary)
+                        Spacer(minLength:4)
+                        Button("Dismiss", action: desk.clearScanNotice).frame(minHeight:44)
+                    }
+                }
+            }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
+                .background(palette.ground)
+                .accessibilityIdentifier("home.import.status")
+        }
+    }
+
+    private func openPhotoStudioFromHome() { openPhotoStudio(StudioRequest()) }
+
+    private func openPhotoStudio(_ request: StudioRequest) {
         if desk.isProjectOpen {
-            studio = StudioRequest()
+            studio = request
         } else {
             Task {
-                // Both paths to Home expose the same optional add-to-timeline
-                // feature; don't publish an empty draft just by opening the studio.
+                // Home, the library and Fast Crop get the same explicit save
+                // destination. Entering the studio alone never creates a draft.
                 await desk.newProject(persistEmpty: false)
                 guard desk.isProjectOpen else { return }
                 showHomeWhenClosed = false
-                studio = StudioRequest()
+                studio = request
             }
         }
     }
@@ -4582,12 +4804,13 @@ struct EditorView: View {
 
     private var projectsHome: some View {
         ProjectLibrary(drafts: desk.drafts, busy: desk.busy,
+                       interruptedProjectID: desk.interruptedProjectID,
                        newProject: { Task { await desk.newProject() } },
                        home: returnHomeFromProjects,
                        settings: { showSettings = true },
                        delete: { id in Task { await desk.deleteProject(id) } },
                        open: { id in Task { await desk.openProject(id) } },
-                       studio: { studio = StudioRequest() },
+                       studio: openPhotoStudioFromHome,
                        refresh: { desk.refreshDrafts() },
                        backup: { draft in Task { await desk.requestBackupCheck(draft) } },
                        restoreBackup: { url in Task { await desk.restoreBackup(url) } },
@@ -4803,7 +5026,7 @@ struct EditorView: View {
                                 ProcessInfo.processInfo.arguments.contains("--angel-gesture-ui-test") &&
                                 desk.project.clips.contains(where: {
                                     $0.id.uuidString == "80000000-0000-0000-0000-000000000001"
-                                }) ? "gesture-fixture" : ""
+                                }) ? "gesture-fixture" : desk.pickerTestIdentity
                             ))
 #endif
 
@@ -4895,11 +5118,30 @@ struct EditorView: View {
         pickingFiles = true
     }
 
+    private func consumePhotosAfterDismissal() {
+        guard !pickingPhotos, !photosItems.isEmpty else { return }
+        let items = photosItems
+        let epoch = pickerEpoch
+        let intent = firstImportIntent
+        pickerEpoch = nil; firstImportIntent = nil
+        photosItems = []
+        guard let epoch, desk.workspaceEpoch == epoch, desk.isProjectOpen else { return }
+        Task { @MainActor in
+            // Let the dismissed controller's presentation transaction finish
+            // before starting provider reads or changing the workspace.
+            await Task.yield()
+            guard desk.workspaceEpoch == epoch, desk.isProjectOpen else { return }
+            await desk.preparePhotos(items, firstImport: intent)
+        }
+    }
+
     private func openPhotos(fromHome: Bool = false) {
         guard desk.canPrepareImport else {
             desk.note = "Finish or dismiss the current import or source scan first."
             return
         }
+        guard !pickingPhotos else { return }
+        photosItems = []
         pickerEpoch = desk.workspaceEpoch
         firstImportIntent = fromHome ? desk.firstImportIntent() : nil
         pickingPhotos = true

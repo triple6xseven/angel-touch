@@ -74,6 +74,17 @@ actor SoundShelfStore {
         try await run { try $0.verifiedURL(item) }
     }
 
+    /// Keep the library lease across the synchronous main-actor preference
+    /// commit, so another window cannot delete a requested sound in the gap.
+    func commitPlaylistAddition(_ commit: @escaping @MainActor @Sendable (Set<UUID>) throws -> Data) async throws -> Data {
+        try await run { storage in
+            defer { withExtendedLifetime(storage) {} }
+            let available = Set(try storage.snapshot().items.map(\.id))
+            try Task.checkCancellation()
+            return try await commit(available)
+        }
+    }
+
     private func run<Value: Sendable>(_ operation: @escaping @Sendable (SoundShelfStorage) async throws -> Value)
         async throws -> Value {
         try Task.checkCancellation()

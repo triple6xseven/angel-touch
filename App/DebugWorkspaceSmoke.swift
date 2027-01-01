@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #if DEBUG
 import Foundation
+import AVFoundation
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
@@ -171,6 +172,74 @@ enum DebugWorkspaceSmoke {
             throw Failure(detail: "Thumbnail or workspace analysis modified a source file.")
         }
 
+        // Reopening older photo drafts must not require the original
+        // generated 3-second preview proxy to survive an update. Exercise
+        // real missing and corrupt files without altering source or draft.
+        let originalURL = try MediaPipeline.mediaURL(for: still)
+        let proxyURL = originalURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("still.mov")
+        let archived = Project(assets: [still], clips: [Clip(assetID: still.id, sourceDurationTicks: 1200)],
+                               canvasWidth: 180, canvasHeight: 360)
+        let draftID = UUID().uuidString
+        try WorkspaceProjects.save(archived, id: draftID, root: root)
+        let savedPath = try WorkspaceProjects.url(for: draftID, root: root)
+        let savedBytes = try Data(contentsOf: savedPath)
+        let reopened = try WorkspaceProjects.readDocument(draftID, root: root)
+        let plateRoot = root.appendingPathComponent("generated-plate",isDirectory:true)
+        try fm.createDirectory(at:plateRoot,withIntermediateDirectories:false)
+        let plate = plateRoot.appendingPathComponent("black-v1.mov")
+        try Data().write(to:plate) // old interrupted cache, not a user source
+        try fm.removeItem(at: proxyURL)
+        func verifyRecoveredFrame() async throws {
+            let prepared = try await MediaPipeline.prepare(reopened.activeProject, debugGeneratedPlateRoot:plateRoot)
+            let item = prepared.makePlayerItem()
+            let generator = AVAssetImageGenerator(asset: item.asset)
+            generator.videoComposition = item.videoComposition
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            let frame = try await generator.image(at: CMTime(value: 600, timescale: 600)).image
+            let upper = try pixel(frame, x: frame.width/2, y: frame.height/4)
+            let lower = try pixel(frame, x: frame.width/2, y: frame.height*3/4)
+            guard upper.r > 150, upper.r > upper.b + 70,
+                  lower.b > 150, lower.b > lower.r + 70,
+                  try Data(contentsOf: originalURL) == originals[1],
+                  try Data(contentsOf: savedPath) == savedBytes else {
+                throw Failure(detail: "Recovered legacy photo preview lost pixels or modified saved bytes.")
+            }
+        }
+        try await verifyRecoveredFrame()
+        guard !fm.fileExists(atPath: proxyURL.path) else {
+            throw Failure(detail: "Recovery unexpectedly modified the project-owned proxy.")
+        }
+        let corruptProxy = Data("corrupt preview proxy".utf8)
+        try corruptProxy.write(to: proxyURL)
+        try await verifyRecoveredFrame()
+        guard try Data(contentsOf: proxyURL) == corruptProxy else {
+            throw Failure(detail: "Recovery overwrote a pre-existing damaged preview.")
+        }
+        // Same shared cache affects a fresh video project even if the user's
+        // real source is intact. Verify actual black gap and picture pixels.
+        let repairedPlate = try Data(contentsOf:plate)
+        guard !repairedPlate.isEmpty else { throw Failure(detail:"Zero-byte generated plate did not recover.") }
+        try Data("invalid generated plate".utf8).write(to:plate,options:.atomic)
+        let videoProject = Project(assets:[video],clips:[Clip(assetID:video.id,sourceDurationTicks:1200,timelineStartTicks:600)],
+                                   canvasWidth:320,canvasHeight:180)
+        let fresh = try await MediaPipeline.prepare(videoProject,debugGeneratedPlateRoot:plateRoot)
+        let item = fresh.makePlayerItem()
+        let generator = AVAssetImageGenerator(asset:item.asset)
+        generator.videoComposition = item.videoComposition
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let gap = try await generator.image(at:CMTime(value:300,timescale:600)).image
+        let black = try pixel(gap,x:gap.width/2,y:gap.height/2)
+        let picture = try await generator.image(at:CMTime(value:900,timescale:600)).image
+        let mint = try pixel(picture,x:606*picture.width/640,y:326*picture.height/360)
+        guard black.r < 30,black.g < 30,black.b < 30,
+              mint.g > 130,mint.g > mint.r+35,mint.b > mint.r+25,
+              try Data(contentsOf:MediaPipeline.mediaURL(for:video)) == originals[0],
+              try Data(contentsOf:plate) != Data("invalid generated plate".utf8) else {
+            throw Failure(detail:"A damaged shared plate blocked fresh video or changed its decoded pixels.")
+        }
+
         // Remove only the generated uncommitted fixture and show that its
         // previous thumbnail cannot bypass a fresh source identity check.
         try MediaPipeline.discardUncommittedImport(video)
@@ -185,7 +254,7 @@ enum DebugWorkspaceSmoke {
                       videoThumb.width, videoThumb.height, portrait.width, portrait.height,
                       guide.timelineTicks.count, bpm,
                       zoom.x(forTick: p.timelineStartTicks) - zoom.x(forTick: endV), marks.count, thumbnailMS) +
-            " | PROJECT_COVER_V1: actual video cover \(videoCover.width)×\(videoCover.height), EXIF still \(portraitCover.width)×\(portraitCover.height), fine stripe pixels preserved and cheap timeline cache unchanged." + " | " + ruler
+            " | PROJECT_COVER_V1: actual video cover \(videoCover.width)×\(videoCover.height), EXIF still \(portraitCover.width)×\(portraitCover.height), fine stripe pixels preserved and cheap timeline cache unchanged." + " | LEGACY_PHOTO_PROXY_V1: actual flat draft reopened with missing and corrupt preview; decoded red/blue frame, original/draft/proxy bytes unchanged. | SHARED_PLATE_RECOVERY_V1: actual zero-byte plate and invalid movie cache repaired, old photo and fresh video frame pixels verified, black gap and source bytes intact. | " + ruler
     }
 
     private struct RGB: Equatable { let r, g, b: Int }
