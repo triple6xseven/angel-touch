@@ -40,7 +40,7 @@ jobs:
           cat /tmp/director-stale-before.log
           grep -E 'Test Case .*testReanalysisCannotReuseObsoleteShotReasonsOrScores.*failed' /tmp/director-stale-before.log
           test "$(grep -c 'XCTAssertThrowsError failed: did not throw error' /tmp/director-stale-before.log)" -eq 6
-          git -c safe.directory="$PWD" restore --source=HEAD -- Sources/EditingCore/EditingDirector.swift Sources/EditingCore/DirectorRhythmPlanner.swift Tests/EditingCoreTests/DirectorRhythmPlannerTests.swift Tests/EditingCoreTests/DirectorRhythmReviewTests.swift
+          git -c safe.directory="$PWD" restore --source=HEAD -- Sources/EditingCore/EditingDirector.swift Sources/EditingCore/DirectorRhythmPlanner.swift Tests/EditingCoreTests/DirectorRhythmPlannerTests.swift Tests/EditingCoreTests/DirectorRhythmReviewTests.swift Sources/EditingCore/BatchCutoutDiskStore.swift
           git -c safe.directory="$PWD" diff --exit-code
       - name: Reproduce impossible alpha support on previous journal
         run: |
