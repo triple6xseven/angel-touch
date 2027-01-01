@@ -59,10 +59,29 @@ public struct VisionCueRuler: Equatable, Sendable {
         return spans.indices.contains(next) ? spans[next].id:nil
     }
 
-    public func hit(fraction:Double)->UUID? {
-        guard fraction.isFinite,fraction>=0,fraction<1 else{return nil}
-        let length=range.upperBound-range.lowerBound
-        guard let offset=Int64(exactly:(fraction*Double(length)).rounded(.down)),offset<length else{return nil}
-        return uniqueRow(at:range.lowerBound+offset)
+    /// One half-open point geometry for both the drawn band and hit testing.
+    /// Work in local offsets before conversion to avoid losing small intervals
+    /// at large absolute source ticks. A band unrepresentable in points is absent.
+    public func bounds(of span: Span, width: Double) -> Range<Double>? {
+        guard width.isFinite, width > 0, span.range.lowerBound >= range.lowerBound,
+              span.range.upperBound <= range.upperBound else { return nil }
+        let length = Double(range.upperBound - range.lowerBound)
+        let lower = Double(span.range.lowerBound - range.lowerBound) / length * width
+        let upper = Double(span.range.upperBound - range.lowerBound) / length * width
+        guard lower < upper else { return nil }
+        return lower..<upper
     }
+
+    public func hit(position: Double, width: Double) -> UUID? {
+        guard position.isFinite, width.isFinite, width > 0, position >= 0, position < width else { return nil }
+        var match: UUID?
+        for span in spans {
+            guard let bounds = bounds(of: span, width: width), bounds.contains(position) else { continue }
+            guard match == nil else { return nil }
+            match = span.id
+        }
+        return match
+    }
+
+    public func hit(fraction: Double) -> UUID? { hit(position: fraction, width: 1) }
 }

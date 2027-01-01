@@ -16,10 +16,10 @@ struct VisionCaptionStrip: View {
                     ZStack(alignment:.leading) {
                         RoundedRectangle(cornerRadius:7).fill(VisionChrome.raised)
                         ForEach(ruler.spans) { span in
-                            let length=Double(sourceRange.upperBound-sourceRange.lowerBound)
-                            let w=area.size.width*Double(span.range.upperBound-span.range.lowerBound)/length
-                            let x=area.size.width*Double(span.range.lowerBound-sourceRange.lowerBound)/length
-                            RoundedRectangle(cornerRadius:4)
+                            if let bounds = ruler.bounds(of: span, width: Double(area.size.width)) {
+                                let w = CGFloat(bounds.upperBound - bounds.lowerBound)
+                                let x = CGFloat(bounds.lowerBound)
+                                RoundedRectangle(cornerRadius:4)
                                 .fill(VisionChrome.accent.opacity(selected==span.id ? 0.9:0.45))
                                 .overlay {
                                     if w>54 { Text(span.text).font(.caption2).lineLimit(1).padding(2) }
@@ -27,9 +27,10 @@ struct VisionCaptionStrip: View {
                                 .overlay { RoundedRectangle(cornerRadius:4).strokeBorder(
                                     span.clipped ? .orange : selected==span.id ? .white : .clear) }
                                 .frame(width:w,height:max(1,area.size.height-8)).offset(x:x)
+                            }
                         }
                     }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onEnded {
-                        selected=ruler.hit(fraction:Double($0.location.x/max(1,area.size.width)))
+                        selected = ruler.hit(position: Double($0.location.x), width: Double(area.size.width))
                     })
                 }.frame(height:44).accessibilityLabel("Cue intervals on source clock")
                  .accessibilityIdentifier("vision.caption.ruler")

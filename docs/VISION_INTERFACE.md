@@ -190,3 +190,5 @@ at a duplicate fixture-local audio declaration; the owner retains that
 repair. Do not mount or dispatch this review until the current main is
 qualified, the Mac lane clears and the host patch is rechecked against
 the final base. No production integration, release or native proof.
+
+The cue ruler uses the same forward half-open point bounds to draw and hit-test each band. Exact adjacent joints select the right cue, immediately preceding points select the left, and gaps/overlaps abstain. No player or ASR timing is inferred.
