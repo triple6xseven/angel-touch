@@ -1001,3 +1001,15 @@
 "Choose missing photos again" = "Choose missing photos again";
 "Check selected replacements" = "Check selected replacements";
 "%lld / %lld resolved" = "%lld / %lld resolved";
+"Review photo before saving" = "Review photo before saving";
+"Review photo %lld" = "Review photo %lld";
+"Original only" = "Original only";
+"Compare" = "Compare";
+"Review display" = "Review display";
+"Preview unavailable for this local photo" = "Preview unavailable for this local photo";
+"Preparing preview" = "Preparing preview";
+"Previous photo" = "Previous photo";
+"Next photo" = "Next photo";
+"Review only. Originals and saved copies are unchanged." = "Review only. Originals and saved copies are unchanged.";
+"Review crops" = "Review crops";
+"Review %lld photos" = "Review %lld photos";

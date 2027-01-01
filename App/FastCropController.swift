@@ -13,7 +13,19 @@ final class FastCropController: ObservableObject {
     @Published private(set) var running=false
     @Published private(set) var saving=false
     @Published var issue:String?
-    private let store=FastCropStore()
+    private let store:FastCropStore
+    init() {
+#if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--angel-fast-crop-review-ui-test") {
+            // Disposable fixture has its own queue, never read or replace a
+            // real batch even if this launch argument is used on a device.
+            let root=FileManager.default.temporaryDirectory.appendingPathComponent("crop-review-"+UUID().uuidString,isDirectory:true)
+            store=FastCropStore(root:root)
+            return
+        }
+#endif
+        store=FastCropStore()
+    }
     private var operation:Task<Void,Never>?
     private enum Input { case picker(PhotosPickerItem), recent(String) }
     private var pending:[UUID:Input]=[:]
@@ -275,6 +287,25 @@ final class FastCropController: ObservableObject {
         }
     }
 
+#if DEBUG
+    func debugInstallReviewFixture() async throws {
+        guard ProcessInfo.processInfo.arguments.contains("--angel-fast-crop-review-ui-test") else { throw FastCropStore.Issue.invalid }
+        batch=try await store.debugReviewFixture()
+        files=try await store.publicFiles()
+        loaded=true
+    }
+#endif
+
+    var canReview:Bool { operation==nil && !running && !saving && batch != nil }
+
+    func review(_ id:UUID,expected:FastCropBatch) async throws->FastCropReviewFrame {
+        guard canReview,batch==expected else { throw FastCropStore.Issue.invalid }
+        let frame=try await store.review(id,expected:expected)
+        try Task.checkCancellation()
+        guard canReview,batch==expected,frame.id==id else { throw FastCropStore.Issue.invalid }
+        return frame
+    }
+
     func openSource(_ id:UUID,handler:@escaping (URL)->Void) {
         Task { [self] in
             do { if let url=try await store.sourceFile(id) { handler(url) } }
@@ -297,6 +328,7 @@ struct FastCropPanel: View {
     @State private var recentEpoch=UUID()
     @State private var recentTask:Task<Void,Never>?
 
+    @State private var reviewRequest:FastCropReviewRequest?
     @State private var confirmClear=false
     @State private var confirmEdit=false
     @State private var confirmedEditIDs:[UUID]=[]
@@ -319,6 +351,14 @@ struct FastCropPanel: View {
                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         Text("Safe borders only. Uncertain images are left unchanged.")
                             .font(.caption).foregroundStyle(.secondary)
+                        if queue.canReview,let first=batch.reviewableIDs.first {
+                            Button {
+                                reviewRequest=FastCropReviewRequest(batch:batch,start:first)
+                            } label: {
+                                Label("Review \(batch.reviewableIDs.count) photos",systemImage:"eye")
+                                    .frame(maxWidth:.infinity,minHeight:44)
+                            }.buttonStyle(.bordered).accessibilityIdentifier("fastcrop.review.all")
+                        }
                         HStack(spacing:8) {
                             if queue.running {
                                 Button("Pause",systemImage:"pause.fill") { queue.pause() }.buttonStyle(.bordered)
@@ -423,6 +463,9 @@ struct FastCropPanel: View {
                 .navigationTitle("Fast crop").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done") { dismiss() } } }
         }
+        .sheet(item:$reviewRequest) { request in
+            FastCropReviewPanel(queue:queue,request:request)
+        }
         .confirmationDialog("Edit selected originals in Photos?",isPresented:$confirmEdit,titleVisibility:.visible) {
             Button("Edit \(confirmedEditIDs.count) screenshots") { queue.editOriginals(confirmed:confirmedEditIDs) }
             Button("Cancel",role:.cancel){}
@@ -517,13 +560,21 @@ struct FastCropPanel: View {
     private func row(index:Int,item:FastCropBatch.Item)->some View {
         HStack(spacing:8) {
             Text(String(format:"%02d",index+1)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            VStack(alignment:.leading,spacing:3) {
-                Text(title(item.phase)).font(.subheadline.weight(.medium))
-                if let w=item.sourceWidth,let h=item.sourceHeight,let r=item.crop {
-                    Text("\(w)×\(h) → \(r.width)×\(r.height)").font(.caption2.monospacedDigit())
-                }
+            if queue.canReview,let batch=queue.batch,batch.reviewableIDs.contains(item.id) {
+                Button {
+                    reviewRequest=FastCropReviewRequest(batch:batch,start:item.id)
+                } label: {
+                    HStack(spacing:6) {
+                        rowDetails(item)
+                        Spacer(minLength:0)
+                        Image(systemName:"eye").foregroundStyle(palette.mint)
+                    }.frame(minHeight:44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("Review photo before saving")
+                    .accessibilityIdentifier("fastcrop.review.row.\(index+1)")
+            } else {
+                rowDetails(item)
+                Spacer(minLength:0)
             }
-            Spacer(minLength:0)
             if let file=queue.files[item.id] {
                 ShareLink(item:file) { Image(systemName:"square.and.arrow.up").frame(width:44,height:44) }
                     .accessibilityLabel("Share cropped copy")
@@ -535,6 +586,15 @@ struct FastCropPanel: View {
                 .accessibilityLabel("Edit original copy manually")
             }
         }.padding(8).background(palette.raised,in:RoundedRectangle(cornerRadius:10))
+    }
+
+    private func rowDetails(_ item:FastCropBatch.Item)->some View {
+        VStack(alignment:.leading,spacing:3) {
+            Text(title(item.phase)).font(.subheadline.weight(.medium))
+            if let w=item.sourceWidth,let h=item.sourceHeight,let r=item.crop {
+                Text("\(w)×\(h) → \(r.width)×\(r.height)").font(.caption2.monospacedDigit())
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading)
     }
 
     private func title(_ status:FastCropBatch.Phase)->LocalizedStringKey {

@@ -120,6 +120,29 @@ final class FastCropBatchTests:XCTestCase {
         XCTAssertEqual(batch,snapshot)
     }
 
+    func testReviewNavigationSkipsUnownedAndSavingWithoutWrap() throws {
+        var batch=try XCTUnwrap(FastCropBatch(count:7))
+        let ids=batch.items.map(\.id)
+        for id in [ids[0],ids[2],ids[3],ids[4],ids[6]] { XCTAssertTrue(batch.markStaged(id,bytes:100)) }
+        XCTAssertTrue(batch.markCropped(ids[0],rect:.init(x:0,y:0,width:40,height:30),width:40,height:40))
+        XCTAssertTrue(batch.markNoBorder(ids[2]))
+        XCTAssertTrue(batch.markFailed(ids[3]))
+        XCTAssertTrue(batch.markCropped(ids[4],rect:.init(x:0,y:0,width:40,height:30),width:40,height:40))
+        XCTAssertTrue(batch.beginSaving([ids[4]]))
+        XCTAssertTrue(batch.markFailed(ids[5]))
+        XCTAssertEqual(batch.reviewableIDs,[ids[0],ids[2],ids[3],ids[6]])
+        XCTAssertEqual(batch.reviewNeighbor(of:ids[0],direction:1),ids[2])
+        XCTAssertEqual(batch.reviewNeighbor(of:ids[3],direction:1),ids[6])
+        XCTAssertEqual(batch.reviewNeighbor(of:ids[6],direction:-1),ids[3])
+        XCTAssertNil(batch.reviewNeighbor(of:ids[0],direction:-1))
+        XCTAssertNil(batch.reviewNeighbor(of:ids[6],direction:1))
+        XCTAssertNil(batch.reviewNeighbor(of:ids[1],direction:1))
+        XCTAssertNil(batch.reviewNeighbor(of:ids[2],direction:0))
+        XCTAssertNil(batch.reviewNeighbor(of:ids[2],direction:Int.max))
+        batch.recoverInterruptedSave()
+        XCTAssertEqual(batch.reviewableIDs,[ids[0],ids[2],ids[3],ids[4],ids[6]])
+    }
+
     func testSavingOnlyValidCropsAndAtomicTransition()throws {
         var batch=try XCTUnwrap(FastCropBatch(count:2));let a=batch.items[0].id,b=batch.items[1].id
         XCTAssertTrue(batch.markStaged(a,bytes:100));XCTAssertTrue(batch.markStaged(b,bytes:100))

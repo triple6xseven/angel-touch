@@ -44,6 +44,17 @@ public struct FastCropBatch: Codable, Equatable, Sendable {
         items.filter { $0.phase == .failed && $0.bytes == 0 && $0.crop == nil &&
             $0.sourceWidth == nil && $0.sourceHeight == nil }.map(\.id)
     }
+    /// Review only locally owned, non-writing rows. No provider re-fetch
+    /// or Photos mutation is implied by navigating this list.
+    public var reviewableIDs:[UUID] {
+        items.filter { $0.bytes>0 && $0.phase != .awaitingSource && $0.phase != .saving }.map(\.id)
+    }
+    public func reviewNeighbor(of id:UUID,direction:Int)->UUID? {
+        guard direction == -1 || direction == 1 else { return nil }
+        let ids=reviewableIDs
+        guard let index=ids.firstIndex(of:id),ids.indices.contains(index+direction) else { return nil }
+        return ids[index+direction]
+    }
     public var readyIDs: [UUID] { items.filter { $0.phase == .cropped }.map(\.id) }
     public var stagedIDs: [UUID] { items.filter { $0.phase == .staged }.map(\.id) }
     public var awaitingIDs: [UUID] { items.filter { $0.phase == .awaitingSource }.map(\.id) }

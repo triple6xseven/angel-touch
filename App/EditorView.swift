@@ -3027,6 +3027,13 @@ struct EditorView: View {
         .task {
 #if DEBUG
             let startupTest = ProcessInfo.processInfo.arguments
+            if startupTest.contains("--angel-fast-crop-review-ui-test") {
+                do {
+                    try await fastCrop.debugInstallReviewFixture()
+                    showFastCrop=true
+                } catch { desk.note="Fast crop review fixture failed: "+error.localizedDescription }
+                return
+            }
             if startupTest.contains("--angel-activity-dock-ui-test") {
                 // Dedicated disposable fixture: do not wait for unrelated
                 // restored crop jobs or the generated video encoder.

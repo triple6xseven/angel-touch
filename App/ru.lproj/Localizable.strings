@@ -1001,3 +1001,15 @@
 "Choose missing photos again" = "Выбрать недостающие фото";
 "Check selected replacements" = "Проверить выбранные фото";
 "%lld / %lld resolved" = "Обработано %lld из %lld";
+"Review photo before saving" = "Проверить фото перед сохранением";
+"Review photo %lld" = "Проверка фото %lld";
+"Original only" = "Только оригинал";
+"Compare" = "Сравнить";
+"Review display" = "Режим сравнения";
+"Preview unavailable for this local photo" = "Предпросмотр этого локального фото недоступен";
+"Preparing preview" = "Подготовка предпросмотра";
+"Previous photo" = "Предыдущее фото";
+"Next photo" = "Следующее фото";
+"Review only. Originals and saved copies are unchanged." = "Только просмотр. Оригиналы и сохранённые копии не изменяются.";
+"Review crops" = "Проверка обрезки";
+"Review %lld photos" = "Проверить фото: %lld";
