@@ -24,22 +24,33 @@ final class PickerStabilizationTests: XCTestCase {
     }
 
     private func choose(_ kind: String, multiple: Bool, app: XCUIApplication) -> Bool {
-        // PhotosUI labels media cells by type; use the actual cell, never a
-        // Home card with the word 'Photo' in its label.
-        let match = NSPredicate(format:"label CONTAINS[c] %@", kind)
+        // iOS 26 exposes PhotosUI thumbnails as Image rather than Cell or
+        // Button (Build303's three retained accessibility trees). Restrict
+        // that route to actual grid leaves; never tap a Home card or the
+        // aggregate grid container whose label also lists media types.
+        let match = NSPredicate(format:"label BEGINSWITH[c] %@", kind + ",")
+        let images = app.images.matching(identifier:"PXGGridLayout-Info").matching(match)
         let cells = app.cells.matching(match)
-        let buttons = app.buttons.matching(NSPredicate(format:"label BEGINSWITH[c] %@ OR label CONTAINS[c] %@",
-                                                       kind + ",", ", " + kind + ","))
+        let buttons = app.buttons.matching(match)
+        let candidates = [images.firstMatch, cells.firstMatch, buttons.firstMatch]
+        func visibleChoice() -> XCUIElement? {
+            candidates.first { $0.exists && $0.isHittable }
+        }
         guard wait("System Photos picker did not expose a selectable \(kind)",app:app,{
-            cells.firstMatch.exists && cells.firstMatch.isHittable ||
-            buttons.firstMatch.exists && buttons.firstMatch.isHittable
-        }) else { return false }
-        let choice = cells.firstMatch.exists && cells.firstMatch.isHittable ? cells.firstMatch : buttons.firstMatch
+            visibleChoice() != nil
+        }), let choice = visibleChoice() else { return false }
         choice.tap()
         if multiple {
-            let add = app.navigationBars.buttons.matching(NSPredicate(format:"label BEGINSWITH[c] 'Add'")).firstMatch
-            guard wait("System picker Add is unavailable",app:app,{ add.exists && add.isHittable && add.isEnabled }) else {return false}
-            add.tap()
+            // iOS 26 has a Done button (disabled before selection); earlier
+            // PhotosUI versions expose Add. Require a live, enabled native
+            // navigation action, not an arbitrary coordinate or app control.
+            let confirmation = NSPredicate(format:"label ==[c] 'Done' OR label BEGINSWITH[c] 'Add'")
+            let pickerBars = app.navigationBars.containing(.button, identifier:"Cancel")
+            let confirm = pickerBars.buttons.matching(confirmation).firstMatch
+            guard wait("System picker confirmation is unavailable",app:app,{
+                confirm.exists && confirm.isHittable && confirm.isEnabled
+            }) else {return false}
+            confirm.tap()
         }
         return true
     }
