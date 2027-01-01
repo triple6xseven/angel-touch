@@ -37,14 +37,17 @@ func soundIssue(_ error: Error) -> String {
 struct SoundShelfInsertion: Sendable {
     let insert: @MainActor @Sendable (URL) async throws -> Void
     let insertBatch: (@MainActor @Sendable ([URL]) async throws -> Void)?
+    let destination: (@MainActor @Sendable () -> SoundTimelineDestination?)?
     init(_ insert: @escaping @MainActor @Sendable (URL) async throws -> Void) {
         self.insert = insert
         insertBatch = nil
+        destination = nil
     }
-    init(insert: @escaping @MainActor @Sendable (URL) async throws -> Void,
+    init(destination: @escaping @MainActor @Sendable () -> SoundTimelineDestination?, insert: @escaping @MainActor @Sendable (URL) async throws -> Void,
          insertBatch: @escaping @MainActor @Sendable ([URL]) async throws -> Void) {
         self.insert = insert
         self.insertBatch = insertBatch
+        self.destination = destination
     }
 }
 

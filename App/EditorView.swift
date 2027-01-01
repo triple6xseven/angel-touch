@@ -3770,7 +3770,10 @@ struct EditorView: View {
     private var soundInsertion: SoundShelfInsertion? {
         guard desk.isProjectOpen,let sequenceID=desk.activeSequenceID else{return nil}
         let epoch=desk.workspaceEpoch
-        return SoundShelfInsertion(insert:{ [weak host=desk] url in
+        return SoundShelfInsertion(destination:{ [weak host=desk] in
+            guard let host,host.isProjectOpen,host.workspaceEpoch==epoch,host.activeSequenceID==sequenceID else{return nil}
+            return SoundTimelineDestination(project:host.project)
+        },insert:{ [weak host=desk] url in
             guard let host else{throw CancellationError()}
             try await host.importShelfSound(url,epoch:epoch,sequenceID:sequenceID)
         },insertBatch:{ [weak host=desk] urls in

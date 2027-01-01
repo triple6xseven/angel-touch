@@ -28,6 +28,29 @@ final class SoundTimelineAdmissionTests: XCTestCase {
         }
     }
 
+    func testAppendPreviewWarnsOnlyForPicturelessTail() throws {
+        let picture=MediaAsset(filename:"clip.mov",kind:.video,durationTicks:18_000)
+        let video=Clip(assetID:picture.id,sourceDurationTicks:18_000)
+        let songs=try (1...2).map { n in
+            try SoundShelf.Item(id:UUID(),title:"Song \(n)",duration:60,bytes:20,fileExtension:"wav",digest:Data(repeating:UInt8(n),count:32))
+        }
+        let batch=try SoundTimelineAdmission(songs)
+        let preview=try XCTUnwrap(SoundTimelineDestination(project:Project(assets:[picture],clips:[video])).preview(batch))
+        XCTAssertEqual(preview.audioEndTicks,72_000)
+        XCTAssertEqual(preview.picturelessTailTicks,54_000)
+        let audio=MediaAsset(filename:"old.wav",kind:.audio,durationTicks:12_000)
+        let bed=Clip(assetID:audio.id,sourceDurationTicks:12_000,timelineStartTicks:3_000,track:1,playbackSpeed:.double)
+        let withBed=Project(assets:[picture,audio],clips:[video,bed])
+        let later=try XCTUnwrap(SoundTimelineDestination(project:withBed).preview(batch))
+        XCTAssertEqual(later.audioEndTicks,81_000)
+        XCTAssertEqual(later.picturelessTailTicks,63_000)
+        let short=try SoundTimelineAdmission([item(3)])
+        XCTAssertEqual(SoundTimelineDestination(project:withBed).preview(short)?.picturelessTailTicks,0)
+        XCTAssertEqual(SoundTimelineDestination(project:Project(assets:[audio],clips:[bed])).preview(batch)?.picturelessTailTicks,0)
+        let huge=SoundTimelineDestination(audioLaneEndTicks:Int64.max,pictureEndTicks:18_000)
+        XCTAssertNil(huge.preview(batch))
+    }
+
     func testOrderedAudioAppendIsOneHistoryEdgeAndLeavesOtherLanes() throws {
         let media=MediaAsset(filename:"current.wav",kind:.audio,durationTicks:1200)
         let picture=MediaAsset(filename:"clip.mov",kind:.video,durationTicks:600)

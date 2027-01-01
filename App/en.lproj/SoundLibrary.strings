@@ -135,3 +135,4 @@
 "Add %lld displayed sounds to timeline" = "Add %lld displayed sounds to timeline";
 "Adds independent copies in playlist order at the end of the audio lane. Undo once removes the batch." = "Adds independent copies in playlist order at the end of the audio lane. Undo once removes the batch.";
 "Filter to at most 12 sounds and 512 MiB to add them together." = "Filter to at most 12 sounds and 512 MiB to add them together.";
+"Audio may continue for about %lld s after the last picture. Trim on the timeline if needed." = "Audio may continue for about %lld s after the last picture. Trim on the timeline if needed.";

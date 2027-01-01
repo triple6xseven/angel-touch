@@ -99,6 +99,12 @@ struct SoundShelfView: View {
                                         .accessibilityIdentifier("sound.playlist.insertBatch")
                                     Text(soundText("Adds independent copies in playlist order at the end of the audio lane. Undo once removes the batch."))
                                         .font(.caption).foregroundStyle(.secondary)
+                                    if let preview=insertion?.destination?()?.preview(admitted), preview.picturelessTailTicks>0 {
+                                        let seconds=(preview.picturelessTailTicks-1)/Int64(Project.timescale)+1
+                                        Label(soundFormat("Audio may continue for about %lld s after the last picture. Trim on the timeline if needed.",seconds),systemImage:"info.circle")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                            .accessibilityIdentifier("sound.playlist.picturelessTail")
+                                    }
                                 } else {
                                     Text(soundText("Filter to at most 12 sounds and 512 MiB to add them together."))
                                         .font(.caption).foregroundStyle(.secondary)
