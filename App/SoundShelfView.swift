@@ -65,6 +65,7 @@ struct SoundShelfView: View {
     @State private var playlistSeed: UUID?
     @State private var managingPlaylists = false
     @State private var playlistRun: SoundPlaylistPlayback?
+    @State private var completionGate = SoundPlaylistCompletionGate()
 
     @State private var playlists: SoundPlaylists? = SoundPlaylists()
     private var allSounds: [Item] { catalogue.results(query: "", favorites: false, sort: .recent) }
@@ -229,8 +230,9 @@ struct SoundShelfView: View {
         }
         .onChange(of: playlistID) { _, _ in endPlaylist() }
         .onChange(of: player.finishedTicket) { _, ticket in
-            if let ticket { advancePlaylist(.forward, after: ticket, automatic: true) }
+            if let ticket { acceptPlaylistCompletion(ticket) }
         }
+        .onChange(of: job?.id) { _, _ in drainPlaylistCompletion() }
         .onChange(of: player.interruptionEpoch) { _, _ in endPlaylist() }
         .sheet(item: $details, onDismiss: { begin(.refresh) }) { selected in
             MediaDetailsSheet(library: selected, store: store).id(selected.revision)
@@ -327,7 +329,7 @@ struct SoundShelfView: View {
                       systemImage: playlistRun == nil ? "play.fill" : "stop.fill")
                     .font(.subheadline.weight(.medium)).frame(minHeight: 44)
             }.buttonStyle(.borderless)
-             .disabled(busy || (playlistRun == nil && playable.isEmpty))
+             .disabled(playlistRun == nil && (busy || playable.isEmpty))
              .accessibilityIdentifier("sound.playlist.play")
             Button { startPlaylist(list, shuffle: true) } label: {
                 Image(systemName: "shuffle").frame(width: 44, height: 44)
@@ -363,9 +365,51 @@ struct SoundShelfView: View {
     }
 
     private func endPlaylist() {
+        completionGate.cancel()
         playlistRun = nil
         player.endPlaylist()
         if let job, case .playlistPlay = job.work { activeWork?.cancel() }
+    }
+
+    /// Only read-only refresh and an ordinary favorite toggle are safe to
+    /// wait behind. An extremely short sound may also finish before its own
+    /// admitted play request clears; that exact admission is safe to drain.
+    private var completionWork: SoundPlaylistCompletionGate.Work {
+        if dropping { return .blocking }
+        guard let job else { return .idle }
+        switch job.work {
+        case .refresh, .favorite: return .catalogue
+        case .playlistPlay(_, let ticket, _):
+            return playlistRun?.ticket == ticket ? .catalogue : .blocking
+        default: return .blocking
+        }
+    }
+
+    private var completionPermitted: Bool {
+        guard let run = playlistRun, playlistMayPlay, !player.isPlaying,
+              player.audition?.isRepeating != true, player.id == run.ticket.soundID, playlistID == run.playlistID,
+              playlists?[run.playlistID]?.members == run.membership else { return false }
+        return true
+    }
+
+    private func acceptPlaylistCompletion(_ ticket: SoundPlaylistPlayback.Ticket) {
+        let outcome = completionGate.receive(ticket, current: playlistRun?.ticket,
+                                             permitted: completionPermitted, work: completionWork)
+        handleCompletion(outcome)
+    }
+
+    private func drainPlaylistCompletion() {
+        let outcome = completionGate.drain(current: playlistRun?.ticket,
+                                           permitted: completionPermitted, work: completionWork)
+        handleCompletion(outcome)
+    }
+
+    private func handleCompletion(_ outcome: SoundPlaylistCompletionGate.Decision) {
+        switch outcome {
+        case .ignore, .wait: break
+        case .stop: endPlaylist()
+        case .advance(let ticket): advancePlaylist(.forward, after: ticket, automatic: true)
+        }
     }
 
     private func advancePlaylist(_ direction: SoundPlaylistPlayback.Direction,
@@ -382,6 +426,7 @@ struct SoundShelfView: View {
             if automatic { endPlaylist() }
             return
         }
+        completionGate.cancel()
         playlistRun = run
         player.pause()
         begin(.playlistPlay(item, next, automatic: automatic))
