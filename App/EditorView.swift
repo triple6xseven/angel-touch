@@ -335,7 +335,11 @@ private final class CutDesk: ObservableObject {
         canUndo = false; canRedo = false
         undoImpact = nil; redoImpact = nil
         highlightReview = nil; captionReview = nil
-        pendingHighlights = nil; pendingCaptions = nil; pendingCrop = nil; scanNotice = nil; scanStatus = nil
+        pendingHighlights = nil; pendingCaptions = nil; pendingCrop = nil; scanNotice = nil
+        // Cancellation is cooperative. A provider may hold the global scan
+        // lane briefly after the old workspace closes; keep the reason
+        // visible in the new workspace instead of making Import look dead.
+        scanStatus = scanOperation == nil ? nil : MediaScanProgress(title:"Finishing cancellation of the previous media task")
         discardPreparedImport()
         captionTimeline = CaptionPreviewIndex(cues: [])
         beatResult = nil; beatNotice = nil
@@ -832,6 +836,21 @@ private final class CutDesk: ObservableObject {
         selectedID = clip.id
         seek(to: clip.timelineStartTicks)
     }
+    func retryPreview() async {
+        guard isProjectOpen,operation==nil,!project.clips.isEmpty else {return}
+        guard !backgroundRenderActive else {note="Finish or cancel the background export first.";return}
+        await run("Retrying preview") { [self] in
+            let snapshot=project,epoch=workspaceEpoch
+            let position=playheadTick() ?? selection?.timelineStartTicks ?? 0
+            let next=try await MediaPipeline.prepare(snapshot)
+            try Task.checkCancellation()
+            guard isProjectOpen,workspaceEpoch==epoch,project==snapshot else {throw CancellationError()}
+            prepared=next;seekToken=UUID();seekPending=false
+            player.replaceCurrentItem(with:next.makePlayerItem())
+            seek(to:min(length,max(0,position)))
+        }
+    }
+
     func seek(to ticks: Int64) {
         // The regular seek and Split here semantics stay unchanged. Beat
         // controls additionally wait for this precise seek to finish rather
@@ -1169,6 +1188,7 @@ private final class CutDesk: ObservableObject {
         }
     }
     func split() async {
+        guard !seekPending else {note=DeskError.seekInProgress.localizedDescription;return}
         guard let clip = selection else { return }
         let current = player.currentTime()
         await run("Splitting clip") { [self] in
@@ -2527,7 +2547,23 @@ private final class CutDesk: ObservableObject {
               queue.receipts.count == 2,queue.receipts.allSatisfy({ $0.snapshot == captured }),
               test.project.canvasWidth == 360,try Data(contentsOf:url) == bytes
         else { throw NSError(domain:"Angel.BackgroundMovieSmoke",code:2,userInfo:[NSLocalizedDescriptionKey:queue.issue ?? "Staged export host failed."]) }
-        return "EXPORT_RESUME_HOST_V1: explicit staged job starts once with old sequence snapshot; unavailable foreground rejects without mutation; render lease released. | BACKGROUND_MOVIE_SNAPSHOT_V1: actual independent 320×180 MP4 rendered while a real editor canvas edit to 360×200 succeeded, earlier snapshot receipt classified correctly, source bytes unchanged. No preview item replaced by export."
+        // A foreground export temporarily releases the decoder. Confirm a
+        // real restored seek ends on the paused playhead without editing.
+        let savedProject=test.project
+        let tick:Int64=720
+        test.seek(to:tick)
+        for _ in 0..<150 where test.seekPending || test.playheadTick() != tick {
+            try await Task.sleep(for:.milliseconds(40))
+        }
+        guard !test.seekPending,test.playheadTick()==tick else {throw DeskError.seekInProgress}
+        await test.exportMovie()
+        defer {for movie in test.movieExports { try? FileManager.default.removeItem(at:movie.url.deletingLastPathComponent()) }}
+        for _ in 0..<150 where test.seekPending || test.playheadTick() != tick {
+            try await Task.sleep(for:.milliseconds(40))
+        }
+        guard !test.seekPending,test.playheadTick()==tick,test.project==savedProject,
+              test.movieExports.count==1,try Data(contentsOf:url)==bytes else {throw DeskError.seekInProgress}
+        return "FOREGROUND_EXPORT_PLAYHEAD_V1: actual small foreground movie restores paused tick 720 and keeps the project/source unchanged. | EXPORT_RESUME_HOST_V1: explicit staged job starts once with old sequence snapshot; unavailable foreground rejects without mutation; render lease released. | BACKGROUND_MOVIE_SNAPSHOT_V1: actual independent 320×180 MP4 rendered while a real editor canvas edit to 360×200 succeeded, earlier snapshot receipt classified correctly, source bytes unchanged. No preview item replaced by export."
     }
 
     func debugBackgroundImport() async throws -> String {
@@ -2599,8 +2635,47 @@ private final class CutDesk: ObservableObject {
         }
         guard let canceledURL, !FileManager.default.fileExists(atPath: canceledURL.path),
               test.pendingImport == nil, test.project == before else { throw DeskError.selectionChanged }
+        // A provider can finish after cancellation, while the user has
+        // opened another project. Preserve the global draining indicator;
+        // never admit the old bytes to the new workspace or unlock early.
+        let draining=CutDesk(recordsLastProject:false)
+        await draining.newProject(persistEmpty:false)
+        var release:CheckedContinuation<Void,Never>?
+        var stagedURL:URL?
+        let oldOperation=Task { @MainActor in
+            await draining.prepareImport([fixture],title:"Held provider fixture") { source in
+                let asset=try await MediaPipeline.importFile(source)
+                do {
+                    try Task.checkCancellation()
+                    stagedURL=try MediaPipeline.mediaURL(for:asset)
+                    await withCheckedContinuation { release=$0 }
+                    return asset
+                } catch {
+                    try? MediaPipeline.discardUncommittedImport(asset)
+                    throw error
+                }
+            }
+        }
+        for _ in 0..<150 where release == nil {try await Task.sleep(for:.milliseconds(20))}
+        guard let continuation=release,let oldURL=stagedURL else {
+            oldOperation.cancel();release?.resume();await oldOperation.value
+            throw DeskError.selectionChanged
+        }
+        draining.closeProject()
+        await draining.newProject(persistEmpty:false)
+        let freshEpoch=draining.workspaceEpoch
+        let visibleDrain=draining.isProjectOpen && !draining.canPrepareImport &&
+            draining.scanStatus?.title == "Finishing cancellation of the previous media task"
+        continuation.resume();release=nil
+        await oldOperation.value
+        guard visibleDrain,draining.canPrepareImport,draining.scanStatus==nil,
+              draining.workspaceEpoch==freshEpoch,draining.project.clips.isEmpty,
+              draining.pendingImport==nil,!FileManager.default.fileExists(atPath:oldURL.path) else {
+            throw DeskError.selectionChanged
+        }
+        draining.closeProject()
         let first = try await debugFirstVideoImport()
-        return "BACKGROUND_IMPORT_V1: actual local media staged while unrelated canvas edit succeeded; current lane ends used, existing clip and original bytes unchanged, one Undo, discard and canceled staging removed only uncommitted copies. | " + first
+        return "IMPORT_DRAIN_UI_STATE_V1: held provider remains visible and blocks a second import until old work drains; stale source removed and new workspace unchanged. | BACKGROUND_IMPORT_V1: actual local media staged while unrelated canvas edit succeeded; current lane ends used, existing clip and original bytes unchanged, one Undo, discard and canceled staging removed only uncommitted copies. | " + first
     }
 
 
@@ -2764,6 +2839,7 @@ private final class CutDesk: ObservableObject {
             scanNotice = "Finish or cancel the source scan before rendering a full movie."
             return
         }
+        guard !seekPending else {note=DeskError.seekInProgress.localizedDescription;return}
         await run(captionStyle == nil ? "Rendering clean MP4" : "Rendering MP4 with captions") { [self] in
             guard let preview = prepared else { throw DeskError.empty }
             let plan: CaptionBurnPlan?
@@ -2773,13 +2849,14 @@ private final class CutDesk: ObservableObject {
                 plan = requested
             } else { plan = nil }
             let epoch = workspaceEpoch
-            let at = player.currentTime()
+            let at = playheadTick() ?? 0
             // Release the preview decoder before full-resolution rendering.
+            seekToken=UUID();seekPending=false
             player.replaceCurrentItem(with: nil)
             defer {
                 if isProjectOpen, workspaceEpoch == epoch {
                     player.replaceCurrentItem(with: preview.makePlayerItem())
-                    if at.isNumeric { player.seek(to: at) }
+                    seek(to:min(length,max(0,at)))
                 }
             }
             let render = try await MediaPipeline.prepare(project, fullResolutionStills: true)
@@ -3420,7 +3497,8 @@ struct EditorView: View {
                let asset=desk.asset(clip) {
                 desk.choose(clip); openFraming(clip,asset:asset)
             }
-            if ProcessInfo.processInfo.arguments.contains("--angel-slider-ui-test") {
+            if ProcessInfo.processInfo.arguments.contains("--angel-slider-ui-test") ||
+                ProcessInfo.processInfo.arguments.contains("--angel-export-stability-ui-test") {
                 do {
                     let file = try RetouchQualification.groupFixture()
                     sliderFixture = file
@@ -3619,7 +3697,7 @@ struct EditorView: View {
                                    seekPending: desk.seekPending,
                                    captions: showCaptions ? desk.captionTimeline : nil, style: captionStyle,
                                    seek: { seekTimeline($0) }, dismiss: { showFullscreenPreview = false },
-                                   zoom: $previewZoom)
+                                   retryPreview:{Task{await desk.retryPreview()}}, zoom: $previewZoom)
         }
         .onChange(of: desk.workspaceEpoch) { _, _ in
             showFullscreenPreview = false; showBeatWorkshop = false; previewZoom = .init()
@@ -3892,8 +3970,9 @@ struct EditorView: View {
         } label: {
             Image(systemName: "ellipsis.circle").font(.title2)
                 .frame(width: 44, height: 44).contentShape(Rectangle())
-                .foregroundStyle(readyExportLabel == nil ? Color.primary : palette.mint)
+                .foregroundStyle(Color.primary)
         }.buttonStyle(.plain).accessibilityLabel("Workspace menu")
+            .accessibilityValue(Text(readyExportLabel ?? ""))
             .accessibilityIdentifier("workspace.menu")
     }
 
@@ -4914,10 +4993,11 @@ struct EditorView: View {
         Menu {
             exportCommands
         } label: {
-            exportLabel("Export", detail: readyExportLabel, menu: true)
+            exportLabel("Export", menu: true)
         }.buttonStyle(.plain)
             .disabled(count == 0).opacity(count == 0 ? 0.45 : 1)
             .accessibilityLabel("Export video, timeline audio or clean frame")
+            .accessibilityValue(Text(readyExportLabel ?? ""))
     }
 
     private var readyExportLabel: String? {
@@ -5036,7 +5116,7 @@ struct EditorView: View {
             if count > 0 {
                 EditorTransport(player: desk.player, durationTicks: desk.length,
                                 seekPending: desk.seekPending, compact: compactTransport,
-                                seek: { seekTimeline($0) })
+                                seek: { seekTimeline($0) }, retryPreview: {Task{await desk.retryPreview()}})
             }
             if showCaptionControls && !desk.captionTimeline.isEmpty { captionControls }
         }

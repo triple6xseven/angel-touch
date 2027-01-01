@@ -124,6 +124,7 @@ struct FullScreenEditorPlayer: View {
     let style: CaptionBurnStyle
     let seek: (Int64) -> Void
     let dismiss: () -> Void
+    var retryPreview: (() -> Void)? = nil
     @Binding var zoom: PlayerViewportZoom
     var body: some View {
         ZStack {
@@ -145,7 +146,7 @@ struct FullScreenEditorPlayer: View {
                 }.buttonStyle(.bordered).padding(10)
                 Spacer(minLength: 4)
                 EditorTransport(player: player, durationTicks: duration, seekPending: seekPending,
-                                compact: true, seek: seek)
+                                compact: true, seek: seek,retryPreview:retryPreview)
                     .padding(8)
             }
         }.preferredColorScheme(.dark)

@@ -240,6 +240,7 @@ enum DebugWorkspaceSmoke {
             throw Failure(detail:"A damaged shared plate blocked fresh video or changed its decoded pixels.")
         }
 
+        let playerFailure=try await TransportFailureQualification.run(validURL:MediaPipeline.mediaURL(for:video))
         // Remove only the generated uncommitted fixture and show that its
         // previous thumbnail cannot bypass a fresh source identity check.
         try MediaPipeline.discardUncommittedImport(video)
@@ -254,7 +255,7 @@ enum DebugWorkspaceSmoke {
                       videoThumb.width, videoThumb.height, portrait.width, portrait.height,
                       guide.timelineTicks.count, bpm,
                       zoom.x(forTick: p.timelineStartTicks) - zoom.x(forTick: endV), marks.count, thumbnailMS) +
-            " | PROJECT_COVER_V1: actual video cover \(videoCover.width)×\(videoCover.height), EXIF still \(portraitCover.width)×\(portraitCover.height), fine stripe pixels preserved and cheap timeline cache unchanged." + " | LEGACY_PHOTO_PROXY_V1: actual flat draft reopened with missing and corrupt preview; decoded red/blue frame, original/draft/proxy bytes unchanged. | SHARED_PLATE_RECOVERY_V1: actual zero-byte plate and invalid movie cache repaired, old photo and fresh video frame pixels verified, black gap and source bytes intact. | " + ruler
+            " | PROJECT_COVER_V1: actual video cover \(videoCover.width)×\(videoCover.height), EXIF still \(portraitCover.width)×\(portraitCover.height), fine stripe pixels preserved and cheap timeline cache unchanged." + " | LEGACY_PHOTO_PROXY_V1: actual flat draft reopened with missing and corrupt preview; decoded red/blue frame, original/draft/proxy bytes unchanged. | SHARED_PLATE_RECOVERY_V1: actual zero-byte plate and invalid movie cache repaired, old photo and fresh video frame pixels verified, black gap and source bytes intact. | " + ruler + " | " + playerFailure
     }
 
     private struct RGB: Equatable { let r, g, b: Int }

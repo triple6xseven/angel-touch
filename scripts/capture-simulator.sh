@@ -175,6 +175,9 @@ run_mounted_gestures() {
   grep -Ei 'testNativeFastCropStartStaysVisible.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativePhotoProjectSaveFromLibrary.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativePhotoRotationKeepsControls.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  grep -Ei 'testNativePhotoPinchIsInspectionNotEditing.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  grep -Ei 'testNativeExportStaysStableAndOpensOnFirstTapDuringPreview.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  printf '%s\n' 'PHOTO_PINCH_INSPECTION_UI_V1: actual Looks, Cutout Erase and Retouch pinch, pan and device rotation without creating edit history. PHOTO_EXPORT_STABLE_UI_V1: actual held preview, stable reachable Export and one tap opens result.' > "$OUT/Angel-native-photo-inspection-tests.txt" || return 1
   printf '%s\n' 'REAL_PHOTOS_IMPORT_UI_V1: actual Photos picker selects photo and video, commits each and reopens after relaunch. FAST_CROP_START_UI_V1: real photo selected, no-border check remains mounted, completed queue discoverable after explicit close. PHOTO_PROJECT_SAVE_UI_V1: real Photo Studio from Projects saves rendered photo into new editable timeline. PHOTO_ROTATION_LAYOUT_UI_V1: real Rotate and Undo preserve inspector geometry and reachable controls.' > "$OUT/Angel-native-stabilization-tests.txt" || return 1
   printf '%s\n' 'SOUND_PLAYLIST_BULK_UI_V1: actual XCTest filters an isolated three-sound library to two favorites, captures displayed sounds, creates a named playlist, clears favorite filter and verifies only the captured two remain.' > "$OUT/Angel-native-playlist-bulk-tests.txt" || return 1
   printf '%s\n' 'FAST_CROP_REVIEW_UI_V1: actual XCTest opens paired original/cropped previews, moves to original-only next row, skips missing input, returns to pair and closes without saving.' > "$OUT/Angel-native-fast-crop-review-tests.txt" || return 1
@@ -358,6 +361,8 @@ if not any("LEGACY_PHOTO_PROXY_V1" in observation for observation in receipt.get
     sys.exit("Native legacy photo proxy recovery proof missing")
 if not any("SHARED_PLATE_RECOVERY_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native shared generated plate recovery proof missing")
+if not any("PREVIEW_ITEM_STATUS_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Native failed player item recovery proof missing")
 print("Native highlight smoke receipt passed")
 PYTEST
 # This PNG is a decoded frame of the real captioned MP4, not a UI
@@ -489,6 +494,7 @@ assert "PHOTO_WORKSPACE_V1" in history["photoWorkflow"], history
 assert "PHOTO_STATUS_OVERLAY_V1" in history["photoStatusLayout"], history
 assert "PHOTO_SWITCH_FRAME_V1" in history["photoWorkflow"], history
 assert "PHOTO_MARKUP_CONTINUITY_V1" in history["photoWorkflow"], history
+assert history.get("photoOneTapExport") == "PHOTO_EXPORT_ONE_TAP_V1", history
 assert smoke.get("ok") is True, smoke
 observations = " ".join(smoke.get("observations", []))
 for marker in ("RETOUCH_V1", "LIGHT_MATCH_V1", "RETOUCH_SCALE_V1", "RETOUCH_DETAIL_V1",
@@ -534,7 +540,8 @@ if not any("SMART_CROP_BACKGROUND_V1" in observation for observation in receipt.
 for marker in ("FRAMING_ADMISSION_V1","FRAMING_SNAPSHOT_V1","FRAMING_CANVAS_PRESERVATION_V1"):
     if not any(marker in observation for observation in receipt.get("observations", [])):
         sys.exit("Framing admission and Undo proof missing: " + marker)
-if not any("EXPORT_RESUME_HOST_V1" in observation for observation in receipt.get("observations", [])):
+if not all(any(marker in observation for observation in receipt.get("observations", []))
+           for marker in ("EXPORT_RESUME_HOST_V1", "FOREGROUND_EXPORT_PLAYHEAD_V1")):
     sys.exit("Explicit staged export host proof missing")
 if not any("BACKGROUND_MOVIE_SNAPSHOT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background movie snapshot native fixture missing")
@@ -560,7 +567,8 @@ if not any("SOUND_PLAYLIST_COMPLETION_V1" in observation for observation in rece
     sys.exit("Missing delayed playlist finish receipt")
 if not any("CREATOR_BATCH_HOST_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Missing real batch host receipt")
-if not any("BACKGROUND_IMPORT_V1" in observation for observation in receipt.get("observations", [])):
+if not all(any(marker in observation for observation in receipt.get("observations", []))
+           for marker in ("BACKGROUND_IMPORT_V1", "IMPORT_DRAIN_UI_STATE_V1")):
     sys.exit("Background import qualification is missing")
 if not any("FIRST_VIDEO_IMPORT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("First video import qualification missing")

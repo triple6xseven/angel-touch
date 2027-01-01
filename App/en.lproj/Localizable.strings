@@ -1034,3 +1034,10 @@
 "Saving to Projects adds the rendered photo as a still clip. The video preview fills transparent areas with black." = "Saving to Projects adds the rendered photo as a still clip. The video preview fills transparent areas with black.";
 "The photo's project has changed. Share the photo or open Photo Studio again." = "The photo's project has changed. Share the photo or open Photo Studio again.";
 "Finish the current project task, then retry saving the photo." = "Finish the current project task, then retry saving the photo.";
+
+"Pinch to magnify the preview. Drag with two fingers to move the enlarged photo." = "Pinch to magnify the preview. Drag with two fingers to move the enlarged photo.";
+"Fit photo" = "Fit photo";
+"Finishing cancellation of the previous media task" = "Finishing cancellation of the previous media task";
+"Retrying preview" = "Retrying preview";
+"Video preview unavailable. Your project is saved." = "Video preview unavailable. Your project is saved.";
+"Retry preview" = "Retry preview";

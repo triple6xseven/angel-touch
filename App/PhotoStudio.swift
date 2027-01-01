@@ -38,6 +38,7 @@ struct PhotoStudio: View {
     @State private var markupColor = MarkupColor.pink
     @State private var markupWidth = 0.012
     @State private var markupViewport = MarkupViewport()
+    @State private var photoViewport = PlayerViewportZoom()
     @State private var latestRetouchNotice: String?
 
     var body: some View {
@@ -86,7 +87,8 @@ struct PhotoStudio: View {
         .tint(palette.mint)
         .onAppear {
 #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("--angel-slider-ui-test") {
+            if ProcessInfo.processInfo.arguments.contains("--angel-slider-ui-test") ||
+                ProcessInfo.processInfo.arguments.contains("--angel-export-stability-ui-test") {
                 tool = .adjust
             } else if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo") {
                 tool = ProcessInfo.processInfo.arguments.contains("--angel-crop-demo") ? .crop : .looks
@@ -109,6 +111,11 @@ struct PhotoStudio: View {
 
     private var observingContent: some View {
         lifecycleContent
+        .onChange(of: session.photoSourceIdentity) { _,_ in
+            photoViewport = PlayerViewportZoom()
+            markupViewport = MarkupViewport()
+            retouchZoom = 1; retouchPan = .zero
+        }
         .onChange(of: tool) { _, _ in session.endGesture(); session.invalidateMarkupGesture(); updateRevealPreference() }
         .onChange(of: brush) { _, _ in updateRevealPreference() }
         .onChange(of: retouching) { _, active in
@@ -179,7 +186,12 @@ struct PhotoStudio: View {
                         .foregroundStyle(palette.ground)
                         .background(palette.mint, in: RoundedRectangle(cornerRadius: 13))
                 }.accessibilityLabel("Export photo")
-                    .disabled(session.busy != nil || session.pickingSubjects || session.rendering || session.previewFailed)
+                    .accessibilityIdentifier("photo.export.header")
+#if DEBUG
+                    .accessibilityValue(Text(ProcessInfo.processInfo.arguments.contains("--angel-export-stability-ui-test")
+                                             ? (session.rendering ? "preparing-preview" : "settled") : ""))
+#endif
+                    .disabled(session.busy != nil || session.pickingSubjects || session.previewFailed)
             }
         }.buttonStyle(.plain).padding(.trailing, 12).padding(.vertical, 6)
     }
@@ -221,7 +233,10 @@ struct PhotoStudio: View {
             GeometryReader { available in
                 ZStack {
                     Color.clear.accessibilityHidden(true)
-                    if retouching {
+                    if focusedPreview {
+                        PhotoStage(session:session,viewport:$photoViewport,tool:tool,brush:brush,
+                                   brushSize:brushSize,comparing:comparing,inspectionOnly:true)
+                    } else if retouching {
                         RetouchStage(session: session, mode: $retouchMode, donor: $retouchDonor,
                                      zoom: $retouchZoom, pan: $retouchPan, selection: $selectedRetouch,
                                      radius: retouchRadius, softness: retouchSoftness,
@@ -231,7 +246,8 @@ struct PhotoStudio: View {
                         StudioMarkupStage(session: session, viewport: $markupViewport,
                                           tool: markupKind, color: markupColor, width: markupWidth)
                     } else {
-                        PhotoStage(session: session, tool: tool, brush: brush, brushSize: brushSize, comparing: comparing)
+                        PhotoStage(session: session, viewport: $photoViewport, tool: tool, brush: brush,
+                                   brushSize: brushSize, comparing: comparing, inspectionOnly: focusedPreview)
                     }
                 }
                 .frame(width: available.size.width, height: available.size.height)
@@ -273,14 +289,9 @@ struct PhotoStudio: View {
                     if retouching { session.leaveRetouch() }
                     session.showAllForPicking(false); session.change { $0 = StudioRecipe() }
                     brush = .select; retouchDonor = nil; retouchMode = .automatic; retouchZoom = 1; retouchPan = .zero; selectedRetouch = nil
-                    markupViewport = MarkupViewport()
+                    markupViewport = MarkupViewport(); photoViewport = PlayerViewportZoom()
                 } label: { Image(systemName: "arrow.counterclockwise").frame(minWidth: 44, minHeight: 44) }
                     .disabled(!session.changed).accessibilityLabel("Reset photo edits")
-                if session.readyExport != nil {
-                    Button { session.presentExport() } label: { Image(systemName: "square.and.arrow.up").frame(minWidth: 44, minHeight: 44) }
-                        .accessibilityLabel("View exported photo")
-                        .disabled(session.busy != nil || session.pickingSubjects || session.rendering || session.previewFailed)
-                }
                 Button {
                     withAnimation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0)) { focusedPreview.toggle() }
                 } label: {

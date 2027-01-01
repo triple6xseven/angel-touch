@@ -34,4 +34,24 @@ final class PlayerViewportZoomTests: XCTestCase {
         XCTAssertEqual(pinch.focusY, 0.5)
         XCTAssertEqual(PlayerViewportZoom().displayed(media: media, viewport: landscape), PlayerViewportZoom())
     }
+    func testPhotoHitMappingRejectsLetterboxAndPreservesPinchAnchor() throws {
+        let photo=CGSize(width:400,height:200), canvas=CGSize(width:300,height:500)
+        let fit=PlayerViewportZoom()
+        XCTAssertEqual(fit.imageRect(media:photo,viewport:canvas),CGRect(x:0,y:175,width:300,height:150))
+        XCTAssertNil(fit.normalizedImagePoint(at:CGPoint(x:150,y:50),media:photo,viewport:canvas))
+        XCTAssertNil(fit.normalizedImagePoint(at:CGPoint(x:-1,y:250),media:photo,viewport:canvas))
+        let point=CGPoint(x:90,y:250)
+        let before=try XCTUnwrap(fit.normalizedImagePoint(at:point,media:photo,viewport:canvas))
+        var enlarged=fit
+        enlarged.magnify(from:fit,by:2,anchor:CGPoint(x:point.x/canvas.width,y:point.y/canvas.height),
+                         media:photo,viewport:canvas)
+        let after=try XCTUnwrap(enlarged.normalizedImagePoint(at:point,media:photo,viewport:canvas))
+        XCTAssertEqual(before.x,after.x,accuracy:1e-10)
+        XCTAssertEqual(before.y,after.y,accuracy:1e-10)
+        XCTAssertNil(enlarged.normalizedImagePoint(at:CGPoint(x:150,y:50),media:photo,viewport:canvas))
+        let saved=enlarged
+        _=enlarged.imageRect(media:photo,viewport:CGSize(width:500,height:300))
+        XCTAssertEqual(enlarged,saved)
+        XCTAssertEqual(enlarged.imageRect(media:photo,viewport:.zero),.zero)
+    }
 }
