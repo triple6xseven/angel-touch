@@ -74,6 +74,13 @@ actor FastCropStore {
         catch { try? fm.removeItem(at:directory); throw error }
     }
 
+    func replaceMissing(count: Int, expected: FastCropBatch)throws->(FastCropBatch,[UUID]) {
+        guard var batch=current,batch==expected,
+              let ids=batch.replaceMissingSources(count:count) else { throw Issue.invalid }
+        try save(batch)
+        return (batch,ids)
+    }
+
     func stage(_ id:UUID, source:URL)throws->FastCropBatch {
         try Task.checkCancellation()
         guard var batch=current else { throw Issue.invalid }
@@ -280,7 +287,46 @@ extension FastCropStore {
         try await afterCrash.clear()
         guard try Data(contentsOf:bottom)==bottomBytes,try Data(contentsOf:plain)==plainBytes,
               try Data(contentsOf:dark)==darkBytes,try Data(contentsOf:ambiguous)==ambiguousBytes else { throw Issue.invalid }
-        return "FAST_CROP_BATCH_V1: actual 320×180 bottom-only 13px black border → 320×167 PNG, final retained red row, no-border/dark full-bleed/ambiguous edge unchanged with no extra output, durable staged input resume, interrupted save never repeated, source bytes unchanged."
+        // A 50-photo interrupted batch: seven owned inputs survive, 43
+        // provider handles do not. Retain the checked outputs across explicit
+        // reselection, including an independently verified uncertain save.
+        let large=try await afterCrash.create(count:50)
+        let firstSeven=Array(large.items.prefix(7).map(\.id))
+        for (index,id) in firstSeven.enumerated() {
+            _=try await afterCrash.stage(id,source:index<2 ? bottom : plain)
+        }
+        let restart=FastCropStore(root:local)
+        guard let recoveredLarge=try await restart.restore(),recoveredLarge.reselectableIDs.count==43,
+              recoveredLarge.stagedIDs==firstSeven,recoveredLarge.scannedCount==0 else { throw Issue.invalid }
+        _=try await restart.process(firstSeven[0])
+        _=try await restart.prepareSave()
+        let resumeLarge=FastCropStore(root:local)
+        guard let interrupted=try await resumeLarge.restore(),interrupted.items[0].phase == .saveUnknown
+        else { throw Issue.invalid }
+        var result=interrupted
+        for id in firstSeven.dropFirst() { result=try await resumeLarge.process(id) }
+        guard result.scannedCount==7,result.resolvedCount==50,result.failedCount==43,
+              result.readyIDs==[firstSeven[1]],result.reselectableIDs.count==43,
+              let previous=try await resumeLarge.publicFiles()[firstSeven[1]] else { throw Issue.invalid }
+        let previousBytes=try Data(contentsOf:previous)
+        let (replacement,ids)=try await resumeLarge.replaceMissing(count:2,expected:result)
+        guard ids.count==2,Set(ids).isDisjoint(with:Set(large.items.map(\.id))),
+              replacement.items.prefix(7).elementsEqual(result.items.prefix(7)),
+              replacement.reselectableIDs.count==41,replacement.scannedCount==7,
+              replacement.awaitingIDs==ids else { throw Issue.invalid }
+        do {
+            _=try await resumeLarge.replaceMissing(count:1,expected:result)
+            throw Issue.missing
+        } catch Issue.invalid {}
+        _=try await resumeLarge.stage(ids[0],source:bottom)
+        _=try await resumeLarge.fail(ids[1])
+        let updated=try await resumeLarge.process(ids[0])
+        guard updated.scannedCount==8,updated.failedCount==42,updated.resolvedCount==50,
+              updated.items[0].phase == .saveUnknown,updated.readyIDs==[firstSeven[1],ids[0]],
+              try Data(contentsOf:previous)==previousBytes,
+              try Data(contentsOf:bottom)==bottomBytes,try Data(contentsOf:plain)==plainBytes else { throw Issue.invalid }
+        try await resumeLarge.clear()
+        return "FAST_CROP_BATCH_V1: actual 320×180 bottom-only 13px black border → 320×167 PNG, final retained red row, no-border/dark full-bleed/ambiguous edge unchanged with no extra output, durable staged input resume, interrupted save never repeated, source bytes unchanged. | FAST_CROP_RESELECT_V1: 50 selected, seven actual local PNG checks and 43 missing after relaunch; reselected two fresh slots, one recovered crop and one failed input, prior ready PNG unchanged, uncertain save never retried, original bytes unchanged."
     }
 }
 #endif

@@ -31,7 +31,62 @@ final class FastCropBatchTests:XCTestCase {
         XCTAssertTrue(batch.readyIDs.isEmpty)
         XCTAssertFalse(batch.beginSaving([a]))
         XCTAssertTrue(batch.markNoBorder(b))
-        XCTAssertEqual(batch.scannedCount,3)
+        XCTAssertEqual(batch.scannedCount,2)
+    }
+
+    func testFiftySelectedOnlySevenSuccessfullyCheckedAfterRelaunch() throws {
+        var batch=try XCTUnwrap(FastCropBatch(count:50))
+        for item in batch.items.prefix(7) { XCTAssertTrue(batch.markStaged(item.id,bytes:100)) }
+        batch=try JSONDecoder().decode(FastCropBatch.self,from:JSONEncoder().encode(batch))
+        batch.loseUnavailableProviders()
+        for id in batch.stagedIDs { XCTAssertTrue(batch.markNoBorder(id)) }
+        XCTAssertEqual(batch.scannedCount,7)
+        XCTAssertEqual(batch.items.filter { $0.phase == .failed }.count,43)
+    }
+
+    func testReplacementOnlyUnownedFailedRowsPreservingVerifiedAndUncertain()throws {
+        var batch=try XCTUnwrap(FastCropBatch(count:50))
+        let ids=batch.items.map(\.id)
+        for id in ids.prefix(8) { XCTAssertTrue(batch.markStaged(id,bytes:100)) }
+        batch.loseUnavailableProviders()
+        XCTAssertTrue(batch.markCropped(ids[0],rect:.init(x:0,y:0,width:80,height:70),width:80,height:80))
+        XCTAssertTrue(batch.beginSaving([ids[0]]))
+        XCTAssertNil(batch.replaceMissingSources(count:1))
+        batch.recoverInterruptedSave()
+        XCTAssertTrue(batch.markCropped(ids[1],rect:.init(x:0,y:0,width:80,height:70),width:80,height:80))
+        for id in ids[2..<7] { XCTAssertTrue(batch.markNoBorder(id)) }
+        XCTAssertNil(batch.replaceMissingSources(count:1))
+        XCTAssertTrue(batch.markFailed(ids[7]))
+        let before=batch
+        XCTAssertEqual(batch.scannedCount,7)
+        XCTAssertEqual(batch.resolvedCount,50)
+        XCTAssertEqual(batch.failedCount,43)
+        XCTAssertEqual(batch.reselectableIDs,Array(ids.dropFirst(8)))
+        XCTAssertNil(batch.replaceMissingSources(count:0))
+        XCTAssertNil(batch.replaceMissingSources(count:43))
+        XCTAssertEqual(batch,before)
+        let fresh=try XCTUnwrap(batch.replaceMissingSources(count:2))
+        XCTAssertEqual(fresh.count,2)
+        XCTAssertTrue(Set(ids).isDisjoint(with:Set(fresh)))
+        XCTAssertEqual(batch.items.count,50)
+        XCTAssertEqual(Array(batch.items.prefix(8)),Array(before.items.prefix(8)))
+        XCTAssertEqual(batch.awaitingIDs,fresh)
+        XCTAssertEqual(batch.stagedBytes,before.stagedBytes)
+        XCTAssertEqual(batch.readyIDs,[ids[1]])
+        XCTAssertEqual(batch.failedCount,41)
+        XCTAssertEqual(batch.resolvedCount,48)
+        XCTAssertEqual(batch.scannedCount,7)
+        XCTAssertFalse(batch.markStaged(ids[8],bytes:1))
+        XCTAssertFalse(batch.beginSaving([ids[0]]))
+        XCTAssertNil(batch.replaceMissingSources(count:1))
+        XCTAssertTrue(batch.markStaged(fresh[0],bytes:99))
+        XCTAssertTrue(batch.markCropped(fresh[0],rect:.init(x:0,y:0,width:80,height:70),width:80,height:80))
+        XCTAssertTrue(batch.markFailed(fresh[1]))
+        XCTAssertEqual(batch.scannedCount,8)
+        XCTAssertEqual(batch.failedCount,42)
+        XCTAssertEqual(batch.readyIDs,[ids[1],fresh[0]])
+        XCTAssertEqual(batch.resolvedCount,50)
+        XCTAssertEqual(try JSONDecoder().decode(FastCropBatch.self,from:JSONEncoder().encode(batch)),batch)
     }
 
     func testSavingOnlyValidCropsAndAtomicTransition()throws {

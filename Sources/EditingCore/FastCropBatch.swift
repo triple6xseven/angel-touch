@@ -35,7 +35,15 @@ public struct FastCropBatch: Codable, Equatable, Sendable {
     }
 
     public var stagedBytes: Int64 { items.reduce(0) { $0 + $1.bytes } }
-    public var scannedCount: Int { items.filter { $0.phase.finishedScan }.count }
+    /// Only successful pixel checks count here. A missing provider or failed
+    /// decode has a terminal result, but cannot be reported as verified.
+    public var scannedCount: Int { items.filter { $0.phase.finishedScan && $0.phase != .failed }.count }
+    public var resolvedCount: Int { items.filter { $0.phase.finishedScan }.count }
+    public var failedCount: Int { items.filter { $0.phase == .failed }.count }
+    public var reselectableIDs: [UUID] {
+        items.filter { $0.phase == .failed && $0.bytes == 0 && $0.crop == nil &&
+            $0.sourceWidth == nil && $0.sourceHeight == nil }.map(\.id)
+    }
     public var readyIDs: [UUID] { items.filter { $0.phase == .cropped }.map(\.id) }
     public var stagedIDs: [UUID] { items.filter { $0.phase == .staged }.map(\.id) }
     public var awaitingIDs: [UUID] { items.filter { $0.phase == .awaitingSource }.map(\.id) }
@@ -116,6 +124,24 @@ public struct FastCropBatch: Codable, Equatable, Sendable {
     /// already-staged inputs can resume; the other selected items need reselect.
     public mutating func loseUnavailableProviders() {
         for i in items.indices where items[i].phase == .awaitingSource { items[i].phase = .failed }
+    }
+
+    /// Replace up to the number of unowned failed slots with fresh local IDs,
+    /// never imply that newly picked images match lost external provider IDs.
+    /// Keep all verified, owned, saved and uncertain rows unchanged.
+    public mutating func replaceMissingSources(count:Int)->[UUID]? {
+        let eligible=reselectableIDs
+        guard count>0,count<=eligible.count,stagedIDs.isEmpty,awaitingIDs.isEmpty,
+              !items.contains(where:{$0.phase == .saving}) else { return nil }
+        let replaced=Set(eligible.prefix(count))
+        var used=Set(items.map(\.id)),fresh:[UUID]=[]
+        for i in items.indices where replaced.contains(items[i].id) {
+            var id=UUID()
+            while !used.insert(id).inserted { id=UUID() }
+            items[i]=Item(id:id)
+            fresh.append(id)
+        }
+        return fresh
     }
 
     private enum CodingKeys:String,CodingKey { case id,items }

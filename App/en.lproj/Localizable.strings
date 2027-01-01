@@ -991,3 +991,13 @@
 "Source pixels" = "Source pixels";
 "Timeline canvas" = "Timeline canvas";
 "Apply resizes the active timeline canvas to 9:16." = "Apply resizes the active timeline canvas to 9:16.";
+
+"%lld / %lld checked" = "%lld / %lld checked";
+"%lld ready to save · %lld not verified" = "%lld ready to save · %lld not verified";
+"%lld not verified" = "%lld not verified";
+"Unverified images were not counted as checked. Local source copies can be edited manually." = "Unverified images were not counted as checked. Local source copies can be edited manually.";
+"%lld missing photos can be replaced" = "%lld missing photos can be replaced";
+"Choose the missing images again, or choose different ones. Checked results and prior saves stay in this queue." = "Choose the missing images again, or choose different ones. Checked results and prior saves stay in this queue.";
+"Choose missing photos again" = "Choose missing photos again";
+"Check selected replacements" = "Check selected replacements";
+"%lld / %lld resolved" = "%lld / %lld resolved";
