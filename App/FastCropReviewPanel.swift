@@ -77,7 +77,10 @@ struct FastCropReviewPanel: View {
                     } else {
                         ProgressView("Preparing preview").frame(maxWidth:.infinity,maxHeight:.infinity)
                     }
-                }.clipped().accessibilityIdentifier("fastcrop.review.stage")
+                }.clipped()
+                // The layout is not a single accessibility control. Keep the
+                // two individually labeled pictures discoverable without a
+                // competing identifier inherited from the stage container.
                 HStack(spacing:10) {
                     navigation(-1,label:"Previous photo",symbol:"chevron.left")
                     Spacer(minLength:0)

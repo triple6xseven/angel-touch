@@ -3,9 +3,17 @@ import XCTest
 /// The mounted reviews use a disposable real PNG queue; no Photos access or
 /// saved project is necessary. Pixel checks are in the native render receipt.
 final class FastCropReviewTests:XCTestCase {
-    private func wait(_ message:String,timeout:TimeInterval=40,_ predicate:@escaping ()->Bool)->Bool {
+    private func wait(_ message:String,timeout:TimeInterval=40,app:XCUIApplication?=nil,_ predicate:@escaping ()->Bool)->Bool {
         let condition=NSPredicate {_,_ in predicate()}
         let result=XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:condition,object:nil)],timeout:timeout)
+        if result != .completed, let app {
+            let tree=app.debugDescription
+            print("FAST_CROP_REVIEW_AX_FAILURE: \(message)\n\(tree)")
+            let snapshot=XCTAttachment(screenshot:app.screenshot())
+            snapshot.name="Fast Crop · failure · "+message;snapshot.lifetime = .keepAlways;add(snapshot)
+            let hierarchy=XCTAttachment(string:tree)
+            hierarchy.name="Fast Crop · accessibility hierarchy";hierarchy.lifetime = .keepAlways;add(hierarchy)
+        }
         XCTAssertEqual(result,.completed,message)
         return result == .completed
     }
@@ -24,7 +32,20 @@ final class FastCropReviewTests:XCTestCase {
         let before=app.descendants(matching:.any)["fastcrop.review.image.original"]
         let after=app.descendants(matching:.any)["fastcrop.review.image.cropped"]
         let previous=app.buttons["fastcrop.review.previous"],next=app.buttons["fastcrop.review.next"]
-        guard wait("Paired review not mounted",{before.exists && after.exists && next.isEnabled && !previous.isEnabled}) else {return}
+        let title=app.navigationBars["Review crops"]
+        guard wait("Review sheet did not present",app:app,{title.exists && next.exists && previous.exists}) else {return}
+        guard wait("Review preview did not finish loading",app:app,{
+            !app.staticTexts["Preparing preview"].exists
+                && !app.progressIndicators["Preparing preview"].exists
+        }) else {return}
+        XCTAssertFalse(app.staticTexts["Preview unavailable for this local photo"].exists,
+                       "Local review fixture could not be decoded")
+        guard wait("Original picture not mounted",app:app,{before.exists}) else {return}
+        guard wait("Cropped picture not mounted",app:app,{after.exists}) else {return}
+        XCTAssertTrue(next.isEnabled && !previous.isEnabled,"Paired first photo navigation state")
+        XCTAssertFalse(before.frame.isEmpty,"Original picture has no frame")
+        XCTAssertFalse(after.frame.isEmpty,"Cropped picture has no frame")
+        XCTAssertFalse(before.frame.intersects(after.frame),"Paired pictures must own separate frames")
         let include=app.switches["fastcrop.review.include"]
         guard wait("Copy selection switch missing",{include.exists && include.isHittable && include.value as? String=="1"}) else {return}
         include.tap()
