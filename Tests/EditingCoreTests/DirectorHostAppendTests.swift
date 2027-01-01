@@ -30,6 +30,42 @@ final class DirectorHostAppendTests: XCTestCase {
         XCTAssertEqual(history.current, candidate)
     }
 
+    func testDocumentAppendRejectsInactiveIDAndPreservesSequenceAndUndo() throws {
+        let movie = MediaAsset(filename: "owned.mov", kind: .video, durationTicks: 6000)
+        let a = Clip(assetID: movie.id, sourceDurationTicks: 1200)
+        var doc = try ProjectDocument(legacy: Project(assets: [movie], clips: [a]))
+        let active = doc.activeSequenceID
+        let other = try doc.duplicate(active, title: "Alternative")
+        var alternate = doc.activeProject
+        alternate.clips[0].visualLayout = try XCTUnwrap(ClipVisualLayout(webcam: .full, extraWindows: [.full, .full]))
+        try doc.commitActive(alternate, expectedSequenceID: other)
+        try doc.select(active)
+        let collision = Project(assets: [movie], clips: [alternate.clips[0]])
+        // Old active-only append cannot see IDs in the other sequence.
+        XCTAssertNoThrow(try DirectorHostAppend.appending(collision, to: doc.activeProject))
+        XCTAssertThrowsError(try DirectorHostAppend.appending(collision, to: doc, reviewedBase: doc)) {
+            XCTAssertEqual($0 as? SequenceDocumentError, .duplicateClip)
+        }
+        let fresh = Clip(assetID: movie.id, sourceStartTicks: 300, sourceDurationTicks: 600)
+        let proposal = Project(assets: [movie], clips: [fresh])
+        var changed = doc
+        try changed.rename(other, title: "Edited")
+        XCTAssertThrowsError(try DirectorHostAppend.appending(proposal, to: changed, reviewedBase: doc))
+        let candidate = try DirectorHostAppend.appending(proposal, to: doc, reviewedBase: doc)
+        XCTAssertEqual(try candidate.project(sequenceID: other), alternate)
+        XCTAssertEqual(candidate.assets, doc.assets)
+        XCTAssertEqual(candidate.activeProject.clips.last?.id, fresh.id)
+        var history = try ProjectDocumentHistory(doc)
+        try history.edit { $0 = candidate }
+        XCTAssertEqual(history.current, candidate)
+        history.undo()
+        XCTAssertEqual(history.current, doc)
+        XCTAssertFalse(history.canUndo)
+        history.redo()
+        XCTAssertEqual(history.current, candidate)
+        XCTAssertEqual(try JSONDecoder().decode(ProjectDocument.self, from: JSONEncoder().encode(candidate)), candidate)
+    }
+
     func testRejectsDuplicateIDsChangedSourceAndCanvas() throws {
         let movie = MediaAsset(filename: "owned.mov", kind: .video, durationTicks: 6000)
         let original = Clip(assetID: movie.id, sourceDurationTicks: 6000)

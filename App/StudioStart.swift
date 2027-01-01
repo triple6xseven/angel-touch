@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct StudioStart: View {
+struct StudioStart<TaskControl: View>: View {
     @Environment(\.editorPalette) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
     let photos: () -> Void
@@ -9,11 +9,18 @@ struct StudioStart: View {
     let projects: () -> Void
     let settings: () -> Void
     let fastCrop: () -> Void
+    @ViewBuilder let taskControl: () -> TaskControl
+    @State private var choosingMarkup=false
+#if DEBUG
+    @State private var debugMarkup:[PickerOwnedFile]=[]
+    @State private var debugMarkupOpen=false
+#endif
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
+                    taskControl()
                     Spacer()
                     Button(action: projects) {
                         if typeSize.isAccessibilitySize {
@@ -63,8 +70,21 @@ struct StudioStart: View {
                        symbol: "video.fill", accent: palette.mint, perform: photos)
                 action("Photo studio", detail: "AI cutout, filters and transparent PNG",
                        symbol: "person.crop.rectangle.stack.fill", accent: palette.lavender, perform: studio)
-                action("Fast Crop Screenshot Borders", detail: "Automatically check up to 50 photos • originals stay intact",
-                       symbol: "crop", accent: palette.mint, perform: fastCrop)
+                VStack(spacing:4) {
+                    action("Fast Photo", detail:"Crop borders, draw and make stickers • one photo selection",
+                           symbol:"wand.and.stars",accent:palette.lavender,perform:{choosingMarkup=true})
+                    Button(action:fastCrop) {
+                        HStack(spacing:8) {
+                            Image(systemName:"square.stack").font(.subheadline)
+                            Text("Background crop · up to 50 photos").font(.caption.weight(.semibold))
+                                .fixedSize(horizontal:false,vertical:true)
+                            Spacer(minLength:0)
+                            Image(systemName:"chevron.right").font(.caption)
+                        }.frame(minHeight:44).padding(.horizontal,14).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                      .foregroundStyle(palette.mint)
+                      .accessibilityHint("Opens the recoverable background crop queue.")
+                }
                 Button(action: files) {
                     Label("Import video, photo or audio from Files", systemImage: "folder")
                         .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 48)
@@ -74,7 +94,18 @@ struct StudioStart: View {
                     .frame(maxWidth: .infinity, alignment: .center)
             }.padding(.horizontal, 18).padding(.vertical, 10)
                 .frame(maxWidth: 580).frame(maxWidth: .infinity)
-        }
+        }.modifier(FastMarkupLauncher(choosing:$choosingMarkup))
+#if DEBUG
+            .onAppear {
+                if ProcessInfo.processInfo.arguments.contains("--angel-markup-demo"),debugMarkup.isEmpty,
+                   let sources=try? (0..<4).map({ _ in try MarkupQualification.source() }) {
+                    debugMarkup=sources;debugMarkupOpen=true
+                }
+            }
+            .fullScreenCover(isPresented:$debugMarkupOpen) {
+                if debugMarkup.count==4 {FastMarkup(qualificationSources:debugMarkup,seed:MarkupQualification.document())}
+            }
+#endif
     }
 
     private func action(_ name: LocalizedStringKey, detail: LocalizedStringKey, symbol: String, accent: Color,

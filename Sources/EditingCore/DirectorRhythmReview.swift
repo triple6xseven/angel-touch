@@ -85,7 +85,8 @@ public struct DirectorRhythmReview: Equatable, Sendable {
         } else {
             self.montage = try selected.reviewedMontage(videoAsset: videoAsset, originalVideo: video,
                 soundtrackAsset: soundtrackAsset, originalSoundtrack: soundtrack,
-                canvasWidth: base.canvasWidth, canvasHeight: base.canvasHeight)
+                canvasWidth: base.canvasWidth, canvasHeight: base.canvasHeight,
+                matteAsset: video.subjectMatte.flatMap { matte in base.assets.first { $0.id == matte.assetID } })
             self.admissionIssue = nil
         }
     }

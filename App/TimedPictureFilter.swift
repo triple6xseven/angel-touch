@@ -24,6 +24,10 @@ enum TimedPictureFilter {
             return try transformCamera(image, pose: pose)
         case .filmGrain:
             return try filmGrain(image, amount: amount, seconds: sample.sourceSeconds)
+        case .lensVignette:
+            return try lensVignette(image, amount: amount)
+        case .tiltShift:
+            return try tiltShift(image, amount: amount)
         case .cameraMotionBlur:
             guard let shutter else { throw Issue.invalidEffect }
             let center = try transformCamera(image, pose: shutter.center)
@@ -43,6 +47,54 @@ enum TimedPictureFilter {
             }
             return try half(center, half(left, right))
         }
+    }
+
+    /// Elliptical normalized lens falloff, not a full-screen overlay. The
+    /// neutral center and crop-relative shape survive portrait/landscape.
+    private static func lensVignette(_ image: CIImage, amount: Double) throws -> CIImage {
+        let bounds = image.extent
+        guard let setup = LensEffectGeometry(width: Double(bounds.width), height: Double(bounds.height), amount: amount),
+              let radial = CIFilter(name: "CIRadialGradient") else { throw Issue.invalidEffect }
+        radial.setValue(CIVector(x: 0,y: 0), forKey: "inputCenter")
+        radial.setValue(setup.vignetteInnerRadius, forKey: "inputRadius0")
+        radial.setValue(setup.vignetteOuterRadius, forKey: "inputRadius1")
+        radial.setValue(CIColor(red:0,green:0,blue:0,alpha:0), forKey:"inputColor0")
+        radial.setValue(CIColor(red:0,green:0,blue:0,alpha:CGFloat(setup.vignetteOpacity)), forKey:"inputColor1")
+        guard let gradient = radial.outputImage else { throw Issue.invalidEffect }
+        let transform = CGAffineTransform(a:bounds.width/2,b:0,c:0,d:bounds.height/2,tx:bounds.midX,ty:bounds.midY)
+        let result = gradient.transformed(by:transform).cropped(to:bounds).composited(over:image).cropped(to:bounds)
+        guard result.extent == bounds else { throw Issue.invalidEffect }
+        return result
+    }
+
+    /// Artistic split-focus gradient, one bounded blur and a mask. No
+    /// depth inference, no whole-frame smoothing, no read outside crop.
+    private static func tiltShift(_ image: CIImage, amount: Double) throws -> CIImage {
+        let bounds = image.extent
+        guard let setup = LensEffectGeometry(width: Double(bounds.width), height: Double(bounds.height), amount: amount),
+              let blur = CIFilter(name:"CIGaussianBlur"),
+              let maximum = CIFilter(name:"CIMaximumCompositing"),
+              let blend = CIFilter(name:"CIBlendWithMask") else { throw Issue.invalidEffect }
+        func gradient(sign: CGFloat) throws -> CIImage {
+            guard let filter = CIFilter(name:"CILinearGradient") else { throw Issue.invalidEffect }
+            filter.setValue(CIVector(x:bounds.midX,y:bounds.midY+sign*CGFloat(setup.focusInner)*bounds.height),forKey:"inputPoint0")
+            filter.setValue(CIVector(x:bounds.midX,y:bounds.midY+sign*CGFloat(setup.focusOuter)*bounds.height),forKey:"inputPoint1")
+            filter.setValue(CIColor(red:0,green:0,blue:0,alpha:1),forKey:"inputColor0")
+            filter.setValue(CIColor(red:1,green:1,blue:1,alpha:1),forKey:"inputColor1")
+            guard let output = filter.outputImage?.cropped(to:bounds) else { throw Issue.invalidEffect }
+            return output
+        }
+        maximum.setValue(try gradient(sign:1),forKey:kCIInputImageKey)
+        maximum.setValue(try gradient(sign:-1),forKey:kCIInputBackgroundImageKey)
+        blur.setValue(image.clampedToExtent(),forKey:kCIInputImageKey)
+        blur.setValue(setup.blurRadius,forKey:kCIInputRadiusKey)
+        guard let mask = maximum.outputImage?.cropped(to:bounds),
+              let softened = blur.outputImage?.cropped(to:bounds) else { throw Issue.invalidEffect }
+        blend.setValue(softened,forKey:kCIInputImageKey)
+        blend.setValue(image,forKey:kCIInputBackgroundImageKey)
+        blend.setValue(mask,forKey:kCIInputMaskImageKey)
+        guard let result = blend.outputImage?.cropped(to:bounds), result.extent == bounds else { throw Issue.invalidEffect }
+        return result
     }
 
     /// Tiny immutable linear-SDR texture, no media buffers retained between

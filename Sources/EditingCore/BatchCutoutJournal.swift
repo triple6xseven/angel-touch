@@ -117,6 +117,11 @@ public struct BatchCutoutResultReceipt: Codable, Equatable, Sendable {
               color == input.color, output == input.upright.expectedOutput(options: options, foreground: foreground),
               output.isValid, transparentPixels > 0, nonzeroAlphaPixels > 0 else { return false }
         // Both classes must be represented in the actual decoded PNG.
+        // An unoutlined transparent image cannot contain more occupied pixels
+        // than its claimed source support. Sticker outlines may expand it.
+        if options.style == .transparentPNG && nonzeroAlphaPixels > foreground.width * foreground.height {
+            return false
+        }
         let area = output.width * output.height
         return transparentPixels <= area && nonzeroAlphaPixels <= area &&
             transparentPixels == area - nonzeroAlphaPixels

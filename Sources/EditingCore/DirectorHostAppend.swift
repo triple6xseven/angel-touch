@@ -5,6 +5,18 @@ import Foundation
 /// for the open editor project. Append the reviewed clip values and IDs after
 /// the end of *all* lanes, leaving the project and source references intact.
 public enum DirectorHostAppend {
+    /// Dry-run against the exact document, including inactive sequences. The
+    /// host still checks its monotonic operation revision and native file keys.
+    public static func appending(_ montage: Project, to current: ProjectDocument,
+                                 reviewedBase: ProjectDocument) throws -> ProjectDocument {
+        guard current == reviewedBase else { throw DirectorError.staleSource }
+        try current.validate()
+        let proposed = try appending(montage, to: current.activeProject)
+        var next = current
+        try next.commitActive(proposed, expectedSequenceID: reviewedBase.activeSequenceID)
+        return next
+    }
+
     public static func appending(_ montage: Project, to current: Project) throws -> Project {
         try current.validate()
         try montage.validate()

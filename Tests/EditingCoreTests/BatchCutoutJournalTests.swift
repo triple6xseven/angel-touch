@@ -23,6 +23,32 @@ final class BatchCutoutJournalTests: XCTestCase {
         .init(count: count, options: .init(style: .transparentPNG)!)!
     }
 
+    func testImpossibleTransparentCoverageRejectedByCommitAndRecovery() throws {
+        var journal = plain(1)
+        let source = input(journal, index: 0, width: 2, height: 2)
+        XCTAssertTrue(journal.admitVerifiedInput(source))
+        let attempt = try XCTUnwrap(journal.begin(source.itemID))
+        let before = journal
+        let box = PixelRect(x: 0, y: 0, width: 1, height: 1)
+        let impossible = BatchCutoutResultReceipt(input: source, options: journal.options, file: identity("b"),
+            output: source.upright, color: source.color, foreground: box, transparentPixels: 2, nonzeroAlphaPixels: 2)
+        // Previous predicate only counted the two classes against the output.
+        XCTAssertEqual(impossible.transparentPixels + impossible.nonzeroAlphaPixels, 4)
+        XCTAssertFalse(impossible.isValid)
+        XCTAssertFalse(journal.commitVerifiedResult(impossible, attempt: attempt))
+        XCTAssertEqual(journal, before)
+        XCTAssertFalse(journal.recoverVerifiedResult(impossible))
+        XCTAssertEqual(journal, before)
+        let valid = BatchCutoutResultReceipt(input: source, options: journal.options, file: identity("b"),
+            output: source.upright, color: source.color, foreground: box, transparentPixels: 3, nonzeroAlphaPixels: 1)
+        XCTAssertTrue(journal.commitVerifiedResult(valid, attempt: attempt))
+        XCTAssertEqual(BatchCutoutJournal.decodeBounded(try JSONEncoder().encode(journal)), journal)
+        let sticker = try XCTUnwrap(BatchCutoutOptions(style: .sticker, radius: 1, margin: 1))
+        let expanded = try XCTUnwrap(source.upright.expectedOutput(options: sticker, foreground: box))
+        XCTAssertTrue(BatchCutoutResultReceipt(input: source, options: sticker, file: identity("b"),
+            output: expanded, color: source.color, foreground: box, transparentPixels: expanded.width * expanded.height - 5, nonzeroAlphaPixels: 5).isValid)
+    }
+
     func testFiftyUniqueReadyReceiptsRoundTripAndFiftyFirstRefused() throws {
         XCTAssertNil(BatchCutoutJournal(count: 51, options: .init(style: .transparentPNG)!))
         var journal = plain(50)

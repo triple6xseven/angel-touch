@@ -36,6 +36,8 @@ struct TimedPicturePanel: View {
         case .cameraShake: "Camera shake"
         case .cameraMotionBlur: "Camera motion blur"
         case .filmGrain: "Film grain"
+        case .lensVignette: "Lens vignette"
+        case .tiltShift: "Tilt shift"
         }
     }
     private func detail(_ style: TimedPictureEffect.Style) -> LocalizedStringKey {
@@ -45,6 +47,8 @@ struct TimedPicturePanel: View {
         case .cameraShake: "Source-timed movement with a small automatic zoom to cover the edges."
         case .cameraMotionBlur: "Motion from the editor camera, sampled through a short shutter. Does not detect moving objects."
         case .filmGrain: "Animated monochrome film texture that follows source time."
+        case .lensVignette: "Darken the edges of the selected picture while keeping the center clear."
+        case .tiltShift: "Keep a horizontal focus band sharp and soften the foreground and background. Artistic blur, not estimated depth."
         }
     }
     private func update(style: TimedPictureEffect.Style? = nil, strength: Int? = nil,
@@ -172,8 +176,8 @@ struct TimedPicturePanel: View {
             }.pickerStyle(.segmented)
             HStack {
                 Text("Strength").font(.subheadline.weight(.semibold))
-                Slider(value: Binding(get: { Double(current?.intensityPercent ?? effect.intensityPercent) },
-                                      set: { update(strength: Int($0)) }), in: 1...100, step: 1)
+                AdjustmentRuler(value: Binding(get: { Double(current?.intensityPercent ?? effect.intensityPercent) },
+                                      set: { update(strength: Int($0)) }), range: 1...100, step: 1, label: "Effect strength")
                     .accessibilityLabel("Effect strength")
                 Text("\(effect.intensityPercent)%").font(.caption.monospacedDigit()).frame(minWidth: 42, alignment: .trailing)
             }
@@ -201,11 +205,11 @@ struct TimedPicturePanel: View {
                     ForEach(0..<TimedPictureEffect.controlPointCount, id: \.self) { i in
                         HStack {
                             Text("\(i * 25)%").font(.caption.monospacedDigit()).frame(width: 42, alignment: .leading)
-                            Slider(value: Binding(get: { Double(current?.controlPoints?[i] ?? points[i]) },
+                            AdjustmentRuler(value: Binding(get: { Double(current?.controlPoints?[i] ?? points[i]) },
                                 set: { newValue in
                                     guard var values = current?.controlPoints else { return }
                                     values[i] = Int(newValue); update(points: values)
-                                }), in: 0...100, step: 1)
+                                }), range: 0...100, step: 1, label: "Curve point \(i + 1)")
                                 .accessibilityLabel(Text("Curve point \(i + 1)"))
                             Text("\(points[i])%").font(.caption.monospacedDigit()).frame(width: 42, alignment: .trailing)
                         }

@@ -8,7 +8,6 @@ struct PhotoStudio: View {
     @Environment(\.editorPalette) private var palette
     let request: StudioRequest
     let addToTimeline: ((URL) async throws -> Void)?
-    var onWorkDrained: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -34,16 +33,35 @@ struct PhotoStudio: View {
     @State private var confirmClose = false
     @State private var addedToTimeline = false
     @State private var focusedPreview = false
+    @State private var markupKind = MarkupKind.ink
+    @State private var markupColor = MarkupColor.pink
+    @State private var markupWidth = 0.012
+    @State private var markupViewport = MarkupViewport()
+    @State private var latestRetouchNotice: String?
 
     var body: some View {
+        observingContent
+        .alert("Photo studio", isPresented: Binding(get: { session.issue != nil }, set: { if !$0 { session.issue = nil } })) {
+            Button("OK") { session.issue = nil }
+        } message: { Text(NSLocalizedString(session.issue ?? "", comment: "")) }
+        .confirmationDialog("Close photo studio?", isPresented: $confirmClose, titleVisibility: .visible) {
+            Button("Close studio", role: .destructive) { dismiss() }
+            Button("Keep editing", role: .cancel) {}
+        } message: { Text("Photo edits are temporary. Save or share a PNG to keep a copy.") }
+        .sheet(item: $session.result, onDismiss: { if addedToTimeline { dismiss() } }) { result in
+            StudioShare(result: result, append: addToTimeline) {
+                addedToTimeline = true
+                session.result = nil
+            }.presentationDetents([.large])
+        }
+    }
+
+    private var lifecycleContent: some View {
         VStack(spacing: 0) {
             header
-            if let busy = session.busy {
-                EditorTaskBar(title: busy, cancel: session.cancelOperation)
-                    .padding(.horizontal, 12).padding(.bottom, 4)
-            }
             if session.original == nil {
                 welcome.disabled(session.busy != nil)
+                    .modifier(PhotoFloatingStatus { studioStatus })
             } else {
                 GeometryReader { proxy in
                     if focusedPreview {
@@ -56,9 +74,7 @@ struct PhotoStudio: View {
                     } else {
                         VStack(spacing: 4) {
                             stage
-                            shelf.frame(height: typeSize.isAccessibilitySize
-                                ? min(300, max(110, proxy.size.height * 0.47))
-                                : min(tool == .crop ? 206 : 245, max(125, proxy.size.height * 0.33)))
+                            shelf.frame(height: shelfHeight(size:proxy.size))
                         }
                     }
                 }
@@ -69,18 +85,16 @@ struct PhotoStudio: View {
         .tint(palette.mint)
         .onAppear {
 #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo") {
+            if ProcessInfo.processInfo.arguments.contains("--angel-slider-ui-test") {
+                tool = .adjust
+            } else if ProcessInfo.processInfo.arguments.contains("--angel-photo-demo") {
                 tool = ProcessInfo.processInfo.arguments.contains("--angel-crop-demo") ? .crop : .looks
             }
 #endif
             updateRevealPreference()
             session.open(request)
         }
-        .onDisappear {
-            if let onWorkDrained {
-                Task { await session.closeAndDrain(); onWorkDrained() }
-            } else { session.close() }
-        }
+        .onDisappear { session.close() }
         .onChange(of: reduceMotion) { _, _ in updateRevealPreference() }
         .onChange(of: scenePhase) { _, phase in
             updateRevealPreference()
@@ -88,9 +102,23 @@ struct PhotoStudio: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             session.leaveRetouch()
+            session.releaseAlternatePreview()
         }
-        .onChange(of: tool) { _, _ in updateRevealPreference() }
-        .onChange(of: retouching) { _, _ in updateRevealPreference() }
+    }
+
+    private var observingContent: some View {
+        lifecycleContent
+        .onChange(of: tool) { _, _ in session.endGesture(); session.invalidateMarkupGesture(); updateRevealPreference() }
+        .onChange(of: brush) { _, _ in updateRevealPreference() }
+        .onChange(of: retouching) { _, active in
+            session.endGesture()
+            session.invalidateMarkupGesture()
+            updateRevealPreference()
+            if !active { latestRetouchNotice = nil }
+        }
+        .onChange(of: session.retouchNotice) { _, value in
+            if let value { latestRetouchNotice = value }
+        }
         .onChange(of: comparing) { _, _ in updateRevealPreference() }
         .onChange(of: session.recipe) { _, _ in
             if comparing && retouching { endComparison() }
@@ -111,19 +139,16 @@ struct PhotoStudio: View {
                 if (error as NSError).code != NSUserCancelledError { session.issue = error.localizedDescription }
             }
         }
-        .alert("Photo studio", isPresented: Binding(get: { session.issue != nil }, set: { if !$0 { session.issue = nil } })) {
-            Button("OK") { session.issue = nil }
-        } message: { Text(NSLocalizedString(session.issue ?? "", comment: "")) }
-        .confirmationDialog("Close photo studio?", isPresented: $confirmClose, titleVisibility: .visible) {
-            Button("Close studio", role: .destructive) { dismiss() }
-            Button("Keep editing", role: .cancel) {}
-        } message: { Text("Photo edits are temporary. Save or share a PNG to keep a copy.") }
-        .sheet(item: $session.result, onDismiss: { if addedToTimeline { dismiss() } }) { result in
-            StudioShare(result: result, append: addToTimeline) {
-                addedToTimeline = true
-                session.result = nil
-            }.presentationDetents([.large])
+    }
+
+    private func shelfHeight(size:CGSize)->CGFloat {
+        if typeSize.isAccessibilitySize {return min(330,max(110,size.height*0.47))}
+        guard tool == .crop,!retouching,let source=session.original else {
+            return min(245,max(125,size.height*0.33))
         }
+        let rotated = !session.edit.normalized.quarterTurns.isMultiple(of:2)
+        return CGFloat(StudioCropLayout.shelfHeight(width:Double(size.width),height:Double(size.height),
+            sourceWidth:Double(rotated ? source.height:source.width),sourceHeight:Double(rotated ? source.width:source.height)))
     }
 
     private var header: some View {
@@ -135,12 +160,15 @@ struct PhotoStudio: View {
             Text("Photo studio").font(.headline).lineLimit(1).minimumScaleFactor(0.65)
             Spacer(minLength: 0)
             if session.original != nil {
-                Button { endComparison(); session.undo(redo: false) } label: {
+                Button { latestRetouchNotice = nil; endComparison(); session.undo(redo: false) } label: {
                     Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
-                }.disabled(!session.canUndo).accessibilityLabel("Undo")
-                Button { endComparison(); session.undo(redo: true) } label: {
+                }.disabled(!session.canUndo).accessibilityLabel("Undo").accessibilityIdentifier("photo.undo")
+#if DEBUG
+                    .accessibilityValue(Text(ProcessInfo.processInfo.arguments.contains("--angel-slider-ui-test") ? palette.theme.rawValue : ""))
+#endif
+                Button { latestRetouchNotice = nil; endComparison(); session.undo(redo: true) } label: {
                     Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
-                }.disabled(!session.canRedo).accessibilityLabel("Redo")
+                }.disabled(!session.canRedo).accessibilityLabel("Redo").accessibilityIdentifier("photo.redo")
                 Button {
                     endComparison()
                     session.export()
@@ -179,19 +207,38 @@ struct PhotoStudio: View {
         }
     }
 
+    @ViewBuilder private var studioStatus: some View {
+        if let busy = session.busy {
+            EditorTaskBar(title: busy, cancel: session.cancelOperation)
+        } else if retouching, let notice = latestRetouchNotice {
+            PhotoNoticeBubble(message: notice) { latestRetouchNotice = nil }
+        }
+    }
+
     private var stage: some View {
         VStack(spacing: 3) {
-            Group {
-                if retouching {
-                    RetouchStage(session: session, mode: $retouchMode, donor: $retouchDonor,
-                                 zoom: $retouchZoom, pan: $retouchPan, selection: $selectedRetouch,
-                                 radius: retouchRadius, softness: retouchSoftness,
-                                 selectedRadius: editRetouchRadius, matchLighting: retouchMatchLighting,
-                                 comparing: comparing)
-                } else {
-                    PhotoStage(session: session, tool: tool, brush: brush, brushSize: brushSize, comparing: comparing)
+            GeometryReader { available in
+                ZStack {
+                    Color.clear.accessibilityHidden(true)
+                    if retouching {
+                        RetouchStage(session: session, mode: $retouchMode, donor: $retouchDonor,
+                                     zoom: $retouchZoom, pan: $retouchPan, selection: $selectedRetouch,
+                                     radius: retouchRadius, softness: retouchSoftness,
+                                     selectedRadius: editRetouchRadius, matchLighting: retouchMatchLighting,
+                                     comparing: comparing)
+                    } else if tool == .markup && !comparing {
+                        StudioMarkupStage(session: session, viewport: $markupViewport,
+                                          tool: markupKind, color: markupColor, width: markupWidth)
+                    } else {
+                        PhotoStage(session: session, tool: tool, brush: brush, brushSize: brushSize, comparing: comparing)
+                    }
                 }
+                .frame(width: available.size.width, height: available.size.height)
+                .clipped()
             }.padding(.horizontal, 10)
+                .modifier(PhotoFloatingStatus { studioStatus })
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("photo.preview.stage")
             HStack(spacing: 8) {
                 Button {
                     comparing.toggle()
@@ -199,22 +246,33 @@ struct PhotoStudio: View {
                 } label: {
                     Label(LocalizedStringKey(comparing ? "Show edit" : retouching ? "Before retouch" : "Original"),
                           systemImage: "rectangle.lefthalf.inset.filled")
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                         .frame(minHeight: 44)
                 }.foregroundStyle(comparing ? palette.mint : Color.white)
                     .disabled(retouching && (session.busy != nil || session.rendering || session.previewFailed))
                 Spacer()
-                if session.rendering { ProgressView().controlSize(.small) }
+                ProgressView().controlSize(.small)
+                    .frame(width: 16, height: 16)
+                    .opacity(session.rendering ? 1 : 0)
+                    .accessibilityHidden(!session.rendering)
                 Text(LocalizedStringKey(session.previewFailed ? "RENDER FAILED" : comparing ?
                     (retouching && session.retouchBefore == nil ? "PREPARING BEFORE" : "BEFORE") :
-                    retouching ? "RETOUCH" : tool == .crop ? "SOURCE CROP" : (session.pickingSubjects ? (session.subjectPicking == .replace ? "TAP TO REPLACE" : "TAP TO ADD") : "PREVIEW")))
+                    retouching ? "RETOUCH" : tool == .markup ? "MARKUP" :
+                    tool == .cutout && brush.isMaskBrush ? "MASK PREVIEW" :
+                    tool == .crop ? "SOURCE CROP" : (session.pickingSubjects ? (session.subjectPicking == .replace ? "TAP TO REPLACE" : "TAP TO ADD") : "PREVIEW")))
                     .font(.caption2.monospaced().bold()).tracking(1).foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
                     .multilineTextAlignment(.center)
                 Spacer()
                 Button {
+                    latestRetouchNotice = nil
                     endComparison()
                     if retouching { session.leaveRetouch() }
                     session.showAllForPicking(false); session.change { $0 = StudioRecipe() }
                     brush = .select; retouchDonor = nil; retouchMode = .automatic; retouchZoom = 1; retouchPan = .zero; selectedRetouch = nil
+                    markupViewport = MarkupViewport()
                 } label: { Image(systemName: "arrow.counterclockwise").frame(minWidth: 44, minHeight: 44) }
                     .disabled(!session.changed).accessibilityLabel("Reset photo edits")
                 if session.readyExport != nil {
@@ -233,8 +291,9 @@ struct PhotoStudio: View {
     }
 
     private func updateRevealPreference() {
+        session.setMaskEditing(!retouching && tool == .cutout && brush.isMaskBrush)
         session.setRevealEnabled(!reduceMotion && scenePhase == .active && !retouching &&
-                                 !comparing && tool == .cutout)
+                                 !comparing && tool == .cutout && brush == .select)
     }
 
     private func synchronizeSelectedSpot() {
@@ -262,6 +321,9 @@ struct PhotoStudio: View {
                                         softness: $retouchSoftness, matchLighting: $retouchMatchLighting,
                                         selection: $selectedRetouch, selectedRadius: $editRetouchRadius,
                                         selectedSoftness: $editRetouchSoftness, comparing: comparing)
+                    } else if tool == .markup {
+                        StudioMarkupControls(session: session, tool: $markupKind,
+                                             color: $markupColor, width: $markupWidth, viewport: $markupViewport)
                     } else {
                         StudioControls(session: session, tool: tool, brush: $brush, brushSize: $brushSize)
                     }
@@ -273,7 +335,8 @@ struct PhotoStudio: View {
                 HStack(spacing: 4) {
                     toolButton(.cutout)
                     retouchButton
-                    ForEach(StudioTool.allCases.filter { $0 != .cutout }, id: \.self) { item in
+                    toolButton(.markup)
+                    ForEach(StudioTool.allCases.filter { $0 != .cutout && $0 != .markup }, id: \.self) { item in
                         toolButton(item)
                     }
                 }.padding(6)
@@ -289,9 +352,9 @@ struct PhotoStudio: View {
             session.endGesture()
             if retouching { session.leaveRetouch(); selectedRetouch = nil }
             if item != .cutout { session.leaveCutout() }
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0)) {
-                retouching = false; tool = item
-            }
+            // The photo and tools must not crossfade as one page. Only the
+            // selection pill animates locally; image identity stays stable.
+            retouching = false; tool = item
         } label: {
             VStack(spacing: 4) {
                 Image(systemName: item.icon).font(.title3)
@@ -302,7 +365,9 @@ struct PhotoStudio: View {
                 .background(active ? palette.mint.opacity(0.10) : .clear,
                             in: RoundedRectangle(cornerRadius: 14))
                 .contentShape(Rectangle())
+                .animation(reduceMotion ? nil : .easeInOut(duration:0.16),value:active)
         }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+            .accessibilityIdentifier("photo.tool."+item.rawValue.lowercased())
     }
 
     private var retouchButton: some View {
@@ -311,7 +376,7 @@ struct PhotoStudio: View {
             endComparison()
             session.endGesture()
             session.leaveCutout()
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0)) { retouching = true }
+            retouching = true
         } label: {
             VStack(spacing: 4) {
                 Image(systemName: "bandage").font(.title3)
@@ -322,7 +387,9 @@ struct PhotoStudio: View {
                 .background(retouching ? palette.mint.opacity(0.10) : .clear,
                             in: RoundedRectangle(cornerRadius: 14))
                 .contentShape(Rectangle())
+                .animation(reduceMotion ? nil : .easeInOut(duration:0.16),value:retouching)
         }.buttonStyle(.plain).accessibilityAddTraits(retouching ? .isSelected : [])
+            .accessibilityIdentifier("photo.tool.retouch")
     }
 }
 

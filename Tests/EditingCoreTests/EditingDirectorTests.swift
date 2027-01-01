@@ -37,6 +37,39 @@ final class EditingDirectorTests: XCTestCase {
         return Fixture(asset: asset, clip: clip, scope: scope, evidence: evidence)
     }
 
+    func testMatteCompanionPreservedWithoutBlockingEvidence() throws {
+        let f = try fixture(seconds: 20)
+        let matte = MediaAsset(filename: "owned-matte.mov", kind: .subjectMatte, durationTicks: f.clip.sourceDurationTicks)
+        var original = f.clip
+        original.subjectMatte = try XCTUnwrap(SubjectMatte(assetID: matte.id, sourceStartTicks: original.sourceStartTicks,
+                                                           sourceDurationTicks: original.sourceDurationTicks))
+        let base = Project(assets: [f.asset, matte], clips: [original])
+        try base.validate()
+        XCTAssertEqual(DirectorScope(asset: f.asset, clip: original), f.scope)
+        let draft = try EditingDirector.plan(evidence: f.evidence, mode: .cinematicMusic, budget: .seconds15)
+        XCTAssertFalse(draft.shots.isEmpty)
+        // Recreate the previous standalone graph; dropping the companion is not a valid proposal.
+        var old = original
+        old.sourceStartTicks = draft.shots[0].range.start
+        old.sourceDurationTicks = draft.shots[0].range.duration
+        old.timelineStartTicks = 0
+        XCTAssertThrowsError(try Project(assets: [f.asset], clips: [old]).validate()) {
+            XCTAssertEqual($0 as? TimelineError, .invalidSubjectMatte)
+        }
+        XCTAssertThrowsError(try draft.montageProject(asset: f.asset, original: original, canvasWidth: 320, canvasHeight: 180)) {
+            XCTAssertEqual($0 as? DirectorError, .missingSubjectMatte)
+        }
+        var wrong = matte
+        wrong.durationTicks += 1
+        XCTAssertThrowsError(try draft.montageProject(asset: f.asset, original: original,
+            canvasWidth: 320, canvasHeight: 180, matteAsset: wrong))
+        let montage = try draft.montageProject(asset: f.asset, original: original, canvasWidth: 320, canvasHeight: 180, matteAsset: matte)
+        XCTAssertEqual(montage.assets, [f.asset, matte])
+        XCTAssertTrue(montage.clips.allSatisfy { $0.subjectMatte == original.subjectMatte })
+        XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(montage)), montage)
+        XCTAssertNoThrow(try draft.montageProject(asset: f.asset, original: f.clip, canvasWidth: 320, canvasHeight: 180))
+    }
+
     func testExact15_30_60AndDeterminism() throws {
         let f = try fixture()
         for target in DirectorBudget.allCases {

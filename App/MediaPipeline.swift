@@ -163,6 +163,7 @@ struct PreparedMedia {
     fileprivate let duration: CMTime
     fileprivate let hasAudio: Bool
     fileprivate let hasPicture: Bool
+    fileprivate let hasScaledPicture: Bool
     // AVAssetTrack references an owning asset; keep inputs alive through export.
     fileprivate let sources: [AVURLAsset]
     fileprivate let temporaryFiles: RenderTemporaryFiles?
@@ -233,7 +234,7 @@ enum MediaPipeline {
         }
     }
 
-    // A logical timeline lane may need two simultaneous pictures, so the
+    // A logical timeline lane may need up to four simultaneous pictures, so the
     // AVFoundation track identity includes the picture index. Audio has its
     // own map and is inserted only once even when the picture is duplicated.
     private struct PictureLane: Hashable {
@@ -254,6 +255,7 @@ enum MediaPipeline {
         var chromaKey: ChromaKeySettings?
         var privacyMask: PrivacyMask?
         var cleanPlatePatch: CleanPlatePatch?
+        var subjectMatte:GradeSubjectMatteSource?
         var pictureEffects: [TimedPictureEffect]
         let timeMap: ClipTimeMap
         var supportsGradeGeometry: Bool
@@ -314,8 +316,8 @@ enum MediaPipeline {
     // Separate gain and rate routing. Two independently decoded native
     // exports lost the unity-speed tail on a track containing earlier scaled
     // segments (even explicit unity mix events did not fix it). Keep the
-    // ordinary fast path, isolate variable unity and alternate scaled spans.
-    // Bound tracks to four rate slots × two gain classes per logical lane,
+    // ordinary fast path, isolate constant rates, variable unity and alternate scaled spans.
+    // Bound tracks to eight rate slots × two gain classes per logical lane,
     // creating only occupied slots and inserting each source span once.
     private struct AudioLane: Hashable {
         let track: Int
@@ -539,9 +541,10 @@ enum MediaPipeline {
         }
         guard let resolution = CanvasResolution(width: project.canvasWidth, height: project.canvasHeight)
         else { throw PipelineIssue.unsupported("Use even dimensions within the 7680 × 4320 UHD 8K pixel budget.") }
-        let hasGradeCandidate = project.clips.contains { ($0.colorGrade.map { !$0.isNeutral } ?? false) || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlate != nil || $0.hasPictureEffects }
+        let creativeTransitions = project.transitions.contains { $0.style != .black }
+        let hasGradeCandidate = creativeTransitions || project.clips.contains { ($0.colorGrade.map { !$0.isNeutral } ?? false) || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlate != nil || $0.subjectMatte != nil || $0.hasPictureEffects }
         if hasGradeCandidate, resolution.exceedsUHD {
-            throw PipelineIssue.unsupported("Color grade, green screen, privacy masks and background repair currently support up to 4K. Choose a smaller canvas; effects are never silently removed.")
+            throw PipelineIssue.unsupported("Color grade, green screen, privacy masks, subject cutout, background repair and creative transitions currently support up to 4K. Choose a smaller canvas; effects are never silently removed.")
         }
         let preflight = fullResolutionStills && resolution.exceedsUHD
         if preflight { try await requireHighResolutionEncoder(resolution) }
@@ -551,7 +554,9 @@ enum MediaPipeline {
         var opened: [UUID: AVURLAsset] = [:]
         var temporaryFiles: RenderTemporaryFiles?
         var videoLanes: [PictureLane: AVMutableCompositionTrack] = [:]
+        var matteLanes:[Int:AVMutableCompositionTrack]=[:]
         var audioLanes: [AudioLane: AVMutableCompositionTrack] = [:]
+        var hasScaledPicture = false
         let evaluateAudioEnvelopes = project.clips.contains { clip in
             guard let envelope = clip.audioEnvelope else { return false }
             return envelope.gainPercent != 100 || envelope.fadeInTicks > 0 || envelope.fadeOutTicks > 0
@@ -623,8 +628,7 @@ enum MediaPipeline {
                     // intermediate simply because the still is large.
                     let regions = project.clips.filter { $0.assetID == asset.id }.compactMap(\.visualLayout)
                     let fractions = regions.flatMap { layout in
-                        [layout.primary.width, layout.primary.height] +
-                        (layout.webcam.map { [$0.width, $0.height] } ?? [])
+                        layout.sourceRegions.flatMap { [$0.width, $0.height] }
                     }
                     let fraction = max(0.01, fractions.min() ?? 1)
                     let wanted = min(Double(maxEdge), Double(resolution.maximumDimension) / fraction)
@@ -665,8 +669,32 @@ enum MediaPipeline {
             // Track start times need not match asset start: preserve delayed audio
             // and trim offsets instead of moving a soundtrack ahead of its picture.
             for type in [AVMediaType.video, AVMediaType.audio] {
-                guard let src = try await av.loadTracks(withMediaType: type).first else { continue }
+                guard let src = try await av.loadTracks(withMediaType: type).first else {
+                    if type == .video,clip.subjectMatte != nil {throw PipelineIssue.malformed}
+                    continue
+                }
                 let actual = try await src.load(.timeRange)
+                var sourceMatte:(AVAssetTrack,CMTimeRange,CGSize)?
+                if type == .video,let matte=clip.subjectMatte {
+                    guard let matteAsset=assets[matte.assetID],matteAsset.kind == .subjectMatte,
+                          CMTimeRangeEqual(CMTimeRangeGetIntersection(actual, otherRange: source),source) else{throw PipelineIssue.malformed}
+                    let avMatte:AVURLAsset
+                    if let cached=opened[matteAsset.id] {avMatte=cached}
+                    else {
+                        avMatte=AVURLAsset(url:try mediaURL(for:matteAsset),options:[AVURLAssetPreferPreciseDurationAndTimingKey:true])
+                        opened[matteAsset.id]=avMatte
+                    }
+                    let tracks=try await avMatte.loadTracks(withMediaType:.video)
+                    guard tracks.count==1,let matteTrack=tracks.first,
+                          try await avMatte.loadTracks(withMediaType:.audio).isEmpty else{throw PipelineIssue.malformed}
+                    let range=try await matteTrack.load(.timeRange)
+                    let size=try await matteTrack.load(.naturalSize)
+                    let orientation=try await matteTrack.load(.preferredTransform)
+                    guard range.start == .zero,range.duration==tick(matte.sourceDurationTicks),
+                          orientation == .identity,let w=Int(exactly:size.width),let h=Int(exactly:size.height),
+                          (1...512).contains(w),(1...512).contains(h) else{throw PipelineIssue.malformed}
+                    sourceMatte=(matteTrack,range,size)
+                }
                 let still = asset.kind == .image && type == .video
                 // Native source geometry is invariant across all rate pieces.
                 // Cache it lazily: a track with no intersection must not load
@@ -697,7 +725,7 @@ enum MediaPipeline {
                             if try audioPoints(segment).contains(where: { $0.gain != 1 }) { adjusted = segment }
                         }
                         let key = AudioLane(track: clip.track, adjusted: adjusted != nil,
-                                            rate: VelocityAudioLane.route(piece: span.velocity, index: spanIndex))
+                                            rate: VelocityAudioLane.route(piece: span.velocity, index: spanIndex, speed: clip.playbackSpeed))
                         let dest = try lane(key, type, in: &audioLanes)
                         try append(portion, of: src, to: dest, at: position, outputDuration: outputDuration)
                         if let adjusted {
@@ -714,6 +742,7 @@ enum MediaPipeline {
                         continue
                     }
 
+                    if !still, CMTimeCompare(outputDuration, portion.duration) != 0 { hasScaledPicture = true }
                     if visual == nil {
                         let info: VideoMetadata
                         if let cached = metadata[asset.id] { info = cached }
@@ -724,7 +753,7 @@ enum MediaPipeline {
                         let geometry = try ClipGeometry.layers(layout: clip.visualLayout,
                             naturalSize: info.naturalSize, preferredTransform: info.preferredTransform,
                             canvasSize: canvas)
-                        guard !geometry.isEmpty, geometry.count <= 2 else { throw PipelineIssue.malformed }
+                        guard !geometry.isEmpty, geometry.count <= 2 + ClipVisualLayout.maximumExtraWindows else { throw PipelineIssue.malformed }
                         if geometry.contains(where: { $0.sourceCrop != nil }), !info.supportsPixelCrop {
                             throw PipelineIssue.unsupported("Cropping requires a video with stable square-pixel dimensions.")
                         }
@@ -747,8 +776,17 @@ enum MediaPipeline {
                         visual = (info, geometry, patch)
                     }
                     guard let (info, geometry, patch) = visual else { throw PipelineIssue.malformed }
+                    let admittedMatte:GradeSubjectMatteSource?
+                    if let matte=clip.subjectMatte {
+                        guard let (matteTrack,range,maskSize)=sourceMatte else{throw PipelineIssue.malformed}
+                        let maskRange=CMTimeRange(start:portion.start-tick(matte.sourceStartTicks),duration:portion.duration)
+                        guard CMTimeRangeEqual(CMTimeRangeGetIntersection(range, otherRange: maskRange),maskRange) else{throw PipelineIssue.malformed}
+                        let dest=try lane(clip.track,.video,in:&matteLanes)
+                        try append(maskRange,of:matteTrack,to:dest,at:position,outputDuration:outputDuration)
+                        admittedMatte=GradeSubjectMatteSource(trackID:dest.trackID,size:maskSize)
+                    } else {admittedMatte=nil}
                     let grade: ClipColorGrade? = clip.colorGrade.flatMap { $0.isNeutral ? nil : $0 }
-                    // Both views use exactly the same source interval and grade;
+                    // All views use exactly the same source interval and grade;
                     // splitting the visual never advances, repeats or doubles sound.
                     for (index, picture) in geometry.enumerated() {
                         let key = PictureLane(track: clip.track, layer: index)
@@ -760,14 +798,14 @@ enum MediaPipeline {
                             order: clip.track, picture: index, track: dest,
                             sourceCrop: picture.sourceCrop, transform: picture.transform,
                             sourceSize: info.naturalSize, grade: grade, chromaKey: clip.chromaKey,
-                            privacyMask: clip.privacyMask, cleanPlatePatch: patch, pictureEffects: clip.pictureEffects, timeMap: timeMap,
+                            privacyMask: clip.privacyMask, cleanPlatePatch: patch, subjectMatte:admittedMatte,pictureEffects: clip.pictureEffects, timeMap: timeMap,
                             supportsGradeGeometry: info.supportsGradeGeometry,
                             motion: motionPath, fittedSize: bounds.applying(picture.transform).size))
                     }
                 }
             }
         }
-        let useGradeCompositor = layers.contains { $0.grade != nil || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlatePatch != nil || !$0.pictureEffects.isEmpty }
+        let useGradeCompositor = creativeTransitions || layers.contains { $0.grade != nil || $0.chromaKey != nil || $0.privacyMask != nil || $0.cleanPlatePatch != nil || $0.subjectMatte != nil || !$0.pictureEffects.isEmpty }
         if useGradeCompositor, !layers.allSatisfy({ $0.supportsGradeGeometry }) {
             // Every currently visible source (graded or not) will use the
             // custom compositor. Reject ambiguous source coordinates instead
@@ -825,7 +863,7 @@ enum MediaPipeline {
                                                  grade: layer.grade, chromaKey: layer.chromaKey,
                                                  endTransform: try layer.placement(at: until, canvas: canvas),
                                                  privacyMask: layer.privacyMask, cleanPlatePatch: layer.cleanPlatePatch,
-                                                 timeMap: layer.timeMap, pictureEffects: layer.pictureEffects)
+                                                 timeMap: layer.timeMap, pictureEffects: layer.pictureEffects,subjectMatte:layer.subjectMatte)
                 }
                 if stack.isEmpty {
                     stack.append(GradeCompositionLayer(trackID: plate.trackID,
@@ -922,7 +960,7 @@ enum MediaPipeline {
             }
         }
         return PreparedMedia(composition: comp, visuals: visuals, audioMix: audioMix, duration: end,
-                             hasAudio: !audioLanes.isEmpty, hasPicture: !layers.isEmpty, sources: Array(opened.values) + [backgroundAsset], temporaryFiles: temporaryFiles, highResolutionPreflight: preflight)
+                             hasAudio: !audioLanes.isEmpty, hasPicture: !layers.isEmpty, hasScaledPicture: hasScaledPicture, sources: Array(opened.values) + [backgroundAsset], temporaryFiles: temporaryFiles, highResolutionPreflight: preflight)
     }
 
     private static func requireHighResolutionEncoder(_ size: CanvasResolution) async throws {
@@ -1011,11 +1049,111 @@ enum MediaPipeline {
         return overlay
     }
 
+    private static func exactProjectTicks(_ time: CMTime) -> Int64? {
+        guard time.isNumeric, time.epoch == 0 else { return nil }
+        let ticks = CMTimeConvertScale(time, timescale: Project.timescale, method: .roundHalfAwayFromZero)
+        guard ticks.isNumeric, CMTimeCompare(ticks, time) == 0 else { return nil }
+        return ticks.value
+    }
+
+    /// The duration of a muxed file can be correct while one track has
+    /// ended much earlier. Compare each observed extent to the actual
+    /// authored graph, not the last opaque native export callback.
+    private static func hasRetimedCoverage(_ url: URL, prepared: PreparedMedia, durationTicks: Int64) async throws -> Bool {
+        func clock(_ t: CMTime) -> Int64? {
+            guard t.isNumeric, t.epoch == 0 else { return nil }
+            let converted = CMTimeConvertScale(t, timescale:Project.timescale, method:.roundHalfAwayFromZero)
+            return converted.isNumeric ? converted.value : nil
+        }
+        let output = AVURLAsset(url:url,options:[AVURLAssetPreferPreciseDurationAndTimingKey:true])
+        let picture = try await output.loadTracks(withMediaType:.video)
+        let sound = try await output.loadTracks(withMediaType:.audio)
+        guard picture.count == 1, let video = picture.first,
+              let container = clock(try await output.load(.duration)),
+              let videoEnd = clock(CMTimeRangeGetEnd(try await video.load(.timeRange))) else { return false }
+        var expectedAudioEnd: Int64?
+        for track in try await prepared.composition.loadTracks(withMediaType:.audio) {
+            guard let lane = track as? AVCompositionTrack else { return false }
+            for segment in lane.segments where !segment.isEmpty {
+                guard let end = clock(CMTimeRangeGetEnd(segment.timeMapping.target)), end > 0 else { return false }
+                expectedAudioEnd = max(expectedAudioEnd ?? 0,min(durationTicks,end))
+            }
+        }
+        guard prepared.hasAudio == (expectedAudioEnd != nil) else { return false }
+        let audioEnd: Int64?
+        if expectedAudioEnd != nil {
+            guard sound.count == 1, let audio = sound.first,
+                  let end = clock(CMTimeRangeGetEnd(try await audio.load(.timeRange))) else { return false }
+            audioEnd = end
+        } else {
+            guard sound.isEmpty else { return false }
+            audioEnd = nil
+        }
+        return RetimedExportCoverage.accepts(duration:durationTicks,container:container,pictureEnd:videoEnd,
+                                              expectedAudioEnd:expectedAudioEnd,audioEnd:audioEnd)
+    }
+
+#if DEBUG
+    /// Diagnostic-only comparison for the exact same immutable synthetic
+    /// graph. The shipping export still has to pass its own native assertion.
+    static func debugExactRender(_ prepared: PreparedMedia, to destination: URL) async throws {
+        guard let ticks = exactProjectTicks(prepared.duration),
+              CaptionFrameSequence(durationTicks: ticks) != nil,
+              let width = Int(exactly: Double(prepared.visuals.renderSize.width)),
+              let height = Int(exactly: Double(prepared.visuals.renderSize.height)),
+              let resolution = CanvasResolution(width: width, height: height), !resolution.exceedsUHD
+        else { throw PipelineIssue.cannotRender }
+        let overlay = CaptionFrameOverlay.clean(width: width, height: height, durationTicks: ticks)
+        try await CaptionBurnExport.export(composition: prepared.composition, visuals: prepared.visuals,
+            audioMix: prepared.audioMix, duration: prepared.duration, overlay: overlay,
+            blackOnly: !prepared.hasPicture, to: destination)
+    }
+#endif
+
+    /// Only private, not-yet-pinned output is eligible. A confirmed missing
+    /// video span triggers a single alternate picture/audio render from the
+    /// unchanged prepared graph. Both candidates face the original coverage
+    /// gate; no gap is filled by relabelling timestamps or repeating pixels.
+    @discardableResult
+    static func recoverQueuedVideoCandidate(_ prepared: PreparedMedia, at scratch: URL,
+                                             nativeCandidate: Bool, debugPicturePrefix: URL? = nil) async throws -> Bool {
+        guard let ticks = exactProjectTicks(prepared.duration) else { throw PipelineIssue.invalidTime }
+        let size = prepared.visuals.renderSize
+        guard let width = Int(exactly: Double(size.width)), let height = Int(exactly: Double(size.height)),
+              let resolution = CanvasResolution(width: width, height: height) else { throw PipelineIssue.cannotRender }
+        guard ExportTrackCoverage.permitsVideoRetry(durationTicks: ticks, withinUHD: !resolution.exceedsUHD,
+                                                    nativeCandidate: nativeCandidate, videoGap: true) else { return false }
+        do {
+            try await ExportTrackCoverageCheck.verify(original: prepared.composition, output: scratch, expectedTicks: ticks)
+            return false
+        } catch let gap as ExportTrackCoverageCheck.Gap where gap.kind == .video {
+            try Task.checkCancellation()
+            try FileManager.default.removeItem(at: scratch)
+            let overlay = CaptionFrameOverlay.clean(width: width, height: height, durationTicks: ticks)
+            try await CaptionBurnExport.export(composition: prepared.composition, visuals: prepared.visuals,
+                audioMix: prepared.audioMix, duration: prepared.duration, overlay: overlay,
+                blackOnly: !prepared.hasPicture, to: scratch, boundedQueuedSuffixRecovery: true,
+                debugPicturePrefix: debugPicturePrefix)
+            try await ExportTrackCoverageCheck.verify(original: prepared.composition, output: scratch,
+                                                      expectedTicks: ticks, forceDecodedVideo: true, forceDecodedAudio: true)
+            return true
+        }
+    }
+
     static func export(_ prepared: PreparedMedia, to destination: URL,
-                       captionPlan: CaptionBurnPlan? = nil) async throws {
+                       captionPlan: CaptionBurnPlan? = nil, queuedCoverageRecovery: Bool = false,
+                       debugCaptionPicturePrefix: URL? = nil,
+                       debugNativeDecodeFailure: Bool = false) async throws {
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4" else {
             throw PipelineIssue.unsupported("Choose a local MP4 export destination.")
         }
+#if DEBUG
+        guard debugCaptionPicturePrefix == nil || (captionPlan != nil && queuedCoverageRecovery) else {
+            throw PipelineIssue.cannotRender
+        }
+#else
+        guard debugCaptionPicturePrefix == nil, !debugNativeDecodeFailure else { throw PipelineIssue.cannotRender }
+#endif
         let fm = FileManager.default
         guard !fm.fileExists(atPath: destination.path) else { throw PipelineIssue.alreadyExists }
         let scratch = destination.deletingLastPathComponent()
@@ -1039,16 +1177,38 @@ enum MediaPipeline {
             try await requireHighResolutionEncoder(resolution)
         }
         try Task.checkCancellation()
+        var nativeCandidate = false
         if let plan = captionPlan {
             let overlay = try captionOverlayForExport(prepared, plan: plan)
             // Captioned MP4s use the streaming frame reader/writer. There is
             // deliberately no AVAssetExportSession fallback: a captioned
             // request cannot silently produce a clean MP4.
             defer { withExtendedLifetime(overlay) {} }
-            try await CaptionBurnExport.export(composition: prepared.composition,
+            let bounded = CaptionFrameSequence.permitsQueuedSuffixRecovery(durationTicks: plan.durationTicks,
+                withinUHD: !resolution.exceedsUHD, queued: queuedCoverageRecovery)
+            let extended = try await CaptionBurnExport.export(composition: prepared.composition,
                                                visuals: prepared.visuals, audioMix: prepared.audioMix,
-                                               duration: prepared.duration, overlay: overlay, blackOnly: !prepared.hasPicture, to: scratch)
+                                               duration: prepared.duration, overlay: overlay, blackOnly: !prepared.hasPicture, to: scratch,
+                                               boundedQueuedSuffixRecovery: bounded, debugPicturePrefix: debugCaptionPicturePrefix)
             guard prepared.visuals.animationTool == nil else { throw PipelineIssue.cannotRender }
+            // Only a genuinely regenerated extended suffix needs the extra
+            // independent full decode. Captions are still applied at their
+            // exact project ticks by the ordinary streaming overlay.
+            if extended {
+                try await ExportTrackCoverageCheck.verify(original: prepared.composition, output: scratch,
+                    expectedTicks: plan.durationTicks, forceDecodedVideo: true, forceDecodedAudio: true)
+            }
+        } else if prepared.hasScaledPicture, !prepared.hasAudio, !resolution.exceedsUHD,
+                  let durationTicks = exactProjectTicks(prepared.duration),
+                  CaptionFrameSequence(durationTicks: durationTicks) != nil {
+            // The native MP4 preset can omit the last retimed picture even
+            // when its container duration is correct. Use the existing exact
+            // picture writer only for silent bounded retimed movies, with no
+            // subtitle overlay. Audio-bearing/unscaled export is unchanged.
+            let overlay = CaptionFrameOverlay.clean(width: width, height: height, durationTicks: durationTicks)
+            try await CaptionBurnExport.export(composition: prepared.composition, visuals: prepared.visuals,
+                                               audioMix: prepared.audioMix, duration: prepared.duration,
+                                               overlay: overlay, blackOnly: !prepared.hasPicture, to: scratch)
         } else if resolution.exceedsUHD {
             // iOS 18 lacks Apple's iOS 26 8K preset. Explicit reader/writer
             // keeps the exact composition size instead of trusting a preset.
@@ -1066,9 +1226,65 @@ enum MediaPipeline {
             // source sample. The decoded output is still validated below.
             session.timeRange = CMTimeRange(start: .zero, duration: prepared.duration)
             session.shouldOptimizeForNetworkUse = true
-            try await session.export(to: scratch, as: .mp4)
+            var recoveredDecodeFailure = false
+            do {
+#if DEBUG
+                if debugNativeDecodeFailure {
+                    // Exercise the real shipping recovery with the exact native
+                    // error identity observed in Build 284. No output is fabricated.
+                    throw NSError(domain: AVFoundationErrorDomain, code: -11821)
+                }
+#endif
+                try await session.export(to: scratch, as: .mp4)
+                nativeCandidate = true
+            } catch {
+                try Task.checkCancellation()
+                let nativeError = error as NSError
+                guard let ticks = exactProjectTicks(prepared.duration),
+                      RetimedExportCoverage.permitsDecodeRecovery(domain: nativeError.domain,
+                        code: nativeError.code, durationTicks: ticks,
+                        hasScaledPicture: prepared.hasScaledPicture, hasAudio: prepared.hasAudio,
+                        withinUHD: !resolution.exceedsUHD) else { throw error }
+                if fm.fileExists(atPath: scratch.path) { try fm.removeItem(at: scratch) }
+                let overlay = CaptionFrameOverlay.clean(width: width, height: height, durationTicks: ticks)
+                try await CaptionBurnExport.export(composition: prepared.composition, visuals: prepared.visuals,
+                    audioMix: prepared.audioMix, duration: prepared.duration, overlay: overlay,
+                    blackOnly: !prepared.hasPicture, to: scratch, boundedQueuedSuffixRecovery: true)
+                guard try await hasRetimedCoverage(scratch, prepared: prepared, durationTicks: ticks)
+                else { throw PipelineIssue.unsupported("The retimed export lost picture or audio coverage. No incomplete file was published.") }
+                try await ExportTrackCoverageCheck.verify(original: prepared.composition, output: scratch,
+                    expectedTicks: ticks, forceDecodedVideo: true, forceDecodedAudio: true)
+                recoveredDecodeFailure = true
+            }
+            if !recoveredDecodeFailure, prepared.hasScaledPicture, prepared.hasAudio, !resolution.exceedsUHD,
+               let durationTicks = exactProjectTicks(prepared.duration),
+               CaptionFrameSequence(durationTicks: durationTicks) != nil,
+               try await hasRetimedCoverage(scratch,prepared:prepared,durationTicks:durationTicks) == false {
+                // Build 263 produced 13.366s of picture and 6.663s of
+                // audio for a 13.5s graph. Discard these private scratch
+                // bytes and use the exact picture/independent audio writer.
+                // Keep the successful one-pass fast path for normal exports.
+                try Task.checkCancellation()
+                try fm.removeItem(at:scratch)
+                nativeCandidate = false
+                let overlay = CaptionFrameOverlay.clean(width:width,height:height,durationTicks:durationTicks)
+                try await CaptionBurnExport.export(composition:prepared.composition,visuals:prepared.visuals,
+                    audioMix:prepared.audioMix,duration:prepared.duration,overlay:overlay,
+                    blackOnly:!prepared.hasPicture,to:scratch)
+                guard try await hasRetimedCoverage(scratch,prepared:prepared,durationTicks:durationTicks)
+                else { throw PipelineIssue.unsupported("The retimed export lost picture or audio coverage. No incomplete file was published.") }
+#if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--angel-speed-smoke") {
+                    let marker = fm.temporaryDirectory.appendingPathComponent("Angel-retimed-extent-retry.txt")
+                    try? Data("RETIMED_EXTENT_RETRY_V1: actual failed native candidate discarded and replacement extent verified".utf8).write(to:marker,options:.atomic)
+                }
+#endif
+            }
         }
         try Task.checkCancellation()
+        if queuedCoverageRecovery {
+            try await recoverQueuedVideoCandidate(prepared, at: scratch, nativeCandidate: nativeCandidate)
+        }
         // Re-open our temporary output; a successful callback alone does not
         // prove a muxed video and any expected audio survived the round trip.
         let encoded = AVURLAsset(url: scratch, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])

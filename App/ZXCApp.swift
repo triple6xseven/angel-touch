@@ -1,13 +1,22 @@
 import SwiftUI
+import EditingCore
 
 @main
-@MainActor
 struct ZXCApp: App {
-    @StateObject private var services = EditorWorkspaceServices()
     @AppStorage(EditorTheme.storageKey) private var appearance = EditorTheme.classic.rawValue
     init() {
 #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--angel-theme-demo") {
+        if ProcessInfo.processInfo.arguments.contains("--angel-precision-rulers") {
+            UserDefaults.standard.set(true, forKey: AdjustmentRulerPreference.storageKey)
+        } else if ProcessInfo.processInfo.arguments.contains("--angel-theme-demo") ||
+                    ProcessInfo.processInfo.arguments.contains("--angel-slider-legacy") {
+            UserDefaults.standard.set(false, forKey: AdjustmentRulerPreference.storageKey)
+        }
+        if ProcessInfo.processInfo.arguments.contains("--angel-glass-demo") {
+            UserDefaults.standard.set(EditorTheme.angelGlass.rawValue, forKey: EditorTheme.storageKey)
+        } else if ProcessInfo.processInfo.arguments.contains("--angel-slider-classic") {
+            UserDefaults.standard.set(EditorTheme.classic.rawValue, forKey: EditorTheme.storageKey)
+        } else if ProcessInfo.processInfo.arguments.contains("--angel-theme-demo") {
             UserDefaults.standard.set(EditorTheme.cuteAngel.rawValue, forKey: EditorTheme.storageKey)
         }
 #endif
@@ -17,7 +26,7 @@ struct ZXCApp: App {
 
     var body: some Scene {
         WindowGroup {
-            EditorWorkspaceScene(services: services)
+            EditorView()
                 .preferredColorScheme(.dark)
                 .environment(\.editorPalette, theme.palette)
                 .tint(theme.palette.mint)

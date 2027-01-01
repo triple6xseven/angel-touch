@@ -299,9 +299,130 @@ enum DebugColorGradeSmoke {
                      baselineURL: baselineArtifact, gradedURL: gradedArtifact)
         let effectReceipt = try await qualifyTimedGlow(in: root, documents: documents)
         let shakeReceipt = try await qualifyCameraShake(in: root, documents: documents)
+        let lensReceipt = try await qualifyLensEffects(in: root, documents: documents)
         return String(format: "Native color grade: neutral compositor bypass, actual preview custom compositor, 3s 320×320 MP4s with matching decoded diagnostic audio. MultiView green/red %@/%@ → grayscale %@/%@; exposure +1 stop gray %@ → %@ (linear-SDR predicted %@). Black letterbox, explicit inside crop, adjacent ungraded clip, preview/export agreement and original bytes verified. %@ Same-time decoded PNGs in Documents. Graded export %.3f ms. Synthetic-only, no device performance claim.",
                       beforeTop.description, beforeBottom.description, afterTop.description, afterBottom.description,
-                      baselineGray.description, resultGray.description, expectedExposure.description, captionReceipt + " " + dipReceipt + " " + effectReceipt + " " + shakeReceipt, exportMS)
+                      baselineGray.description, resultGray.description, expectedExposure.description, captionReceipt + " " + dipReceipt + " " + effectReceipt + " " + shakeReceipt + " " + lensReceipt, exportMS)
+    }
+
+    /// One actual timeline/MP4 contains neutral, vignette and tilt-shift
+    /// intervals of the same original synthetic still. Real decoded contrast
+    /// witnesses must show selective focus, not a whole-frame filter.
+    private static func qualifyLensEffects(in root: URL, documents: URL) async throws -> String {
+        let path = root.appendingPathComponent("lens-fixture.png")
+        guard let ctx = CGContext(data:nil,width:320,height:192,bitsPerComponent:8,bytesPerRow:320*4,
+                                  space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw Failure(detail: "Cannot create lens fixture.") }
+        ctx.setFillColor(red:0.66,green:0.66,blue:0.66,alpha:1)
+        ctx.fill(CGRect(x:0,y:0,width:320,height:192))
+        for y in [4,84,168] {
+            for i in 0..<8 {
+                let v: CGFloat = i.isMultiple(of:2) ? 0.95 : 0.07
+                ctx.setFillColor(red:v,green:v,blue:v,alpha:1)
+                ctx.fill(CGRect(x:40+i*10,y:y,width:10,height:20))
+            }
+        }
+        guard let image = ctx.makeImage(), let writer = CGImageDestinationCreateWithURL(path as CFURL,
+                        UTType.png.identifier as CFString,1,nil) else { throw Failure(detail: "Lens PNG unavailable.") }
+        CGImageDestinationAddImage(writer,image,nil)
+        guard CGImageDestinationFinalize(writer) else { throw Failure(detail: "Lens PNG write failed.") }
+        let asset = try await MediaPipeline.importFile(path)
+        defer { try? MediaPipeline.discardUncommittedImport(asset) }
+        let original = try MediaPipeline.mediaURL(for:asset), bytes = try Data(contentsOf:original)
+        let base = Clip(assetID:asset.id,sourceDurationTicks:600)
+        let vignette = Clip(assetID:asset.id,sourceDurationTicks:600,timelineStartTicks:600)
+        let tilt = Clip(assetID:asset.id,sourceDurationTicks:600,timelineStartTicks:1200)
+        var project = Project(assets:[asset],clips:[base,vignette,tilt],canvasWidth:side,canvasHeight:side)
+        guard let v = TimedPictureEffect(style:.lensVignette,intensityPercent:100,envelope:.steady,sourceStart:0,sourceDuration:600),
+              let t = TimedPictureEffect(style:.tiltShift,intensityPercent:100,envelope:.steady,sourceStart:0,sourceDuration:600)
+        else { throw Failure(detail: "Lens descriptors unavailable.") }
+        try project.setPictureEffect(clipID:vignette.id,effect:v)
+        try project.setPictureEffect(clipID:tilt.id,effect:t)
+        let reopened = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(project))
+        guard project == reopened else { throw Failure(detail: "Lens effects lost on reopen.") }
+        let prepared = try await MediaPipeline.prepare(reopened)
+        let player = prepared.makePlayerItem()
+        let preview = AVAssetImageGenerator(asset:player.asset)
+        preview.videoComposition = player.videoComposition; setExactTime(preview)
+        let movie = root.appendingPathComponent("lens.mp4")
+        try await MediaPipeline.export(prepared,to:movie)
+        let encoded = generator(movie)
+        let a = try await frame(encoded,tick:0)
+        let b = try await frame(encoded,tick:600)
+        let c = try await frame(encoded,tick:1200)
+        let vb = try await frame(preview,tick:600)
+        let tc = try await frame(preview,tick:1200)
+        let centerA = try pixel(a,x:160,y:160), centerB = try pixel(b,x:160,y:160)
+        let edgeA = try pixel(a,x:12,y:160), edgeB = try pixel(b,x:12,y:160)
+        func contrast(_ f:CGImage,y:Int) throws -> Double {
+            let light = try pixel(f,x:45,y:y), dark = try pixel(f,x:55,y:y)
+            return abs(light.mean-dark.mean)
+        }
+        let sharpCenter = try contrast(a,y:160), heldCenter = try contrast(c,y:160)
+        let sharpEdge = try contrast(a,y:78), softEdge = try contrast(c,y:78)
+        let vbEdge = try pixel(vb,x:12,y:160), tcEdge = try contrast(tc,y:78)
+        guard centerA.distance(to:centerB) < 14, edgeA.mean-edgeB.mean > 25,
+              edgeB.distance(to:vbEdge) < 20,
+              sharpCenter > 120, heldCenter > sharpCenter*0.85,
+              sharpEdge > 120, softEdge < sharpEdge*0.55, abs(softEdge-tcEdge) < 25,
+              try pixel(b,x:160,y:20).maximum <= 10,
+              try pixel(c,x:160,y:20).maximum <= 10,
+              try Data(contentsOf:original) == bytes else {
+            throw Failure(detail: "Lens proof: center \(centerA.description)/\(centerB.description), edge \(edgeA.description)/\(edgeB.description), focus \(sharpCenter)/\(heldCenter), blur \(sharpEdge)/\(softEdge), preview \(tcEdge).")
+        }
+        try savePair(baseline:a,graded:b,temporaryDirectory:root,
+                     baselineURL:documents.appendingPathComponent("ZXC-lens-off.png"),gradedURL:documents.appendingPathComponent("ZXC-lens-vignette.png"))
+        try savePair(baseline:a,graded:c,temporaryDirectory:root,
+                     baselineURL:documents.appendingPathComponent("ZXC-lens-off.png"),gradedURL:documents.appendingPathComponent("ZXC-lens-tilt.png"))
+        let transitionReceipt=try await qualifyCreativeTransitions(asset:asset,original:original,bytes:bytes,root:root,documents:documents)
+        return "LENS_EFFECTS_V1: actual MP4 vignette edge \(edgeA.mean)→\(edgeB.mean), center retained; tilt-shift center contrast \(sharpCenter)→\(heldCenter), outer contrast \(sharpEdge)→\(softEdge), preview parity, black bars and original unchanged. Artistic focus, no depth model. " + transitionReceipt
+    }
+
+    private static func qualifyCreativeTransitions(asset:MediaAsset,original:URL,bytes:Data,root:URL,documents:URL) async throws -> String {
+        let audioURL=root.appendingPathComponent("transition-diagnostic.wav")
+        try DebugAudioMixSmoke.writeDiagnosticWave(audioURL,frequency:440,early:0.15,later:0.15,length:4)
+        let audio=try await MediaPipeline.importFile(audioURL)
+        defer {try? MediaPipeline.discardUncommittedImport(audio)}
+        let sourceAudio=try MediaPipeline.mediaURL(for:audio),audioBytes=try Data(contentsOf:sourceAudio)
+        let clips=(0..<4).map {Clip(assetID:asset.id,sourceDurationTicks:600,timelineStartTicks:Int64($0)*600)}
+        let sound=Clip(assetID:audio.id,sourceDurationTicks:2400,track:1)
+        var project=Project(assets:[asset,audio],clips:clips+[sound],canvasWidth:side,canvasHeight:side)
+        try project.setTransition(into:clips[1].id,durationTicks:240,style:.white)
+        try project.setTransition(into:clips[2].id,durationTicks:240,style:.softBlur)
+        try project.setTransition(into:clips[3].id,durationTicks:240,style:.zoom)
+        let reopened=try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(project))
+        guard project==reopened,reopened.clips==clips+[sound] else {throw Failure(detail:"Creative transitions changed source timing.")}
+        let prepared=try await MediaPipeline.prepare(reopened),player=prepared.makePlayerItem()
+        let preview=AVAssetImageGenerator(asset:player.asset)
+        preview.videoComposition=player.videoComposition;setExactTime(preview)
+        let movie=root.appendingPathComponent("creative-transitions.mp4")
+        try await MediaPipeline.export(prepared,to:movie)
+        let av=AVURLAsset(url:movie),length=try await av.load(.duration).seconds
+        let dec=generator(movie)
+        let base=try await frame(dec,tick:0),white=try await frame(dec,tick:600)
+        let blur=try await frame(dec,tick:1200),zoom=try await frame(dec,tick:1800)
+        let pw=try await frame(preview,tick:600),pb=try await frame(preview,tick:1200),pz=try await frame(preview,tick:1800)
+        let centralWhite=try pixel(white,x:160,y:160),previewWhite=try pixel(pw,x:160,y:160)
+        func contrast(_ f:CGImage)throws->Double {
+            let a=try pixel(f,x:45,y:160),b=try pixel(f,x:55,y:160)
+            return abs(a.mean-b.mean)
+        }
+        let baseContrast=try contrast(base),blurContrast=try contrast(blur),previewContrast=try contrast(pb)
+        let baseEdge=try pixel(base,x:12,y:160),zoomEdge=try pixel(zoom,x:12,y:160),previewEdge=try pixel(pz,x:12,y:160)
+        let audioBefore=try await DebugAudioMixSmoke.rms(movie,start:0.2)
+        let audioDuring=try await DebugAudioMixSmoke.rms(movie,start:1.9)
+        guard abs(length-4)<0.08,centralWhite.mean>235,centralWhite.distance(to:previewWhite)<15,
+              baseContrast>120,blurContrast<baseContrast*0.55,abs(blurContrast-previewContrast)<25,
+              abs(zoomEdge.mean-baseEdge.mean)>20,zoomEdge.distance(to:previewEdge)<20,
+              audioBefore>0.04,(0.85...1.15).contains(audioDuring/audioBefore),
+              try Data(contentsOf:original)==bytes,try Data(contentsOf:sourceAudio)==audioBytes else {
+            throw Failure(detail:"Creative transition proof white \(centralWhite.mean), blur \(baseContrast)/\(blurContrast), zoom \(baseEdge.mean)/\(zoomEdge.mean), audio \(audioBefore)/\(audioDuring), duration \(length).")
+        }
+        try savePair(baseline:white,graded:blur,temporaryDirectory:root,
+                     baselineURL:documents.appendingPathComponent("ZXC-transition-white.png"),gradedURL:documents.appendingPathComponent("ZXC-transition-blur.png"))
+        try savePair(baseline:base,graded:zoom,temporaryDirectory:root,
+                     baselineURL:documents.appendingPathComponent("ZXC-transition-base.png"),gradedURL:documents.appendingPathComponent("ZXC-transition-zoom.png"))
+        return "CREATIVE_TRANSITIONS_V1: actual 4s MP4 white \(centralWhite.mean), blur \(baseContrast)→\(blurContrast), zoom edge \(baseEdge.mean)→\(zoomEdge.mean), preview parity and PCM \(audioBefore)/\(audioDuring); original and clock preserved."
     }
 
     private static func qualifyTimedGlow(in root: URL, documents: URL) async throws -> String {

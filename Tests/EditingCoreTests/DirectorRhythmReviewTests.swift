@@ -28,6 +28,33 @@ final class DirectorRhythmReviewTests: XCTestCase {
         return (project,input,video,bed,audio,result)
     }
 
+    func testRhythmReviewPreservesMatteAndRejectsChangedCompanion() throws {
+        let (base,video,asset,bed,audio,proposal) = try fixture()
+        let matte = MediaAsset(filename: "owned-matte.mov", kind: .subjectMatte, durationTicks: video.sourceDurationTicks)
+        var masked = video
+        masked.subjectMatte = try XCTUnwrap(SubjectMatte(assetID: matte.id, sourceStartTicks: masked.sourceStartTicks,
+                                                        sourceDurationTicks: masked.sourceDurationTicks))
+        var complete = base
+        complete.assets.append(matte); complete.clips[0] = masked
+        try complete.validate()
+        XCTAssertThrowsError(try proposal.reviewedMontage(videoAsset: asset, originalVideo: masked,
+            soundtrackAsset: audio, originalSoundtrack: bed, canvasWidth: 320, canvasHeight: 180)) {
+            XCTAssertEqual($0 as? DirectorRhythmMontageIssue, .missingSubjectMatte)
+        }
+        let review = try DirectorRhythmReview(revision: UUID(), base: complete, proposal: proposal,
+            choice: .prioritizeDuration, video: masked, videoAsset: asset, soundtrack: bed, soundtrackAsset: audio)
+        let montage = try XCTUnwrap(review.montage)
+        XCTAssertEqual(montage.project.assets, [asset,audio,matte])
+        XCTAssertTrue(montage.project.clips.filter { $0.assetID == asset.id }.allSatisfy { $0.subjectMatte == masked.subjectMatte })
+        let output = try review.applying(to: complete, revision: review.revision)
+        XCTAssertEqual(output.assets, complete.assets)
+        XCTAssertEqual(Array(output.clips.prefix(complete.clips.count)), complete.clips)
+        var changed = complete
+        changed.assets[2].filename = "replaced-matte.mov"
+        try changed.validate()
+        XCTAssertThrowsError(try montage.appending(to: changed))
+    }
+
     func testReviewKeepsExactIDsAndRejectsChangedRevisionOrProject() throws {
         let (base,video,asset,bed,audio,proposal) = try fixture()
         let revision = UUID()

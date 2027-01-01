@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import SwiftUI
 import EditingCore
 
@@ -7,334 +8,280 @@ struct AudioMixRequest: Identifiable {
     var id: UUID { clip.id }
 }
 
-/// The graph is the actual gain envelope, not a decoded audio waveform.
-/// A trimmed/split clip can display a middle portion of its original ramp.
-private struct GainCurve: View {
-    @Environment(\.editorPalette) private var palette
-    let title: String
-    let clip: Clip
-    let envelope: ClipAudioEnvelope?
-    let accent: Color
-
-    private struct Sample {
-        let fraction: Double
-        let gain: Double
-    }
-
-    private var points: [Sample] {
-        let start = clip.sourceStartTicks
-        let duration = clip.sourceDurationTicks
-        let (end, overflow) = start.addingReportingOverflow(duration)
-        guard start >= 0, duration > 0, !overflow else { return [] }
-        var ticks = [start, end]
-        if let envelope {
-            ticks.append(contentsOf: envelope.breakpointTicks.filter { $0 > start && $0 < end })
-        }
-        return Set(ticks).sorted().map { tick in
-            Sample(fraction: Double(tick - start) / Double(duration),
-                   gain: envelope?.gain(atExactSourceTick: tick) ?? 1)
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(title).font(.subheadline.weight(.semibold))
-                Spacer(minLength: 4)
-                Text("\(envelope?.gainPercent ?? 100)% base").font(.caption.monospacedDigit())
-                    .foregroundStyle(accent)
-            }
-            HStack(spacing: 5) {
-                VStack {
-                    Text("100%").font(.caption2.monospacedDigit())
-                    Spacer(minLength: 0)
-                    Text("0%").font(.caption2.monospacedDigit())
-                }.foregroundStyle(.secondary)
-                Canvas { context, size in
-                    guard size.width > 2, size.height > 4 else { return }
-                    let data = points
-                    guard let first = data.first, let last = data.last else { return }
-                    let top: CGFloat = 2, bottom = size.height - 2
-                    func point(_ sample: Sample) -> CGPoint {
-                        CGPoint(x: CGFloat(max(0, min(1, sample.fraction))) * size.width,
-                                y: bottom - CGFloat(max(0, min(1, sample.gain))) * (bottom - top))
-                    }
-                    var grid = Path()
-                    for proportion in [CGFloat.zero, 0.5, 1] {
-                        let y = top + (bottom - top) * proportion
-                        grid.move(to: CGPoint(x: 0, y: y))
-                        grid.addLine(to: CGPoint(x: size.width, y: y))
-                    }
-                    context.stroke(grid, with: .color(palette.hairline), lineWidth: 1)
-                    var curve = Path()
-                    curve.move(to: point(first))
-                    for sample in data.dropFirst() { curve.addLine(to: point(sample)) }
-                    var area = curve
-                    area.addLine(to: CGPoint(x: point(last).x, y: bottom))
-                    area.addLine(to: CGPoint(x: point(first).x, y: bottom))
-                    area.closeSubpath()
-                    context.fill(area, with: .color(accent.opacity(0.13)))
-                    context.stroke(curve, with: .color(accent), lineWidth: 2)
-                    for sample in data {
-                        let p = point(sample)
-                        context.fill(Path(ellipseIn: CGRect(x: p.x - 2, y: p.y - 2, width: 4, height: 4)),
-                                     with: .color(accent))
-                    }
-                }.frame(height: 75)
-                    .padding(.horizontal, 3)
-                    .background(palette.ground, in: RoundedRectangle(cornerRadius: 8))
-                    .accessibilityLabel("Gain curve over the selected source clip")
-                    .accessibilityValue(accessibilityCurve)
-            }.frame(height: 75)
-            HStack {
-                Text("Clip start")
-                Spacer()
-                Text("Clip end")
-            }.font(.caption2).foregroundStyle(.secondary)
-        }.padding(11).background(palette.panel, in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    private var accessibilityCurve: String {
-        let data = points
-        guard let first = data.first, let last = data.last,
-              let peakGain = data.map(\.gain).max() else { return "Unavailable" }
-        let start = Int((first.gain * 100).rounded())
-        let peak = Int((peakGain * 100).rounded())
-        let end = Int((last.gain * 100).rounded())
-        return "Starts at \(start) percent, peaks at \(peak) percent, ends at \(end) percent"
-    }
-}
-
 struct AudioMixPanel: View {
+    private typealias Side = WaveformFadePlan.Side
     @Environment(\.editorPalette) private var palette
-    private enum Fade: Equatable { case fadeIn, fadeOut }
+    @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.dismiss) private var dismiss
     let request: AudioMixRequest
     let apply: (Int, Int64, Int64) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var gainPercent: Int
-    @State private var fadeInTicks: Int64
-    @State private var fadeOutTicks: Int64
+    @State private var plan: WaveformFadePlan?
     @State private var lastAudibleGain: Int
     @State private var edited = false
+    @State private var fineStep = false
+    @State private var applied = false
+    @State private var extracting = false
+    @State private var mixFile: ClipMixFile?
+    @State private var numeric: WaveformMixNumberSheet.Target?
 
     init(request: AudioMixRequest, apply: @escaping (Int, Int64, Int64) -> Void) {
         self.request = request
         self.apply = apply
-        let clip = request.clip
-        let existing = clip.audioEnvelope
-        let gain = existing?.gainPercent ?? 100
-        // New fades are clip-relative. For an inherited source-anchored
-        // envelope, show the currently retained ramp spans as draft lengths,
-        // never as a claim that the resulting draft is its current curve.
-        let fades = Self.overlapFades(clip: clip, existing: existing)
-        _gainPercent = State(initialValue: gain)
-        _fadeInTicks = State(initialValue: fades.0)
-        _fadeOutTicks = State(initialValue: fades.1)
+        let initial = WaveformFadePlan(clip: request.clip).flatMap { candidate in
+            request.asset.id == request.clip.assetID && request.asset.kind != .image
+                && candidate.map.sourceEnd <= request.asset.durationTicks ? candidate : nil
+        }
+        _plan = State(initialValue: initial)
+        let gain = initial?.draft.gainPercent ?? 100
         _lastAudibleGain = State(initialValue: gain > 0 ? gain : 100)
     }
 
-    private var clip: Clip { request.clip }
-    private var duration: Int64 { max(0, clip.sourceDurationTicks) }
-    private var inherited: Bool {
-        guard let envelope = clip.audioEnvelope else { return false }
-        return envelope.sourceStartTicks != clip.sourceStartTicks ||
-            envelope.sourceDurationTicks != clip.sourceDurationTicks
-    }
-    private var draftEnvelope: ClipAudioEnvelope? {
-        ClipAudioEnvelope(sourceStartTicks: clip.sourceStartTicks, sourceDurationTicks: duration,
-                          gainPercent: gainPercent, fadeInTicks: fadeInTicks, fadeOutTicks: fadeOutTicks)
-    }
-    private var canApply: Bool {
-        guard edited, let draft = draftEnvelope else { return false }
-        if inherited { return true }
-        if let old = clip.audioEnvelope { return draft != old }
-        return gainPercent != 100 || fadeInTicks != 0 || fadeOutTicks != 0
-    }
+    private var words: AudioMixText { AudioMixText(locale: locale) }
+    private var step: Int64 { fineStep ? 1 : Int64(Project.timescale) / 10 }
+    private var canApply: Bool { !applied && edited && plan?.hasChanges == true }
 
-    private static func overlapFades(clip: Clip, existing: ClipAudioEnvelope?) -> (Int64, Int64) {
-        guard let existing, clip.sourceStartTicks >= 0, clip.sourceDurationTicks > 0 else { return (0, 0) }
-        let (end, clipOverflow) = clip.sourceStartTicks.addingReportingOverflow(clip.sourceDurationTicks)
-        let (anchorEnd, anchorOverflow) = existing.sourceStartTicks.addingReportingOverflow(existing.sourceDurationTicks)
-        let (inEnd, fadeOverflow) = existing.sourceStartTicks.addingReportingOverflow(existing.fadeInTicks)
-        guard !clipOverflow, !anchorOverflow, !fadeOverflow else { return (0, 0) }
-        let left = max(0, min(end, inEnd) - max(clip.sourceStartTicks, existing.sourceStartTicks))
-        let right = max(0, min(end, anchorEnd) - max(clip.sourceStartTicks, anchorEnd - existing.fadeOutTicks))
-        // Intersected nonoverlapping ramps cannot exceed the clip length.
-        let a = min(clip.sourceDurationTicks, left)
-        return (a, min(clip.sourceDurationTicks - a, right))
-    }
-
-    private func durationLabel(_ ticks: Int64) -> String {
-        let unit = Int64(Project.timescale)
-        let seconds = ticks / unit
-        let millis = (ticks % unit) * 1000 / unit
-        return String(format: "%lld.%03lld s", seconds, millis)
-    }
-
-    private func setGain(_ value: Int) {
-        gainPercent = min(100, max(0, value))
-        if gainPercent > 0 { lastAudibleGain = gainPercent }
+    private func edit(_ change: (inout WaveformFadePlan) -> Void) {
+        guard var value = plan, !applied else { return }
+        let previous = value.draft
+        change(&value)
+        guard previous != value.draft else { return }
+        plan = value
         edited = true
+        if value.draft.gainPercent > 0 { lastAudibleGain = value.draft.gainPercent }
     }
 
     private func resetUnity() {
-        gainPercent = 100
-        lastAudibleGain = 100
-        fadeInTicks = 0
-        fadeOutTicks = 0
+        edit {
+            $0.setGain(100)
+            $0.setLength(0, for: .fadeIn)
+            $0.setLength(0, for: .fadeOut)
+        }
+        // Explicit reanchoring is also valid when the trimmed portion is flat.
         edited = true
     }
 
-    private func ticks(_ side: Fade) -> Int64 { side == .fadeIn ? fadeInTicks : fadeOutTicks }
-    private func maximum(_ side: Fade) -> Int64 {
-        max(0, duration - (side == .fadeIn ? fadeOutTicks : fadeInTicks))
-    }
-    private func setFade(_ value: Int64, side: Fade) {
-        let bounded = max(0, min(maximum(side), value))
-        if side == .fadeIn { fadeInTicks = bounded } else { fadeOutTicks = bounded }
-        edited = true
-    }
-    private func fadeFraction(_ side: Fade) -> Binding<Double> {
-        Binding {
-            let limit = maximum(side)
-            return limit > 0 ? Double(ticks(side)) / Double(limit) : 0
-        } set: { fraction in
-            let limit = maximum(side)
-            guard fraction.isFinite, limit > 0 else { return }
-            if fraction <= 0 { setFade(0, side: side); return }
-            if fraction >= 1 { setFade(limit, side: side); return }
-            let scaled = (Double(limit) * fraction).rounded()
-            let result = scaled >= Double(Int64.max) ? limit : Int64(scaled)
-            setFade(result, side: side)
-        }
-    }
-    private func nudge(_ side: Fade, increase: Bool) {
-        let current = ticks(side)
-        let step = Int64(Project.timescale) / 10
-        if increase { setFade(current + min(step, maximum(side) - current), side: side) }
-        else { setFade(current - min(step, current), side: side) }
+    private func commit() {
+        guard canApply, let draft = plan?.draft else { return }
+        applied = true
+        apply(draft.gainPercent, draft.fadeInTicks, draft.fadeOutTicks)
+        dismiss()
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    sourceHeader
-                    if inherited { inheritedCurve }
-                    if let envelope = draftEnvelope {
-                        GainCurve(title: inherited || edited ? "Draft volume envelope" : "Current volume envelope",
-                                  clip: clip, envelope: envelope, accent: palette.mint)
+                    Label(request.asset.filename, systemImage: request.asset.kind == .audio ? "waveform" : "film")
+                        .font(.headline.weight(.semibold)).lineLimit(2)
+                    if request.asset.kind == .video, request.asset.id == request.clip.assetID {
+                        Button { extracting = true } label: {
+                            Label(proText("Extract original audio"), systemImage: "waveform.badge.plus")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("audio.mix.extract")
+                    }
+                    if let plan {
+                        Button {
+                            let draft = plan.draft
+                            mixFile = ClipMixFile(asset: request.asset, clip: request.clip, gainPercent: draft.gainPercent,
+                                                  fadeIn: draft.fadeInTicks, fadeOut: draft.fadeOutTicks, changed: canApply)
+                        } label: {
+                            Label(soundText("Export clip audio"), systemImage: "waveform.and.arrow.up")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("audio.mix.export")
+                        WaveformFadeEditor(asset: request.asset, clip: request.clip, plan: plan,
+                                           onDrag: { side, position in edit { $0.drag(side, to: position) } },
+                                           onStep: { side, delta in edit { $0.adjust(side, by: delta) } })
+                        if plan.inherited { inheritedControls }
+                        volumeControl(plan)
+                        fadesControl(plan)
+                        Button("Reset to unity · 100%, no fades") { resetUnity() }
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .buttonStyle(.bordered)
+                            .disabled(!plan.inherited && plan.draft.gainPercent == 100
+                                      && plan.draft.fadeInTicks == 0 && plan.draft.fadeOutTicks == 0)
+                            .accessibilityIdentifier("audio.mix.reset")
+                        Text("Volume and fades apply to this clip’s audio, if present.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Text(words("Tap Apply to hear the mix in playback and use it in exports.",
+                                   "Нажмите «Применить», чтобы услышать изменения при просмотре и включить их в экспорт."))
+                            .font(.caption).foregroundStyle(.secondary)
                     } else {
                         Text("The proposed gain envelope is invalid. No changes can be applied.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    volumeControl
-                    fadesControl
-                    Button("Reset to unity · 100%, no fades") { resetUnity() }
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .buttonStyle(.bordered)
-                        .disabled(!inherited && gainPercent == 100 && fadeInTicks == 0 && fadeOutTicks == 0)
-                    Text("The curves show gain, not recorded sound. Playback and MP4 export use the new mix after Apply; moving these controls does not change live audio.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }.padding(16).frame(maxWidth: 680).frame(maxWidth: .infinity)
-            }.background(palette.ground)
-                .navigationTitle("Audio mix").navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Apply") {
-                            guard canApply else { return }
-                            apply(gainPercent, fadeInTicks, fadeOutTicks)
-                            dismiss()
-                        }.disabled(!canApply)
-                    }
                 }
-        }.presentationDetents([.large])
-    }
-
-    private var sourceHeader: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label(request.asset.filename, systemImage: request.asset.kind == .audio ? "waveform" : "film")
-                .font(.headline.weight(.semibold)).lineLimit(1)
-            Text("Selected clip · " + durationLabel(duration))
-                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            Text("Volume and fades apply to this clip’s audio, if present.")
-                .font(.caption).foregroundStyle(.secondary)
+                .padding(16).frame(maxWidth: 680).frame(maxWidth: .infinity)
+            }
+            .background(palette.ground)
+            .navigationTitle("Audio mix").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.accessibilityIdentifier("audio.mix.cancel")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Apply") { commit() }.disabled(!canApply)
+                        .accessibilityIdentifier("audio.mix.apply")
+                }
+            }
+        }
+        .presentationDetents([.large])
+        .sheet(item: $mixFile) { clip in AudioFileSheet(asset: clip.asset, mix: clip).id(clip.id) }
+        .sheet(isPresented: $extracting) { AudioFileSheet(asset: request.asset).id(request.asset.id) }
+        .sheet(item: $numeric) { target in
+            if let plan {
+                WaveformMixNumberSheet(target: target, plan: plan) { proposal in
+                    guard self.plan == plan else { return }
+                    edit { $0 = proposal }
+                }
+            }
         }
     }
 
-    private var inheritedCurve: some View {
+    private var inheritedControls: some View {
         VStack(alignment: .leading, spacing: 8) {
-            GainCurve(title: "Current inherited envelope", clip: clip,
-                      envelope: clip.audioEnvelope, accent: palette.lavender)
             Label("This clip preserves a gain envelope anchored to a different source interval. The draft uses any remaining ramp spans as starting values. Applying a mix here reanchors fades to the selected clip's own boundaries. Cancel keeps the current envelope.", systemImage: "info.circle")
                 .font(.caption).foregroundStyle(.secondary)
             Button("Use clip-relative fades") { edited = true }
                 .font(.caption.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
                 .buttonStyle(.bordered).disabled(edited)
+                .accessibilityIdentifier("audio.mix.reanchor")
         }
     }
 
-    private var volumeControl: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Base volume").font(.headline)
-                Spacer(minLength: 6)
-                Text("\(gainPercent)%").font(.title3.monospacedDigit().weight(.semibold))
+    private func numericButton(_ target: WaveformMixNumberSheet.Target) -> some View {
+        let title = target.side.map { words.title($0) } ?? words("Base volume", "Громкость")
+        return Button { numeric = target } label: {
+            Image(systemName: "number.square")
+                .font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityLabel(words("Enter a value", "Ввести значение") + " · " + title)
+        .accessibilityIdentifier("audio.mix." + target.rawValue + ".number")
+        .help(words("Enter a precise value", "Указать точное значение"))
+    }
+
+    private func volumeControl(_ value: WaveformFadePlan) -> some View {
+        let gain = value.draft.gainPercent
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading))
+                                                 : AnyLayout(HStackLayout(spacing: 10))
+        return VStack(alignment: .leading, spacing: 6) {
+            layout {
+                HStack(spacing: 0) {
+                    Text("Base volume").font(.headline)
+                    numericButton(.gain)
+                }
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
+                Text(words.volume(value))
+                    .font(.title3.monospacedDigit().weight(.semibold))
                     .foregroundStyle(palette.mint)
+                    .accessibilityIdentifier("audio.mix.level")
             }
-            HStack(spacing: 9) {
-                Image(systemName: gainPercent == 0 ? "speaker.slash" : "speaker.wave.2")
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                Slider(value: Binding(get: { Double(gainPercent) }, set: { value in
-                    if value.isFinite { setGain(Int(min(100, max(0, value)).rounded())) }
-                }), in: 0...100, step: 1)
+            layout {
+                AdjustmentRuler(value: Binding(get: { Double(gain) }, set: { newGain in
+                    guard newGain.isFinite else { return }
+                    edit { $0.setGain(Int(min(100, max(0, newGain)).rounded())) }
+                }), range: 0...100, step: 1, label: "Base volume")
                     .frame(minHeight: 44)
                     .accessibilityLabel("Base volume")
-                    .accessibilityValue("\(gainPercent) percent")
-                Button(gainPercent == 0 ? "Unmute" : "Mute") {
-                    setGain(gainPercent == 0 ? lastAudibleGain : 0)
-                }.font(.caption.weight(.semibold)).frame(minHeight: 44)
-                    .buttonStyle(.bordered)
+                    .accessibilityValue(words.volume(value))
+                    .accessibilityIdentifier("audio.mix.gain")
+                Button {
+                    edit { $0.setGain(gain == 0 ? lastAudibleGain : 0) }
+                } label: {
+                    if gain == 0 { Text("Unmute") } else { Text("Mute") }
+                }
+                .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("audio.mix.mute")
             }
-        }.padding(12).background(palette.panel, in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    private var fadesControl: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text("Clip-relative fades").font(.headline)
-            fadeRow(.fadeIn, title: "Fade in")
-            Rectangle().fill(palette.hairline).frame(height: 1)
-            fadeRow(.fadeOut, title: "Fade out")
-            Text("Both fades share the selected clip length. Shorten one to lengthen the other. The ± controls change duration in 0.1 s steps.")
-                .font(.caption).foregroundStyle(.secondary)
-        }.padding(12).background(palette.panel, in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    private func fadeRow(_ side: Fade, title: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 5) {
-                Text(title).font(.subheadline.weight(.medium))
-                Spacer(minLength: 3)
-                Text(durationLabel(ticks(side))).font(.caption.monospacedDigit().weight(.medium))
-                Button { nudge(side, increase: false) } label: {
-                    Image(systemName: "minus.circle").frame(width: 44, height: 44)
-                }.buttonStyle(.plain).disabled(ticks(side) == 0)
-                    .accessibilityLabel("Shorten " + title.lowercased() + " by 0.1 seconds")
-                Button { nudge(side, increase: true) } label: {
-                    Image(systemName: "plus.circle").frame(width: 44, height: 44)
-                }.buttonStyle(.plain).disabled(ticks(side) >= maximum(side))
-                    .accessibilityLabel("Lengthen " + title.lowercased() + " by 0.1 seconds")
-            }
-            Slider(value: fadeFraction(side), in: 0...1)
-                .frame(minHeight: 44)
-                .disabled(maximum(side) == 0)
-                .accessibilityLabel(title + " duration")
-                .accessibilityValue(durationLabel(ticks(side)))
-            Text("Maximum " + durationLabel(maximum(side)))
-                .font(.caption2).foregroundStyle(.secondary)
         }
+        .padding(12).background(palette.panel, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func fadesControl(_ value: WaveformFadePlan) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Clip-relative fades").font(.headline)
+            Toggle(isOn: $fineStep) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(words("Fine adjustment", "Точная настройка")).font(.subheadline)
+                    Text(fineStep ? words("Step · 1 tick", "Шаг · 1 тик") : words("Step · 0.1 s", "Шаг · 0,1 с"))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityIdentifier("audio.mix.precision")
+            fadeRow(.fadeIn, value: value)
+            Rectangle().fill(palette.hairline).frame(height: 1)
+            fadeRow(.fadeOut, value: value)
+            Text(words("Both fades share the clip. Shorten one to lengthen the other.",
+                       "Чтобы увеличить один переход, сократите другой."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(12).background(palette.panel, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func fadeRow(_ side: Side, value: WaveformFadePlan) -> some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading))
+                                                 : AnyLayout(HStackLayout(spacing: 4))
+        let title = words.title(side)
+        let limit = value.maximum(side)
+        let length = value.length(side)
+        let label = words.duration(length)
+        return VStack(alignment: .leading, spacing: 4) {
+            layout {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline.weight(.medium))
+                    Text(label).font(.caption.monospacedDigit())
+                        .accessibilityIdentifier("audio.mix." + side.rawValue + ".duration")
+                    if !value.map.isUnitSpeed {
+                        Text(words("Playback · ", "На таймлайне · ") + words.time(value.timelineTicks(side)))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                HStack(spacing: 0) {
+                    numericButton(side == .fadeIn ? .fadeIn : .fadeOut)
+                    nudgeButton(side, increase: false, disabled: length == 0)
+                    nudgeButton(side, increase: true, disabled: length == limit)
+                }
+            }
+            AdjustmentRuler(value: Binding(get: {
+                limit == 0 ? 0 : Double(length) / Double(limit)
+            }, set: { fraction in
+                guard fraction.isFinite, limit > 0 else { return }
+                let scaled = (Double(limit) * min(1, max(0, fraction))).rounded()
+                edit { $0.setLength(Int64(exactly: scaled) ?? limit, for: side) }
+            }), range: 0...1, label: title + " duration")
+                .frame(minHeight: 44)
+                .disabled(limit == 0)
+                .accessibilityLabel(title)
+                .accessibilityValue(label)
+                .accessibilityIdentifier("audio.mix." + side.rawValue + ".slider")
+            Text(words("Maximum · ", "Максимум · ") + words.time(limit))
+                .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+        }
+    }
+
+    private func nudgeButton(_ side: Side, increase: Bool, disabled: Bool) -> some View {
+        let action = increase ? words("Lengthen", "Увеличить") : words("Shorten", "Сократить")
+        let amount = fineStep ? words("1 tick", "1 тик") : words("0.1 s", "0,1 с")
+        return Button {
+            edit { $0.adjust(side, by: increase ? step : -step) }
+        } label: {
+            Image(systemName: increase ? "plus.circle" : "minus.circle")
+                .font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .accessibilityLabel(action + " · " + words.title(side) + " · " + amount)
+        .accessibilityIdentifier("audio.mix." + side.rawValue + (increase ? ".plus" : ".minus"))
     }
 }

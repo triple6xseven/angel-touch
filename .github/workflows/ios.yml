@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     container: swift:6.2
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: swift test
@@ -19,10 +19,13 @@ jobs:
     # Standard public Intel runner; keep the same arm64 IPA and Simulator gates.
     runs-on: macos-26-intel
     # Intel software Vision and cold Simulator boot are variable. Keep every
-    # native assertion mandatory while allowing the bounded OCR suite to finish.
-    timeout-minutes: 90
+    # native assertion mandatory. Build286 passed media and all mounted tests
+    # but exhausted the job budget during the final screenshot sequence.
+    timeout-minutes: 180
+    outputs:
+      ipa_sha256: ${{ steps.package.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Toolchain
@@ -33,9 +36,7 @@ jobs:
       - name: Verify release-source identity contract
         run: python3 -m unittest discover -s scripts -p "test_*.py"
       - name: Generate project
-        run: |
-          brew install xcodegen
-          xcodegen generate
+        run: bash scripts/generate-xcode-project.sh
       - name: Build unsigned physical iPhone app
         run: |
           set -o pipefail
@@ -44,6 +45,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/zxc-build" \
             CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build
       - name: Verify and package unsigned IPA
+        id: package
         run: |
           set -eu
           APP="$RUNNER_TEMP/zxc-build/Build/Products/Release-iphoneos/AngelTouch.app"
@@ -57,9 +59,13 @@ jobs:
           ditto "$APP" "$RUNNER_TEMP/ipa/Payload/AngelTouch.app"
           (cd "$RUNNER_TEMP/ipa" && zip -qry Angel-Touch-unsigned.ipa Payload)
           unzip -t "$RUNNER_TEMP/ipa/Angel-Touch-unsigned.ipa"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+          python3 -c 'import plistlib,sys,zipfile; archive=zipfile.ZipFile(sys.argv[1]); expected=plistlib.load(open("App/PrivacyInfo.xcprivacy", "rb")); actual=plistlib.loads(archive.read("Payload/AngelTouch.app/PrivacyInfo.xcprivacy")); assert actual == expected, "Packaged privacy manifest differs from source"' "$RUNNER_TEMP/ipa/Angel-Touch-unsigned.ipa"
+          digest=$(shasum -a 256 "$RUNNER_TEMP/ipa/Angel-Touch-unsigned.ipa" | awk '{print $1}')
+          printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Angel-Touch-unsigned-iOS
+          archive: true
           path: ${{ runner.temp }}/ipa/Angel-Touch-unsigned.ipa
           if-no-files-found: error
           retention-days: 7
@@ -77,11 +83,12 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/zxc-simulator-build" \
             CODE_SIGNING_ALLOWED=NO build
       - name: Capture actual Simulator screens and render smoke receipt
+        timeout-minutes: 155
         run: |
           bash scripts/capture-simulator.sh \
             "$RUNNER_TEMP/zxc-simulator-build/Build/Products/Debug-iphonesimulator/AngelTouch.app" \
             "$RUNNER_TEMP/zxc-simulator-artifacts"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: Angel-Touch-iOS-Simulator
@@ -89,10 +96,30 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  artifact-roundtrip:
+    # Exercise the exact packaged IPA's transfer on PRs too. No release
+    # credentials, publishing or separate macOS runner are needed.
+    needs: [ios-native]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Angel-Touch-unsigned-iOS
+          path: release
+          digest-mismatch: error
+      - name: Check downloaded IPA against native package
+        env:
+          EXPECTED_SHA256: ${{ needs.ios-native.outputs.ipa_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$EXPECTED_SHA256" release/Angel-Touch-unsigned.ipa | sha256sum --check -
+          unzip -t release/Angel-Touch-unsigned.ipa
+
   publish-update:
-    # Owner approved public unsigned releases after BOTH green CI jobs.
+    # Public unsigned releases require green core, native and transfer gates.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [editing-core, ios-native]
+    needs: [editing-core, ios-native, artifact-roundtrip]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -100,16 +127,21 @@ jobs:
       group: angel-touch-release-publication
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: Angel-Touch-unsigned-iOS
           path: release
+          digest-mismatch: error
       - name: Verify artifact and generate update source
+        env:
+          EXPECTED_SHA256: ${{ needs.ios-native.outputs.ipa_sha256 }}
         run: |
-          set -eu
+          set -euo pipefail
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$EXPECTED_SHA256" release/Angel-Touch-unsigned.ipa | sha256sum --check -
           python3 scripts/make_update_source.py release/Angel-Touch-unsigned.ipa "angel-build-$GITHUB_RUN_NUMBER" "$GITHUB_SHA" release/altstore-source.json
           (cd release && sha256sum Angel-Touch-unsigned.ipa > SHA256SUMS)
       - name: Publish immutable IPA and source

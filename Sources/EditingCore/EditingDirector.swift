@@ -48,10 +48,11 @@ public struct DirectorDraft: Equatable, Sendable {
     /// original media IDs and captions; no export or project mutation. The
     /// integrator must additionally revalidate the native file/source key.
     public func montageProject(asset: MediaAsset, original: Clip, canvasWidth: Int,
-                               canvasHeight: Int) throws -> Project {
+                               canvasHeight: Int, matteAsset: MediaAsset? = nil) throws -> Project {
         guard !shots.isEmpty, DirectorScope(asset: asset, clip: original) == scope else {
             throw DirectorError.staleSource
         }
+        let companions = try DirectorMontageAssets.matteCompanion(video: asset, original: original, supplied: matteAsset)
         var clips: [Clip] = []
         var cursor: Int64 = 0
         for shot in shots {
@@ -63,18 +64,38 @@ public struct DirectorDraft: Equatable, Sendable {
             cursor += shot.range.duration
             clips.append(next)
         }
-        let project = Project(assets: [asset], clips: clips, canvasWidth: canvasWidth, canvasHeight: canvasHeight)
+        let project = Project(assets: [asset] + companions, clips: clips, canvasWidth: canvasWidth, canvasHeight: canvasHeight)
         try project.validate()
         return project
     }
 }
 
+/// The source-scanning scope remains usable on a processed video. A montage,
+/// by contrast, must carry the exact companion or refuse rather than lose it.
+enum DirectorMontageAssets {
+    static func matteCompanion(video: MediaAsset, original: Clip, supplied: MediaAsset?) throws -> [MediaAsset] {
+        guard let matte = original.subjectMatte else {
+            guard supplied == nil else { throw DirectorError.missingSubjectMatte }
+            return []
+        }
+        let (end, overflow) = original.sourceStartTicks.addingReportingOverflow(original.sourceDurationTicks)
+        guard !overflow, let supplied, supplied.id == matte.assetID, supplied.id != video.id,
+              supplied.kind == .subjectMatte,
+              matte.covers(start: original.sourceStartTicks, end: end,
+                           sourceEnd: video.durationTicks, matteDuration: supplied.durationTicks) else {
+            throw DirectorError.missingSubjectMatte
+        }
+        return [supplied]
+    }
+}
+
 public enum DirectorError: LocalizedError, Equatable, Sendable {
-    case invalidSelection, staleSource, incompatibleReplacement
+    case invalidSelection, staleSource, incompatibleReplacement, missingSubjectMatte
     public var errorDescription: String? {
         switch self {
         case .invalidSelection: return "Pinned or excluded ranges conflict, exceed the duration, or leave the selected source."
         case .staleSource: return "The selected source or draft is no longer current."
+        case .missingSubjectMatte: return "The reviewed subject matte must accompany the source clip."
         case .incompatibleReplacement: return "The replacement would conflict with another shot or the duration."
         }
     }

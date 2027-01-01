@@ -60,9 +60,9 @@ struct EffectKeyframeEditor: View {
             }
             HStack {
                 Text("Level").font(.caption).frame(width: 56, alignment: .leading)
-                Slider(value: Binding(get: { Double(key.value) }, set: {
+                AdjustmentRuler(value: Binding(get: { Double(key.value) }, set: {
                     edit(index, position: key.position, value: Int($0.rounded()))
-                }), in: 0...100, step: 1).accessibilityLabel("Keyframe level")
+                }), range: 0...100, step: 1, label: "Keyframe level").accessibilityLabel("Keyframe level")
                 Text("\(key.value)%").font(.caption.monospacedDigit())
             }
             HStack {

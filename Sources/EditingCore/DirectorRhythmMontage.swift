@@ -2,11 +2,12 @@
 import Foundation
 
 public enum DirectorRhythmMontageIssue: LocalizedError, Equatable {
-    case staleSource, soundtrackOverhang, invalidTiming, staleAppendOrigin
+    case staleSource, soundtrackOverhang, invalidTiming, staleAppendOrigin, missingSubjectMatte
     public var errorDescription: String? {
         switch self {
         case .staleSource: return "The reviewed video or soundtrack changed."
         case .soundtrackOverhang: return "Choose a shorter soundtrack trim or placement to keep the draft duration."
+        case .missingSubjectMatte: return "The reviewed subject matte must accompany the source clip."
         case .invalidTiming: return "The reviewed montage could not be represented on the timeline."
         case .staleAppendOrigin: return "The project duration changed. Review the updated placement before applying."
         }
@@ -40,6 +41,7 @@ public struct DirectorReviewedMontage: Equatable, Sendable {
     public func appending(to current: Project) throws -> Project {
         try current.validate()
         guard current.canvasWidth == project.canvasWidth, current.canvasHeight == project.canvasHeight,
+              project.assets.allSatisfy({ current.assets.contains($0) }),
               current.assets.contains(videoAsset), current.assets.contains(soundtrackAsset),
               current.clips.contains(originalVideo), current.clips.contains(originalSoundtrack) else {
             throw DirectorRhythmMontageIssue.staleSource
@@ -73,7 +75,7 @@ public extension DirectorRhythmProposal {
     /// create a longer video, loop, stretch, or truncate the chosen audio.
     func reviewedMontage(videoAsset: MediaAsset, originalVideo: Clip,
                          soundtrackAsset: MediaAsset, originalSoundtrack: Clip,
-                         canvasWidth: Int, canvasHeight: Int) throws -> DirectorReviewedMontage {
+                         canvasWidth: Int, canvasHeight: Int, matteAsset: MediaAsset? = nil) throws -> DirectorReviewedMontage {
         var selected = originalSoundtrack
         selected.timelineStartTicks = soundtrack.proposedClip.timelineStartTicks
         guard !shots.isEmpty, DirectorScope(asset: videoAsset, clip: originalVideo) == baseline.scope,
@@ -81,6 +83,9 @@ public extension DirectorRhythmProposal {
               selected == soundtrack.proposedClip,
               videoAsset.id != soundtrackAsset.id else { throw DirectorRhythmMontageIssue.staleSource }
         guard soundtrackOverhangTicks == 0 else { throw DirectorRhythmMontageIssue.soundtrackOverhang }
+        let companions: [MediaAsset]
+        do { companions = try DirectorMontageAssets.matteCompanion(video: videoAsset, original: originalVideo, supplied: matteAsset) }
+        catch { throw DirectorRhythmMontageIssue.missingSubjectMatte }
         var pictures: [Clip] = []
         pictures.reserveCapacity(shots.count)
         for shot in shots {
@@ -101,7 +106,7 @@ public extension DirectorRhythmProposal {
         bed.track = 1 // separate lane in this standalone draft; retain source trim and gain
         guard let bedMap = bed.timeMap, bedMap.timelineStart == soundtrack.draftStartTicks,
               bedMap.timelineEnd == soundtrack.draftEndTicks else { throw DirectorRhythmMontageIssue.invalidTiming }
-        let output = Project(assets: [videoAsset, soundtrackAsset], clips: pictures + [bed],
+        let output = Project(assets: [videoAsset, soundtrackAsset] + companions, clips: pictures + [bed],
                              canvasWidth: canvasWidth, canvasHeight: canvasHeight)
         try output.validate()
         guard cuts.count == pictures.count - 1 else { throw DirectorRhythmMontageIssue.invalidTiming }

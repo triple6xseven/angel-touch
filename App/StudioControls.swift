@@ -5,6 +5,8 @@ import EditingCore
 
 struct StudioControls: View {
     @Environment(\.editorPalette) private var palette
+    @AppStorage(AdjustmentRulerPreference.storageKey) private var precisionRulers =
+        AdjustmentRulerPreference.defaultEnabled
     @ObservedObject var session: StudioSession
     let tool: StudioTool
     @Binding var brush: StudioBrush
@@ -17,6 +19,7 @@ struct StudioControls: View {
         VStack(alignment: .leading, spacing: 10) {
             switch tool {
             case .cutout: cutout
+            case .markup: EmptyView() // The shared Photo Studio markup shelf owns these controls.
             case .looks: looks
             case .adjust:
                 slider("Exposure", \.exposure, -2...2)
@@ -31,12 +34,27 @@ struct StudioControls: View {
 
     private var cutout: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Picker("Cutout tool", selection: $brush) {
-                ForEach(StudioBrush.allCases, id: \.self) { mode in Text(LocalizedStringKey(mode.rawValue)).tag(mode) }
-            }.pickerStyle(.segmented)
-                .onChange(of: brush) { _, _ in
-                    if session.pickingSubjects { session.showAllForPicking(false) }
+            // The chosen operation is explicit; a background fill is never
+            // represented as a colored eraser brush.
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(StudioBrush.allCases, id: \.self) { mode in
+                        Button {
+                            if session.pickingSubjects { session.showAllForPicking(false) }
+                            brush = mode
+                        } label: {
+                            Text(LocalizedStringKey(mode.rawValue))
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 44)
+                                .foregroundStyle(brush == mode ? palette.mint : .primary)
+                                .background(brush == mode ? palette.mint.opacity(0.18) : palette.raised,
+                                            in: RoundedRectangle(cornerRadius: 12))
+                        }.buttonStyle(.plain)
+                            .accessibilityAddTraits(brush == mode ? .isSelected : [])
+                    }
                 }
+            }
             if brush == .select {
                 if session.pickingSubjects {
                     Button("Cancel subject selection") { session.showAllForPicking(false) }
@@ -65,27 +83,45 @@ struct StudioControls: View {
                     : session.subjectPicking == .add ? "Tap another subject to keep both."
                     : "Tap one subject to keep it, or let AI find all subjects on device."))
                     .font(.caption).foregroundStyle(.secondary)
-            } else {
+            } else if brush.isMaskBrush {
                 HStack {
                     Text("Brush").font(.subheadline.weight(.medium))
-                    Slider(value: $brushSize, in: 0.008...0.28)
+                    AdjustmentRuler(value: $brushSize, range: 0.008...0.28, neutral: 0.085, label: "Brush size")
                         .accessibilityLabel("Brush size")
                     Circle().fill(brush == .erase ? Color.pink : EditorPalette.classic.mint)
                         .frame(width: 4 + brushSize * 95, height: 4 + brushSize * 95)
                         .frame(width: 34)
                 }
-                Text(LocalizedStringKey(brush == .erase ? "Paint over the areas you want to hide." : "Paint to bring back the original pixels."))
+                Text(LocalizedStringKey(brush == .erase
+                    ? "Erase removes opacity and reveals the stage underneath."
+                    : "Restore brings back original pixels."))
                     .font(.caption).foregroundStyle(.secondary)
-            }
-            if session.recipe.hasMask && !session.pickingSubjects {
+                Text("Mask preview only. Export uses the selected background.")
+                    .font(.caption2).foregroundStyle(.secondary)
+                Button("Preview background", systemImage: "photo") { brush = .background }
+                    .font(.caption.weight(.semibold)).frame(minHeight: 44)
+            } else {
+                Text("Background fill").font(.subheadline.weight(.semibold))
                 backdrop
                 if session.recipe.background == nil && session.edit.backdrop == .blur {
                     slider("Blur strength", \.backdropBlur, reset: 0.5)
                 }
-                slider("Edge", \.edge, -1...1)
-                slider("Outline", \.outline)
-                Button("Clear cutout", systemImage: "xmark.circle") { session.clearMask(); brush = .select }
-                    .font(.subheadline).frame(minHeight: 44)
+                if session.recipe.hasMask {
+                    slider("Edge", \.edge, -1...1)
+                    slider("Outline", \.outline)
+                    Text("The fill appears behind the retained subject. Use Erase or Restore to change the mask.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Choose a fill now. It appears after a cutout or a manual erase.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("Remove background", systemImage: "sparkles") { session.select(nil) }
+                        .buttonStyle(.borderedProminent).frame(minHeight: 44)
+                }
+            }
+            if session.recipe.hasMask && !session.pickingSubjects {
+                Button("Reset cutout and background", systemImage: "xmark.circle") {
+                    session.clearMask(); brush = .select
+                }.font(.caption).frame(minHeight: 44)
             }
         }
     }
@@ -234,23 +270,33 @@ struct StudioControls: View {
                 }
             }
             HStack(spacing: 6) {
-                Button("Rotate", systemImage: "rotate.right") { session.change { $0.edit.rotateCropClockwise() } }
-                Button("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
+                cropAction("Rotate",icon:"rotate.right") { session.change { $0.edit.rotateCropClockwise() } }
+                cropAction("Flip",icon:"arrow.left.and.right.righttriangle.left.righttriangle.right") {
                     session.change { $0.edit.flipCropHorizontally() }
                 }
-                Button("Reset", systemImage: "scope") {
+                cropAction("Reset",icon:"scope") {
                     session.change {
                         $0.edit.crop = .original; $0.edit.freeCrop = nil
                         $0.edit.offsetX = 0; $0.edit.offsetY = 0; $0.edit.zoom = 1
                     }
                 }
-            }.font(.caption.weight(.medium)).buttonStyle(.bordered).controlSize(.large)
+            }
             if session.edit.crop != .free {
                 slider("Zoom", \.zoom, 1...4, reset: 1)
             }
-            Text("Drag any corner to resize freely; drag inside to move the crop.")
+            Text("Drag one or several corners together. Drag inside with one finger to move the frame.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    private func cropAction(_ title:LocalizedStringKey,icon:String,action:@escaping()->Void)->some View {
+        Button(action:action) {
+            VStack(spacing:3) {
+                Image(systemName:icon).font(.body.weight(.medium))
+                Text(title).font(.caption.weight(.medium)).multilineTextAlignment(.center)
+            }.frame(maxWidth:.infinity,minHeight:48).contentShape(Rectangle())
+                .background(palette.raised,in:RoundedRectangle(cornerRadius:10))
+        }.buttonStyle(.plain)
     }
 
     private func slider(_ label: String, _ key: WritableKeyPath<PhotoEdit, Double>,
@@ -260,14 +306,32 @@ struct StudioControls: View {
         })
         return HStack(spacing: 8) {
             Text(LocalizedStringKey(label)).font(.caption.weight(.semibold)).frame(minWidth: 66, alignment: .leading)
-            Slider(value: binding, in: range, onEditingChanged: { active in
-                if active { session.startGesture() } else { session.endGesture() }
-            }).accessibilityLabel(Text(LocalizedStringKey(label)))
+            if precisionRulers {
+                AdjustmentRuler(value: binding, range: range, neutral: reset, label: label) { active in
+                    if active { session.beginControlGesture() } else { session.endGesture() }
+                }
+            } else {
+                VStack(spacing:0) {
+                    Slider(value: binding, in: range, onEditingChanged: { active in
+                        if active { session.beginControlGesture() } else { session.endGesture() }
+                    }).accessibilityLabel(Text(LocalizedStringKey(label)))
+                        .accessibilityIdentifier("photo.adjustment."+label).frame(minHeight:33)
+                    Canvas { context,size in
+                        for i in 0...20 {
+                            let x=CGFloat(i)*size.width/20
+                            var tick=Path();tick.move(to:CGPoint(x:x,y:0))
+                            tick.addLine(to:CGPoint(x:x,y:i.isMultiple(of:5) ? 8:4))
+                            context.stroke(tick,with:.color(i.isMultiple(of:5) ? palette.mint.opacity(0.7):palette.hairline),lineWidth:1)
+                        }
+                    }.frame(height:9).padding(.horizontal,12).allowsHitTesting(false).accessibilityHidden(true)
+                }.frame(minHeight:44)
+            }
             Button { binding.wrappedValue = reset } label: {
                 Text(binding.wrappedValue, format: .number.precision(.fractionLength(2)))
-                    .font(.caption.monospacedDigit()).frame(minWidth: 44, minHeight: 44)
+                    .font(.caption.monospacedDigit()).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }.accessibilityLabel(Text("Reset \(Text(LocalizedStringKey(label)))"))
                 .accessibilityValue(Text(binding.wrappedValue, format: .number.precision(.fractionLength(2))))
+                .accessibilityIdentifier("photo.adjustment.value."+label)
         }
     }
 }

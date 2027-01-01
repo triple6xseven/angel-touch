@@ -3,6 +3,7 @@ import Foundation
 import CoreGraphics
 import CoreImage
 import CoreVideo
+import EditingCore
 @preconcurrency import Vision
 
 /// One Vision pass per upright, bounded photo. Keep the handler paired with
@@ -66,6 +67,41 @@ actor MagneticCutout {
         try Task.checkCancellation()
         let selected = try Self.instances(at: points, labels: observation.instanceMask,
                                           all: observation.allInstances)
+        return try renderInstances(selected)
+    }
+
+    /// The video adapter uses the same Vision request/handler pair and
+    /// generates a bounded association grid. Numeric labels never cross
+    /// frame boundaries as identity.
+    func associationGrid() throws -> SubjectLabelGrid {
+        let buffer=observation.instanceMask
+        guard CVPixelBufferGetPixelFormatType(buffer)==kCVPixelFormatType_OneComponent8,
+              CVPixelBufferLockBaseAddress(buffer,.readOnly)==kCVReturnSuccess else{throw Issue.invalidMask}
+        defer {CVPixelBufferUnlockBaseAddress(buffer,.readOnly)}
+        let w=CVPixelBufferGetWidth(buffer),h=CVPixelBufferGetHeight(buffer),stride=CVPixelBufferGetBytesPerRow(buffer)
+        guard w>0,h>0,stride>=w,let base=CVPixelBufferGetBaseAddress(buffer) else{throw Issue.invalidMask}
+        let scale=min(1,Double(SubjectLabelGrid.maximumDimension)/Double(max(w,h)))
+        let gw=max(1,Int((Double(w)*scale).rounded())),gh=max(1,Int((Double(h)*scale).rounded()))
+        let bytes=base.assumingMemoryBound(to:UInt8.self)
+        var labels=[UInt8]();labels.reserveCapacity(gw*gh)
+        for y in 0..<gh {
+            for x in 0..<gw {
+                let col=min(w-1,Int((Double(x)+0.5)*Double(w)/Double(gw)))
+                let row=min(h-1,Int((Double(y)+0.5)*Double(h)/Double(gh)))
+                let label=bytes[row*stride+col]
+                labels.append(observation.allInstances.contains(Int(label)) ? label : 0)
+            }
+        }
+        guard let grid=SubjectLabelGrid(width:gw,height:gh,labels:labels) else{throw Issue.invalidMask}
+        return grid
+    }
+
+    func mask(forFrameLabel label:UInt8)throws->CIImage {
+        guard label>0,observation.allInstances.contains(Int(label)) else{throw Issue.missed}
+        return try renderInstances(IndexSet(integer:Int(label)))
+    }
+
+    private func renderInstances(_ selected:IndexSet)throws->CIImage {
         let buffer: CVPixelBuffer
         do {
             buffer = try autoreleasepool {
