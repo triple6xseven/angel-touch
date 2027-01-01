@@ -24,33 +24,30 @@ class PickerTestSupport: XCTestCase {
     }
 
     func choose(_ kind: String, multiple: Bool, app: XCUIApplication) -> Bool {
-        // iOS 26 exposes PhotosUI thumbnails as Image rather than Cell or
-        // Button (Build303's three retained accessibility trees). Restrict
-        // that route to actual grid leaves; never tap a Home card or the
-        // aggregate grid container whose label also lists media types.
-        let match = NSPredicate(format:"label BEGINSWITH[c] %@", kind + ",")
-        let images = app.images.matching(identifier:"PXGGridLayout-Info").matching(match)
-        let cells = app.cells.matching(match)
-        let buttons = app.buttons.matching(match)
-        let candidates = [images.firstMatch, cells.firstMatch, buttons.firstMatch]
-        func visibleChoice() -> XCUIElement? {
-            candidates.first { $0.exists && $0.isHittable }
+        // Build303 and Build304 expose the remote PhotosUI grid in the
+        // actual accessibility tree, but the leaves are not hittable via
+        // XCUIElement. Use observed, bounded grid geometry instead of
+        // repeating an inaccessible element lookup or hardcoding pixels.
+        func tap(_ rect: CGRect, in window: CGRect) {
+            app.coordinate(withNormalizedOffset: CGVector(
+                dx:(rect.midX-window.minX)/window.width,
+                dy:(rect.midY-window.minY)/window.height)).tap()
         }
-        guard wait("System Photos picker did not expose a selectable \(kind)",app:app,{
-            visibleChoice() != nil
-        }), let choice = visibleChoice() else { return false }
-        choice.tap()
+        var observed: SystemPickerSnapshot?
+        guard wait("System Photos picker did not expose a selectable \(kind)",app:app,timeout:90,{
+            observed = SystemPickerSnapshot(app.debugDescription,kind:kind)
+            return observed?.choice != nil
+        }), let snapshot=observed,let choice=snapshot.choice else {return false}
+        let evidence = XCTAttachment(screenshot:app.screenshot())
+        evidence.name = "Real system picker before choosing \(kind)"
+        evidence.lifetime = .keepAlways; add(evidence)
+        tap(choice,in:snapshot.window)
         if multiple {
-            // iOS 26 has a Done button (disabled before selection); earlier
-            // PhotosUI versions expose Add. Require a live, enabled native
-            // navigation action, not an arbitrary coordinate or app control.
-            let confirmation = NSPredicate(format:"label ==[c] 'Done' OR label BEGINSWITH[c] 'Add'")
-            let pickerBars = app.navigationBars.containing(.button, identifier:"Cancel")
-            let confirm = pickerBars.buttons.matching(confirmation).firstMatch
-            guard wait("System picker confirmation is unavailable",app:app,{
-                confirm.exists && confirm.isHittable && confirm.isEnabled
-            }) else {return false}
-            confirm.tap()
+            guard wait("System picker confirmation is unavailable",app:app,timeout:90,{
+                observed = SystemPickerSnapshot(app.debugDescription,kind:kind)
+                return observed?.confirmation != nil
+            }), let confirmed=observed,let action=confirmed.confirmation else {return false}
+            tap(action,in:confirmed.window)
         }
         return true
     }

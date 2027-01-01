@@ -49,7 +49,8 @@ bash scripts/generate-xcode-project.sh
 UI_DERIVED_DATA="$SCRATCH/candidate-build"
 xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouchUpgrade -configuration Debug \
   -destination "id=$DEVICE" -derivedDataPath "$UI_DERIVED_DATA" \
-  CURRENT_PROJECT_VERSION="$BUILD" ENABLE_DEBUG_DYLIB=NO CODE_SIGNING_ALLOWED=NO build-for-testing   2>&1 | tee "$OUT/upgrade-candidate-build.log"
+  CURRENT_PROJECT_VERSION="$BUILD" ENABLE_DEBUG_DYLIB=NO CODE_SIGNING_ALLOWED=NO build-for-testing \
+  2>&1 | tee "$OUT/upgrade-candidate-build.log"
 PRODUCTS="$UI_DERIVED_DATA/Build/Products"
 APP="$PRODUCTS/Debug-iphonesimulator/AngelTouch.app"
 [[ -f "$APP/AngelTouch" ]]

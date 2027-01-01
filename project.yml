@@ -53,6 +53,7 @@ targets:
     sources:
       - path: UpgradeUITests
       - path: AppUITests/PickerTestSupport.swift
+      - path: AppUITests/SystemPickerSnapshot.swift
     dependencies:
       - target: AngelTouch
     settings:
