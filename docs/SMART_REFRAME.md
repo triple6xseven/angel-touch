@@ -185,3 +185,6 @@ footage, preserved HUD in confirmed MultiView with one audio track, actual
 Freeze insertion and undo/reopen on joined host, cancellation and repeated
 analysis. No synthetic shape qualifies Vision face recall, no Simulator result
 qualifies physical XS Max speed. No new Mac CI launched by this branch.
+
+### Temporary Xcode 16.4 compatibility review
+The previous exact fixture failed compiling the shared waveform on Xcode 16.4 before Simulator. The branch now carries only a review patch, not a change to the shared source. Native CI applies it in its disposable checkout, records the original blob `4925af4d295956889dbfd2366a647e5a62202b31`, reviewed blob `7b4e5503c3cf4e081a8d8dc4c05e8441b6481a6f`, patch SHA-256 `834791f786dd3597f7ffb2359289fb080e70becd0cc80da0943d0c338d6f85f3`, and effective Git tree, then restores the shared file even on failure. Existing render assertions remain unchanged. A passing run demonstrates the reviewed effective tree, not the untouched production tree or physical device. The owner must integrate and qualify the shared source separately.

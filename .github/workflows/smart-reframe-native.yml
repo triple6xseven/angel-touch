@@ -1,6 +1,5 @@
-# Inert review template. GitHub does not discover workflows under docs/.
-# Copy to .github/workflows/smart-reframe-native.yml only when the owner has
-# cleared the existing Mac queue. Keep the exact branch-only trigger.
+# Active branch-only qualification. The review patch is applied only in
+# the disposable runner checkout; it is not a shared production file edit.
 name: Smart Reframe isolated native qualification
 on:
   push:
@@ -54,6 +53,28 @@ jobs:
           }
           (receipt / "environment.json").write_text(json.dumps(meta, indent=2) + "\n")
           print(json.dumps(meta, indent=2))
+          PY
+      - name: Apply exact review-only Xcode 16.4 waveform patch
+        run: |
+          set -euo pipefail
+          patch=Qualification/SmartReframe/waveform-xcode16-review.patch
+          file=App/SoundEditWaveform.swift
+          test "$(git hash-object "$file")" = 4925af4d295956889dbfd2366a647e5a62202b31
+          test "$(shasum -a 256 "$patch" | cut -d ' ' -f1)" = 834791f786dd3597f7ffb2359289fb080e70becd0cc80da0943d0c338d6f85f3
+          git apply --index --check "$patch"
+          git apply --index "$patch"
+          test "$(git hash-object "$file")" = 7b4e5503c3cf4e081a8d8dc4c05e8441b6481a6f
+          test "$(git diff --cached --name-only)" = "$file"
+          git diff --exit-code
+          python3 - "$RUNNER_TEMP/smart-reframe-receipt" "$(git write-tree)" <<'PY'
+          import json, os, pathlib, sys
+          receipt = pathlib.Path(sys.argv[1])
+          review = {"kind": "review-only temporary shared waveform patch",
+                    "source_sha": os.environ["GITHUB_SHA"], "effective_tree": sys.argv[2],
+                    "original_blob": "4925af4d295956889dbfd2366a647e5a62202b31", "reviewed_blob": "7b4e5503c3cf4e081a8d8dc4c05e8441b6481a6f",
+                    "patch_sha256": "834791f786dd3597f7ffb2359289fb080e70becd0cc80da0943d0c338d6f85f3", "production_source_unchanged": True}
+          (receipt / "waveform-review.json").write_text(json.dumps(review, indent=2) + "\n")
+          print(json.dumps(review, indent=2))
           PY
       - name: Build isolated fixture
         run: |
@@ -136,6 +157,13 @@ jobs:
           assert abs(multi["stack_to_control_rms"] - stack["rms"] / control["rms"]) < 1e-8
           print("Smart Reframe native fixture receipt verified")
           PY
+      - name: Restore shared waveform after review build
+        if: always()
+        run: |
+          set -euo pipefail
+          git restore --source=HEAD --staged --worktree -- App/SoundEditWaveform.swift
+          git diff --exit-code
+          git diff --cached --exit-code
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

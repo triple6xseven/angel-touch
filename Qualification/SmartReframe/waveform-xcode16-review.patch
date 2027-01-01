@@ -1,0 +1,66 @@
+diff --git a/App/SoundEditWaveform.swift b/App/SoundEditWaveform.swift
+index 4925af4d295956889dbfd2366a647e5a62202b31..7b4e5503c3cf4e081a8d8dc4c05e8441b6481a6f 100644
+--- a/App/SoundEditWaveform.swift
++++ b/App/SoundEditWaveform.swift
+@@ -197,24 +197,42 @@
+         let left = window.fraction(selection.lowerBound)
+         let right = window.fraction(selection.upperBound)
+         return Canvas { context, size in
+-            guard size.width > 0, !values.isEmpty else { return }
+-            let count = max(1, min(2_048, Int(size.width / 2)))
+-            let width = size.width / CGFloat(count)
+-            let mid = size.height / 2
+-            var selected = Path(), other = Path()
+-            for column in 0..<count {
+-                let fraction = Double(column) / Double(count)
+-                let first = min(values.count - 1, Int((start + scale * fraction) * Double(values.count)))
+-                let limit = min(values.count, Int(ceil((start + scale * Double(column + 1) / Double(count)) * Double(values.count))))
+-                let peak = values[first..<max(first + 1, limit)].max() ?? 0
+-                let height = max(CGFloat(0.65), (mid - 7) * min(1, CGFloat(peak)))
+-                let bar = CGRect(x: CGFloat(column) * width, y: mid - height,
+-                                 width: max(1, width - 0.6), height: 2 * height)
+-                if fraction >= left && fraction < right { selected.addRect(bar) }
+-                else { other.addRect(bar) }
+-            }
+-            context.fill(other, with: .color(.secondary.opacity(0.65)))
+-            context.fill(selected, with: .color(draw))
++            Self.drawBars(context: context, size: size, values: values,
++                          start: start, scale: scale, left: left, right: right, accent: draw)
+         }.allowsHitTesting(false)
+     }
+-}
++
++    // Keep the numeric operations and half-open selection from the existing
++    // Canvas renderer. Separate its overload-heavy expressions for Xcode 16.4.
++    private nonisolated static func drawBars(context: GraphicsContext, size: CGSize,
++                                             values: [Float], start: Double, scale: Double,
++                                             left: Double, right: Double, accent: Color) {
++        guard size.width > 0, !values.isEmpty else { return }
++        let count = max(1, min(2_048, Int(size.width / 2)))
++        let width: CGFloat = size.width / CGFloat(count)
++        let mid: CGFloat = size.height / 2
++        let bins = Double(values.count)
++        let columns = Double(count)
++        var selected = Path(), other = Path()
++        for column in 0..<count {
++            let fraction = Double(column) / columns
++            let firstScaled = (start + scale * fraction) * bins
++            // Preserve the original left-to-right multiply/divide order:
++            // scale * Double(column + 1) / Double(count), not scale * nextFraction.
++            let nextOffset = scale * Double(column + 1) / columns
++            let nextScaled = (start + nextOffset) * bins
++            let first: Int = min(values.count - 1, Int(firstScaled))
++            let limit: Int = min(values.count, Int(ceil(nextScaled)))
++            let peak: Float = values[first..<max(first + 1, limit)].max() ?? 0
++            let gain: CGFloat = min(CGFloat(1), CGFloat(peak))
++            let height: CGFloat = max(CGFloat(0.65), (mid - CGFloat(7)) * gain)
++            let barWidth: CGFloat = max(CGFloat(1), width - CGFloat(0.6))
++            let bar = CGRect(x: CGFloat(column) * width, y: mid - height,
++                             width: barWidth, height: CGFloat(2) * height)
++            if fraction >= left && fraction < right { selected.addRect(bar) }
++            else { other.addRect(bar) }
++        }
++        context.fill(other, with: .color(Color.secondary.opacity(0.65)))
++        context.fill(selected, with: .color(accent))
++    }
++}
