@@ -50,6 +50,9 @@ final class StudioSession: ObservableObject {
     private var maskIntent = UUID()
     private var operation: Task<Void, Never>?
     private var renderTask: Task<Void, Never>?
+#if DEBUG
+    private var debugNextMarkupRenderBarrier: AsyncStream<Void>?
+#endif
     private struct DisplayFrame {
         let source:UUID
         let base:StudioRecipe
@@ -502,17 +505,49 @@ final class StudioSession: ObservableObject {
               let finish = MarkupPoint(x: 0.8, y: 0.25),
               let mark = MarkupStroke(kind: .line, points: [start, finish], color: .red, width: 0.04)
         else { throw StudioIssue.input }
+        guard let baseImage=preview,let sourceImage=original,
+              let baseGeometry=PhotoMarkupGeometry(edit:recipe.edit,width:sourceImage.width,height:sourceImage.height),
+              let secondStart=MarkupPoint(x:0.18,y:0.7),let secondEnd=MarkupPoint(x:0.8,y:0.7),
+              let second=MarkupStroke(kind:.line,points:[secondStart,secondEnd],color:.mint,width:0.04)
+        else { throw StudioIssue.input }
+        let (held,release)=AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        debugNextMarkupRenderBarrier=held
         try RetouchQualification.require(commitMarkup(mark, anchor: anchor), "Studio mark not committed")
+        await Task.yield()
+        try RetouchQualification.require(rendering && unpaintedMarkup == [mark], "first held mark lost its overlay")
+        guard let secondAnchor=markupAnchor() else { throw StudioIssue.input }
+        let (heldSecond,releaseSecond)=AsyncStream<Void>.makeStream()
+        defer { releaseSecond.finish() }
+        debugNextMarkupRenderBarrier=heldSecond
+        try RetouchQualification.require(commitMarkup(second,anchor:secondAnchor),"second mark rejected while first raster pending")
+        try RetouchQualification.require(unpaintedMarkup == [mark,second], "pending marks lost or duplicated")
+        release.finish();releaseSecond.yield(());releaseSecond.finish()
         await renderTask?.value
         let marked = recipe
-        try RetouchQualification.require(marked.markup == [mark], "Studio mark absent from recipe")
+        try RetouchQualification.require(marked.markup == [mark,second] && unpaintedMarkup == [],
+                                         "accepted composite did not retire exactly its painted prefix")
+        let reference=try MarkupPainter.renderStudio(baseImage,strokes:[mark,second],geometry:baseGeometry)
+        let rapidExport=try await lab.export(marked)
+        defer { try? FileManager.default.removeItem(at:rapidExport.url.deletingLastPathComponent()) }
+        let rapidPNG=try PhotoRenderer().load(rapidExport.url)
+        guard let rapidPreview=preview else { throw StudioIssue.input }
+        try RetouchQualification.require(try RetouchQualification.delta(reference,rapidPreview)<=1 &&
+            RetouchQualification.delta(reference,rapidPNG)<=1 && RetouchQualification.alphaDelta(reference,rapidPNG)==0,
+            "rapid markup raster differs from painting both marks exactly once")
+        undo(redo: false); await renderTask?.value
+        try RetouchQualification.require(recipe.markup == [mark],"second mark did not have its own Undo")
         undo(redo: false); await renderTask?.value
         try RetouchQualification.require(recipe == beforeMark && !commitMarkup(mark, anchor: anchor),
-                                         "single Undo or stale gesture failed")
+                                         "first Undo or stale gesture failed")
         undo(redo: true); await renderTask?.value
-        try RetouchQualification.require(recipe == marked, "single Redo did not restore mark")
-        // The same source-space mark follows an asymmetric crop and rotation.
+        try RetouchQualification.require(recipe.markup == [mark],"first Redo missing")
+        undo(redo: true); await renderTask?.value
+        try RetouchQualification.require(recipe == marked, "second Redo did not restore mark")
+        guard let staleCropAnchor=markupAnchor() else { throw StudioIssue.input }
+        // The same source-space marks follow an asymmetric crop and rotation.
         change { $0.edit.crop = .square; $0.edit.quarterTurns = 1; $0.edit.mirrored = true }
+        try RetouchQualification.require(!commitMarkup(second,anchor:staleCropAnchor),"crop change accepted stale ink")
         await renderTask?.value
         guard let original, let displayed = preview,
               let geometry = PhotoMarkupGeometry(edit: recipe.edit, width: original.width, height: original.height),
@@ -529,7 +564,7 @@ final class StudioSession: ObservableObject {
                                          zip(ink, RetouchQualification.pixel(png, px, py)).allSatisfy { abs(Int($0.0)-Int($0.1)) <= 1 } &&
                                          sourceUnchanged,
                                          "source anchored mark missing from decoded PNG")
-        return "PHOTO_SWITCH_FRAME_V1: synchronous raw/composed preview swaps with exact alpha, no intermediate render on repeat. PHOTO_WORKSPACE_V1: preselected fill, transparent erase/restore, unchanged export recipe, one mark Undo/Redo, stale gesture refused and rotated marked PNG."
+        return "PHOTO_SWITCH_FRAME_V1: synchronous raw/composed preview swaps with exact alpha, no intermediate render on repeat. PHOTO_WORKSPACE_V1: preselected fill, transparent erase/restore, unchanged export recipe, one mark Undo/Redo, stale gesture refused and rotated marked PNG. PHOTO_MARKUP_CONTINUITY_V1: two exact marks committed with first composite held, prior prefix overlay retired, separate Undo/Redo, stale crop rejected, actual decoded PNG and preview equal one paint of each mark."
     }
 
 #endif
@@ -845,11 +880,23 @@ final class StudioSession: ObservableObject {
         if original != nil { refresh() }
     }
 
+    /// The accepted raster may lag only by an ordered suffix of marks.
+    /// Matching dimensions alone are never evidence of a compatible base.
+    var unpaintedMarkup:[MarkupStroke]? {
+        guard let accepted=acceptedDisplay,accepted.source==exportSource,
+              accepted.snapshot==accepted.base,!maskEditing,!pickingSubjects,!previewFailed else { return nil }
+        var comparable=recipe
+        comparable.markup=accepted.base.markup
+        return MarkupDocument.unpaintedSuffix(rendered:accepted.base.markup,current:recipe.markup,
+                                               compatibleBase:comparable==accepted.base)
+    }
+
     /// The gesture captures the exact source and recipe at touch-down.
-    /// No mark can land on a later crop, replacement source or Undo state.
+    /// Append-only rendering can finish under a finger without invalidating
+    /// it; crop, source, tool, Undo or other recipe changes still invalidate.
     func markupAnchor() -> StudioMarkupAnchor? {
         guard let original, let preview, !maskEditing, !pickingSubjects,
-              operation == nil, !rendering, !previewFailed,
+              operation == nil, unpaintedMarkup != nil,
               let crop = recipe.edit.cropRect(width: original.width, height: original.height),
               crop.width == preview.width, crop.height == preview.height else { return nil }
         return StudioMarkupAnchor(source: exportSource, revision: markupRevision, recipe: recipe)
@@ -895,8 +942,18 @@ final class StudioSession: ObservableObject {
             }
         }
         rendering = true
+#if DEBUG
+        let markupBarrier=debugNextMarkupRenderBarrier
+        debugNextMarkupRenderBarrier=nil
+#endif
         renderTask = Task {
             do {
+#if DEBUG
+                if let markupBarrier {
+                    for await _ in markupBarrier { break }
+                    try Task.checkCancellation()
+                }
+#endif
                 let image: CGImage
                 var frame: MaskRevealFrame? = nil
                 if reveal && revealEnabled {

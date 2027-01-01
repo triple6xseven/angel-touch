@@ -84,6 +84,36 @@ final class FastCropController: ObservableObject {
         }
     }
 
+    var canReselectMissing: Bool {
+        guard operation == nil, !running, !saving, pending.isEmpty, let batch else { return false }
+        return batch.awaitingIDs.isEmpty && batch.stagedIDs.isEmpty && !batch.reselectableIDs.isEmpty &&
+            !batch.items.contains { $0.phase == .saving }
+    }
+
+    /// The user explicitly chooses new inputs for empty failed slots. Old
+    /// Photos provider identity cannot be recovered, and prior results stay.
+    @discardableResult
+    func reselectMissing(_ selection: [PhotosPickerItem], expected: FastCropBatch) -> Bool {
+        guard canReselectMissing, batch == expected, !selection.isEmpty,
+              selection.count <= expected.reselectableIDs.count else { return false }
+        issue=nil;running=true;resumeAfterForeground=false
+        beginGracePeriod()
+        operation=Task { [self] in
+            defer { running=false;operation=nil;endGracePeriod();resumeIfForeground() }
+            do {
+                let (revised,ids)=try await store.replaceMissing(count:selection.count,expected:expected)
+                batch=revised
+                pending=Dictionary(uniqueKeysWithValues:zip(ids,selection.map { Input.picker($0) }))
+                for id in expected.reselectableIDs { originalRefs.removeValue(forKey:id) }
+                for (id,item) in zip(ids,selection) {
+                    if let original=item.itemIdentifier,!original.isEmpty { originalRefs[id]=original }
+                }
+                try await work()
+            } catch is CancellationError {} catch { issue=error.localizedDescription }
+        }
+        return true
+    }
+
     /// The unprocessed provider handles remain in memory during an in-app
     /// pause. Restart after a process kill resumes already-staged local files.
     func resume() {
@@ -258,6 +288,7 @@ struct FastCropPanel: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var queue:FastCropController
     @State private var selected:[PhotosPickerItem]=[]
+    @State private var replacement:[PhotosPickerItem]=[]
     @State private var screenshotsOnly=true
     @State private var recentCandidates:[RecentScreenshotCandidate]=[]
     @State private var recentSelection=RecentScreenshotSelection([])
@@ -279,9 +310,13 @@ struct FastCropPanel: View {
                 VStack(alignment:.leading,spacing:12) {
                     if let batch=queue.batch {
                         Text("Fast crop queue").font(.title2.bold())
-                        ProgressView(value:Double(batch.scannedCount),total:Double(batch.items.count))
+                        ProgressView(value:Double(batch.resolvedCount),total:Double(batch.items.count)) {
+                            Text("\(batch.resolvedCount) / \(batch.items.count) resolved").font(.caption.monospacedDigit())
+                        }
                         Text("\(batch.scannedCount) / \(batch.items.count) checked")
                             .font(.subheadline.monospacedDigit())
+                        Text("\(batch.readyIDs.count) ready to save · \(batch.failedCount) not verified")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         Text("Safe borders only. Uncertain images are left unchanged.")
                             .font(.caption).foregroundStyle(.secondary)
                         HStack(spacing:8) {
@@ -319,8 +354,30 @@ struct FastCropPanel: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         if batch.items.contains(where:{$0.phase == .failed}) {
-                            Text("Some images could not be loaded or verified. Select them again in a new batch if needed.")
+                            Text("Unverified images were not counted as checked. Local source copies can be edited manually.")
                                 .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if !batch.reselectableIDs.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("\(batch.reselectableIDs.count) missing photos can be replaced")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("Choose the missing images again, or choose different ones. Checked results and prior saves stay in this queue.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                PhotosPicker(selection:$replacement,maxSelectionCount:batch.reselectableIDs.count,
+                                             selectionBehavior:.ordered,matching:.images,preferredItemEncoding:.current) {
+                                    Label(replacement.isEmpty ? "Choose missing photos again" : "\(replacement.count) selected",systemImage:"photo.on.rectangle.angled")
+                                        .frame(minHeight:44)
+                                }.buttonStyle(.bordered).disabled(!queue.canReselectMissing || !allowsNewWork)
+                                if !replacement.isEmpty {
+                                    Button {
+                                        let choices=replacement
+                                        if queue.reselectMissing(choices,expected:batch) { replacement=[];dismiss() }
+                                    } label: {
+                                        Label("Check selected replacements",systemImage:"sparkles").frame(minHeight:44)
+                                    }.buttonStyle(.borderedProminent)
+                                        .disabled(!queue.canReselectMissing || !allowsNewWork || replacement.count>batch.reselectableIDs.count)
+                                }
+                            }.padding(10).background(palette.raised,in:RoundedRectangle(cornerRadius:12))
                         }
                         ForEach(Array(batch.items.enumerated()),id:\.element.id) { index,item in
                             row(index:index,item:item)
@@ -373,6 +430,7 @@ struct FastCropPanel: View {
             Text("Photos stores a rendered JPEG and preserves the original for Revert. No original is deleted. Every selected screenshot must still match its verified source.")
         }
         .preferredColorScheme(.dark)
+        .onChange(of: queue.batch?.id) { _,_ in replacement=[] }
         .onDisappear {
             recentEpoch=UUID()
             recentTask?.cancel();recentTask=nil

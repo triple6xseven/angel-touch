@@ -129,6 +129,13 @@ public struct QuickPhotoScanStamp: Equatable, Sendable {
 
 public struct MarkupDocument: Equatable, Sendable {
     public static let maximumStrokes = 128
+    /// Only a true ordered prefix of the same accepted base may be shown
+    /// over that raster. Repeated identical strokes are separate positions.
+    public static func unpaintedSuffix(rendered:[MarkupStroke],current:[MarkupStroke],compatibleBase:Bool)->[MarkupStroke]? {
+        guard compatibleBase,current.count<=maximumStrokes,rendered.count<=current.count,
+              current.prefix(rendered.count).elementsEqual(rendered) else { return nil }
+        return Array(current.dropFirst(rendered.count))
+    }
     private static let maximumHistory = 256
     public private(set) var strokes: [MarkupStroke] = []
     public private(set) var crop: UnitRegion?
