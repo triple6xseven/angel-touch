@@ -167,10 +167,12 @@ run_mounted_gestures() {
   grep -Ei 'testNativeTransparentPhotoToolSwitches.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativeAdjustmentDragAcrossThemes.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativeCropCornerAndUndo.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  grep -Ei 'testNativeMultiZoneSelectionReorderAndApply.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  printf '%s\n' 'MULTIZONE_GESTURE_UI_V1: actual XCTest selects four source windows, drags the fourth crop, reorders, removes, re-adds, applies and undoes once.' > "$OUT/Angel-native-multizone-tests.txt" || return 1
   printf '%s\n' 'ADJUSTMENT_GESTURE_UI_V1: actual XCTest verifies four theme/ruler combinations, real exposure change and single Undo/Redo.' > "$OUT/Angel-native-ruler-gesture-tests.txt" || return 1
   printf '%s\n' 'CROP_TOUCH_UI_V1: actual XCTest drags one mounted corner and undoes exactly; four-contact geometry is separately tested in EditingCore.' > "$OUT/Angel-native-crop-touch-tests.txt" || return 1
   printf '%s\n' 'PHOTO_TOOL_SWITCH_UI_V1: actual XCTest selects Cutout, Retouch, Markup, Looks, Adjust, Crop and returns; settled stage frame and transparent patch pixel comparisons passed.' > "$OUT/Angel-native-photo-switch-tests.txt" || return 1
-  printf '%s\n' 'NATIVE_GESTURE_UI_V1: actual XCTest pinch, pan, reset, close, direct trim, hold/drag across lanes, and Undo passed.' > "$OUT/Angel-native-gesture-tests.txt" || return 1
+  printf '%s\n' 'NATIVE_GESTURE_UI_V1: actual XCTest pinch, pan, reset, close, direct trim, hold/drag across lanes, and Undo passed. PREVIEW_ROTATION_UI_V1: actual landscape vertical pan, portrait centered fit and landscape restored focus passed.' > "$OUT/Angel-native-gesture-tests.txt" || return 1
 }
 
 launch
@@ -287,18 +289,23 @@ if not isinstance(receipt, dict) or receipt.get("ok") is not True:
     sys.exit("Native render smoke test did not pass; see ZXC-smoke-receipt.json")
 if not any("FAST_CROP_BATCH_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Fast crop real pixel/journal fixture missing")
-for marker in ("CINEMATIC_LOOKS_V1", "MARKUP_PNG_V1", "MARKUP_CROP_V2", "PIXELSNAP_NESTED_V2", "QUICK_PHOTO_V1", "QUICK_PHOTO_TARGET_V1", "QUICK_PHOTO_COPY_QUEUE_V1", "CAMERA_PATH_V1", "BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1", "PROJECT_SIZE_V1", "SEQUENCE_BACKUP_V1"):
+for marker in ("CINEMATIC_LOOKS_V1", "MARKUP_PNG_V1", "MARKUP_CROP_V2", "PIXELSNAP_NESTED_V2", "QUICK_PHOTO_V1", "QUICK_PHOTO_TARGET_V1", "QUICK_PHOTO_COPY_QUEUE_V1", "CAMERA_PATH_V1", "BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "MULTIZONE_FOUR_V1", "MULTIZONE_REORDER_RENDER_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1", "PROJECT_SIZE_V1", "SEQUENCE_BACKUP_V1"):
     if not any(marker in observation for observation in receipt.get("observations", [])):
         sys.exit("Missing required photo integration proof: " + marker)
 print("Native render, retouch, background blur, Photo Studio crop and fast crop batch smoke receipts passed")
 PY
-for name in ZXC-camera-path-red.png ZXC-camera-path-green.png Angel-markup-source.png Angel-markup-result.png Angel-quick-photo-cutout.png Angel-quick-photo-sticker.png Angel-quick-photo-rotated.png Angel-quick-photo-left.png Angel-quick-photo-right.png Angel-quick-photo-queued.png; do
+for name in ZXC-camera-path-red.png ZXC-camera-path-green.png Angel-markup-source.png Angel-markup-result.png Angel-quick-photo-cutout.png Angel-quick-photo-sticker.png Angel-quick-photo-rotated.png Angel-quick-photo-left.png Angel-quick-photo-right.png Angel-quick-photo-queued.png Angel-multizone-export.png Angel-multizone-reordered.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   file -b "$actual" | grep -q '^PNG image data,'
   [[ "$(stat -f '%z' "$actual")" -le 4000000 ]] || exit 1
   cp "$actual" "$OUT/$name"
 done
+# Exact verified rendered output, separate from the mounted UI screenshots.
+four_movie="$DATA/Documents/Angel-multizone-export.mp4"
+wait_file "$four_movie" 30
+[[ "$(stat -f '%z' "$four_movie")" -le 8388608 ]] || exit 1
+cp "$four_movie" "$OUT/Angel-multizone-export.mp4"
 highlight="$DATA/Documents/ZXC-highlight-receipt.json"
 # On the standard Intel runner the 112 native OCR samples can each take
 # several seconds. The former 420s budget expired while Vision was still
@@ -354,7 +361,7 @@ assert_alive
 xcrun simctl terminate "$DEVICE" "$BUNDLE_ID"
 launch --zxc-grade-smoke --zxc-grade-demo
 grade="$DATA/tmp/zxc-color-grade-receipt.json"
-wait_file "$grade" 670
+wait_file "$grade" 730
 cp "$grade" "$OUT/ZXC-color-grade-receipt.json"
 python3 - "$OUT/ZXC-color-grade-receipt.json" <<'PYGRADE'
 import json, sys
@@ -376,13 +383,15 @@ if not any("EFFECT_KEYFRAMES_V1" in observation for observation in receipt.get("
     sys.exit("Native free keyframe receipt missing")
 if not any("FILM_GRAIN_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native film grain receipt missing")
+if not any("CREATIVE_TRANSITIONS_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Creative transition native receipt missing")
 if not any("LENS_EFFECTS_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native lens effect receipt missing")
 if not any("EFFECT_STACK_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native effect stack receipt missing")
 print("Native color grade and timed picture effect receipts passed")
 PYGRADE
-for name in ZXC-grade-baseline.png ZXC-grade-result.png ZXC-effect-start.png ZXC-effect-peak.png ZXC-rgb-preview.png ZXC-rgb-export.png ZXC-shake-left.png ZXC-shake-right.png ZXC-blur-sharp.png ZXC-blur-trail.png ZXC-curve-trough.png ZXC-curve-peak.png ZXC-keys-trough.png ZXC-keys-peak.png ZXC-grain-off.png ZXC-grain-on.png ZXC-stack-single.png ZXC-stack-combined.png ZXC-lens-off.png ZXC-lens-vignette.png ZXC-lens-tilt.png; do
+for name in ZXC-grade-baseline.png ZXC-grade-result.png ZXC-effect-start.png ZXC-effect-peak.png ZXC-rgb-preview.png ZXC-rgb-export.png ZXC-shake-left.png ZXC-shake-right.png ZXC-blur-sharp.png ZXC-blur-trail.png ZXC-curve-trough.png ZXC-curve-peak.png ZXC-keys-trough.png ZXC-keys-peak.png ZXC-grain-off.png ZXC-grain-on.png ZXC-stack-single.png ZXC-stack-combined.png ZXC-lens-off.png ZXC-lens-vignette.png ZXC-lens-tilt.png ZXC-transition-white.png ZXC-transition-blur.png ZXC-transition-base.png ZXC-transition-zoom.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   image_size=$(stat -f '%z' "$actual")
@@ -489,8 +498,9 @@ if receipt.get("ok") is not True:
     sys.exit("Nonmodal scan smoke failed: " + repr(receipt))
 if not any("SMART_CROP_BACKGROUND_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background crop qualification is missing")
-if not any("FRAMING_ADMISSION_V1" in observation for observation in receipt.get("observations", [])):
-    sys.exit("Framing conflict admission and Undo proof missing")
+for marker in ("FRAMING_ADMISSION_V1","FRAMING_SNAPSHOT_V1","FRAMING_CANVAS_PRESERVATION_V1"):
+    if not any(marker in observation for observation in receipt.get("observations", [])):
+        sys.exit("Framing admission and Undo proof missing: " + marker)
 if not any("EXPORT_RESUME_HOST_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Explicit staged export host proof missing")
 if not any("BACKGROUND_MOVIE_SNAPSHOT_V1" in observation for observation in receipt.get("observations", [])):

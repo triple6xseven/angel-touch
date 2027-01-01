@@ -34,7 +34,7 @@ enum ClipGeometry {
     /// The first layer is the front layer in AVFoundation's layer order.
     /// No visual edit: fit the entire display frame.
     /// Primary region only: fit the entire chosen crop (do not recrop it).
-    /// Primary + webcam: fill two disjoint stacked regions, webcam on top.
+    /// Primary + auxiliary windows: fill disjoint pixel-aligned upper-row cells and primary below.
     static func layers(
         layout: ClipVisualLayout?, naturalSize: CGSize,
         preferredTransform: CGAffineTransform, canvasSize: CGSize
@@ -91,19 +91,10 @@ enum ClipGeometry {
             placements.append(placed)
         }
 
-        if let webcam = layout.webcam {
-            // Quantize the shared output boundary once, not independently
-            // for the two frames. Prevent a fractional pixel seam in export.
-            guard layout.cameraFraction.isFinite,
-                  layout.cameraFraction > 0, layout.cameraFraction < 1
+        if layout.webcam != nil {
+            guard let views = CompositionGeometry.stackedViews(layout:layout,canvasSize:outputSize)
             else { throw Issue.invalidGeometry }
-            let boundary = (CGFloat(layout.cameraFraction) * canvasSize.height).rounded()
-            guard boundary > 0, boundary < canvasSize.height,
-                  let views = CompositionGeometry.portraitStack(
-                    webcam: webcam, gameplay: layout.primary,
-                    cameraFraction: Double(boundary / canvasSize.height))
-            else { throw Issue.invalidGeometry }
-            for view in views { try append(region: view.source, frame: view.destination, mode: .fill) }
+            for view in views { try append(region:view.source,frame:view.destination,mode:.fill) }
         } else {
             guard let full = CanvasFrame(x: 0, y: 0, width: 1, height: 1)
             else { throw Issue.invalidGeometry }

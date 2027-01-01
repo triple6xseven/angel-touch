@@ -120,7 +120,7 @@ public struct ProjectDocument: Codable, Equatable, Sendable {
             guard let from = ids[transition.fromClipID], let to = ids[transition.toClipID] else {
                 throw TimelineError.invalidTransition
             }
-            return ClipTransition(fromClipID: from, toClipID: to, durationTicks: transition.durationTicks)
+            return ClipTransition(fromClipID: from, toClipID: to, durationTicks: transition.durationTicks, style: transition.style)
         }
         var next = self
         next.sequences.append(.init(id: newID, title: try Self.validTitle(title), snapshot: snapshot))

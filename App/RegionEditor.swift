@@ -9,13 +9,21 @@ private struct RegionEdges: Equatable {
     var top: Double
     var right: Double
     var bottom: Double
+    private let original: UnitRegion
 
     init(_ region: UnitRegion) {
+        original = region
         left = region.x; top = region.y
         right = region.x + region.width; bottom = region.y + region.height
     }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.left == rhs.left && lhs.top == rhs.top &&
+        lhs.right == rhs.right && lhs.bottom == rhs.bottom
+    }
     var region: UnitRegion? {
-        UnitRegion(x: left, y: top, width: right - left, height: bottom - top)
+        // Preserve the exact input after a source is reordered or selected.
+        if self == RegionEdges(original) { return original }
+        return UnitRegion(x: left, y: top, width: right - left, height: bottom - top)
     }
 
     enum Edge: String, CaseIterable {
@@ -91,7 +99,7 @@ private struct RegionEdges: Equatable {
 struct RegionEditor: View {
     @Environment(\.editorPalette) private var palette
     private enum Mode: Hashable { case single, dual }
-    private enum Focus: Hashable { case primary, webcam }
+    private enum Focus: Hashable { case primary, webcam, extra(Int) }
     let clip: Clip
     let asset: MediaAsset
     let canvasSize: EditingSize?
@@ -102,6 +110,7 @@ struct RegionEditor: View {
     @State private var focus: Focus = .primary
     @State private var primary: RegionEdges
     @State private var webcam: RegionEdges
+    @State private var extras: [RegionEdges]
     @State private var fraction: Double
     @State private var image: CGImage?
     @State private var previewError: String?
@@ -124,35 +133,48 @@ struct RegionEditor: View {
         _mode = State(initialValue: layout?.webcam == nil ? .single : .dual)
         _primary = State(initialValue: RegionEdges(layout?.primary ?? .full))
         _webcam = State(initialValue: RegionEdges(layout?.webcam ?? starter))
+        _extras = State(initialValue: (layout?.extraWindows ?? []).map(RegionEdges.init))
         _fraction = State(initialValue: max(0.01, min(0.99, layout?.cameraFraction ?? 0.30)))
     }
 
     private var activeAccent: Color { focus == .primary ? palette.mint : palette.lavender }
     private var valid: Bool {
         guard primary.region != nil else { return false }
-        return mode == .single || webcam.region != nil
+        guard mode == .dual else { return true }
+        guard webcam.region != nil, extras.allSatisfy({ $0.region != nil }),
+              let layout=proposed else { return false }
+        if let size=outputSize {
+            return CompositionGeometry.stackedViews(layout:layout,canvasSize:size) != nil
+        }
+        return true
     }
     private var proposed: ClipVisualLayout? {
         let previous = startingLayout
-        let previousPrimary = previous?.primary ?? .full
-        // Preserve the original value bit-for-bit when the user has not moved
-        // its edges; subtraction can otherwise perturb a saved width by 1 ULP.
-        let primaryRegion = primary == RegionEdges(previousPrimary) ? previousPrimary : primary.region
-        guard let region = primaryRegion else { return nil }
+        // Each draft region retains its own original value even after it
+        // moves to another output slot.
+        guard let region = primary.region else { return nil }
         if mode == .single {
             return region == .full ? nil : ClipVisualLayout(primary: region,
                 cameraFraction: previous?.webcam == nil ? previous?.cameraFraction ?? 0.30 : 0.30)
         }
-        let window: UnitRegion?
-        if let prior = previous?.webcam, webcam == RegionEdges(prior) { window = prior }
-        else { window = webcam.region }
-        guard let window else { return nil }
-        return ClipVisualLayout(primary: region, webcam: window, cameraFraction: fraction)
+        guard let window = webcam.region else { return nil }
+        let additional = extras.compactMap(\.region)
+        guard additional.count == extras.count else { return nil }
+        return ClipVisualLayout(primary: region, webcam: window, cameraFraction: fraction, extraWindows:additional)
     }
     private var blocked: Bool { mode == .dual && !FramingInteraction.permits(layout: proposed,hasMotion: clip.motion != nil) }
     private var outputSize: EditingSize? {
-        if mode == .dual && clip.visualLayout?.webcam == nil { return EditingSize(width:1080,height:1920) }
-        return canvasSize
+        guard let canvasSize else { return nil }
+        return FramingInteraction.outputCanvas(current: canvasSize,
+            enteringStack: mode == .dual && clip.visualLayout?.webcam == nil)
+    }
+    private var changesCanvas: Bool {
+        guard let current = canvasSize, let output = outputSize else { return false }
+        return current != output
+    }
+    private var applyTitle: String {
+        guard changesCanvas, let output = outputSize else { return String(localized: "Apply") }
+        return String(localized: "Apply") + " · \(output.width) × \(output.height)"
     }
     private var canvasCropEdit: PhotoEdit {
         var draft=PhotoEdit()
@@ -169,10 +191,117 @@ struct RegionEditor: View {
     private func percent(_ value: Double) -> String {
         value.formatted(.percent.precision(.fractionLength(0...1)))
     }
-    private var activeEdges: RegionEdges { focus == .primary ? primary : webcam }
+    private var activeEdges: RegionEdges {
+        switch focus {
+        case .primary: return primary
+        case .webcam: return webcam
+        case .extra(let index): return extras.indices.contains(index) ? extras[index] : primary
+        }
+    }
     private func replaceActiveEdges(_ value: RegionEdges) {
-        if focus == .primary { primary = value }
-        else { webcam = value }
+        switch focus {
+        case .primary: primary = value
+        case .webcam: webcam = value
+        case .extra(let index):
+            if extras.indices.contains(index) { extras[index] = value }
+        }
+    }
+    private func addSourceWindow() {
+        guard mode == .dual, extras.count < ClipVisualLayout.maximumExtraWindows else { return }
+        let starter = UnitRegion(x: extras.isEmpty ? 0.66 : 0.34, y:0.04, width:0.30, height:0.38) ?? .full
+        extras.append(RegionEdges(starter))
+        focus = .extra(extras.count - 1)
+    }
+    private var focusedUpperIndex: Int? {
+        switch focus {
+        case .primary: return nil
+        case .webcam: return 0
+        case .extra(let index): return extras.indices.contains(index) ? index + 1 : nil
+        }
+    }
+    private func selectUpper(_ index: Int) {
+        focus = index == 0 ? .webcam : .extra(index - 1)
+    }
+    private func updateUpperWindows(_ layout: ClipVisualLayout, focusIndex: Int) {
+        guard let first = layout.webcam else { return }
+        webcam = RegionEdges(first)
+        extras = layout.extraWindows.map(RegionEdges.init)
+        selectUpper(focusIndex)
+    }
+    private func moveSourceWindow(_ delta: Int) {
+        guard let index = focusedUpperIndex,
+              let next = proposed?.movingUpperWindow(from: index,to: index + delta) else { return }
+        updateUpperWindows(next,focusIndex:index+delta)
+    }
+    private func removeSourceWindow() {
+        guard let index = focusedUpperIndex,
+              let next = proposed?.removingUpperWindow(at:index) else { return }
+        updateUpperWindows(next,focusIndex:min(index,next.upperWindows.count-1))
+    }
+    private var canRemoveSourceWindow: Bool {
+        focusedUpperIndex != nil && !extras.isEmpty
+    }
+
+    private func sourceChip(_ target: Focus, index: Int, title: LocalizedStringKey) -> some View {
+        let selected = focus == target
+        return Button {
+            focus = target
+        } label: {
+            Text(title).font(.caption.weight(selected ? .semibold : .medium))
+                .lineLimit(1).minimumScaleFactor(0.75)
+                .frame(minWidth:44,maxWidth:.infinity,minHeight:44)
+                .background(selected ? palette.raised : palette.panel,
+                            in: RoundedRectangle(cornerRadius:10))
+                .foregroundStyle(selected ? activeAccent : Color.secondary)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? [.isSelected] : [])
+            .accessibilityIdentifier("framing.zone.\(index)")
+    }
+
+    /// Keep selection and Add visible while the user scrolls the source,
+    /// preview or precision controls. All buttons retain a 44pt target.
+    private var sourceSwitcher: some View {
+        HStack(spacing:4) {
+            sourceChip(.primary,index:0,title:"Gameplay")
+            sourceChip(.webcam,index:1,title:extras.isEmpty ? "Webcam" : "Zone 2")
+            ForEach(extras.indices,id:\.self) { i in
+                sourceChip(.extra(i),index:i+2,title:"Zone \(i + 3)")
+            }
+            Button(action:addSourceWindow) {
+                Image(systemName:"plus").font(.body.weight(.semibold))
+                    .frame(width:44,height:44)
+                    .background(palette.raised,in:RoundedRectangle(cornerRadius:10))
+                    .contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityLabel("Add source")
+                .accessibilityIdentifier("framing.zone.add")
+                .disabled(extras.count >= ClipVisualLayout.maximumExtraWindows)
+        }
+    }
+    private func sourceAction(_ symbol: String, label: LocalizedStringKey, id: String,
+                              enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action:action) {
+            Image(systemName:symbol).font(.subheadline.weight(.semibold))
+                .frame(width:44,height:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(!enabled)
+            .accessibilityLabel(Text(label)).accessibilityIdentifier(id)
+    }
+    private var sourceTitle: LocalizedStringKey {
+        if mode == .single { return "Original source" }
+        switch focus {
+        case .primary: return "Gameplay source"
+        case .webcam: return extras.isEmpty ? "Webcam source" : "Additional source"
+        case .extra: return "Additional source"
+        }
+    }
+    private var edgeTitle: LocalizedStringKey {
+        if mode == .single { return "Crop edges" }
+        switch focus {
+        case .primary: return "Gameplay edges"
+        case .webcam: return extras.isEmpty ? "Webcam edges" : "Additional source edges"
+        case .extra: return "Additional source edges"
+        }
     }
     private func edge(_ side: RegionEdges.Edge) -> Binding<Double> {
         Binding {
@@ -218,6 +347,7 @@ struct RegionEditor: View {
         primary = RegionEdges(.full)
         webcam = RegionEdges(UnitRegion(x: 0.04, y: 0.04, width: 0.30, height: 0.38) ?? .full)
         fraction = 0.30
+        extras = []
     }
 
     var body: some View {
@@ -229,9 +359,12 @@ struct RegionEditor: View {
                         Text("Single crop").tag(Mode.single)
                         Text("MultiView").tag(Mode.dual)
                     }.pickerStyle(.segmented)
+                    if mode == .dual { sourceSwitcher }
                     if landscape {
                         HStack(alignment:.top,spacing:10) {
-                            sourcePanel(height:max(95,proxy.size.height-155))
+                            ScrollView {
+                                sourcePanel(height:max(95,proxy.size.height-(mode == .dual ? 205 : 155)))
+                            }.scrollBounceBehavior(.basedOnSize)
                                 .frame(width:max(200,proxy.size.width*0.46))
                             ScrollView { controls }
                                 .scrollBounceBehavior(.basedOnSize)
@@ -252,11 +385,12 @@ struct RegionEditor: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Apply") {
+                    Button(applyTitle) {
                         guard valid,!blocked else { return }
                         apply(proposed)
                         dismiss()
                     }.disabled(!valid || blocked || proposed == clip.visualLayout)
+                        .accessibilityIdentifier("framing.apply")
                 }
             }
         }
@@ -294,10 +428,6 @@ struct RegionEditor: View {
     private var controls: some View {
         VStack(alignment:.leading,spacing:10) {
             if mode == .dual {
-                Picker("Active source window", selection: $focus) {
-                    Text("Gameplay").tag(Focus.primary)
-                    Text("Webcam").tag(Focus.webcam)
-                }.pickerStyle(.segmented)
                 if blocked {
                     Label("Choose None in Motion before switching to MultiView.",systemImage:"exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.orange)
@@ -317,15 +447,28 @@ struct RegionEditor: View {
 
     private func sourcePanel(height:CGFloat) -> some View {
         VStack(alignment:.leading,spacing:5) {
-            HStack {
-                Text(LocalizedStringKey(mode == .dual ? (focus == .primary ? "Gameplay source":"Webcam source") : "Original source"))
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(activeAccent)
-                Spacer(minLength:4)
-                if let size=sourceSize {
-                    Text("\(size.width) × \(size.height) px").font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary).lineLimit(1)
+            HStack(spacing:2) {
+                VStack(alignment:.leading,spacing:2) {
+                    Text(sourceTitle)
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(activeAccent)
+                    if let size=sourceSize {
+                        Text(String(localized:"Source pixels") + " · \(size.width) × \(size.height)").font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
-            }
+                Spacer(minLength:0)
+                if mode == .dual,let index=focusedUpperIndex,!extras.isEmpty {
+                    sourceAction("arrow.left",label:"Move source left",id:"framing.zone.left",enabled:index>0) {
+                        moveSourceWindow(-1)
+                    }
+                    sourceAction("arrow.right",label:"Move source right",id:"framing.zone.right",enabled:index<extras.count) {
+                        moveSourceWindow(1)
+                    }
+                    sourceAction("minus.circle",label:"Remove source",id:"framing.zone.remove",enabled:canRemoveSourceWindow) {
+                        removeSourceWindow()
+                    }
+                }
+            }.frame(minHeight:mode == .dual ? 44 : 0)
             ZStack {
                 if let image {
                     PhotoCropFrameCanvas(edit:canvasCropEdit,original:image,sourceSize:sourceSize,onCommit:commitCanvasCrop)
@@ -350,12 +493,11 @@ struct RegionEditor: View {
     private var boundsPanel: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text(mode == .single ? "Crop edges" : focus == .primary ? "Gameplay edges" : "Webcam edges")
+                Text(edgeTitle)
                     .font(.headline)
                 Spacer()
                 Button("Full region") {
-                    if focus == .primary { primary = RegionEdges(.full) }
-                    else { webcam = RegionEdges(.full) }
+                    replaceActiveEdges(RegionEdges(.full))
                 }.font(.caption).frame(minHeight: 44)
             }
             if sourceSize == nil {
@@ -420,7 +562,7 @@ struct RegionEditor: View {
                 Text("Framing preview").font(.subheadline.weight(.semibold))
                 Spacer()
                 if let canvas=outputSize {
-                    Text("\(canvas.width) × \(canvas.height)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(String(localized:"Timeline canvas") + " · \(canvas.width) × \(canvas.height)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
             HStack(alignment:.center,spacing:10) {
@@ -431,12 +573,12 @@ struct RegionEditor: View {
                         let size=CGSize(width:w,height:w/aspect)
                         ZStack {
                             Color.black
-                            if mode == .dual,let cam=webcam.region,let game=primary.region,
-                               let layers=CompositionGeometry.portraitStack(webcam:cam,gameplay:game,cameraFraction:(fraction*Double(canvas.height)).rounded()/Double(canvas.height)) {
+                            if mode == .dual,let layout=proposed,
+                               let layers=CompositionGeometry.stackedViews(layout:layout,canvasSize:canvas) {
                                 ForEach(layers.indices,id:\.self) { i in
                                     outputImage(image,source:layers[i].source,destination:layers[i].destination,canvas:canvas,display:size,mode:.fill)
                                 }
-                            } else if let region=primary.region {
+                            } else if mode == .single,let region=primary.region {
                                 outputImage(image,source:region,destination:full,canvas:canvas,display:size,mode:.fit)
                             }
                         }.frame(width:size.width,height:size.height).clipped()
@@ -445,11 +587,11 @@ struct RegionEditor: View {
                 }
                 VStack(alignment:.leading,spacing:6) {
                     if mode == .dual {
-                        Text("Webcam height · " + percent(fraction)).font(.caption.monospacedDigit())
+                        Text(String(localized:"Upper row height") + " · " + percent(fraction)).font(.caption.monospacedDigit())
                         Slider(value:$fraction,in:0.01...0.99).tint(palette.lavender)
-                            .accessibilityLabel("Webcam output height")
-                        if clip.visualLayout?.webcam == nil {
-                            Text("Apply changes the entire project canvas to 9:16.")
+                            .accessibilityLabel("Upper row output height")
+                        if changesCanvas {
+                            Text("Apply resizes the active timeline canvas to 9:16.")
                                 .font(.caption.weight(.semibold)).foregroundStyle(palette.lavender)
                         }
                         Text("Same source time; audio plays once.").font(.caption2).foregroundStyle(.secondary)
@@ -461,7 +603,7 @@ struct RegionEditor: View {
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }
             if asset.kind == .image && sourceSize != nil {
-                Text("Photo export uses a resized still proxy (up to 1920 px).")
+                Text("Preview uses a reduced-size source; export can use the original photo.")
                     .font(.caption2).foregroundStyle(.secondary)
             }
         }.padding(10).background(palette.panel,in:RoundedRectangle(cornerRadius:14))

@@ -116,3 +116,49 @@ extension FloatingInspectorLayoutTests {
         XCTAssertEqual(FloatingWindowMode.minimized.toggledMaximize, .maximized)
     }
 }
+
+extension FloatingInspectorLayoutTests {
+    func testDividerPreviewAndReleaseAgreeNearOuterMagneticEdges() throws {
+        let start = try XCTUnwrap(FloatingInspectorLayout(containerWidth:808,containerHeight:300,
+            horizontal:0.5,vertical:0.4,widthFraction:0.46,heightFraction:0.7))
+        // These are actual attainable inspector split positions, not arbitrary
+        // dividers outside the phone workspace.
+        let cases: [(x:Double,divider:Double,right:Bool,shouldDock:Bool)] = [
+            (414,410,true,true), (414,445,true,false),
+            (16,405,false,true), (16,365,false,false)
+        ]
+        for c in cases {
+            let usable = start.containerWidth - LandscapeWorkspaceLayout.dividerWidth
+            let fraction = c.right ? (c.divider - LandscapeWorkspaceLayout.dividerWidth)/usable
+                                   : (usable - c.divider)/usable
+            let split = try XCTUnwrap(LandscapeWorkspaceLayout(containerWidth:808,previewFraction:fraction))
+            let divider = c.right ? split.previewWidth + LandscapeWorkspaceLayout.dividerWidth : split.inspectorWidth
+            XCTAssertEqual(divider,c.divider,accuracy:1e-8)
+            let dx = c.x-start.x
+            let resolved = start.resolveMove(dx:dx,dy:0,magnet:true,mode:.normal,
+                divider:divider,inspectorOnRight:c.right)
+            XCTAssertEqual(resolved.preview,start.moved(dx:dx,dy:0))
+            XCTAssertEqual(resolved.docks,c.shouldDock)
+            XCTAssertEqual(resolved.resting,c.shouldDock ? resolved.preview : start.moved(dx:dx,dy:0,snap:true))
+            check(resolved.preview); check(resolved.resting)
+            let free = start.resolveMove(dx:dx,dy:0,magnet:false,mode:.normal,
+                divider:divider,inspectorOnRight:c.right)
+            XCTAssertFalse(free.docks)
+            XCTAssertEqual(free.resting,free.preview)
+            XCTAssertEqual(free.preview,resolved.preview)
+            let minimized = start.resolveMove(dx:dx,dy:0,magnet:true,mode:.minimized,
+                divider:divider,inspectorOnRight:c.right)
+            XCTAssertFalse(minimized.docks)
+            XCTAssertEqual(minimized.resting,start.moved(dx:dx,dy:0,snap:true))
+        }
+        let maximized=start.resolveMove(dx:50,dy:0,magnet:true,mode:.maximized,
+                                        divider:410,inspectorOnRight:true)
+        XCTAssertFalse(maximized.docks)
+        XCTAssertEqual(maximized.preview,start)
+        XCTAssertEqual(maximized.resting,start)
+        let invalid=start.resolveMove(dx:50,dy:.nan,magnet:true,mode:.normal,
+                                      divider:start.x,inspectorOnRight:true)
+        XCTAssertFalse(invalid.docks)
+        XCTAssertEqual(invalid.resting,start)
+    }
+}
