@@ -1,0 +1,32 @@
+name: MediaIOFixture
+options:
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  ZXCEditing:
+    path: .
+targets:
+  MediaIOFixture:
+    type: application
+    platform: iOS
+    sources:
+      - path: MediaIOFixtures
+      - path: App/MediaIOConverter.swift
+      - path: App/MediaIOConversionPanel.swift
+    dependencies:
+      - package: ZXCEditing
+        product: EditingCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.triple6xseven.mediaiofixture
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        SWIFT_VERSION: "5.0"
+schemes:
+  MediaIOFixture:
+    build:
+      targets:
+        MediaIOFixture: all
+    run:
+      config: Debug
