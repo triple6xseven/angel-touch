@@ -24,33 +24,30 @@ final class PickerStabilizationTests: XCTestCase {
     }
 
     private func choose(_ kind: String, multiple: Bool, app: XCUIApplication) -> Bool {
-        // iOS 26 exposes PhotosUI thumbnails as Image rather than Cell or
-        // Button (Build303's three retained accessibility trees). Restrict
-        // that route to actual grid leaves; never tap a Home card or the
-        // aggregate grid container whose label also lists media types.
-        let match = NSPredicate(format:"label BEGINSWITH[c] %@", kind + ",")
-        let images = app.images.matching(identifier:"PXGGridLayout-Info").matching(match)
-        let cells = app.cells.matching(match)
-        let buttons = app.buttons.matching(match)
-        let candidates = [images.firstMatch, cells.firstMatch, buttons.firstMatch]
-        func visibleChoice() -> XCUIElement? {
-            candidates.first { $0.exists && $0.isHittable }
+        // Build303 and Build304 expose the remote PhotosUI grid in the
+        // actual accessibility tree, but the leaves are not hittable via
+        // XCUIElement. Use observed, bounded grid geometry instead of
+        // repeating an inaccessible element lookup or hardcoding pixels.
+        func tap(_ rect: CGRect, in window: CGRect) {
+            app.coordinate(withNormalizedOffset: CGVector(
+                dx:(rect.midX-window.minX)/window.width,
+                dy:(rect.midY-window.minY)/window.height)).tap()
         }
-        guard wait("System Photos picker did not expose a selectable \(kind)",app:app,{
-            visibleChoice() != nil
-        }), let choice = visibleChoice() else { return false }
-        choice.tap()
+        var observed: SystemPickerSnapshot?
+        guard wait("System Photos picker did not expose a selectable \(kind)",app:app,timeout:90,{
+            observed = SystemPickerSnapshot(app.debugDescription,kind:kind)
+            return observed?.choice != nil
+        }), let snapshot=observed,let choice=snapshot.choice else {return false}
+        let evidence = XCTAttachment(screenshot:app.screenshot())
+        evidence.name = "Real system picker before choosing \(kind)"
+        evidence.lifetime = .keepAlways; add(evidence)
+        tap(choice,in:snapshot.window)
         if multiple {
-            // iOS 26 has a Done button (disabled before selection); earlier
-            // PhotosUI versions expose Add. Require a live, enabled native
-            // navigation action, not an arbitrary coordinate or app control.
-            let confirmation = NSPredicate(format:"label ==[c] 'Done' OR label BEGINSWITH[c] 'Add'")
-            let pickerBars = app.navigationBars.containing(.button, identifier:"Cancel")
-            let confirm = pickerBars.buttons.matching(confirmation).firstMatch
-            guard wait("System picker confirmation is unavailable",app:app,{
-                confirm.exists && confirm.isHittable && confirm.isEnabled
-            }) else {return false}
-            confirm.tap()
+            guard wait("System picker confirmation is unavailable",app:app,timeout:90,{
+                observed = SystemPickerSnapshot(app.debugDescription,kind:kind)
+                return observed?.confirmation != nil
+            }), let confirmed=observed,let action=confirmed.confirmation else {return false}
+            tap(action,in:confirmed.window)
         }
         return true
     }
@@ -72,6 +69,42 @@ final class PickerStabilizationTests: XCTestCase {
         return (preview.value as? String)?.split(separator:"|").dropFirst().first.map(String.init)
     }
 
+    // A saved clip and a full-screen button can exist before AVPlayer is
+    // ready (or after its item fails). Observe the public transport instead.
+    private func currentSeconds(_ app: XCUIApplication) -> Double? {
+        let current = app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH 'Current time '")).firstMatch
+        guard current.exists else {return nil}
+        let parts = current.label.dropFirst("Current time ".count).split(separator:":")
+        guard parts.count == 2 || parts.count == 3 else {return nil}
+        let numbers = parts.compactMap {Double($0)}
+        guard numbers.count == parts.count, numbers.allSatisfy({$0.isFinite && $0 >= 0}) else {return nil}
+        return numbers.reduce(0) {$0 * 60 + $1}
+    }
+
+    private func assertTransport(_ app: XCUIApplication, kind: String) -> Bool {
+        guard kind == "video" else {return true}
+        let play = app.buttons["transport.playPause"]
+        let retry = app.buttons["preview.retry"]
+        guard wait("Persisted project has no usable preview transport",app:app,timeout:90,{
+            play.exists && play.isHittable && play.isEnabled && !retry.exists && self.currentSeconds(app) != nil
+        }) else {return false}
+        // The known six-second movie has ample real time to witness actual
+        // playback. Never infer playback from a changing button label alone.
+        guard let before = currentSeconds(app), play.label == "Play" else {
+            XCTFail("Expected freshly opened paused movie");return false
+        }
+        play.tap()
+        guard wait("Native movie clock never advanced after Play",app:app,timeout:30,{
+            guard let now = self.currentSeconds(app) else {return false}
+            return now > before + 0.15 && !retry.exists
+        }) else {return false}
+        // A short clip may finish naturally during a slow CI observation.
+        if play.exists && play.isHittable && play.isEnabled && play.label == "Pause" {play.tap()}
+        return wait("Native movie transport did not return to paused state",app:app,timeout:30,{
+            play.exists && play.isEnabled && play.label != "Pause" && !retry.exists
+        })
+    }
+
     private func home(_ app: XCUIApplication) -> Bool {
         let button = app.buttons["Home"]
         guard wait("Project library Home is not accessible",app:app,{button.isHittable}) else {return false}
@@ -87,7 +120,7 @@ final class PickerStabilizationTests: XCTestCase {
         guard wait("Persisted project missing from library",app:app,{row.exists && row.isHittable}) else {return false}
         row.tap()
         guard projectIdentity(app,kind:kind)==id else {XCTFail("Reopened a different project");return false}
-        return true
+        return assertTransport(app,kind:kind)
     }
 
     func testNativeVideoEditorRealPhotoAndVideoImportReopen() {
@@ -100,7 +133,7 @@ final class PickerStabilizationTests: XCTestCase {
             guard wait("Home Video Editor missing",app:app,{entry.isHittable}) else{return}
             entry.tap()
             guard choose(pickerKind,multiple:true,app:app),
-                  let id=projectIdentity(app,kind:assetKind),reopen(id,kind:assetKind,app:app) else{return}
+                  let id=projectIdentity(app,kind:assetKind),assertTransport(app,kind:assetKind),reopen(id,kind:assetKind,app:app) else{return}
             // A fresh app process must still locate the saved draft.
             app.terminate();app.launch()
             let projects=app.buttons["Projects"]
@@ -110,6 +143,7 @@ final class PickerStabilizationTests: XCTestCase {
             guard wait("Saved draft was lost on relaunch",app:app,{row.isHittable}) else{return}
             row.tap()
             guard projectIdentity(app,kind:assetKind)==id else {XCTFail("Wrong reopened draft");return}
+            guard assertTransport(app,kind:assetKind) else{return}
             app.buttons["Back to Projects"].tap()
             guard home(app) else{return}
         }
