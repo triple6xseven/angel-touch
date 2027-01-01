@@ -59,15 +59,28 @@ struct SoundShelfView: View {
     @State private var batchReceipt: SoundShelfBatch?
     @State private var batchFailedNames: [Int: String] = [:]
     @State private var showingBatchReceipt = false
+    @AppStorage(SoundPlaylistPreferences.key) private var playlistBytes = Data()
+    @State private var playlistID: UUID?
+    @State private var playlistSeed: UUID?
+    @State private var managingPlaylists = false
+
+    @State private var playlists: SoundPlaylists? = SoundPlaylists()
+    private var allSounds: [Item] { catalogue.results(query: "", favorites: false, sort: .recent) }
 
     private var busy: Bool { job != nil || dropping }
-    private var narrowed: Bool { favorites || tag != nil || !query.isEmpty }
+    private var narrowed: Bool { favorites || tag != nil || !query.isEmpty || playlistID != nil }
 
     var body: some View {
-        let results = catalogue.results(query: query, favorites: favorites, tag: tag, sort: sort)
+        let matching = catalogue.results(query: query, favorites: favorites, tag: tag, sort: sort)
+        let results = playlistID.flatMap { playlists?.ordered(matching, in: $0) } ?? matching
         let request = job
         NavigationStack {
             List {
+                if loaded {
+                    Section {
+                        playlistControls
+                    }.listRowBackground(palette.panel)
+                }
                 if loaded && catalogue.count > 0 {
                     Section {
                         filters
@@ -101,7 +114,8 @@ struct SoundShelfView: View {
                                               process: { player.stop(); processing = item },
                                               showDetails: { player.stop(); details = item },
                                               remove: { deleting = item },
-                                              insert: insertAction(for: item))
+                                              insert: insertAction(for: item),
+                                              playlist: { openPlaylists(seed: item.id) })
                                     .disabled(busy)
                             }
                         }
@@ -199,6 +213,14 @@ struct SoundShelfView: View {
                 }
             }
         }
+        .sheet(isPresented: $managingPlaylists) {
+            SoundPlaylistPanel(bytes: $playlistBytes, selected: $playlistID, sounds: allSounds, seed: playlistSeed)
+        }
+        .onChange(of: playlistBytes, initial: true) { _, data in
+            // Decode once per preference revision, not on each player/UI update.
+            playlists = try? SoundPlaylistPreferences.decode(data)
+            if let playlistID, playlists?[playlistID] == nil { self.playlistID = nil }
+        }
         .sheet(item: $details, onDismiss: { begin(.refresh) }) { selected in
             MediaDetailsSheet(library: selected, store: store).id(selected.revision)
         }
@@ -228,7 +250,7 @@ struct SoundShelfView: View {
         .onChange(of: phase) { _, value in
             if value != .active { player.pause() }
             else if !busy && !choosingFile && editing == nil && details == nil &&
-                processing == nil && converting == nil && deleting == nil { begin(.refresh) }
+                processing == nil && converting == nil && deleting == nil && !managingPlaylists { begin(.refresh) }
         }
         .onDisappear { stopDrop(); player.stop() }
     }
@@ -243,6 +265,43 @@ struct SoundShelfView: View {
                 .accessibilityLabel(soundText("Import audio")).accessibilityIdentifier("sound.import")
                 .help(soundText("Import audio")).disabled(busy)
         }
+    }
+
+    private var playlistControls: some View {
+        HStack(spacing: 8) {
+            Menu {
+                Button(soundText("All sounds")) { playlistID = nil }
+                if let playlists {
+                    ForEach(playlists.playlists) { list in
+                        Button {
+                            playlistID = list.id
+                        } label: {
+                            if playlistID == list.id { Label(list.name, systemImage: "checkmark") }
+                            else { Text(verbatim: list.name) }
+                        }
+                    }
+                }
+                Divider()
+                Button(soundText("Manage playlists"), systemImage: "music.note.list") { openPlaylists() }
+            } label: {
+                Label(playlists.flatMap { book in playlistID.flatMap { book[$0]?.name } } ?? soundText("All sounds"),
+                      systemImage: "music.note.list")
+                    .font(.subheadline.weight(.medium)).lineLimit(1)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            .accessibilityIdentifier("sound.playlist.filter")
+            Button { openPlaylists() } label: {
+                Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44)
+            }.buttonStyle(.borderless)
+             .accessibilityLabel(soundText("Manage playlists"))
+             .accessibilityIdentifier("sound.playlist.manage")
+        }.disabled(busy)
+    }
+
+    private func openPlaylists(seed: UUID? = nil) {
+        guard !busy else { return }
+        playlistSeed = seed
+        managingPlaylists = true
     }
 
     private var filters: some View {
@@ -261,12 +320,13 @@ struct SoundShelfView: View {
             Menu {
                 Picker(soundText("Sort"), selection: $sort) {
                     ForEach(Sort.allCases, id: \.self) { value in Text(order(value)).tag(value) }
-                }
+                }.disabled(playlistID != nil)
                 Divider()
                 Button(soundText("Refresh library"), systemImage: "arrow.clockwise") { begin(.refresh) }
                     .disabled(busy)
             } label: {
-                Label(order(sort), systemImage: "arrow.up.arrow.down").font(.subheadline)
+                Label(playlistID == nil ? order(sort) : soundText("Playlist order"), systemImage: "arrow.up.arrow.down").font(.subheadline)
+                    .lineLimit(1)
                     .frame(minWidth: 46, minHeight: 46).contentShape(Rectangle())
             }
             .accessibilityIdentifier("sound.sort")
@@ -374,7 +434,7 @@ struct SoundShelfView: View {
         }
     }
 
-    private func clearFilters() { tag = nil; favorites = false; query = "" }
+    private func clearFilters() { tag = nil; favorites = false; query = ""; playlistID = nil }
     private func openPicker() {
         guard !busy, !choosingFile else { return }
         player.pause()
