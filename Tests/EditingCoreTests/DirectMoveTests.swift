@@ -124,4 +124,47 @@ final class DirectMoveTests: XCTestCase {
         XCTAssertEqual(plan.placement(start: .max, track: 0, pointsPerTick: 1, held: invalid)?.start, Int64.max - 10)
     }
 
+    func testFinalDragSampleReplacesStalePreviewAndRejectsIllegalDrop() throws {
+        let media = MediaAsset(filename: "source.mov", kind: .video, durationTicks: 1000)
+        let clip = Clip(assetID: media.id, sourceDurationTicks: 40, timelineStartTicks: 100)
+        let neighbor = Clip(assetID: media.id, sourceDurationTicks: 60, timelineStartTicks: 300, track: 1)
+        let blocker = Clip(assetID: media.id, sourceDurationTicks: 100, timelineStartTicks: 450, track: 2)
+        let project = Project(assets: [media], clips: [clip, neighbor, blocker])
+        let plan = try XCTUnwrap(DirectMovePlan(project: project, clipID: clip.id))
+
+        let preview = try XCTUnwrap(plan.placement(horizontalPoints: 150, verticalPoints: 50,
+            pointsPerTick: 1, laneStride: 50, magnet: false))
+        XCTAssertEqual(preview.track, 1)
+        // The finger crosses a track boundary after the last changed callback.
+        let release = try XCTUnwrap(plan.placement(horizontalPoints: 200, verticalPoints: 100,
+            pointsPerTick: 1, laneStride: 50, magnet: false, held: preview))
+        XCTAssertEqual(release.track, 2)
+        XCTAssertEqual(release.start, 300)
+        XCTAssertNotEqual(release, preview)
+        XCTAssertNil(plan.placement(horizontalPoints: 400, verticalPoints: 100,
+            pointsPerTick: 1, laneStride: 50, held: preview))
+        XCTAssertNil(plan.placement(horizontalPoints: 200, verticalPoints: 150,
+            pointsPerTick: 1, laneStride: 50, held: preview))
+        var edited = project
+        try edited.applyDirectMove(plan, placement: release)
+        XCTAssertEqual(edited.clips[0].track, 2)
+        XCTAssertEqual(edited.clips[0].timelineStartTicks, 300)
+        XCTAssertEqual(Array(edited.clips.dropFirst()), [neighbor, blocker])
+    }
+
+    func testDragGeometryRejectsInvalidInputsAndStationaryHoldDoesNotSnap() throws {
+        let media = MediaAsset(filename: "source.mov", kind: .video, durationTicks: 1000)
+        let moving = Clip(assetID: media.id, sourceDurationTicks: 40, timelineStartTicks: 96)
+        let other = Clip(assetID: media.id, sourceDurationTicks: 50, timelineStartTicks: 100, track: 1)
+        let plan = try XCTUnwrap(DirectMovePlan(project: Project(assets: [media], clips: [moving, other]), clipID: moving.id))
+        XCTAssertEqual(plan.placement(start: 96, track: 0, pointsPerTick: 1)?.start, 100)
+        let stationary = plan.placement(horizontalPoints: 0, verticalPoints: 0, pointsPerTick: 1, laneStride: 50)
+        XCTAssertEqual(stationary?.start, 96)
+        XCTAssertEqual(stationary?.magnet, false)
+        XCTAssertNil(plan.placement(horizontalPoints: 0, verticalPoints: 0, pointsPerTick: 1, laneStride: 0))
+        XCTAssertNil(plan.placement(horizontalPoints: 0, verticalPoints: .infinity, pointsPerTick: 1, laneStride: 50))
+        XCTAssertNil(plan.placement(horizontalPoints: 0, verticalPoints: .greatestFiniteMagnitude, pointsPerTick: 1, laneStride: 0.1))
+        XCTAssertNil(plan.placement(horizontalPoints: .nan, verticalPoints: 0, pointsPerTick: 1, laneStride: 50))
+    }
+
 }

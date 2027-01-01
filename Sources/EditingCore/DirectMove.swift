@@ -91,6 +91,31 @@ public struct DirectMovePlan: Equatable, Sendable {
         return placement(start: gap.lowerBound, track: track, pointsPerTick: 1, magnet: false)
     }
 
+    /// Map a physical drag sample to the immutable timeline grid. Both the
+    /// live preview and the final release must use this same resolver.
+    public func placement(horizontalPoints: Double, verticalPoints: Double,
+                          pointsPerTick: Double, laneStride: Double,
+                          magnet: Bool = true, held: Placement? = nil) -> Placement? {
+        guard horizontalPoints.isFinite, verticalPoints.isFinite,
+              pointsPerTick.isFinite, pointsPerTick > 0,
+              laneStride.isFinite, laneStride > 0,
+              let sourceLane = tracks.firstIndex(of: clip.track) else { return nil }
+        // A stationary long press (or returning exactly to the origin) must
+        // not create a move simply because a neighboring cut is nearby.
+        if horizontalPoints == 0, verticalPoints == 0 {
+            return .init(track: clip.track, start: clip.timelineStartTicks, magnet: false)
+        }
+        let offset = (verticalPoints / laneStride).rounded()
+        guard offset.isFinite, offset >= -Double(sourceLane),
+              offset < Double(tracks.count - sourceLane) else { return nil }
+        let destination = sourceLane + Int(offset)
+        let raw = Double(clip.timelineStartTicks) + horizontalPoints / pointsPerTick
+        guard raw.isFinite else { return nil }
+        let start = Int64(exactly: max(0, raw.rounded())) ?? Int64.max
+        return placement(start: start, track: tracks[destination],
+                         pointsPerTick: pointsPerTick, magnet: magnet, held: held)
+    }
+
     /// Snap either edge to a cut on any track or project start.
     /// Only the destination lane determines collisions; no ripple or source edit.
     public func placement(start: Int64, track: Int, pointsPerTick: Double,
