@@ -120,6 +120,37 @@ public struct FastCropBatch: Codable, Equatable, Sendable {
         for i in items.indices where items[i].phase == .saving { items[i].phase = .saveUnknown }
     }
 
+    /// Recover only completed, UUID-scoped local moves. The store renames a
+    /// verified private scratch into `<id>.source` before committing the
+    /// journal. A process exit between these operations must not lose that
+    /// copy. Never admit a partial `.pending`, symlink, directory or provider.
+    public mutating func recoverMovedSources(in folder:URL)throws {
+        let awaiting=awaitingIDs
+        guard !awaiting.isEmpty else { return }
+        let fm=FileManager.default
+        let info=try fm.attributesOfItem(atPath:folder.path)
+        guard info[.type] as? FileAttributeType == .typeDirectory else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        var recovered=self
+        for id in awaiting {
+            let url=folder.appendingPathComponent(id.uuidString+".source")
+            let attributes:[FileAttributeKey:Any]
+            do { attributes=try fm.attributesOfItem(atPath:url.path) }
+            catch {
+                let ns=error as NSError
+                if ns.domain==NSCocoaErrorDomain &&
+                    (ns.code==NSFileNoSuchFileError || ns.code==NSFileReadNoSuchFileError) { continue }
+                // Permission or storage errors must not commit provider loss.
+                throw error
+            }
+            guard attributes[.type] as? FileAttributeType == .typeRegular,
+                  let size=attributes[.size] as? NSNumber else { continue }
+            _=recovered.markStaged(id,bytes:size.int64Value)
+        }
+        self=recovered
+    }
+
     /// Provider items are not a durable authorization. On relaunch only
     /// already-staged inputs can resume; the other selected items need reselect.
     public mutating func loseUnavailableProviders() {

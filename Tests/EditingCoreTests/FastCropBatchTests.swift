@@ -89,6 +89,37 @@ final class FastCropBatchTests:XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(FastCropBatch.self,from:JSONEncoder().encode(batch)),batch)
     }
 
+    func testMovedOwnedInputsAreRecoveredBeforeProviderLoss() throws {
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        var batch=try XCTUnwrap(FastCropBatch(count:5))
+        let ids=batch.items.map(\.id)
+        func source(_ index:Int)->URL { folder.appendingPathComponent(ids[index].uuidString+".source") }
+        let bytes=Data([1,2,3,4,5])
+        // Exact committed destination, as after a process exit between the
+        // atomic rename and journal write. A pending scratch is not evidence.
+        try bytes.write(to:source(0))
+        try bytes.write(to:source(1).appendingPathExtension("pending"))
+        try Data().write(to:source(2))
+        try FileManager.default.createSymbolicLink(at:source(3),withDestinationURL:source(0))
+        try FileManager.default.createDirectory(at:source(4),withIntermediateDirectories:false)
+        // Recreate the previous restore ordering first: it loses all five.
+        var old=batch;old.loseUnavailableProviders()
+        XCTAssertEqual(old.reselectableIDs.count,5)
+        // The new path recovers only the complete owned destination.
+        try batch.recoverMovedSources(in:folder)
+        batch.loseUnavailableProviders()
+        XCTAssertEqual(batch.stagedIDs,[ids[0]])
+        XCTAssertEqual(batch.stagedBytes,Int64(bytes.count))
+        XCTAssertEqual(batch.reselectableIDs,Array(ids.dropFirst()))
+        XCTAssertEqual(batch.scannedCount,0)
+        XCTAssertEqual(try Data(contentsOf:source(0)),bytes)
+        let snapshot=batch
+        try batch.recoverMovedSources(in:folder)
+        XCTAssertEqual(batch,snapshot)
+    }
+
     func testSavingOnlyValidCropsAndAtomicTransition()throws {
         var batch=try XCTUnwrap(FastCropBatch(count:2));let a=batch.items[0].id,b=batch.items[1].id
         XCTAssertTrue(batch.markStaged(a,bytes:100));XCTAssertTrue(batch.markStaged(b,bytes:100))
