@@ -3087,6 +3087,20 @@ struct EditorView: View {
                 } catch { desk.note="Fast crop review fixture failed: "+error.localizedDescription }
                 return
             }
+            if startupTest.contains("--angel-project-sort-ui-test") {
+                // Disposable native fixture; production navigation unmounts
+                // the Projects view while the actual project is open.
+                do {
+                    try await desk.debugInstallGestureFixture(usePhoto:true)
+                    let id=desk.projectID
+                    guard desk.isProjectOpen, !desk.project.clips.isEmpty else { throw DeskError.empty }
+                    openProjects()
+                    try WorkspaceProjects.rename(id,title:"Sort persistence fixture")
+                    desk.refreshDrafts()
+                    UserDefaults.standard.removeObject(forKey:ProjectListOrder.storageKey)
+                } catch { desk.note="Project sort fixture failed: "+error.localizedDescription }
+                return
+            }
             if startupTest.contains("--angel-activity-dock-ui-test") {
                 // Dedicated disposable fixture: do not wait for unrelated
                 // restored crop jobs or the generated video encoder.

@@ -3,8 +3,7 @@ import SwiftUI
 import EditingCore
 import UniformTypeIdentifiers
 
-private enum ProjectOrder: CaseIterable {
-    case recent, name, clips, largest, smallest
+private extension ProjectListOrder {
 
     var title: LocalizedStringKey {
         switch self {
@@ -63,7 +62,8 @@ struct ProjectLibrary<TaskControl: View>: View {
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var query = ""
-    @State private var order = ProjectOrder.recent
+    @AppStorage(ProjectListOrder.storageKey) private var storedOrder = ProjectListOrder.recent.rawValue
+    private var order: ProjectListOrder { ProjectListOrder.resolve(storedOrder) }
     @State private var naming: DraftNaming?
     @State private var pendingDeletion: WorkspaceDraft?
     @State private var pickingBackup = false
@@ -252,6 +252,7 @@ struct ProjectLibrary<TaskControl: View>: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search projects", text: $query).submitLabel(.search)
+                    .accessibilityIdentifier("projects.search")
                 if !query.isEmpty {
                     Button { query = "" } label: {
                         Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
@@ -261,14 +262,16 @@ struct ProjectLibrary<TaskControl: View>: View {
             .padding(.leading, 12).frame(minHeight: 46)
             .background(palette.panel, in: RoundedRectangle(cornerRadius: 13))
             Menu {
-                Picker("Sort projects", selection: $order) {
-                    ForEach(ProjectOrder.allCases, id: \.self) { item in Text(item.title).tag(item) }
+                Picker("Sort projects", selection: Binding(get: { order }, set: { storedOrder = $0.rawValue })) {
+                    ForEach(ProjectListOrder.allCases, id: \.self) { item in Text(item.title).tag(item) }
                 }
             } label: {
                 Image(systemName: "arrow.up.arrow.down").font(.headline)
                     .frame(width: 46, height: 46)
                     .background(palette.raised, in: RoundedRectangle(cornerRadius: 13))
             }.accessibilityLabel("Sort projects").accessibilityValue(Text(order.title))
+                .accessibilityHint("Project size includes referenced media, not storage freed on deletion.")
+                .accessibilityIdentifier("projects.sort")
         }.buttonStyle(.plain)
     }
 
@@ -304,6 +307,7 @@ struct ProjectLibrary<TaskControl: View>: View {
                             if let bytes = storageSizes[draft.id] {
                                 Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
                                     .monospacedDigit()
+                                    .accessibilityLabel(Text("Referenced project size: \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))"))
                             } else if order == .largest || order == .smallest {
                                 Text(measuringSizes ? "Calculating size…" : "Size unavailable")
                             }
@@ -311,7 +315,7 @@ struct ProjectLibrary<TaskControl: View>: View {
                     }
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())
-            }
+            }.accessibilityIdentifier("projects.row." + draft.id)
             if draft.clipCount != nil {
                 Menu {
                     Button("Rename", systemImage: "pencil") {

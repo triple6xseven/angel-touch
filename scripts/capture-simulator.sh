@@ -168,6 +168,8 @@ run_mounted_gestures() {
   grep -Ei 'testNativeAdjustmentDragAcrossThemes.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativeCropCornerAndUndo.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativeMultiZoneSelectionReorderAndApply.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  grep -Ei 'testNativeProjectSortSurvivesNavigation.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  printf '%s\n' 'PROJECT_SORT_UI_V1: actual XCTest selects Largest projects, searches a real saved fixture, opens it, returns to Projects, verifies sort retained and search cleared, and changes to Smallest projects.' > "$OUT/Angel-native-project-sort-tests.txt" || return 1
   grep -Ei 'testNativeFastCropReviewNavigation.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativePlaylistFromFilteredSounds.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   printf '%s\n' 'SOUND_PLAYLIST_BULK_UI_V1: actual XCTest filters an isolated three-sound library to two favorites, captures displayed sounds, creates a named playlist, clears favorite filter and verifies only the captured two remain.' > "$OUT/Angel-native-playlist-bulk-tests.txt" || return 1

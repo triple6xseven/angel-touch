@@ -1018,3 +1018,7 @@
 "%lld excluded from copy save" = "Исключено из сохранения копий: %lld";
 "Copy selection lasts during this session. Original edits are a separate action." = "Выбор копий действует в этом сеансе. Правка оригиналов — отдельное действие.";
 "Save %lld selected copies" = "Сохранить выбранные копии: %lld";
+
+"Project size includes referenced media, not storage freed on deletion." = "Размер проекта включает используемые медиа, а не объём, освобождаемый при удалении.";
+
+"Referenced project size: %@" = "Размер проекта с медиа: %@";

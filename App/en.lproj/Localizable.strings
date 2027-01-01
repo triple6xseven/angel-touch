@@ -1018,3 +1018,7 @@
 "%lld excluded from copy save" = "%lld excluded from copy save";
 "Copy selection lasts during this session. Original edits are a separate action." = "Copy selection lasts during this session. Original edits are a separate action.";
 "Save %lld selected copies" = "Save %lld selected copies";
+
+"Project size includes referenced media, not storage freed on deletion." = "Project size includes referenced media, not storage freed on deletion.";
+
+"Referenced project size: %@" = "Referenced project size: %@";
