@@ -70,3 +70,19 @@ Host integration: map available inputs to `WorkspaceDraft.documentBytes` and `me
 The bounded EBML probe analyzes the existing private stage only if native video admission is refused and a caller asks for evidence. It reads at most 64 KiB, not the provider or media tail; cancellation and an unrelated header produce no callback. The callback follows successful checked retirement; it does not replace the original native error. The panel retains its previous selected input on refusal and distinguishes declared codec metadata from actual playback capability. `tracks == nil` means declarations were not established in the prefix, not that tracks are absent. An early SeekHead is not followed. No custom decoder or installable format extension is supplied.
 
 The isolated native `ebml_refusal` lane compares original refusal domain/code with and without the diagnostic for four pre-authored WebM/MKV fixtures, asserts one callback after retirement, the expected header declarations and byte limit, unmodified originals, and absence of diagnostics on copy failure, non-EBML refusal, actual accepted photo/video and cancellation. The portable seven-test core was qualified independently; this joined native adapter is not qualified until the actual Simulator receipt passes.
+
+### Build 288 portable index follow-up
+
+Directory admission previously requested and sorted all direct URLs before
+checking its 8192-entry limit. The bounded enumerator now stops at the first
+excess entry, retains only valid draft candidates, never descends, counts
+ignored and hidden names, and refuses an enumeration error instead of
+publishing a partial page. The old full-refresh candidate ordering remains.
+This bounds application-level retention and loop work; Foundation's internal
+enumerator allocation and real-device speed are not inferred. A real 8192
+entry fixture, nested draft-like negatives, 8193 refusal, and warm recovery
+exercise the admission. A second fixture covers the Build 288 subject-matte
+catalog once across two sequences, never using an internal matte as a picture
+cover. Existing portable qualification runs on the separate index branch
+without triggering Media I/O's native fixture. Native file conversion remains
+separate.
