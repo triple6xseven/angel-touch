@@ -9,6 +9,7 @@ struct SoundPlaylistPanel: View {
     let sounds: [SoundShelf.Item]
     let catalogue:SoundShelfSearch
     let seed: [UUID]?
+    let store: SoundShelfStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.editorPalette) private var palette
     @Environment(\.soundPlaylistDefaults) private var defaults
@@ -18,6 +19,7 @@ struct SoundPlaylistPanel: View {
     @State private var search = ""
     @State private var failure: String?
     @State private var confirmingDelete: UUID?
+    @State private var savingAddition = false
 
     private var book: SoundPlaylists? { try? SoundPlaylistPreferences.decode(bytes) }
     private var soundByID: [UUID: SoundShelf.Item] {
@@ -42,17 +44,18 @@ struct SoundPlaylistPanel: View {
                         .accessibilityIdentifier("sound.playlists.error")
                 }
             }
+            .disabled(savingAddition)
             .navigationTitle(soundText("Playlists"))
             .navigationBarTitleDisplayMode(.inline)
             .scrollDismissesKeyboard(.immediately)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     if focused != nil {
-                        Button(soundText("Back to playlists")) { focused = nil; search = ""; failure = nil }
-                    } else { Button(soundText("Close")) { dismiss() } }
+                        Button(soundText("Back to playlists")) { focused = nil; search = ""; failure = nil }.disabled(savingAddition)
+                    } else { Button(soundText("Close")) { dismiss() }.disabled(savingAddition) }
                 }
                 if focused != nil {
-                    ToolbarItem(placement: .primaryAction) { EditButton() }
+                    ToolbarItem(placement: .primaryAction) { EditButton().disabled(savingAddition) }
                 }
             }
             .confirmationDialog(soundText("Delete playlist?"), isPresented: Binding(
@@ -68,6 +71,7 @@ struct SoundPlaylistPanel: View {
                 Button(soundText("Cancel"), role: .cancel) { confirmingDelete = nil }
             } message: { _ in Text(soundText("Sounds and project copies will stay in place.")) }
         }
+        .interactiveDismissDisabled(savingAddition)
         .onChange(of: bytes) { _, _ in
             if let focused, book?[focused] == nil { self.focused = nil }
         }
@@ -79,10 +83,13 @@ struct SoundPlaylistPanel: View {
                 .accessibilityIdentifier("sound.playlists.name")
             Button(soundText("Create playlist"), systemImage: "plus.circle") {
                 let id=UUID()
-                if mutate({ _ = try $0.create(name:newName,id:id,members:seed ?? []) }) {
-                    newName=""
-                    if (seed?.count ?? 0)>1 { selected=id;dismiss() }
-                }
+                let title=newName
+                if let seed, !seed.isEmpty {
+                    mutateAdding({ _=try $0.create(name:title,id:id,members:seed) }) {
+                        newName=""
+                        if seed.count>1 { selected=id;dismiss() }
+                    }
+                } else if mutate({ _=try $0.create(name:title,id:id) }) { newName="" }
             }
             .frame(minHeight: 44)
             .disabled((try? SoundShelf.title(newName)) == nil || book.playlists.count >= SoundPlaylists.maximumPlaylists)
@@ -103,8 +110,8 @@ struct SoundPlaylistPanel: View {
             ForEach(book.playlists) { list in
                 Button {
                     if let seed {
-                        if mutate({ _=try $0.appendMembers(seed,in:list.id,expectedMembers:list.members) }),seed.count>1 {
-                            selected=list.id;dismiss()
+                        mutateAdding({ _=try $0.appendMembers(seed,in:list.id,expectedMembers:list.members) }) {
+                            if seed.count>1 { selected=list.id;dismiss() }
                         }
                     } else {
                         focused = list.id; name = list.name; search = ""; failure = nil
@@ -176,12 +183,13 @@ struct SoundPlaylistPanel: View {
             let matching=catalogue.results(query:search,favorites:false,sort:.recent).filter { !existing.contains($0.id) }
             if matching.count>1 {
                 Button(soundFormat("Add %lld matching sounds",Int64(matching.count)),systemImage:"text.badge.plus") {
-                    _=mutate { _=try $0.appendMembers(matching.map(\.id),in:list.id,expectedMembers:list.members) }
+                    let ids=matching.map(\.id)
+                    mutateAdding { _=try $0.appendMembers(ids,in:list.id,expectedMembers:list.members) }
                 }.frame(minHeight:44).accessibilityIdentifier("sound.playlists.addMatching")
             }
             ForEach(matching) { item in
                 Button {
-                    _=mutate { _=try $0.appendMembers([item.id],in:list.id,expectedMembers:list.members) }
+                    mutateAdding { _=try $0.appendMembers([item.id],in:list.id,expectedMembers:list.members) }
                 } label: {
                     HStack { Text(verbatim: item.title).lineLimit(2); Spacer(); Image(systemName: "plus.circle") }
                         .frame(minHeight: 44).contentShape(Rectangle())
@@ -197,21 +205,50 @@ struct SoundPlaylistPanel: View {
 
     private func bookName(_ id: UUID) -> String? { book?[id]?.name }
 
+    private func mutateAdding(_ change: @escaping @MainActor @Sendable (inout SoundPlaylists) throws -> Void,
+                              onSuccess: @escaping @MainActor () -> Void = {}) {
+        guard !savingAddition else { return }
+        let expected=bytes
+        savingAddition=true
+        failure=nil
+        Task {
+            defer { savingAddition=false }
+            do {
+                _=try await store.commitPlaylistAddition { available in
+                    try Task.checkCancellation()
+                    let saved=try SoundPlaylistPreferences.update(expected,defaults:defaults,availableSoundIDs:available) { next in try change(&next) }
+                    // Publish synchronously with the preference write; never
+                    // overwrite a newer window's edit after the actor hop.
+                    bytes=saved
+                    return saved
+                }
+                onSuccess()
+            } catch {
+                report(error)
+            }
+        }
+    }
+
     @discardableResult private func mutate(_ change: (inout SoundPlaylists) throws -> Void) -> Bool {
         do {
             bytes = try SoundPlaylistPreferences.update(bytes,defaults:defaults,change:change)
             failure = nil
             return true
         } catch {
-            switch error as? SoundShelf.Issue {
-            case .duplicate: failure = soundText("A playlist with that name already exists.")
-            case .full: failure = soundText("Playlist limit reached.")
-            case .stale: failure = soundText("Playlists changed in another window. Try again.")
-            case .corrupt: failure = soundText("Playlist data has not been overwritten.")
-            default: failure = soundIssue(error)
-            }
-            if let fresh = defaults.data(forKey:SoundPlaylistPreferences.key) { bytes = fresh }
+            report(error)
             return false
         }
+    }
+
+    private func report(_ error: Error) {
+        switch error as? SoundShelf.Issue {
+        case .duplicate: failure = soundText("A playlist with that name already exists.")
+        case .full: failure = soundText("Playlist limit reached.")
+        case .stale: failure = soundText("Playlists changed in another window. Try again.")
+        case .unavailable: failure = soundText("Some captured sounds are no longer available. Close and reopen the playlist selection.")
+        case .corrupt: failure = soundText("Playlist data has not been overwritten.")
+        default: failure = soundIssue(error)
+        }
+        if let fresh = defaults.data(forKey:SoundPlaylistPreferences.key) { bytes = fresh }
     }
 }

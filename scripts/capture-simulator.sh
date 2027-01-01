@@ -532,6 +532,8 @@ if not any("SOUND_PLAYLISTS_V1" in observation for observation in receipt.get("o
     sys.exit("Missing local playlist persistence receipt")
 if not any("SOUND_PLAYLIST_BULK_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Missing exact bulk playlist membership receipt")
+if not any("SOUND_PLAYLIST_ADMISSION_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Missing live sound availability admission receipt")
 if not any("SOUND_PLAYLIST_PLAYBACK_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Missing real foreground playlist playback receipt")
 if not any("SOUND_PLAYLIST_COMPLETION_V1" in observation for observation in receipt.get("observations", [])):

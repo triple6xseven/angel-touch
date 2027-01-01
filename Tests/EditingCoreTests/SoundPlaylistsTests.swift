@@ -117,4 +117,33 @@ final class SoundPlaylistsTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: SoundPlaylistPreferences.key), "wrong type")
     }
 
+    @MainActor
+    func testAdmissionRejectsDeletedNewReferencesWithoutDroppingHistoricalOnes() throws {
+        let suite = "Angel-Playlist-Admission-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let a=UUID(), b=UUID(), c=UUID(), list=UUID(), fresh=UUID()
+        let original=try SoundPlaylistPreferences.update(Data(),defaults:defaults) {
+            _=try $0.create(name:"Existing",id:list,members:[b])
+        }
+        // B disappeared after capture; a new playlist cannot add B.
+        XCTAssertThrowsError(try SoundPlaylistPreferences.update(original,defaults:defaults,availableSoundIDs:[a,c]) {
+            _=try $0.create(name:"Captured",id:fresh,members:[a,b])
+        }) { XCTAssertEqual($0 as? SoundShelf.Issue,.unavailable) }
+        XCTAssertEqual(defaults.data(forKey:SoundPlaylistPreferences.key),original)
+        // The same old B reference is allowed to survive an append of A/C.
+        let saved=try SoundPlaylistPreferences.update(original,defaults:defaults,availableSoundIDs:[a,c]) {
+            _=try $0.appendMembers([c,b,a],in:list,expectedMembers:[b])
+        }
+        XCTAssertEqual(try SoundPlaylistPreferences.decode(saved)[list]?.members,[b,c,a])
+        XCTAssertThrowsError(try SoundPlaylistPreferences.update(saved,defaults:defaults,availableSoundIDs:[a]) {
+            _=try $0.create(name:"Captured",id:fresh,members:[a,c])
+        }) { XCTAssertEqual($0 as? SoundShelf.Issue,.unavailable) }
+        XCTAssertEqual(defaults.data(forKey:SoundPlaylistPreferences.key),saved)
+        let refreshed=try SoundPlaylistPreferences.update(saved,defaults:defaults,availableSoundIDs:[a]) {
+            _=try $0.create(name:"Captured",id:fresh,members:[a])
+        }
+        XCTAssertEqual(try SoundPlaylistPreferences.decode(refreshed)[fresh]?.members,[a])
+    }
+
 }

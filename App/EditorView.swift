@@ -1924,7 +1924,7 @@ private final class CutDesk: ObservableObject {
         guard test.project==groupBefore,test.timelineSession.selectedIDs==selection.ids else{throw DeskError.selectionChanged}
         await test.undo(true)
         guard test.project==plan.projectAfter,test.timelineSession.selectedIDs==plan.after.ids else{throw DeskError.selectionChanged}
-        return "SOUND_SHELF_BATCH_IMPORT_V1: three selected local files, one atomic WAV copy, one duplicate, one invalid, zero unprocessed; cancellation retained one committed copy and skipped the next; original bytes unchanged. | SOUND_PLAYLISTS_V1: actual independent local WAVs, persistent ordered playlist references reloaded, stale preference write refused, missing sound skipped, playlist deletion kept original and remaining library sound. | SOUND_PLAYLIST_BULK_V1: actual two owned WAV references appended in one persistent metadata edit, preserved prior order, skipped existing reference, refused stale displayed membership, removal kept catalogue intact. | SOUND_PLAYLIST_PLAYBACK_V1: two real WAV natural finishes, exact completion tickets, ordered advance, end stop, no completion after pause, automatic continuation refused while another explicit player owns playback. | SOUND_PLAYLIST_COMPLETION_V1: real natural finish held behind a benign catalogue refresh, actual favorite write and list reload, one exact-ticket drain; next real sound completed. | SOUND_SHELF_HOST_V1: stale same-document sequence insertion refused, one independent project audio copy, Undo/Redo, reopened after shelf removal. | CREATOR_BATCH_HOST_V1: production duplicate group and exact sequence-scoped selection Undo/Redo."
+        return "SOUND_SHELF_BATCH_IMPORT_V1: three selected local files, one atomic WAV copy, one duplicate, one invalid, zero unprocessed; cancellation retained one committed copy and skipped the next; original bytes unchanged. | SOUND_PLAYLISTS_V1: actual independent local WAVs, persistent ordered playlist references reloaded, stale preference write refused, missing sound skipped, playlist deletion kept original and remaining library sound. | SOUND_PLAYLIST_BULK_V1: actual two owned WAV references appended in one persistent metadata edit, preserved prior order, skipped existing reference, refused stale displayed membership, removal kept catalogue intact. | SOUND_PLAYLIST_ADMISSION_V1: actual captured two WAVs, deleted second before commit, refused both new playlist and new append without any preference write, refreshed approval added remaining WAV and kept historical reference. | SOUND_PLAYLIST_PLAYBACK_V1: two real WAV natural finishes, exact completion tickets, ordered advance, end stop, no completion after pause, automatic continuation refused while another explicit player owns playback. | SOUND_PLAYLIST_COMPLETION_V1: real natural finish held behind a benign catalogue refresh, actual favorite write and list reload, one exact-ticket drain; next real sound completed. | SOUND_SHELF_HOST_V1: stale same-document sequence insertion refused, one independent project audio copy, Undo/Redo, reopened after shelf removal. | CREATOR_BATCH_HOST_V1: production duplicate group and exact sequence-scoped selection Undo/Redo."
     }
 
     private func debugPlaylistPreferences(shelf: SoundShelfStore, first: SoundShelf.Item,
@@ -1986,6 +1986,40 @@ private final class CutDesk: ObservableObject {
         let remaining = try await shelf.list()
         guard book.ordered(remaining, in: playlist).map(\.id) == [first.id],
               book[playlist]?.members == [second.id, first.id] else { throw DeskError.selectionChanged }
+        // The captured bulk selection still includes a WAV deleted by a
+        // different library window. Refuse both create and new append before
+        // modifying preferences. Existing historical references stay intact.
+        let staleCapture=[first.id,second.id], freshID=UUID()
+        do {
+            _=try await shelf.commitPlaylistAddition { available in
+                try SoundPlaylistPreferences.update(edited,defaults:reopened,availableSoundIDs:available) {
+                    _=try $0.create(name:"Stale bulk",id:freshID,members:staleCapture)
+                }
+            }
+            throw DeskError.selectionChanged
+        } catch SoundShelf.Issue.unavailable {}
+        guard reopened.data(forKey:SoundPlaylistPreferences.key)==edited else { throw DeskError.selectionChanged }
+        let empty=try SoundPlaylistPreferences.update(edited,defaults:reopened) {
+            _=try $0.create(name:"Refreshed bulk",id:freshID)
+        }
+        do {
+            _=try await shelf.commitPlaylistAddition { available in
+                try SoundPlaylistPreferences.update(empty,defaults:reopened,availableSoundIDs:available) {
+                    _=try $0.appendMembers(staleCapture,in:freshID,expectedMembers:[])
+                }
+            }
+            throw DeskError.selectionChanged
+        } catch SoundShelf.Issue.unavailable {}
+        guard reopened.data(forKey:SoundPlaylistPreferences.key)==empty else { throw DeskError.selectionChanged }
+        let refreshed=try await shelf.commitPlaylistAddition { available in
+            try SoundPlaylistPreferences.update(empty,defaults:reopened,availableSoundIDs:available) {
+                _=try $0.appendMembers([first.id],in:freshID,expectedMembers:[])
+            }
+        }
+        let refreshedBook=try SoundPlaylistPreferences.decode(refreshed)
+        guard refreshedBook[freshID]?.members==[first.id],refreshedBook[playlist]?.members==[second.id,first.id] else { throw DeskError.selectionChanged }
+        let reset=try SoundPlaylistPreferences.update(refreshed,defaults:reopened) {try $0.delete(freshID)}
+        guard reset==edited else { throw DeskError.selectionChanged }
         let deleted = try SoundPlaylistPreferences.update(edited, defaults: reopened) { try $0.delete(playlist) }
         guard try SoundPlaylistPreferences.decode(deleted).playlists.isEmpty,
               try await shelf.list() == [first],

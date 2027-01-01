@@ -130,3 +130,5 @@
 "The selection was captured when you opened this view. Existing playlist order is preserved." = "The selection was captured when you opened this view. Existing playlist order is preserved.";
 "Add %lld" = "Add %lld";
 "Add %lld matching sounds" = "Add %lld matching sounds";
+
+"Some captured sounds are no longer available. Close and reopen the playlist selection." = "Some captured sounds are no longer available. Close and reopen the playlist selection.";

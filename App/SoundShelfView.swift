@@ -225,8 +225,8 @@ struct SoundShelfView: View {
                 }
             }
         }
-        .sheet(isPresented: $managingPlaylists) {
-            SoundPlaylistPanel(bytes: $playlistBytes, selected: $playlistID, sounds:allSounds,catalogue:catalogue,seed:playlistSeed)
+        .sheet(isPresented: $managingPlaylists,onDismiss: { begin(.refresh) }) {
+            SoundPlaylistPanel(bytes: $playlistBytes, selected: $playlistID, sounds:allSounds,catalogue:catalogue,seed:playlistSeed,store:store)
         }
         .onChange(of: playlistBytes, initial: true) { _, data in
             // Decode once per preference revision, not on each player/UI update.

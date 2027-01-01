@@ -42,8 +42,9 @@ tag, file type or favorite, choose a sort order, then capture those exact displa
 IDs and choose an existing playlist or a new name. Existing members remain in
 place and new references append in captured order. In Manage playlists, search
 for matching sounds and add them together in one local preference transaction.
-Duplicate references are skipped; a stale displayed order or capacity error
-refuses the whole edit. The preview of the captured selection is visible before
+Duplicate references are skipped; stale membership, newly unavailable sounds,
+or capacity errors refuse the whole edit. The private library lease remains held
+through the preference commit; existing historical references are retained. The preview of the captured selection is visible before
 creation. No media bytes are copied, uploaded, or modified. Native persistence
 and a mounted favorite-filter workflow are required before this next candidate
 is promoted to the public release.
