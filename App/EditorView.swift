@@ -4292,7 +4292,7 @@ struct EditorView: View {
     }
     private var cropUpdates: Bool {
         guard let batch = fastCrop.batch else { return false }
-        return fastCrop.running || fastCrop.saving || !batch.readyIDs.isEmpty
+        return fastCrop.running || fastCrop.saving || !batch.readyIDs.isEmpty || batch.failedCount>0 || batch.items.contains { $0.phase == .saveUnknown || $0.phase == .saving }
     }
     private var taskCount: Int {
         scanResultCount + (desk.scanStatus == nil ? 0 : 1) + (desk.note == nil ? 0 : 1) +
@@ -4448,9 +4448,12 @@ struct EditorView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Label(fastCrop.saving ? "Saving crop copies" : "Fast crop", systemImage: "crop")
                                 if fastCrop.running {
-                                    ProgressView(value: Double(batch.scannedCount), total: Double(batch.items.count))
+                                    ProgressView(value: Double(batch.resolvedCount), total: Double(batch.items.count)) {
+                                        Text("\(batch.resolvedCount) / \(batch.items.count) resolved").font(.caption2.monospacedDigit())
+                                    }
                                 }
-                                Text("\(batch.scannedCount)/\(batch.items.count)").font(.caption.monospacedDigit())
+                                Text("\(batch.scannedCount) / \(batch.items.count) checked").font(.caption.monospacedDigit())
+                                if batch.failedCount>0 { Text("\(batch.failedCount) not verified").font(.caption2).foregroundStyle(.secondary) }
                             }
                         }
                     }

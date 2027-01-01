@@ -233,3 +233,26 @@ record. This is portable graph qualification, not an installed Slip UI.
 
 - Audio Sync requires correlation >= 0.85 in at least three quarters of every winning window, not merely simultaneous variation. Three loud coincident clicks over otherwise shifted low-variance signals must abstain. This is not waveform identity or guaranteed alignment.
 - Timeline transcript search counts up to 65,536 intersected source cues before canonical projection, including intervals that collapse at speed; trimmed-away cues do not consume the cap. This bounds admitted intersection work, not device latency.
+
+### Exact selected region and conform review
+
+The offline picture cut-list can now explicitly export a half-open timeline
+selection. It projects each intersected cut through the existing unit-speed
+ClipTimeMap, starts the exported timeline at zero, retains leading, interior
+and trailing gaps inside the selection, and assigns private relink aliases
+only to used sources. A gap-only/empty/out-of-project selection is refused;
+the complete graph must still meet the strict picture-only/no-effects
+contract. No source is transcoded, modified, or linked silently. The default
+whole-timeline JSON remains unchanged, and the original selection origin
+stays local. Frame conform never rounds: the local summary lists exactly
+which supported editorial rates divide all emitted boundaries and both
+selected endpoints; it does not claim source footage FPS or importer fidelity.
+The host must pass the live selection in addition to the current project,
+sequence, epoch, revision and request at share/relink time. It cannot consume
+an earlier region when the graph and context otherwise match.
+
+Synthetic Swift tests include a partial first and last cut, repeated source,
+inside gap, selection ending at the next cut, leading/trailing gaps, gap-only
+refusal, one-tick off-grid refusal and stale region. The optional upstream
+OpenTimelineIO witness checks the exact 25fps selected-region JSON, including
+parent/source times, all gaps and roundtrip. No native UI or live relink claim.

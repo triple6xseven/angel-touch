@@ -50,6 +50,31 @@ final class PictureCutListReviewTests: XCTestCase {
         XCTAssertFalse(string.contains("private-a.mov"))
     }
 
+    func testSelectedReviewRequiresExactLiveWindowEvenWhenGraphAndContextMatch() throws {
+        let p=fixture(), c=context()
+        let range: Range<Int64> = 72..<144
+        let review=try PictureCutListReview(project:p,context:c,rate:.fps25,selection:range)
+        XCTAssertEqual(review.summary.selection,range)
+        XCTAssertEqual(review.summary.timelineDurationTicks,72)
+        XCTAssertEqual(review.summary.pictureCuts,1)
+        XCTAssertEqual(review.summary.gaps,1)
+        XCTAssertEqual(review.summary.eligibleEditRates,[.projectClock,.fps25,.fps50])
+        XCTAssertTrue(review.matches(project:p,context:c,selection:range))
+        XCTAssertFalse(review.matches(project:p,context:c))
+        let exact=try review.shareData(project:p,context:c,selection:range)
+        XCTAssertEqual(exact,try PictureCutListOTIO.export(p,scope:.pictureTimingOnlyWithOfflineSources,
+            rate:.fps25,selection:range).data)
+        XCTAssertEqual(try review.localBindings(project:p,context:c,selection:range).map(\.assetID),[p.clips[0].assetID])
+        for changed in [nil, 48..<120, 72..<145] as [Range<Int64>?] {
+            XCTAssertThrowsError(try review.shareData(project:p,context:c,selection:changed)) {
+                XCTAssertEqual($0 as? PictureCutListReview.Issue,.staleReview)
+            }
+            XCTAssertThrowsError(try review.localBindings(project:p,context:c,selection:changed)) {
+                XCTAssertEqual($0 as? PictureCutListReview.Issue,.staleReview)
+            }
+        }
+    }
+
     func testIdenticalGraphCannotReuseReviewAfterReopenUndoOrNewRequest() throws {
         let p = fixture(), c = context()
         let review = try PictureCutListReview(project: p, context: c)

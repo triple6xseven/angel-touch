@@ -69,6 +69,63 @@ final class PictureCutListOTIOTests: XCTestCase {
         }
     }
 
+    func testSelectedRegionPreservesExactSourceTrimAndInternalGaps() throws {
+        let project=fixture(), original=project
+        let result=try PictureCutListOTIO.export(project,scope:scope,rate:.fps25,selection:72..<216)
+        XCTAssertEqual(result.selection,72..<216)
+        XCTAssertEqual(result.timelineDurationTicks,144)
+        XCTAssertEqual(result.pictureCuts,3)
+        XCTAssertEqual(result.gaps,1)
+        XCTAssertEqual(result.eligibleEditRates,[.projectClock,.fps25,.fps50])
+        XCTAssertEqual(result.localBindings.map(\.assetID),[project.clips[1].assetID,project.clips[2].assetID])
+        let kids=try children(dictionary(result.data))
+        XCTAssertEqual(kids.compactMap{$0["OTIO_SCHEMA"] as? String},["Clip.2","Gap.1","Clip.2","Clip.2"])
+        XCTAssertEqual(try kids.map{try time($0,"duration",rate:25)},[2,1,2,1])
+        XCTAssertEqual(try kids.map{try time($0,"start_time",rate:25)},[11,0,4,22])
+        XCTAssertEqual(project,original)
+        print("ANGEL_OTIO_RANGE_WITNESS_CUTS=\(result.data.base64EncodedString())")
+    }
+
+    func testSelectedRegionPreservesLeadingTrailingGapsAndDoesNotLeakUnusedAliases() throws {
+        let project=fixture()
+        let result=try PictureCutListOTIO.export(project,scope:scope,rate:.fps25,selection:24..<144)
+        XCTAssertEqual(result.timelineDurationTicks,120)
+        XCTAssertEqual(result.pictureCuts,1)
+        XCTAssertEqual(result.gaps,2)
+        XCTAssertEqual(result.localBindings.map(\.assetID),[project.clips[1].assetID])
+        let kids=try children(dictionary(result.data))
+        XCTAssertEqual(kids.compactMap{$0["OTIO_SCHEMA"] as? String},["Gap.1","Clip.2","Gap.1"])
+        XCTAssertEqual(try kids.map{try time($0,"duration",rate:25)},[1,3,1])
+        XCTAssertEqual(try kids.map{try time($0,"start_time",rate:25)},[0,10,0])
+        let string=try XCTUnwrap(String(data:result.data,encoding:.utf8))
+        XCTAssertFalse(string.contains("Source 2"));XCTAssertFalse(string.contains("private"))
+        XCTAssertFalse(string.contains("target_url"))
+        print("ANGEL_OTIO_RANGE_WITNESS_GAPS=\(result.data.base64EncodedString())")
+    }
+
+    func testSelectionConformRefusesRoundingAndUnsupportedOutsideWindow() throws {
+        let project=fixture()
+        let invalidRanges: [Range<Int64>] = [-1..<24,24..<24,120..<144,312..<313,0..<313]
+        for range in invalidRanges {
+            XCTAssertThrowsError(try PictureCutListOTIO.export(project,scope:scope,selection:range)) {
+                XCTAssertEqual($0 as? PictureCutListOTIO.Issue,.invalidSelection)
+            }
+        }
+        let fine=try PictureCutListOTIO.export(project,scope:scope,selection:73..<216)
+        XCTAssertEqual(fine.eligibleEditRates,[.projectClock])
+        XCTAssertThrowsError(try PictureCutListOTIO.export(project,scope:scope,rate:.fps25,selection:73..<216)) {
+            XCTAssertEqual($0 as? PictureCutListOTIO.Issue,.nonconformingTime)
+        }
+        var unsupported=project;unsupported.clips[0].reversed=true // outside 24..<144
+        XCTAssertThrowsError(try PictureCutListOTIO.export(unsupported,scope:scope,selection:24..<144)) {
+            XCTAssertEqual($0 as? PictureCutListOTIO.Issue,.unsupportedClip)
+        }
+        let full=try PictureCutListOTIO.export(project,scope:scope,rate:.fps25)
+        let explicit=try PictureCutListOTIO.export(project,scope:scope,rate:.fps25,selection:0..<312)
+        XCTAssertEqual(full.data,explicit.data)
+        XCTAssertEqual(full.eligibleEditRates,explicit.eligibleEditRates)
+    }
+
     func testPrivateDetailsDoNotChangeCanonicalBytes() throws {
         let a=fixture(), original=try PictureCutListOTIO.export(a,scope:scope)
         var b=a

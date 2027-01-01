@@ -12,7 +12,7 @@ public enum PictureCutListOTIO {
     }
     public enum Issue: Error, Equatable, Sendable {
         case empty, capacity, invalidProject, unsupportedTransition, unsupportedClip,
-             unsupportedMedia, unsupportedCaptions, nonconformingTime, timeLimit
+             unsupportedMedia, unsupportedCaptions, nonconformingTime, timeLimit, invalidSelection
     }
     public struct SourceBinding: Equatable, Sendable {
         public let alias: String
@@ -26,6 +26,10 @@ public enum PictureCutListOTIO {
         public let timelineDurationTicks: Int64
         public let pictureCuts: Int
         public let gaps: Int
+        /// Local review only; the original timeline origin is not serialized.
+        public let selection: Range<Int64>?
+        /// Exact editorial rates; not source FPS or playback compatibility.
+        public let eligibleEditRates: [EditRate]
     }
 
     public static let maximumAssets = 512
@@ -38,7 +42,10 @@ public enum PictureCutListOTIO {
     /// Double via an intermediate product. This is not a source FPS claim.
     public static let maximumTimeTicks: Int64 = 9_007_199_254_740_992 / 600
 
-    public static func export(_ project: Project, scope: Scope, rate: EditRate = .projectClock) throws -> Export {
+    /// Optional explicit half-open timeline region. Export it at editorial
+    /// zero while preserving all selected gaps; never edit the project.
+    public static func export(_ project: Project, scope: Scope, rate: EditRate = .projectClock,
+                              selection: Range<Int64>? = nil) throws -> Export {
         try Task.checkCancellation()
         guard !project.clips.isEmpty else { throw Issue.empty }
         guard project.assets.count <= maximumAssets, project.clips.count <= maximumClips else { throw Issue.capacity }
@@ -74,28 +81,55 @@ public enum PictureCutListOTIO {
         try Task.checkCancellation()
         let assets = Dictionary(uniqueKeysWithValues:project.assets.map { ($0.id,$0) })
         let ordered = project.clips.sorted { $0.timelineStartTicks < $1.timelineStartTicks }
+        // Validate the entire graph even for a selected region: a picture
+        // timing export never silently drops unsupported composition fields.
+        var maps: [(asset: MediaAsset, map: ClipTimeMap)] = []
+        maps.reserveCapacity(ordered.count)
+        var fullEnd: Int64 = 0
+        for clip in ordered {
+            try Task.checkCancellation()
+            guard let asset=assets[clip.assetID], asset.kind == .video else { throw Issue.unsupportedMedia }
+            guard asset.captionCues?.isEmpty != false else { throw Issue.unsupportedCaptions }
+            guard let map=clip.timeMap, map.isUnitSpeed, !map.reversed, map.timelineStart>=fullEnd,
+                  map.sourceStart==clip.sourceStartTicks, map.sourceDuration==clip.sourceDurationTicks,
+                  map.timelineStart==clip.timelineStartTicks else { throw Issue.invalidProject }
+            for tick in [map.sourceStart,map.sourceEnd,map.timelineStart,map.timelineEnd] {
+                guard (0...maximumTimeTicks).contains(tick) else { throw Issue.timeLimit }
+            }
+            maps.append((asset,map)); fullEnd=map.timelineEnd
+        }
+        let window: Range<Int64>
+        if let selection {
+            guard selection.lowerBound >= 0, !selection.isEmpty, selection.upperBound <= fullEnd
+            else { throw Issue.invalidSelection }
+            window=selection
+        } else { window=0..<fullEnd }
         var aliases: [UUID:String] = [:]
         var bindings: [SourceBinding] = []
         var children: [[String:Any]] = []
         var cursor: Int64 = 0
-        var gaps = 0
-
-        for (index,clip) in ordered.enumerated() {
-            try Task.checkCancellation()
-            guard let asset=assets[clip.assetID], asset.kind == .video else { throw Issue.unsupportedMedia }
-            guard asset.captionCues?.isEmpty != false else { throw Issue.unsupportedCaptions }
-            guard let map=clip.timeMap, map.isUnitSpeed, !map.reversed, map.timelineStart>=cursor,
-                  map.sourceStart==clip.sourceStartTicks, map.sourceDuration==clip.sourceDurationTicks,
-                  map.timelineStart==clip.timelineStartTicks else { throw Issue.invalidProject }
-            // Validate every half-open boundary before producing JSON or
-            // computing gaps. All supported rates divide 600 exactly.
-            for tick in [map.sourceStart,map.sourceEnd,map.timelineStart,map.timelineEnd] {
-                guard (0...maximumTimeTicks).contains(tick) else { throw Issue.timeLimit }
-                guard tick.isMultiple(of:rate.ticksPerUnit) else { throw Issue.nonconformingTime }
+        var gaps = 0, pictureCuts = 0
+        var eligible = EditRate.allCases
+        // The absolute selected boundaries also conform to the explicit
+        // frame grid, even though the exported timeline begins at zero.
+        func admit(_ ticks: [Int64]) {
+            eligible.removeAll { candidate in
+                ticks.contains { !$0.isMultiple(of:candidate.ticksPerUnit) }
             }
-            if cursor < map.timelineStart {
-                let gap=item("Gap.1",name:"",range:timeRange(start:0,duration:map.timelineStart-cursor,rate:rate))
-                children.append(gap);gaps += 1
+        }
+        admit([window.lowerBound,window.upperBound])
+        for (asset,map) in maps {
+            try Task.checkCancellation()
+            let lo=max(map.timelineStart,window.lowerBound), hi=min(map.timelineEnd,window.upperBound)
+            if lo>=hi { continue }
+            guard let source=map.sourceRange(forTimelineRange:lo..<hi),
+                  source.upperBound-source.lowerBound==hi-lo else { throw Issue.invalidProject }
+            let start=lo-window.lowerBound, end=hi-window.lowerBound
+            admit([source.lowerBound,source.upperBound,start,end])
+            guard eligible.contains(rate) else { throw Issue.nonconformingTime }
+            if cursor < start {
+                children.append(item("Gap.1",name:"",range:timeRange(start:0,duration:start-cursor,rate:rate)))
+                gaps += 1
             }
             let alias: String
             if let known=aliases[asset.id] { alias=known }
@@ -104,8 +138,9 @@ public enum PictureCutListOTIO {
                 aliases[asset.id]=alias
                 bindings.append(.init(alias:alias,assetID:asset.id))
             }
-            var node=item("Clip.2",name:"Cut \(index+1)",
-                          range:timeRange(start:map.sourceStart,duration:map.sourceDuration,rate:rate))
+            pictureCuts += 1
+            var node=item("Clip.2",name:"Cut \(pictureCuts)",
+                          range:timeRange(start:source.lowerBound,duration:source.upperBound-source.lowerBound,rate:rate))
             // The untrimmed extent is deliberately absent; the cut itself
             // conveys only its actual editorial in/out. No external URL.
             node["media_references"]=["DEFAULT_MEDIA":[
@@ -114,7 +149,13 @@ public enum PictureCutListOTIO {
             ] as [String:Any]]
             node["active_media_reference_key"]="DEFAULT_MEDIA"
             children.append(node)
-            cursor=map.timelineEnd
+            cursor=end
+        }
+        guard pictureCuts>0 else { throw Issue.invalidSelection }
+        let duration=window.upperBound-window.lowerBound
+        if cursor < duration {
+            children.append(item("Gap.1",name:"",range:timeRange(start:0,duration:duration-cursor,rate:rate)))
+            gaps += 1
         }
         var track=item("Track.1",name:"Picture",range:NSNull())
         track["kind"]="Video";track["children"]=children
@@ -137,8 +178,8 @@ public enum PictureCutListOTIO {
         let bytes = try JSONSerialization.data(withJSONObject:top,options:[.sortedKeys])
         guard bytes.count <= maximumOutputBytes else { throw Issue.capacity }
         try Task.checkCancellation()
-        return .init(data:bytes,localBindings:bindings,editRate:rate,timelineDurationTicks:cursor,
-                     pictureCuts:ordered.count,gaps:gaps)
+        return .init(data:bytes,localBindings:bindings,editRate:rate,timelineDurationTicks:duration,
+                     pictureCuts:pictureCuts,gaps:gaps,selection:selection,eligibleEditRates:eligible)
     }
 
     private static func item(_ schema:String,name:String,range:Any) -> [String:Any] {

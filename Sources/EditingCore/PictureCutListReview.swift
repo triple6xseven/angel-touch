@@ -33,6 +33,8 @@ public struct PictureCutListReview: Sendable {
         public let gaps: Int
         public let sources: Int
         public let byteCount: Int
+        public let selection: Range<Int64>?
+        public let eligibleEditRates: [PictureCutListOTIO.EditRate]
     }
 
     private let context: Context
@@ -41,13 +43,14 @@ public struct PictureCutListReview: Sendable {
     public let summary: Summary
 
     public init(project: Project, context: Context,
-                rate: PictureCutListOTIO.EditRate = .projectClock) throws {
+                rate: PictureCutListOTIO.EditRate = .projectClock,
+                selection: Range<Int64>? = nil) throws {
         try Task.checkCancellation()
         guard !context.projectKey.isEmpty, context.projectKey.utf8.count <= 1024 else {
             throw Issue.invalidContext
         }
         let result = try PictureCutListOTIO.export(
-            project, scope: .pictureTimingOnlyWithOfflineSources, rate: rate)
+            project, scope: .pictureTimingOnlyWithOfflineSources, rate: rate, selection: selection)
         try Task.checkCancellation()
         self.context = context
         self.snapshot = project
@@ -55,33 +58,35 @@ public struct PictureCutListReview: Sendable {
         self.summary = .init(editRate: result.editRate,
                              timelineDurationTicks: result.timelineDurationTicks,
                              pictureCuts: result.pictureCuts, gaps: result.gaps,
-                             sources: result.localBindings.count, byteCount: result.data.count)
+                             sources: result.localBindings.count, byteCount: result.data.count,
+                             selection: result.selection, eligibleEditRates: result.eligibleEditRates)
     }
 
     /// The caller must pass the CURRENT revision and request, not the
     /// context captured when the worker started. No filesystem reads occur.
-    public func matches(project: Project, context: Context) -> Bool {
-        self.context == context && snapshot == project
+    public func matches(project: Project, context: Context, selection: Range<Int64>? = nil) -> Bool {
+        self.context == context && snapshot == project && selection == result.selection
     }
 
-    private func requireCurrent(project: Project, context: Context) throws {
+    private func requireCurrent(project: Project, context: Context, selection: Range<Int64>?) throws {
         try Task.checkCancellation()
-        guard matches(project: project, context: context) else { throw Issue.staleReview }
+        guard matches(project: project, context: context, selection: selection) else { throw Issue.staleReview }
         try Task.checkCancellation()
     }
 
     /// Only the offline JSON belongs in the share item. The local map is
     /// returned through a different, non-Codable entry point below.
     /// Recheck after asynchronous staging and before presenting a share lease.
-    public func shareData(project: Project, context: Context) throws -> Data {
-        try requireCurrent(project: project, context: context)
+    public func shareData(project: Project, context: Context, selection: Range<Int64>? = nil) throws -> Data {
+        try requireCurrent(project: project, context: context, selection: selection)
         return result.data
     }
 
     /// Local inspection only: this is not part of an exported file and is
     /// not proof that the underlying media file still exists or is unchanged.
-    public func localBindings(project: Project, context: Context) throws -> [PictureCutListOTIO.SourceBinding] {
-        try requireCurrent(project: project, context: context)
+    public func localBindings(project: Project, context: Context,
+                              selection: Range<Int64>? = nil) throws -> [PictureCutListOTIO.SourceBinding] {
+        try requireCurrent(project: project, context: context, selection: selection)
         return result.localBindings
     }
 }
