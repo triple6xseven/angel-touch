@@ -83,6 +83,18 @@ struct FastCropReviewPanel: View {
                     Spacer(minLength:0)
                     navigation(1,label:"Next photo",symbol:"chevron.right")
                 }
+                if request.batch.readyIDs.contains(selected) {
+                    let rowID=selected
+                    Toggle("Include in copy save",isOn:Binding(
+                        get:{queue.selectedCopyIDs.contains(rowID)},
+                        set:{ included in
+                            if selected==rowID { queue.setCopyIncluded(included,id:rowID,expected:request.batch) }
+                        }))
+                        .frame(minHeight:44).disabled(!queue.canReview)
+                        .accessibilityIdentifier("fastcrop.review.include")
+                } else {
+                    Color.clear.frame(height:44).accessibilityHidden(true)
+                }
                 Text("Review only. Originals and saved copies are unchanged.")
                     .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }.padding(12)

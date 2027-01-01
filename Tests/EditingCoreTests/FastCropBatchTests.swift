@@ -143,6 +143,37 @@ final class FastCropBatchTests:XCTestCase {
         XCTAssertEqual(batch.reviewableIDs,[ids[0],ids[2],ids[3],ids[4],ids[6]])
     }
 
+    func testExactCopySelectionAndInterruptedSubset() throws {
+        var batch=try XCTUnwrap(FastCropBatch(count:4))
+        let ids=batch.items.map(\.id)
+        for id in ids.prefix(3) {
+            XCTAssertTrue(batch.markStaged(id,bytes:100))
+            XCTAssertTrue(batch.markCropped(id,rect:.init(x:0,y:0,width:40,height:30),width:40,height:40))
+        }
+        XCTAssertNil(FastCropCopyAdmission(expected:batch,ids:[]))
+        XCTAssertNil(FastCropCopyAdmission(expected:batch,ids:[ids[0],ids[0]]))
+        XCTAssertNil(FastCropCopyAdmission(expected:batch,ids:[ids[2],ids[0]]))
+        XCTAssertNil(FastCropCopyAdmission(expected:batch,ids:[ids[3]]))
+        let approval=try XCTUnwrap(FastCropCopyAdmission(expected:batch,ids:[ids[0],ids[2]]))
+        let before=batch
+        var changed=batch;XCTAssertTrue(changed.markFailed(ids[3]))
+        XCTAssertNil(approval.admittedBatch(current:changed),"permission wait cannot enlarge or change approval")
+        var admitted=try XCTUnwrap(approval.admittedBatch(current:batch))
+        XCTAssertEqual(batch,before)
+        XCTAssertEqual(admitted.readyIDs,[ids[1]])
+        XCTAssertEqual(admitted.items[0].phase,.saving);XCTAssertEqual(admitted.items[2].phase,.saving)
+        XCTAssertNil(FastCropCopyAdmission(expected:admitted,ids:[ids[1]]))
+        XCTAssertFalse(admitted.finishSaving([ids[0]],success:true))
+        admitted.recoverInterruptedSave()
+        XCTAssertEqual(admitted.readyIDs,[ids[1]])
+        XCTAssertEqual(admitted.items[0].phase,.saveUnknown);XCTAssertEqual(admitted.items[2].phase,.saveUnknown)
+        XCTAssertNil(approval.admittedBatch(current:admitted))
+        let later=try XCTUnwrap(FastCropCopyAdmission(expected:admitted,ids:[ids[1]]))
+        var selected=try XCTUnwrap(later.admittedBatch(current:admitted))
+        XCTAssertTrue(selected.finishSaving([ids[1]],success:true))
+        XCTAssertTrue(selected.readyIDs.isEmpty)
+    }
+
     func testSavingOnlyValidCropsAndAtomicTransition()throws {
         var batch=try XCTUnwrap(FastCropBatch(count:2));let a=batch.items[0].id,b=batch.items[1].id
         XCTAssertTrue(batch.markStaged(a,bytes:100));XCTAssertTrue(batch.markStaged(b,bytes:100))

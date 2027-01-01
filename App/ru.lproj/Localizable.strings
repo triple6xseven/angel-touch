@@ -1013,3 +1013,8 @@
 "Review only. Originals and saved copies are unchanged." = "Только просмотр. Оригиналы и сохранённые копии не изменяются.";
 "Review crops" = "Проверка обрезки";
 "Review %lld photos" = "Проверить фото: %lld";
+"Include in copy save" = "Включить в сохранение копий";
+"Include all copies" = "Включить все копии";
+"%lld excluded from copy save" = "Исключено из сохранения копий: %lld";
+"Copy selection lasts during this session. Original edits are a separate action." = "Выбор копий действует в этом сеансе. Правка оригиналов — отдельное действие.";
+"Save %lld selected copies" = "Сохранить выбранные копии: %lld";

@@ -210,3 +210,20 @@ public struct FastCropBatch: Codable, Equatable, Sendable {
         try c.encode(items,forKey:.items)
     }
 }
+
+/// Immutable local approval captured before asking Photos permission.
+public struct FastCropCopyAdmission: Equatable, Sendable {
+    public let expected:FastCropBatch
+    public let ids:[UUID]
+    public init?(expected:FastCropBatch,ids:[UUID]) {
+        guard !ids.isEmpty,!expected.items.contains(where:{$0.phase == .saving}),
+              ids == expected.readyIDs.filter(Set(ids).contains) else { return nil }
+        self.expected=expected;self.ids=ids
+    }
+    public func admittedBatch(current:FastCropBatch)->FastCropBatch? {
+        guard current==expected else { return nil }
+        var marked=current
+        guard marked.beginSaving(ids) else { return nil }
+        return marked
+    }
+}

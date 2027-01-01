@@ -24,7 +24,11 @@ cropped preview available independently. Previous/next follows the original
 selection order and skips entries without an owned source or currently saving.
 An unchanged or unverified photo has its original preview only. Review neither
 writes Photos nor retries a save. The existing per-row manual edit and share
-buttons remain available when leaving review.
+buttons remain available when leaving review. Include or exclude individual
+ready outputs from **Save N selected copies** without deleting their local
+results. This session-only selection is separate from original edits. Copy
+admission captures the exact ordered IDs and journal before requesting Photos
+permission; an interrupted save quarantines only that admitted subset.
 
 Only one 960px-bounded preview pair is retained. The actor validates the exact
 journal, private regular file, byte count and oriented dimensions before

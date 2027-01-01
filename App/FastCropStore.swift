@@ -245,13 +245,15 @@ actor FastCropStore {
         return (batch,files)
     }
 
-    func prepareSave()throws->(FastCropBatch,[UUID],[URL]) {
-        guard var batch=current else { throw Issue.invalid }
-        let ids=batch.readyIDs, files=try publicFiles()
+    func prepareSave(_ admission:FastCropCopyAdmission)throws->(FastCropBatch,[UUID],[URL]) {
+        try Task.checkCancellation()
+        guard let current,let marked=admission.admittedBatch(current:current) else { throw Issue.invalid }
+        let ids=admission.ids,files=try publicFiles()
         let urls=ids.compactMap{files[$0]}
-        guard urls.count==ids.count,batch.beginSaving(ids) else { throw Issue.missing }
-        try save(batch)
-        return (batch,ids,urls)
+        guard urls.count==ids.count else { throw Issue.missing }
+        try Task.checkCancellation()
+        try save(marked)
+        return (marked,ids,urls)
     }
 
     func finishSave(_ ids:[UUID],success:Bool)throws->FastCropBatch {
@@ -373,7 +375,8 @@ extension FastCropStore {
         guard borderPixel.prefix(3).allSatisfy({$0<5}),retainedPixel[0]>180,retainedPixel[1]<100,
               retainedPixel[2]<100 else { throw Issue.invalid }
         // Simulate process loss immediately before/after Photos change completion.
-        _=try await resumed.prepareSave()
+        guard let singleApproval=FastCropCopyAdmission(expected:finished,ids:finished.readyIDs) else { throw Issue.invalid }
+        _=try await resumed.prepareSave(singleApproval)
         do {
             _=try await resumed.review(a,expected:finished)
             throw Issue.missing
@@ -395,8 +398,9 @@ extension FastCropStore {
         let restart=FastCropStore(root:local)
         guard let recoveredLarge=try await restart.restore(),recoveredLarge.reselectableIDs.count==43,
               recoveredLarge.stagedIDs==firstSeven,recoveredLarge.scannedCount==0 else { throw Issue.invalid }
-        _=try await restart.process(firstSeven[0])
-        _=try await restart.prepareSave()
+        let firstResult=try await restart.process(firstSeven[0])
+        guard let firstApproval=FastCropCopyAdmission(expected:firstResult,ids:firstResult.readyIDs) else { throw Issue.invalid }
+        _=try await restart.prepareSave(firstApproval)
         let resumeLarge=FastCropStore(root:local)
         guard let interrupted=try await resumeLarge.restore(),interrupted.items[0].phase == .saveUnknown
         else { throw Issue.invalid }
@@ -442,7 +446,30 @@ extension FastCropStore {
               recoveredCrop.scannedCount==1,recoveredCrop.failedCount==2,
               try Data(contentsOf:bottom)==bottomBytes,try Data(contentsOf:plain)==plainBytes else { throw Issue.invalid }
         try await crashWindow.clear()
-        return "FAST_CROP_BATCH_V1: actual 320×180 bottom-only 13px black border → 320×167 PNG, final retained red row, no-border/dark full-bleed/ambiguous edge unchanged with no extra output, durable staged input resume, interrupted save never repeated, source bytes unchanged. | FAST_CROP_RESELECT_V1: 50 selected, seven actual local PNG checks and 43 missing after relaunch; reselected two fresh slots, one recovered crop and one failed input, prior ready PNG unchanged, uncertain save never retried, original bytes unchanged. | FAST_CROP_MOVED_SOURCE_V1: actual completed private PNG move recovered after simulated journal interruption; incomplete scratch refused; verified 320×167 crop, source bytes unchanged. | FAST_CROP_REVIEW_V1: actual original 320×180 and cropped 320×167 thumbnails, removed black border and retained red pixel, no-border original-only, ordered next/previous, stale saving journal refused, original bytes unchanged."
+        let choice=try await crashWindow.create(count:3)
+        var ready=choice
+        for id in choice.items.map(\.id) {
+            _=try await crashWindow.stage(id,source:bottom)
+            ready=try await crashWindow.process(id)
+        }
+        let selected=[choice.items[0].id,choice.items[2].id],excluded=choice.items[1].id
+        guard let approval=FastCropCopyAdmission(expected:ready,ids:selected),
+              let excludedFile=try await crashWindow.publicFiles()[excluded] else { throw Issue.invalid }
+        let excludedBytes=try Data(contentsOf:excludedFile)
+        let (writing,admittedIDs,outputs)=try await crashWindow.prepareSave(approval)
+        guard admittedIDs==selected,outputs.count==2,writing.readyIDs==[excluded],
+              outputs.allSatisfy({$0 != excludedFile}) else { throw Issue.invalid }
+        let recoveredChoice=FastCropStore(root:local)
+        guard let quarantined=try await recoveredChoice.restore(),quarantined.readyIDs==[excluded],
+              quarantined.items[0].phase == .saveUnknown,quarantined.items[2].phase == .saveUnknown,
+              try Data(contentsOf:excludedFile)==excludedBytes else { throw Issue.invalid }
+        do { _=try await recoveredChoice.prepareSave(approval);throw Issue.missing } catch Issue.invalid {}
+        guard let later=FastCropCopyAdmission(expected:quarantined,ids:[excluded]) else { throw Issue.invalid }
+        let (_,remaining,remainingFiles)=try await recoveredChoice.prepareSave(later)
+        guard remaining==[excluded],remainingFiles==[excludedFile] else { throw Issue.invalid }
+        _=try await recoveredChoice.finishSave(remaining,success:true)
+        try await recoveredChoice.clear()
+        return "FAST_CROP_BATCH_V1: actual 320×180 bottom-only 13px black border → 320×167 PNG, final retained red row, no-border/dark full-bleed/ambiguous edge unchanged with no extra output, durable staged input resume, interrupted save never repeated, source bytes unchanged. | FAST_CROP_RESELECT_V1: 50 selected, seven actual local PNG checks and 43 missing after relaunch; reselected two fresh slots, one recovered crop and one failed input, prior ready PNG unchanged, uncertain save never retried, original bytes unchanged. | FAST_CROP_MOVED_SOURCE_V1: actual completed private PNG move recovered after simulated journal interruption; incomplete scratch refused; verified 320×167 crop, source bytes unchanged. | FAST_CROP_REVIEW_V1: actual original 320×180 and cropped 320×167 thumbnails, removed black border and retained red pixel, no-border original-only, ordered next/previous, stale saving journal refused, original bytes unchanged. | FAST_CROP_COPY_SUBSET_V1: actual three cropped PNGs, two exact selected save paths, restart quarantines only admitted two, excluded PNG bytes intact and later separate save admission, stale approval refused; no Photos writes."
     }
 }
 #endif

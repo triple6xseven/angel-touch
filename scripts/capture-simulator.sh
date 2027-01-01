@@ -297,6 +297,8 @@ if not any("FAST_CROP_MOVED_SOURCE_V1" in observation for observation in receipt
     sys.exit("Fast crop completed-move recovery fixture missing")
 if not any("FAST_CROP_REVIEW_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Fast crop actual before/after review fixture missing")
+if not any("FAST_CROP_COPY_SUBSET_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Fast crop exact selected-save receipt missing")
 for marker in ("CINEMATIC_LOOKS_V1", "MARKUP_PNG_V1", "MARKUP_CROP_V2", "PIXELSNAP_NESTED_V2", "QUICK_PHOTO_V1", "QUICK_PHOTO_TARGET_V1", "QUICK_PHOTO_COPY_QUEUE_V1", "CAMERA_PATH_V1", "BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "MULTIZONE_FOUR_V1", "MULTIZONE_REORDER_RENDER_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1", "PROJECT_SIZE_V1", "SEQUENCE_BACKUP_V1"):
     if not any(marker in observation for observation in receipt.get("observations", [])):
         sys.exit("Missing required photo integration proof: " + marker)
