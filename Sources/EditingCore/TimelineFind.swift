@@ -11,16 +11,17 @@ public enum TimelineFind {
     public enum Feature: String, CaseIterable, Sendable {
         case all, captions, effects, color, masks, framing, speed, mix, reverse
 
-        fileprivate func accepts(_ clip: Clip) -> Bool {
+        fileprivate func accepts(_ edits: [ClipAdjustment]) -> Bool {
             switch self {
             case .all, .captions: true
-            case .effects: clip.hasPictureEffects
-            case .color: clip.colorGrade != nil
-            case .masks: clip.privacyMask != nil || clip.chromaKey != nil || clip.cleanPlate != nil
-            case .framing: clip.visualLayout != nil || clip.motion != nil
-            case .speed: clip.velocityPlan != nil || clip.playbackSpeed != nil
-            case .mix: clip.audioEnvelope != nil
-            case .reverse: clip.reversed
+            case .effects: edits.contains { if case .picture = $0 { return true }; return false }
+            case .color: edits.contains(.colorGrade)
+            case .masks: edits.contains(.privacyMask) || edits.contains(.chromaKey) ||
+                edits.contains(.backgroundRepair) || edits.contains(.subjectCutout)
+            case .framing: edits.contains(.crop) || edits.contains(.multiView) || edits.contains(.cameraMotion)
+            case .speed: edits.contains(.velocity) || edits.contains(.speed)
+            case .mix: edits.contains(.audioMix)
+            case .reverse: edits.contains(.reverse)
             }
         }
     }
@@ -100,7 +101,7 @@ public enum TimelineFind {
                 }
                 guard let asset = index.assets[clip.assetID],
                       query.kind == nil || query.kind == asset.kind,
-                      query.feature.accepts(clip), let map = clip.timeMap else { continue }
+                      query.feature.accepts(entry.adjustments), let map = clip.timeMap else { continue }
                 if query.scope == .match, let sourceTick {
                     let keepCurrent = clip.id == selectedID && sourceTick == sampleAtPlayhead
                     guard let match = keepCurrent ? current : firstSample(sourceTick, in: map) else { continue }
@@ -110,7 +111,13 @@ public enum TimelineFind {
                 if names[asset.id] == nil {
                     names[asset.id] = text.isEmpty || normalize(asset.filename).contains(text)
                 }
-                let named = names[asset.id] == true || clip.pictureEffects.contains { styles.contains($0.style) }
+                // Use the same active clip-span edits as the timeline badge. Retained
+                // recipes outside a trim and zero-strength curves must not appear
+                // as current effects or produce a misleading style-name match.
+                let named = names[asset.id] == true || entry.adjustments.contains {
+                    if case let .picture(style) = $0 { return styles.contains(style) }
+                    return false
+                }
                 if named && query.feature != .captions {
                     let tick = fixedTick ?? entry.range.lowerBound
                     if let sample = map.sourceSample(atTimelineTick: tick) {
