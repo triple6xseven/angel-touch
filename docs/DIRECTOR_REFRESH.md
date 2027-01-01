@@ -74,3 +74,14 @@ the moved owned bytes and the original source. Normal lease release still
 cleans its own copy. This does not claim atomic protection against concurrent
 filesystem mutation or certify a URL acquired before later replacement:
 the host must keep its private staging root under exclusive ownership.
+
+The export/share lease uses the same ordinary sequential directory-identity
+principle on its separate scratch root and child. If either is replaced while
+copying or verifying, the all-or-nothing share operation refuses publication;
+cleanup and lease release do not erase the replacement. Tests use two real
+authored PNG fixtures and the existing injected verifier to replace a share
+directory just after final verification, and the root after publication. Both
+check source, committed output, relocated share data and foreign bytes, plus
+unchanged journal and the existing valid lease control. This is not a native
+share-sheet or concurrent filesystem adversary claim; the host retains
+exclusive scratch ownership and must not present stale URLs.

@@ -392,6 +392,80 @@ final class BatchCutoutDiskStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: provider), Self.source)
     }
 
+    func testShareRejectsReplacementAfterVerifiedCopyAndPreservesBothTrees() async throws {
+        let root = try root(); defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+        let provider = root.appendingPathComponent("original.png")
+        let shareRoot = root.appendingPathComponent("share")
+        let moved = root.appendingPathComponent("moved-share")
+        let foreign = Data(repeating: 0x5a, count: Self.result.count)
+        try Self.source.write(to: provider)
+        let verifying = BatchCutoutDiskVerifier(input: Self.verifier.input, result: { url, receipt in
+            guard try Self.verifier.result(url, receipt) else { return false }
+            let directory = url.deletingLastPathComponent()
+            if directory.deletingLastPathComponent().path == shareRoot.path {
+                // A deterministic ordinary move at the final per-file
+                // verification boundary, not a timing-dependent race.
+                try FileManager.default.moveItem(at: directory, to: moved)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                try foreign.write(to: url)
+            }
+            return true
+        })
+        let store = try BatchCutoutDiskStore.create(root: root.appendingPathComponent("jobs"), count: 1,
+                           options: .init(style: .transparentPNG)!, verifier: verifying)
+        let batch = await store.snapshot()
+        let input = Self.input(batch, index: 0)
+        try await store.stage(source: provider, receipt: input)
+        let output = try await store.render(input.itemID) { _, destination, input, options, _ in
+            try Self.result.write(to: destination); return Self.receipt(input, options: options)
+        }
+        let expected = await store.snapshot()
+        do {
+            let lease = try await store.prepareShare(ids: [input.itemID], root: shareRoot)
+            XCTAssertEqual(try Data(contentsOf: XCTUnwrap(lease.files.first)), foreign)
+            XCTFail("Replacement share tree was published")
+        } catch { XCTAssertEqual(error as? BatchCutoutDiskIssue, .unsafePath) }
+        let folder = try XCTUnwrap(fm.contentsOfDirectory(at: shareRoot, includingPropertiesForKeys: nil).first)
+        let file = "Angel-Cutout-01-" + input.itemID.uuidString + ".png"
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(file)), foreign)
+        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent(file)), Self.result)
+        XCTAssertEqual(try Data(contentsOf: output.url), Self.result)
+        XCTAssertEqual(try Data(contentsOf: provider), Self.source)
+        let after = await store.snapshot()
+        XCTAssertEqual(after, expected)
+    }
+
+    func testShareReleasePreservesReplacementAfterRootMove() async throws {
+        let root = try root(); defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+        let provider = root.appendingPathComponent("original.png")
+        let shareRoot = root.appendingPathComponent("share")
+        let moved = root.appendingPathComponent("former-share")
+        let foreign = Data(repeating: 0x5a, count: Self.result.count)
+        try Self.source.write(to: provider)
+        let store = try makeStore(root, count: 1), batch = await store.snapshot()
+        let input = Self.input(batch, index: 0)
+        try await store.stage(source: provider, receipt: input)
+        let output = try await store.render(input.itemID) { _, destination, input, options, _ in
+            try Self.result.write(to: destination); return Self.receipt(input, options: options)
+        }
+        let expected = await store.snapshot()
+        var lease: BatchCutoutShareLease? = try await store.prepareShare(ids: [input.itemID], root: shareRoot)
+        let url = try XCTUnwrap(lease?.files.first)
+        let child = url.deletingLastPathComponent().lastPathComponent
+        try fm.moveItem(at: shareRoot, to: moved)
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try foreign.write(to: url)
+        lease = nil
+        XCTAssertEqual(try Data(contentsOf: url), foreign)
+        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent(child).appendingPathComponent(url.lastPathComponent)), Self.result)
+        XCTAssertEqual(try Data(contentsOf: output.url), Self.result)
+        XCTAssertEqual(try Data(contentsOf: provider), Self.source)
+        let after = await store.snapshot()
+        XCTAssertEqual(after, expected)
+    }
+
     func testInterruptedUncommittedCreateDoesNotBlockCommittedBatchDiscovery() async throws {
         let root = try root(); defer { try? FileManager.default.removeItem(at: root) }
         let store = try makeStore(root, count: 1), jobs = root.appendingPathComponent("jobs")

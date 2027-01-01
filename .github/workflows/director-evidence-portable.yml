@@ -71,4 +71,20 @@ jobs:
           grep -F 'Replacement must not be published' /tmp/provider-before.log
           git -c safe.directory="$PWD" restore --source=HEAD -- "$file"
           git -c safe.directory="$PWD" diff --exit-code
+      - name: Reproduce share lease replacement on previous code
+        run: |
+          set -eu
+          old=871e2ac9f94f4e465f1a1ccb8f55d61d679b08ea
+          file=Sources/EditingCore/BatchCutoutDiskStore.swift
+          git -c safe.directory="$PWD" show "$old:$file" > "$file"
+          if swift test --filter 'testShareRejectsReplacementAfterVerifiedCopyAndPreservesBothTrees|testShareReleasePreservesReplacementAfterRootMove' > /tmp/share-before.log 2>&1; then
+            cat /tmp/share-before.log; exit 1
+          fi
+          cat /tmp/share-before.log
+          for name in testShareRejectsReplacementAfterVerifiedCopyAndPreservesBothTrees testShareReleasePreservesReplacementAfterRootMove; do
+            grep -E "Test Case .*$name.*failed" /tmp/share-before.log
+          done
+          grep -F 'Replacement share tree was published' /tmp/share-before.log
+          git -c safe.directory="$PWD" restore --source=HEAD -- "$file"
+          git -c safe.directory="$PWD" diff --exit-code
       - run: swift test

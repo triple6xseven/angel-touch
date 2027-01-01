@@ -36,11 +36,45 @@ public struct BatchCutoutVerifiedResult: Equatable, Sendable {
 /// until the presenting view disappears. Input files are never shared.
 public final class BatchCutoutShareLease: Sendable {
     public let files: [URL]
-    fileprivate let directory: URL
-    fileprivate init(files: [URL], directory: URL) {
-        self.files = files; self.directory = directory
+    private let ownership: BatchCutoutShareDirectoryOwnership
+    fileprivate init(files: [URL], ownership: BatchCutoutShareDirectoryOwnership) {
+        self.files = files; self.ownership = ownership
     }
-    deinit { try? FileManager.default.removeItem(at: directory) }
+    deinit { ownership.retire() }
+}
+
+/// Identity of a private share directory, not ownership of its old pathname.
+/// Retain the root as well as the child to reject ordinary sequential moves.
+/// The host still owns exclusive access; this is not an atomic race guarantee.
+fileprivate struct BatchCutoutShareDirectoryOwnership: Sendable {
+    struct Identity: Equatable, Sendable {
+        let device: UInt64
+        let inode: UInt64
+
+        init(_ url: URL) throws {
+            var metadata = stat()
+            guard url.path.withCString({ lstat($0, &metadata) }) == 0,
+                  (metadata.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) else {
+                throw BatchCutoutDiskIssue.unsafePath
+            }
+            device = UInt64(truncatingIfNeeded: metadata.st_dev)
+            inode = UInt64(truncatingIfNeeded: metadata.st_ino)
+        }
+    }
+
+    let root: URL
+    let directory: URL
+    let rootID: Identity
+    let directoryID: Identity
+
+    var isCurrent: Bool {
+        (try? Identity(root)) == rootID && (try? Identity(directory)) == directoryID
+    }
+
+    func retire() {
+        guard isCurrent else { return }
+        try? FileManager.default.removeItem(at: directory)
+    }
 }
 
 public struct BatchCutoutRenderFailure: Error, Sendable {
@@ -452,6 +486,7 @@ public actor BatchCutoutDiskStore {
         // activity. Retain it and count its actual bytes toward one shared
         // temporary budget; the in-process weak lease still allows only one
         // active presentation. Never recycle a previous transfer's path.
+        let rootID = try BatchCutoutShareDirectoryOwnership.Identity(root)
         let prior = try Self.shareDirectories(root: root)
         guard prior.count < 8 else { throw BatchCutoutDiskIssue.quotaExceeded }
         var previousBytes: Int64 = 0
@@ -463,8 +498,11 @@ public actor BatchCutoutDiskStore {
         }
         let directory = root.appendingPathComponent("share-" + UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+        let ownership = BatchCutoutShareDirectoryOwnership(root: root, directory: directory,
+            rootID: rootID, directoryID: try .init(directory))
         var published = false
-        defer { if !published { try? fm.removeItem(at: directory) } }
+        defer { if !published { ownership.retire() } }
+        guard ownership.isCurrent else { throw BatchCutoutDiskIssue.unsafePath }
         var files: [URL] = []
         var bytes = previousBytes
         for (index, item) in journal.items.enumerated() where selected.contains(item.id) {
@@ -485,14 +523,17 @@ public actor BatchCutoutDiskStore {
             let prefix = journal.options.style == .sticker ? "Angel-Sticker" : "Angel-Cutout"
             let name = String(format: "%@-%02d-%@.png", prefix, index + 1, item.id.uuidString)
             let output = directory.appendingPathComponent(name)
+            guard ownership.isCurrent else { throw BatchCutoutDiskIssue.unsafePath }
             try Self.copyBounded(resultFolder.appendingPathComponent(Self.pngName), to: output, identity: receipt.file)
             guard try verifier.result(output, receipt) else { throw BatchCutoutDiskIssue.invalidReceipt }
+            guard ownership.isCurrent else { throw BatchCutoutDiskIssue.unsafePath }
             bytes += receipt.file.bytes
             files.append(output)
         }
         try Task.checkCancellation()
         guard files.count == selected.count else { throw BatchCutoutDiskIssue.invalidReceipt }
-        let lease = BatchCutoutShareLease(files: files, directory: directory)
+        guard ownership.isCurrent else { throw BatchCutoutDiskIssue.unsafePath }
+        let lease = BatchCutoutShareLease(files: files, ownership: ownership)
         activeShareLease = lease
         published = true
         return lease
