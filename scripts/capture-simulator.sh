@@ -163,7 +163,7 @@ run_mounted_gestures() {
   grep -Ei 'testNativeOptionalTaskDockKeepsEditorGeometryAndNotice.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   printf '%s\n' 'ACTIVITY_DOCK_UI_V1: actual XCTest opts in, checks stable add control geometry, hides and restores the unread notice, dismisses it, and opts out.' > "$OUT/Angel-native-activity-dock-tests.txt" || return 1
   grep -Ei 'testNativeClipAdjustmentDetails.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
-  printf '%s\n' 'CLIP_ADJUSTMENT_UI_V1: actual XCTest opens exact edit count and details, closes without moving controls, and reaches clip actions.' > "$OUT/Angel-native-adjustment-tests.txt" || return 1
+  printf '%s\n' 'CLIP_ADJUSTMENT_UI_V1: actual XCTest opens exact edit count and details, closes without moving controls, and reaches clip actions. TIMELINE_FIND_UI_V1: actual Find command filters to the graded clip, displays the same active edits and reveals without creating history.' > "$OUT/Angel-native-adjustment-tests.txt" || return 1
   grep -Ei 'testNativeTransparentPhotoToolSwitches.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativeAdjustmentDragAcrossThemes.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativeCropCornerAndUndo.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
@@ -172,7 +172,7 @@ run_mounted_gestures() {
   printf '%s\n' 'ADJUSTMENT_GESTURE_UI_V1: actual XCTest verifies four theme/ruler combinations, real exposure change and single Undo/Redo.' > "$OUT/Angel-native-ruler-gesture-tests.txt" || return 1
   printf '%s\n' 'CROP_TOUCH_UI_V1: actual XCTest drags one mounted corner and undoes exactly; four-contact geometry is separately tested in EditingCore.' > "$OUT/Angel-native-crop-touch-tests.txt" || return 1
   printf '%s\n' 'PHOTO_TOOL_SWITCH_UI_V1: actual XCTest selects Cutout, Retouch, Markup, Looks, Adjust, Crop and returns; settled stage frame and transparent patch pixel comparisons passed.' > "$OUT/Angel-native-photo-switch-tests.txt" || return 1
-  printf '%s\n' 'NATIVE_GESTURE_UI_V1: actual XCTest pinch, pan, reset, close, direct trim, hold/drag across lanes, and Undo passed. PREVIEW_ROTATION_UI_V1: actual landscape vertical pan, portrait centered fit and landscape restored focus passed.' > "$OUT/Angel-native-gesture-tests.txt" || return 1
+  printf '%s\n' 'NATIVE_GESTURE_UI_V1: actual XCTest pinch, pan, reset, close, direct trim, stationary hold, drag across lanes, and Undo passed. PREVIEW_ROTATION_UI_V1: actual landscape vertical pan, portrait centered fit and landscape restored focus passed.' > "$OUT/Angel-native-gesture-tests.txt" || return 1
 }
 
 launch
@@ -515,6 +515,12 @@ if not any("SOUND_SHELF_HOST_V1" in observation for observation in receipt.get("
     sys.exit("Missing real sound shelf host receipt")
 if not any("SOUND_SHELF_BATCH_IMPORT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Missing real sound shelf batch import receipt")
+if not any("SOUND_PLAYLISTS_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Missing local playlist persistence receipt")
+if not any("SOUND_PLAYLIST_PLAYBACK_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Missing real foreground playlist playback receipt")
+if not any("SOUND_PLAYLIST_COMPLETION_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Missing delayed playlist finish receipt")
 if not any("CREATOR_BATCH_HOST_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Missing real batch host receipt")
 if not any("BACKGROUND_IMPORT_V1" in observation for observation in receipt.get("observations", [])):

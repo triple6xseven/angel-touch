@@ -22,6 +22,7 @@ struct DirectMoveInteraction: ViewModifier {
     @State private var placement: DirectMovePlan.Placement?
     @State private var translation: CGSize = .zero
     @State private var capturedScale: Double?
+    @State private var capturedLaneStride: CGFloat?
     @State private var cancelled = false
 
     func body(content: Content) -> some View {
@@ -53,41 +54,53 @@ struct DirectMoveInteraction: ViewModifier {
                     guard !disabled, !cancelled, case let .second(true, drag) = value else { return }
                     if snapshot == nil {
                         guard let plan = DirectMovePlan(project: project, clipID: clipID) else { return }
-                        snapshot = plan; capturedProject = project; capturedScale = pointsPerTick; active(true)
+                        snapshot = plan; capturedProject = project; capturedScale = pointsPerTick
+                        capturedLaneStride = laneStride; active(true)
                     }
-                    guard let snapshot, capturedProject == project, capturedScale == pointsPerTick else { abort(); return }
-                    guard let drag, pointsPerTick > 0 else { return }
+                    guard let snapshot, capturedProject == project, capturedScale == pointsPerTick,
+                          capturedLaneStride == laneStride else { abort(); return }
+                    guard let drag else { return }
                     translation = drag.translation
-                    let sourceLane = snapshot.tracks.firstIndex(of: snapshot.clip.track) ?? 0
-                    let destination = sourceLane + Int((translation.height / laneStride).rounded())
-                    guard snapshot.tracks.indices.contains(destination) else { placement = nil; return }
-                    let delta = Double(translation.width) / pointsPerTick
-                    let raw = Double(snapshot.clip.timelineStartTicks) + delta
-                    guard raw.isFinite else { placement = nil; return }
-                    let start = Int64(exactly: max(0, raw.rounded())) ?? Int64.max
-                    placement = snapshot.placement(start: start, track: snapshot.tracks[destination],
-                                                   pointsPerTick: pointsPerTick, magnet: magnet, held: placement)
+                    placement = resolve(snapshot, translation: drag.translation)
                 }
-                .onEnded { _ in
-                    let old = snapshot, result = placement
-                    let allowed = !disabled && !cancelled && capturedProject == project && capturedScale == pointsPerTick
+                .onEnded { value in
+                    let old = snapshot
+                    let allowed = !disabled && !cancelled && capturedProject == project &&
+                        capturedScale == pointsPerTick && capturedLaneStride == laneStride
+                    // The last changed sample can be on a different lane or
+                    // on the legal side of a collision. Resolve the real
+                    // release location instead of committing the old preview.
+                    var result: DirectMovePlan.Placement?
+                    if allowed, let old, case let .second(true, drag) = value, let drag {
+                        result = resolve(old, translation: drag.translation)
+                    }
                     clear()
-                    if allowed, let old, let result { commit(old, result) }
+                    if let old, let result,
+                       result.track != old.clip.track || result.start != old.clip.timelineStartTicks {
+                        commit(old, result)
+                    }
                 })
             .onChange(of: gestureActive) { _, flag in if !flag { clear() } }
             .onChange(of: project) { _, _ in if snapshot != nil { abort() } }
             .onChange(of: pointsPerTick) { _, _ in if snapshot != nil { abort() } }
+            .onChange(of: laneStride) { _, _ in if snapshot != nil { abort() } }
             .onChange(of: disabled) { _, value in if value { abort() } }
             .onChange(of: scenePhase) { _, value in if value != .active { abort() } }
             .onDisappear { clear() }
     }
 
+    private func resolve(_ plan: DirectMovePlan, translation: CGSize) -> DirectMovePlan.Placement? {
+        plan.placement(horizontalPoints: Double(translation.width), verticalPoints: Double(translation.height),
+                       pointsPerTick: pointsPerTick, laneStride: Double(laneStride),
+                       magnet: magnet, held: placement)
+    }
+
     private func abort() {
-        if snapshot != nil { cancelled = true; snapshot = nil; capturedProject = nil; placement = nil; capturedScale = nil; translation = .zero; active(false) }
+        if snapshot != nil { cancelled = true; snapshot = nil; capturedProject = nil; placement = nil; capturedScale = nil; capturedLaneStride = nil; translation = .zero; active(false) }
     }
     private func clear() {
         let hadSnapshot = snapshot != nil
-        snapshot = nil; capturedProject = nil; placement = nil; capturedScale = nil; translation = .zero; cancelled = false
+        snapshot = nil; capturedProject = nil; placement = nil; capturedScale = nil; capturedLaneStride = nil; translation = .zero; cancelled = false
         if hadSnapshot { active(false) }
     }
 }
