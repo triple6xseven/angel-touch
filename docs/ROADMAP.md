@@ -1,36 +1,35 @@
 # Angel Touch roadmap
 
-## Current state · 30 December 2026
+## Current state · 1 January 2027
 
 [Release and device-use evidence](../README.md) records the current working product, including successful regular use on a physical iPhone.
 
-**Verified reference baseline.** [0.3.29 · build 246](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-246) maps to [`e67584891655a52c2eddb1bfb2e72ade5bd8bd53`](https://github.com/triple6xseven/angel-touch/commit/e67584891655a52c2eddb1bfb2e72ade5bd8bd53). Both CI jobs and [publication](https://github.com/triple6xseven/angel-touch/actions/runs/52717861555) succeeded. The [build record](../README.md#get-the-build) includes the pinned unsigned IPA digest; use the [release list](https://github.com/triple6xseven/angel-touch/releases/latest) for newer downloads.
+**Verified reference baseline.** [0.3.29 · build 292](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-292) maps to [`08edfba2ce8afb64c227b37fd15dd9d6ac042595`](https://github.com/triple6xseven/angel-touch/commit/08edfba2ce8afb64c227b37fd15dd9d6ac042595). Both CI jobs, IPA round-trip integrity and [publication](https://github.com/triple6xseven/angel-touch/actions/runs/53082112878) succeeded. The [build record](../README.md#get-the-build) includes the pinned unsigned IPA digest; use the [release list](https://github.com/triple6xseven/angel-touch/releases/latest) for newer downloads.
 
-- **Editing.** Local draft library, portable editable backups, ordered import, multi-lane timeline, ripple operations, one playback clock, clip mix and fade through black. Constant rates, editable velocity sections, Smooth Join, freeze frames, camera paths, effect keyframes and ordered picture effects are part of the baseline.
-- **Photo and picture.** Vision cutout and brush correction, Retouch, Fast Crop, Fast Markup, source framing, masks and static-camera background repair. The landscape workspace includes adjustable panels, compact controls and Quick Pocket.
-- **Review and output.** Highlight suggestions, quiet-gap review, Game Events, Motion picks, Beat Guide and supported on-device transcription. Clean or captioned MP4, SRT, M4A, clean PNG and a single background movie snapshot up to 1080p.
+- **Editing.** Local draft library, portable editable backups, ordered import, multi-lane timeline, ripple operations, one playback clock, independent sequences, direct non-ripple trim and movement, clip mix and black, white, blur and zoom transitions. Constant rates, editable velocity sections, Smooth Join, freeze frames, camera paths, effect keyframes and ordered picture effects are part of the baseline.
+- **Photo and picture.** Vision cutout and brush correction, Retouch, Fast Crop, Fast Markup, source framing with up to four synchronized windows, masks and static-camera background repair. The landscape workspace includes adjustable panels, compact controls, optional glass and precision rulers, Quick Pocket and a floating task widget.
+- **Review and output.** Highlight suggestions, quiet-gap review, Game Events, Motion picks, Beat Guide and supported on-device transcription. Clean or captioned MP4, SRT, M4A, clean PNG and a resumable queue of immutable movie snapshots up to 1080p, plus a local sound shelf for foreground audition and timeline insertion.
 
 **Physical iPhone compatibility: complete.** I use the installed editor regularly on my iPhone. On December 29 I reconfirmed smooth, responsive operation without noticeable lag, especially in the landscape workspace. On December 30 I successfully queued five photos for background removal and sticker creation. These are hands-on observations; new builds and quantitative benchmarks have their own acceptance checks.
 
 **Simulator-qualified.** The [native checks](../scripts/capture-simulator.sh) exercise synthetic media and selected real encode/decode paths, including audio, speed, freeze, effects, privacy and backup restoration. Quantitative frame pacing, memory and thermal measurements, OCR accuracy across games and speech support across locales remain independent work.
 
-**Unsupported in this release.** General video reversal, cross-dissolves with overlapping source handles, generative removal, persistent multi-job background rendering, guaranteed background execution after suspension and universal high-resolution codec support.
+**Unsupported in this release.** General video reversal, cross-dissolves with overlapping source handles, generative removal, uninterrupted background rendering after suspension, lock-screen audio library playback and universal high-resolution codec support.
 
 ## In review / next
 
-These proposals are outside the verified build 246 baseline. Check the linked reviews and exact main commit before moving a feature to released status.
+These proposals are outside the verified build 292 baseline. Check the linked reviews and exact main commit before moving a feature to released status.
 
 | Area | Scope | Integration boundary |
 | --- | --- | --- |
-| [#86](https://github.com/triple6xseven/angel-touch/pull/86) | Photo Studio and Fast Photo stable layout during cutout and retouch; floating readable notices | Repeat the same mounted photo sequence; verify the exact native revision. |
-| [#87](https://github.com/triple6xseven/angel-touch/pull/87) | Optional Angel Glass appearance, precision rulers with optional haptics, and six original cinematic grades | Preserve both existing appearances and legacy slider layouts by default; native review before release. |
-| [#57](https://github.com/triple6xseven/angel-touch/pull/57) | Creative transitions, audio pitch policy, inspection preview and bounded reverse copy | Coordinate project decoding, playback and export together. |
+| [Timeline and sound library](https://github.com/triple6xseven/angel-touch/tree/feature/sound-playlists-20270101) | Active-effect search, cross-track magnetic movement, ordered playlists and foreground playback | Native editor gestures, local preference reload and real audio completion must qualify before release. |
+| [#57](https://github.com/triple6xseven/angel-touch/pull/57) | Audio pitch policy and bounded reverse copy | Coordinate project decoding, playback and export; verify independent source-clock audio coverage. |
 | [#54](https://github.com/triple6xseven/angel-touch/pull/54) | Director 2.0, local media analysis and speech, batch cutout | Keep suggestions reviewable and tied to the correct source. |
 | [#56](https://github.com/triple6xseven/angel-touch/pull/56) | Dynamic Captions 2.0, based on #54 | Verify saved projects, compositing and frame-level output after integration. |
 
 ### Editable backup compatibility for creative transitions and MultiZone
 
-The creative transition and four-window source-layout candidates use timeline
+The creative transition and four-window source-layout features released in build 292 use timeline
 schema versions 12 and 13 respectively. Ordinary single/dual-zone and
 fade-to-black projects retain the earlier schema. An inactive sequence can
 contain new features, so the complete document and editable backup must reject
@@ -44,8 +43,7 @@ without changing other source rectangles. The final upper window can only be
 removed by explicitly choosing Single crop. These edits are staged in Framing
 until Apply and use the same source clock; the order changes neither audio
 nor the original file. Portable tests cover all six four-zone reorderings,
-reversal, invalid indices, removal and Undo/Redo. Mounted crop/reorder and
-decoded media are separately required in the native run.
+reversal, invalid indices, removal and Undo/Redo. Mounted crop/reorder and decoded media passed separately in the [build 292 native run](https://github.com/triple6xseven/angel-touch/actions/runs/53082112878/job/164398985939).
 
 On December 31 the actual prior reader (main
 [`e99b83a`](https://github.com/triple6xseven/angel-touch/commit/e99b83a8471265be863e8f507c49a43fce96f45c))
@@ -66,7 +64,7 @@ inside an inactive sequence.
 
 1. **Timeline navigation (merged after build 161).** [#58](https://github.com/triple6xseven/angel-touch/pull/58) adds Fit, 1×–64× zoom, frame stepping and cut jumps. The [release-mode fixture](https://github.com/triple6xseven/angel-touch/actions/runs/52461693112/job/162291884242) compared the index with a full scan for 240 queries on 8,192 clips. These are query checks, not iPhone frame-rate measurements. Follow-up device usability checks include accessibility and Dynamic Type.
 2. **Markers and range.** Start with session-only notes, color, IN/OUT and snap to nearby cuts, playhead and markers. Provide exact manual steps. Select whole clips by range or track. Before enabling batch edits, verify one undoable transaction, selection and playhead restoration, collision rejection, retained source curves and transitions. Keep persistence and track mix controls behind a coordinated project and render change.
-3. **Export Studio.** Queue immutable snapshots for the existing 1080p route, validate options before work and make cancellation, failure, retry and interrupted state explicit. Require a decoded file and audio check before expanding the encoder or resolution matrix. A range selector alone cannot authorize a partial export.
+3. **Export Studio (released by build 288).** The queue keeps immutable full-timeline 1080p snapshots, validates options and makes cancellation, failure, retry and interruptions explicit. Require decoded picture and audio checks before expanding the encoder or resolution matrix. A range selector alone cannot authorize a partial export.
 4. **Audio timeline.** Derive a bounded waveform from measured local PCM. Preserve unknown spans, invalidate on source replacement and map retimed clips through `ClipTimeMap`. Check scrolling, cancellation and memory use with large inputs.
 
 ## Release and device checks
@@ -745,16 +743,16 @@ test. Back up important drafts before applying newer effects.
 - Photo/Framing crop: independently track up to four corners; one-finger interior move, source-grid bounds, one commit at final lift. Distinguish deterministic four-contact geometry tests from Simulator gesture tests.
 - Rhythm: explain analysis before scanning, show the result in the originating panel, pick a picture and an actual eligible cut marker. No invented beat grid or automatic changes. Existing Director soundtrack work is separate.
 - GAP: select a clip, tap a gap or use Clips and gaps, then move exactly into the indicated interval without moving neighbors. One Undo.
-- Local sound library and player: implementation is in the creator-tools workstream (PR #75), not part of the current published build. The integration candidate also supports importing up to 50 selected local files in order, sequential verified copies, visible progress, and explicit counts for imported, duplicate, failed, and unprocessed items; cancellation retains committed copies. Native batch admission and cancellation receipts are required before publication. Native qualification and actual sequence-aware “Add to timeline” admission, persistent playlists and background playback remain to be verified/implemented. Do not duplicate its storage/player or merge an unsuccessful native run.
-- Next open usability work: preserve analysis if the user explicitly minimizes Privacy/Subject panels (not the same as iOS background execution); direct trimming for constant-speed clips, including exact source timing; individually dockable quick-tool widgets rather than a single floating inspector; more than two source regions in MultiZone with preview/export agreement. Keep these separate from current, qualified functionality.
+- Local sound library and player: released by build 288 with multi-file import, progress, duplicate/failed/unprocessed receipts, foreground audition and sequence-aware insertion of independently owned copies. Ordered, named playlists, shuffle and explicit foreground queue playback are implemented in the next candidate, pending native qualification. Background and lock-screen playback are separate work; do not merge an unsuccessful native run.
+- Next open usability work: preserve analysis if the user explicitly minimizes Privacy/Subject panels (not the same as iOS background execution); individually dockable quick-tool widgets rather than a single floating inspector; separately verify demanding physical-device gestures and sustained performance. Keep these separate from current, qualified functionality.
 
 
 ### Creative transitions
 
 - Adjacent picture cuts support bounded black, white, blur and zoom transitions without retiming or overlap. Audio and captions retain the authored clock. Creative modes use the existing grade compositor on supported canvases up to 4K.
 - Version 12 distinguishes creative styles from subject-matte version 11, including sequence duplication and shared-asset documents. Older black-only projects retain their original encoding.
-- Native decoded picture, preview and PCM qualification `CREATIVE_TRANSITIONS_V1` is required before release. These are stylized cuts, not overlapping crossfades.
+- Build 292 passed the native decoded picture, preview and PCM qualification `CREATIVE_TRANSITIONS_V1`. These are stylized cuts, not overlapping crossfades.
 
 ### MultiZone source windows
 
-- Candidate expands the same synchronized source to up to four regions: one primary view and up to three equally spaced upper windows. Preview and export share the pixel-grid placement, keep the same clock, preserve the original source and do not duplicate audio. Native MP4 and PNG qualification is required before release. Legacy one/two-window projects retain their encoding and geometry.
+- Build 292 expands the same synchronized source to up to four regions: one primary view and up to three equally spaced upper windows. Preview and export share the pixel-grid placement, keep the same clock, preserve the original source and do not duplicate audio. Native MP4 and PNG qualification passed in build 292. Legacy one/two-window projects retain their encoding and geometry.
