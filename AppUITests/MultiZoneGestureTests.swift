@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 
 /// Exercise the production framing sheet on an owned synthetic video, not
@@ -14,6 +15,17 @@ final class MultiZoneGestureTests: XCTestCase {
         guard let value=frame.value as? String else { return nil }
         let parts=value.split(separator:",").compactMap{Double($0)}
         return parts.count == 4 ? parts : nil
+    }
+    // SwiftUI Text localizes interpolated dimensions, including grouping
+    // separators in en_US (the language and locale used by this test).
+    // Compare the exact two dimensions, not the incidental formatting.
+    private func canvasMatches(_ value: Any?, width: Int, height: Int) -> Bool {
+        guard let value = value as? String else { return false }
+        let plain = "\(width) × \(height)"
+        let locale = Locale(identifier: "en_US")
+        let format = IntegerFormatStyle<Int>.number.locale(locale)
+        let grouped = "\(width.formatted(format)) × \(height.formatted(format))"
+        return value == plain || value == grouped
     }
     func testNativeMultiZoneSelectionReorderAndApply() {
         continueAfterFailure=false
@@ -78,11 +90,14 @@ final class MultiZoneGestureTests: XCTestCase {
         let undo=app.buttons["workspace.undo"]
         let canvas=app.buttons["workspace.canvas.size"]
         guard wait("Framing did not commit to the editor",timeout:100,{
-            !apply.exists && undo.exists && undo.isEnabled && canvas.value as? String=="1080 × 1920"
+            !apply.exists && undo.exists && undo.isEnabled && self.canvasMatches(canvas.value, width: 1080, height: 1920)
         }) else{return}
+        let committed = XCTAttachment(screenshot: app.screenshot())
+        committed.name = "MultiZone applied at 1080 × 1920"
+        committed.lifetime = .keepAlways; add(committed)
         undo.tap()
         guard wait("Framing did not commit as a single undoable edit",timeout:100,{
-            undo.exists && !undo.isEnabled && canvas.value as? String=="320 × 180"
+            undo.exists && !undo.isEnabled && self.canvasMatches(canvas.value, width: 320, height: 180)
         }) else{return}
     }
 }
