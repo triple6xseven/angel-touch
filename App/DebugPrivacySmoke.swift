@@ -257,6 +257,24 @@ enum DebugPrivacySmoke {
         let baseDetail = try detail(raw)
         guard baseDetail > 85 else { throw Failure(detail: "Fixture lacks a measurable textured target.") }
 
+        // The separate original-source photo workflow intentionally retains
+        // raw pixels, but neither a saved nor cached PNG may lose its warning.
+        guard let sourceMask = PrivacyMask(style: .blur, region: fullRegion) else {
+            throw Failure(detail: "Invalid source-frame mask.")
+        }
+        var maskedSource = base
+        try maskedSource.setPrivacyMask(clipID: clip.id, mask: sourceMask)
+        guard !StudioRequest.timelineSource(clip, url: rawURL, frameTime: 0.5).omitsTimelinePrivacyMask else {
+            throw Failure(detail: "Unmasked source received a warning.")
+        }
+        let sourceFrame = try await StudioSession.qualifySourceFramePrivacy(
+            .timelineSource(maskedSource.clips[0], url: rawURL, frameTime: 0.5))
+        guard sourceFrame.width == raw.width, sourceFrame.height == raw.height,
+              try detail(sourceFrame) > baseDetail * 0.8 else {
+            throw Failure(detail: "Original-frame export unexpectedly removed the raw detail.")
+        }
+        try png(sourceFrame, "Angel-privacy-source-frame.png")
+
         // Real MP4 and preview use the same custom compositor. Compare
         // inside texture and outside negative control, not just flags.
         for style in [PrivacyMask.Style.blur, .pixelate] {
@@ -346,7 +364,7 @@ enum DebugPrivacySmoke {
         guard try Data(contentsOf: rawURL) == original else { throw Failure(detail: "Privacy edit mutated the original.") }
         let plateProof=try await qualifyPlateOCR()
         let longProof=try await qualifyLongTrack(root)
-        return longProof + " | " + plateProof + " | BIDIRECTIONAL_PRIVACY_V1: actual middle-frame OCR-independent seed, two Vision tracking directions, decoded opaque cover before and after the anchor, rejected unrelated source time. Synthetic fixture. | Real 2s MP4: blur/pixelate reduced measured checkerboard detail; local Vision tracking \(samples.count) samples, decoded opaque mask covered known moving target across split/reopen; original unchanged. Synthetic target only, review real footage."
+        return "SOURCE_FRAME_PRIVACY_NOTICE_V1: actual original-frame PNG retains raw texture, immutable context survives cached export, unrelated imported photo clears it; masked MP4 separately validated. | " + longProof + " | " + plateProof + " | BIDIRECTIONAL_PRIVACY_V1: actual middle-frame OCR-independent seed, two Vision tracking directions, decoded opaque cover before and after the anchor, rejected unrelated source time. Synthetic fixture. | Real 2s MP4: blur/pixelate reduced measured checkerboard detail; local Vision tracking \(samples.count) samples, decoded opaque mask covered known moving target across split/reopen; original unchanged. Synthetic target only, review real footage."
     }
 }
 #endif

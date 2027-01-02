@@ -15,6 +15,11 @@ struct StudioRequest: Identifiable {
     let id = UUID()
     var assetURL: URL?
     var frameTime: Double?
+    var omitsTimelinePrivacyMask = false
+
+    static func timelineSource(_ clip: Clip, url: URL, frameTime: Double? = nil) -> Self {
+        Self(assetURL: url, frameTime: frameTime, omitsTimelinePrivacyMask: clip.privacyMask != nil)
+    }
 }
 
 @MainActor
@@ -132,9 +137,9 @@ final class StudioSession: ObservableObject {
         run("Opening source") { [self] in
             if let time = request.frameTime {
                 let file = try await StudioSource.frame(url: url, seconds: time)
-                try await load(file.url, owner: file)
+                try await load(file.url, owner: file, omitsTimelinePrivacyMask: request.omitsTimelinePrivacyMask)
             } else {
-                try await load(url, owner: nil)
+                try await load(url, owner: nil, omitsTimelinePrivacyMask: request.omitsTimelinePrivacyMask)
             }
         }
     }
@@ -174,10 +179,11 @@ final class StudioSession: ObservableObject {
         }
     }
 
-    private func load(_ url: URL, owner: PickerOwnedFile?) async throws {
+    private func load(_ url: URL, owner: PickerOwnedFile?, omitsTimelinePrivacyMask: Bool = false) async throws {
         cancelBorderScan()
         renderTask?.cancel()
-        let (image, dimensions) = try await lab.open(url: url, owner: owner)
+        let (image, dimensions) = try await lab.open(url: url, owner: owner,
+                                                      omitsTimelinePrivacyMask: omitsTimelinePrivacyMask)
         let swatches = try? await lab.thumbnails()
         try Task.checkCancellation()
         maskIntent = UUID()
@@ -236,6 +242,43 @@ final class StudioSession: ObservableObject {
     }
 
 #if DEBUG
+    /// The actual original-frame PNG and its immutable output context must
+    /// survive the normal export/cache path; a newly imported photo must not
+    /// inherit a warning from the prior timeline source.
+    static func qualifySourceFramePrivacy(_ request: StudioRequest) async throws -> CGImage {
+        let session = StudioSession()
+        defer { session.close() }
+        session.open(request)
+        guard let opening = session.operation else { throw StudioIssue.input }
+        await opening.value
+        guard session.original != nil, session.issue == nil else { throw StudioIssue.input }
+        session.export()
+        guard let exporting = session.operation else { throw StudioIssue.input }
+        await exporting.value
+        guard let exported = session.result, exported.omitsTimelinePrivacyMask,
+              session.readyExport?.url == exported.url else { throw StudioIssue.input }
+        defer { try? FileManager.default.removeItem(at: exported.url.deletingLastPathComponent()) }
+        let raw = try PhotoRenderer().load(exported.url)
+        session.result = nil
+        session.presentExport()
+        guard session.result?.omitsTimelinePrivacyMask == true,
+              session.result?.url == exported.url else { throw StudioIssue.input }
+        session.result = nil
+        let other = try RetouchQualification.groupFixture()
+        session.open(other.url)
+        guard let replacing = session.operation else { throw StudioIssue.input }
+        await replacing.value
+        guard session.issue == nil, session.readyExport == nil else { throw StudioIssue.input }
+        session.export()
+        guard let cleanExport = session.operation else { throw StudioIssue.input }
+        await cleanExport.value
+        guard let independent = session.result else { throw StudioIssue.input }
+        defer { try? FileManager.default.removeItem(at: independent.url.deletingLastPathComponent()) }
+        guard !independent.omitsTimelinePrivacyMask, independent.url != exported.url,
+              independent.width != exported.width || independent.height != exported.height else { throw StudioIssue.input }
+        return raw
+    }
+
     /// Actual session history and actor display/export, on the existing
     /// disposable photo demo source. The existing ready marker is only
     /// emitted if this witness succeeds.
