@@ -223,6 +223,8 @@ run_mounted_gestures() {
   grep -Ei 'testNativePinchTrimMoveAndUndo.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativeOptionalTaskDockKeepsEditorGeometryAndNotice.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   printf '%s\n' 'ACTIVITY_DOCK_UI_V1: actual XCTest opts in, checks stable add control geometry, hides and restores the unread notice, dismisses it, and opts out.' > "$OUT/Angel-native-activity-dock-tests.txt" || return 1
+  grep -Ei 'testNativeCommandPaletteTimecodeRecovery.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  printf '%s\n' 'COMMAND_PALETTE_RECOVERY_UI_V1: actual phone editor command search and keypad, invalid entry cancellation, settled valid seek, focus restoration/release and no edit history.' > "$OUT/Angel-native-command-palette-tests.txt" || return 1
   grep -Ei 'testNativeClipAdjustmentDetails.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   printf '%s\n' 'CLIP_ADJUSTMENT_UI_V1: actual XCTest opens exact edit count and details, closes without moving controls, and reaches clip actions. TIMELINE_FIND_UI_V1: actual Find command filters to the graded clip, displays the same active edits and reveals without creating history.' > "$OUT/Angel-native-adjustment-tests.txt" || return 1
   grep -Ei 'testNativeTransparentPhotoToolSwitches.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
