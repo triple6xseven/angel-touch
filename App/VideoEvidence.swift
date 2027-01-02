@@ -203,7 +203,6 @@ enum VideoEvidence {
         let left = w / 20, right = w - left, top = h / 12, bottom = h - top
         let cols = min(6, right - left), rows = min(4, bottom - top)
         guard cols >= 3, rows >= 3 else { return nil }
-
         // Remove a median signed exposure change before measuring motion;
         // a static scene whose brightness changes is not significant motion.
         var histogram = [Int](repeating: 0, count: 511)
@@ -218,6 +217,14 @@ enum VideoEvidence {
         for (i, value) in histogram.enumerated() {
             cumulative += value
             if cumulative > area / 2 { shift = i - 255; break }
+        }
+
+        // When every central residual falls within the existing noise
+        // deadband, every tile mass and the broad-jump count must be zero.
+        // This is a measured result, not a fabricated missing frame.
+        let center = shift + 255
+        if histogram[max(0, center - 8)...min(510, center + 8)].reduce(0, +) == area {
+            return Difference(activity: 0, broadJump: false)
         }
 
         // Spatial aggregation discounts isolated HUD/score changes. Clip and

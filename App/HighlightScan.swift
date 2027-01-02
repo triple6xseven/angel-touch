@@ -34,6 +34,9 @@ enum HighlightScan {
         /// True only when a validated sound/motion tape was loaded for this
         /// exact source key. Game Events text observations are always fresh.
         let cacheHit: Bool
+        /// True when a full cache miss reused actual same-range motion-only
+        /// measurements, while audio was freshly inspected.
+        let reusedMotion: Bool
         /// Number of validated scalar observations passed to the policy,
         /// including the separate text observations for Game Events.
         let observationCount: Int
@@ -143,6 +146,7 @@ enum HighlightScan {
         let baseTape: EvidenceTape
         let baseObservations: [HighlightSample]
         let cacheHit: Bool
+        var reusedMotion = false
         if let tape = cached, tape.duration == seconds,
            let observations = reusableSamples(tape) {
             baseTape = tape
@@ -152,7 +156,16 @@ enum HighlightScan {
             progress?(MediaScanProgress(title: "Analyzing source audio"))
             let audio = try await AudioEvidence.samples(url: url, start: offset, duration: seconds, progress: progress)
             try verifyUnchanged()
-            let video = try await VideoEvidence.samples(url: url, start: offset, duration: seconds, progress: progress)
+            let video: [HighlightSample]
+            if let motion = await EvidenceCache.shared.loadMotion(key, admitted: admitted),
+               let rows = motion.reusableMotionRows(exactDuration: seconds) {
+                try verifyUnchanged()
+                video = rows
+                reusedMotion = true
+                progress?(MediaScanProgress(title: "Reusing measured source motion"))
+            } else {
+                video = try await VideoEvidence.samples(url: url, start: offset, duration: seconds, progress: progress)
+            }
             try verifyUnchanged()
             // Accept only the declared evidence channel from each native
             // adapter. Retain zero and unknown observations separately.
@@ -186,7 +199,7 @@ enum HighlightScan {
         }
         try verifyUnchanged()
         progress?(MediaScanProgress(title: "Ranking and verifying results"))
-        let result = makeResult(from: baseTape, observations: observations, profile: profile, cacheHit: cacheHit)
+        let result = makeResult(from: baseTape, observations: observations, profile: profile, cacheHit: cacheHit, reusedMotion: reusedMotion)
         // Never publish OCR rows, a partial sound/motion tape, or a result
         // from changed source identity. The cache's own cancellation guard
         // also runs immediately before its atomic publication.
@@ -216,7 +229,7 @@ enum HighlightScan {
     }
 
     private nonisolated static func makeResult(from tape: EvidenceTape, observations: [HighlightSample],
-                                                profile: EditingProfile, cacheHit: Bool) -> ScanResult {
+                                                profile: EditingProfile, cacheHit: Bool, reusedMotion: Bool = false) -> ScanResult {
         let suggestions: [HighlightSuggestion]
         var sensitiveFallback = false
         switch profile {
@@ -236,7 +249,8 @@ enum HighlightScan {
             suggestions = HighlightRanker.suggestions(from: observations, duration: tape.duration, limit: 16,
                                                        requiredEvidence: .eventText)
         }
-        return ScanResult(suggestions: suggestions, cacheHit: cacheHit, observationCount: observations.count,
+        return ScanResult(suggestions: suggestions, cacheHit: cacheHit, reusedMotion: reusedMotion,
+                          observationCount: observations.count,
                           audioCount: observations.filter { $0.audioRMS != nil }.count,
                           motionCount: observations.filter { $0.sceneActivity != nil }.count,
                           textCount: observations.filter { $0.textEvidence != nil }.count,

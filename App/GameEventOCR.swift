@@ -240,7 +240,8 @@ enum GameEventOCR {
             if confidence >= GameEventEvidence.minimumConfidence { reliableTextSeen = true }
             if let hit = GameEventEvidence.match(text: text, confidence: confidence) {
                 hits.append(hit)
-            } else if GameEventEvidence.match(text: text, confidence: 1) != nil {
+            } else if confidence < GameEventEvidence.minimumConfidence,
+                      GameEventEvidence.match(text: text, confidence: 1) != nil {
                 // A weak reading of a likely event is not reliable absence.
                 // Treat the entire frame as unknown, even if other strong
                 // text is present, so low confidence cannot rearm a static HUD.

@@ -24,6 +24,17 @@ public struct EvidenceTape: Codable, Equatable, Sendable {
 
     public var samples: [HighlightSample] { rows.map(\.sample) }
 
+    /// The caller must independently verify source identity, algorithm and
+    /// range via its cache key. Preserve every unknown row in original order.
+    /// A tape with no measured motion is not a reason to skip a fresh decode.
+    public func reusableMotionRows(exactDuration: Double) -> [HighlightSample]? {
+        guard duration == exactDuration,
+              rows.contains(where: { $0.sceneActivity != nil }),
+              rows.allSatisfy({ $0.audioRMS == nil && $0.textEvidence == nil })
+        else { return nil }
+        return samples
+    }
+
     public init?(duration: Double, samples: [HighlightSample]) {
         guard Self.validDuration(duration), samples.count <= Self.maximumSamples else { return nil }
         var checked: [Row] = []

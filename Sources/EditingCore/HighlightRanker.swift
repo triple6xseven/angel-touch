@@ -91,14 +91,27 @@ public enum HighlightRanker {
                     row[c] = value
                     continue
                 }
+                // A secondary, explicitly marked review pass may admit
+                // smaller dual-channel changes in compressed footage.
+                // Event-text profiles retain the original thresholds.
+                let floor = sensitive && requiredEvidence == nil
+                    ? [0.020, 0.035, 0.08][c] : noiseFloor[c]
+                // When a baseline exists, no nonnegative center and scale
+                // at least floor can give a positive strength here. Sparse
+                // text keeps its distinct no-baseline fallback.
+                if value <= floor, c != 2 || global[c] != nil { continue }
                 let history = buckets[previousStart..<previousEnd].compactMap { $0.values[c] }
+                if history.count >= 8 {
+                    // If strictly more than half of the preceding values are
+                    // within floor or above the observed value, their median
+                    // cannot produce a positive strength. An even split is
+                    // NOT sufficient. Subtract exactly as the score does.
+                    var lower = 0
+                    for prior in history where value - prior > floor { lower += 1 }
+                    if 2 * lower < history.count { continue }
+                }
                 let b = history.count >= 8 ? baseline(history) : global[c]
                 if let b {
-                    // A secondary, explicitly marked review pass may admit
-                    // smaller dual-channel changes in compressed footage.
-                    // Event-text profiles retain the original thresholds.
-                    let floor = sensitive && requiredEvidence == nil
-                        ? [0.020, 0.035, 0.08][c] : noiseFloor[c]
                     let scale = max(floor, b.spread)
                     row[c] = min(1, max(0, (value - b.center - scale) / (4 * scale)))
                 } else if c == 2 {

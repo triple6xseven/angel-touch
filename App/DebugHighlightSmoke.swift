@@ -135,7 +135,8 @@ enum DebugHighlightSmoke {
             throw Failure(detail: "Silent motion-only decode/repeat did not return real moving shots.")
         }
         let strictSilent = try await HighlightScan.suggest(asset: silent, clip: silentClip, profile: .highlights)
-        guard !strictSilent.cacheHit, strictSilent.suggestions.isEmpty else {
+        guard !strictSilent.cacheHit, strictSilent.reusedMotion,
+              strictSilent.motionCount == freshMotion.motionCount, strictSilent.suggestions.isEmpty else {
             throw Failure(detail: "Motion-only cache incorrectly became a full audio/motion cache or minted a dual-cue event.")
         }
         let silentProject = Project(assets: [silent], clips: [silentClip], canvasWidth: 320, canvasHeight: 180)
@@ -373,12 +374,15 @@ enum DebugHighlightSmoke {
         guard !motion.cacheHit,motionRepeat.cacheHit,motion.suggestions==expectedMotion,
               motionOnlyUsage.diskBytes==0,motionOnlyUsage.canClear,motionOnlyUsage.sessionEntries==1
         else{throw Failure(detail:"Motion-only cache must be clearable without reporting disk bytes.")}
+        let assetMotion=try await HighlightScan.suggest(asset:asset,clip:clip,profile:.motionPicks)
         let full=try await HighlightScan.suggest(asset:asset,clip:clip,profile:.highlights)
         let fullRepeat=try await HighlightScan.suggest(asset:asset,clip:clip,profile:.highlights)
         let admitted=await cache.scanAdmission()
         let combinedUsage=try await cache.storageUsage()
-        guard !full.cacheHit,fullRepeat.cacheHit,full.suggestions==expectedFull,
-              combinedUsage.diskBytes>0,combinedUsage.sessionEntries==2,
+        guard !assetMotion.cacheHit, !full.cacheHit, full.reusedMotion,
+              full.motionCount == assetMotion.motionCount, fullRepeat.cacheHit, !fullRepeat.reusedMotion,
+              full.suggestions==expectedFull, fullRepeat.suggestions==expectedFull,
+              combinedUsage.diskBytes>0,combinedUsage.sessionEntries==3,
               let motionKey=EvidenceCache.key(for:silentURL,assetID:silent.id,startTicks:silentClip.sourceStartTicks,durationTicks:silentClip.sourceDurationTicks),
               let fullKey=EvidenceCache.key(for:originalURL,assetID:asset.id,startTicks:clip.sourceStartTicks,durationTicks:clip.sourceDurationTicks),
               let motionTape=await cache.loadMotion(motionKey,admitted:admitted),
@@ -404,6 +408,7 @@ enum DebugHighlightSmoke {
               try Data(contentsOf:originalURL)==originalBytes,try Data(contentsOf:silentURL)==silentBytes
         else{throw Failure(detail:"Post-clear scan failed freshness, suggestions, or original bytes.")}
         try await cache.clear()
+        notes.append("MOTION_TO_FULL_REUSE_V1: actual distinct video-only and sound/motion scans reused the exact visual channel with freshly inspected audio; full-cache hits remained distinct.")
         notes.append("ANALYSIS_CACHE_CLEAR_V1: actual video-only and sound/motion scans, repeat hits, zero disk bytes for motion-only with clearable session entry, both caches empty after Clear including stale admission writes, both fresh rescans identical results, source bytes intact.")
     }
 
