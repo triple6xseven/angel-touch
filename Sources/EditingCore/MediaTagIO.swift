@@ -131,42 +131,71 @@ enum MediaTagIO {
             try Task.checkCancellation()
             var result = Data(count: length)
             try result.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
-                var cursor = 0
-                while cursor < length {
-                    try Task.checkCancellation()
-                    guard let base = buffer.baseAddress else { throw Failure.file }
-                    let n = pread(descriptor, base.advanced(by: cursor), min(block, length - cursor),
-                                  off_t(offset + cursor))
-                    if n < 0 && errno == EINTR { continue }
-                    guard n > 0 else { throw Failure.file }
-                    cursor += n
-                }
+                try readExactly(at: offset, count: length, into: buffer)
             }
             return result
         }
 
+        // A caller-owned scratch buffer is valid only for this synchronous
+        // read. Never retain its pointer or compare an unread tail.
+        private func readExactly(at offset: Int, count length: Int,
+                                 into buffer: UnsafeMutableRawBufferPointer) throws {
+            try check(offset, length)
+            guard length <= buffer.count else { throw Failure.range }
+            try Task.checkCancellation()
+            var cursor = 0
+            while cursor < length {
+                try Task.checkCancellation()
+                guard let base = buffer.baseAddress else { throw Failure.file }
+                let n = pread(descriptor, base.advanced(by: cursor), min(block, length - cursor),
+                              off_t(offset + cursor))
+                if n < 0 && errno == EINTR { continue }
+                guard n > 0 else { throw Failure.file }
+                cursor += n
+            }
+        }
+
         func copy(_ range: Range<Int>, to writer: Writer) throws {
             guard range.lowerBound >= 0, range.upperBound <= count else { throw Failure.range }
+            guard !range.isEmpty else { return }
+            var scratch = Data(count: min(block, range.count))
             var cursor = range.lowerBound
-            while cursor < range.upperBound {
-                let length = min(block, range.upperBound - cursor)
-                try writer.append(bytes(at: cursor, count: length))
-                cursor += length
+            try scratch.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+                while cursor < range.upperBound {
+                    let length = min(block, range.upperBound - cursor)
+                    try readExactly(at: cursor, count: length, into: buffer)
+                    try writer.appendBuffer(UnsafeRawBufferPointer(start: buffer.baseAddress, count: length))
+                    cursor += length
+                }
             }
         }
 
         func equals(_ range: Range<Int>, other: Reader, at offset: Int) throws -> Bool {
             guard range.lowerBound >= 0, range.upperBound <= count else { throw Failure.range }
             try other.check(offset, range.count)
-            var cursor = 0
-            while cursor < range.count {
-                let length = min(block, range.count - cursor)
-                guard try bytes(at: range.lowerBound + cursor, count: length) ==
-                        other.bytes(at: offset + cursor, count: length) else { return false }
-                cursor += length
+            guard !range.isEmpty else { return true }
+            let capacity = min(block, range.count)
+            var lhs = Data(count: capacity), rhs = Data(count: capacity)
+            return try lhs.withUnsafeMutableBytes { (left: UnsafeMutableRawBufferPointer) in
+                try rhs.withUnsafeMutableBytes { (right: UnsafeMutableRawBufferPointer) in
+                    var cursor = 0
+                    while cursor < range.count {
+                        let length = min(block, range.count - cursor)
+                        try readExactly(at: range.lowerBound + cursor, count: length, into: left)
+                        try other.readExactly(at: offset + cursor, count: length, into: right)
+                        guard let leftBase = left.baseAddress, let rightBase = right.baseAddress else {
+                            throw Failure.file
+                        }
+                        // Compare exactly the freshly read prefix, including
+                        // the final partial block, without reallocation.
+                        if memcmp(leftBase, rightBase, length) != 0 { return false }
+                        cursor += length
+                    }
+                    return true
+                }
             }
-            return true
         }
+
     }
 
     final class Writer {
@@ -176,21 +205,26 @@ enum MediaTagIO {
         fileprivate init(_ descriptor: Int32) { self.descriptor = descriptor }
 
         func append(_ bytes: Data) throws {
-            guard active, bytes.count <= maximum - count else { throw Failure.size }
             try bytes.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
-                var cursor = 0
-                while cursor < buffer.count {
-                    try Task.checkCancellation()
-                    guard let base = buffer.baseAddress else { throw Failure.file }
-                    let n = pwrite(descriptor, base.advanced(by: cursor), min(block, buffer.count - cursor),
-                                   off_t(count))
-                    if n < 0 && errno == EINTR { continue }
-                    guard n > 0 else { throw Failure.file }
-                    cursor += n
-                    count += n
-                }
+                try appendBuffer(buffer)
             }
         }
+
+        fileprivate func appendBuffer(_ buffer: UnsafeRawBufferPointer) throws {
+            guard active, buffer.count <= maximum - count else { throw Failure.size }
+            var cursor = 0
+            while cursor < buffer.count {
+                try Task.checkCancellation()
+                guard let base = buffer.baseAddress else { throw Failure.file }
+                let n = pwrite(descriptor, base.advanced(by: cursor), min(block, buffer.count - cursor),
+                               off_t(count))
+                if n < 0 && errno == EINTR { continue }
+                guard n > 0 else { throw Failure.file }
+                cursor += n
+                count += n
+            }
+        }
+
     }
 
     static func read<T>(_ url: URL, _ body: (Reader) throws -> T) throws -> T {
