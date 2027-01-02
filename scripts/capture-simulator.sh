@@ -148,6 +148,37 @@ PYSCREEN
   [[ "$size" -le 16000000 ]] || { echo 'Screenshot exceeds the 16 MB limit' >&2; rm -f "$path"; return 1; }
 }
 
+# The mounted suites share the seeded disposable Photos library, but must
+# not share a long-running SpringBoard/AX service after native render stress.
+# Restarting this exact CI-created simulator preserves its app and Photos data.
+reboot_for_mounted_suite() {
+  local suite="$1"
+  printf '%s\n' "Restarting disposable simulator before $suite"
+  xcrun simctl shutdown "$DEVICE" || return 1
+  xcrun simctl boot "$DEVICE" || return 1
+  xcrun simctl bootstatus "$DEVICE" -b || return 1
+}
+
+retain_mounted_failure() {
+  local suite="$1" status="$2"
+  [[ "$status" -ne 0 ]] || return 0
+  # Capture the current suite's failure state before any reboot. The
+  # diagnostic command has a hard time/size bound and cannot change verdict.
+  python3 - "$DEVICE" "$OUT" "$suite" <<'PYMOUNTED' || true
+import pathlib, subprocess, sys
+device, output, suite = sys.argv[1:]
+out = pathlib.Path(output)
+try:
+    log = subprocess.run(["xcrun", "simctl", "spawn", device, "log", "show",
+                          "--last", "5m", "--style", "compact", "--predicate",
+                          'process == "AngelTouch" OR process == "SpringBoard" OR process CONTAINS[c] "PhotosUI" OR process CONTAINS[c] "accessibility"'],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30, check=False)
+    (out / ("Angel-mounted-" + suite + "-failure.log")).write_bytes(log.stdout[-250_000:])
+except (OSError, subprocess.TimeoutExpired):
+    pass
+PYMOUNTED
+}
+
 run_mounted_gestures() {
   # Exercise real XCUIAutomation gestures on the same disposable simulator;
   # retain the native test result and fail rather than treating a screen capture
@@ -156,6 +187,7 @@ run_mounted_gestures() {
   # Separate the remote Photos picker and playlist from the long gesture
   # process. Their retained results remain mandatory; no rerun masks a failure.
   local picker_status=0 gestures_status=0 playlist_status=0
+  reboot_for_mounted_suite picker || return 1
   xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouchGestures \
     -configuration Debug -destination "id=$DEVICE" \
     -derivedDataPath "$UI_DERIVED_DATA" \
@@ -163,7 +195,8 @@ run_mounted_gestures() {
     -only-testing:AngelTouchUITests/PickerStabilizationTests \
     -resultBundlePath "$OUT/Angel-native-picker-tests.xcresult" \
     CODE_SIGNING_ALLOWED=NO test 2>&1 | tee "$OUT/Angel-native-gesture-tests.log" || picker_status=$?
-  xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" >/dev/null 2>&1 || true
+  retain_mounted_failure picker "$picker_status"
+  reboot_for_mounted_suite playlist || return 1
   xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouchGestures \
     -configuration Debug -destination "id=$DEVICE" \
     -derivedDataPath "$UI_DERIVED_DATA" \
@@ -171,7 +204,8 @@ run_mounted_gestures() {
     -only-testing:AngelTouchUITests/PlaylistBulkTests \
     -resultBundlePath "$OUT/Angel-native-playlist-tests.xcresult" \
     CODE_SIGNING_ALLOWED=NO test 2>&1 | tee -a "$OUT/Angel-native-gesture-tests.log" || playlist_status=$?
-  xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" >/dev/null 2>&1 || true
+  retain_mounted_failure playlist "$playlist_status"
+  reboot_for_mounted_suite gestures || return 1
   xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouchGestures \
     -configuration Debug -destination "id=$DEVICE" \
     -derivedDataPath "$UI_DERIVED_DATA" \
@@ -180,6 +214,7 @@ run_mounted_gestures() {
     -skip-testing:AngelTouchUITests/PlaylistBulkTests \
     -resultBundlePath "$OUT/Angel-native-gesture-tests.xcresult" \
     CODE_SIGNING_ALLOWED=NO test 2>&1 | tee -a "$OUT/Angel-native-gesture-tests.log" || gestures_status=$?
+  retain_mounted_failure gestures "$gestures_status"
   [[ "$picker_status" -eq 0 && "$playlist_status" -eq 0 && "$gestures_status" -eq 0 ]] || {
     echo "Mounted suite status: picker=$picker_status playlist=$playlist_status gestures=$gestures_status" >&2
     return 1
