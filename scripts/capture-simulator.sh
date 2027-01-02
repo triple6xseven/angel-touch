@@ -595,6 +595,8 @@ if not any("CREATOR_BATCH_HOST_V1" in observation for observation in receipt.get
 if not all(any(marker in observation for observation in receipt.get("observations", []))
            for marker in ("BACKGROUND_IMPORT_V1", "IMPORT_DRAIN_UI_STATE_V1")):
     sys.exit("Background import qualification is missing")
+if not any("FIRST_IMPORT_FINAL_ADMISSION_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("First import final admission witness missing")
 if not any("FIRST_VIDEO_IMPORT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("First video import qualification missing")
 if not any("BACKUP_PREFLIGHT_HOST_V1" in observation for observation in receipt.get("observations", [])):

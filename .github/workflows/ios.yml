@@ -21,7 +21,8 @@ jobs:
     # Intel software Vision and cold Simulator boot are variable. Keep every
     # native assertion mandatory. Build286 passed media and all mounted tests
     # but exhausted the job budget during the final screenshot sequence.
-    timeout-minutes: 180
+    # Also qualify an optimized in-place upgrade on this same acquired runner.
+    timeout-minutes: 240
     outputs:
       ipa_sha256: ${{ steps.package.outputs.sha256 }}
     steps:
@@ -113,6 +114,39 @@ jobs:
         with:
           name: Angel-Touch-iOS-Simulator
           path: ${{ runner.temp }}/zxc-simulator-artifacts/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Qualify in-place upgrade on optimized Release Simulator
+        timeout-minutes: 90
+        run: |
+          set -euo pipefail
+          # Fetch only the exact old source; never choose a newer substitute.
+          git fetch --no-tags --depth=1 origin 313d6f22bf30c510c49f671dace7a0929d3ed6ad
+          selection=$(xcrun simctl list devices available --json | python3 -c '
+          import json,re,sys
+          choices=[]
+          for runtime,devices in json.load(sys.stdin)["devices"].items():
+              m=re.search(r"\.iOS-(\d+(?:-\d+)*)$",runtime)
+              if not m: continue
+              version=tuple(map(int,m.group(1).split("-")))
+              if version < (18,): continue
+              for dev in devices:
+                  if not dev.get("isAvailable") or not dev.get("name", "").startswith("iPhone") or not dev.get("deviceTypeIdentifier"): continue
+                  preference={"iPhone 16":5,"iPhone 17":5,"iPhone 16 Pro":4,"iPhone 17 Pro":4}.get(dev["name"],0)
+                  choices.append((version,preference,dev["name"],runtime,dev["deviceTypeIdentifier"]))
+          if not choices: sys.exit("No compatible iPhone Simulator")
+          _,_,_,runtime,kind=max([c for c in choices if c[0][0]==18] or choices)
+          print(runtime,kind)')
+          read -r RUNTIME DEVICE_TYPE <<< "$selection"
+          bash scripts/run-upgrade-qualification.sh \
+            "$RUNNER_TEMP/angel-upgrade-artifacts" "$RUNTIME" "$DEVICE_TYPE" "$GITHUB_RUN_NUMBER" \
+            "$RUNNER_TEMP/zxc-simulator-build/Build/Products/Debug-iphonesimulator/AngelTouch.app"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: Angel-Touch-Release-Upgrade
+          path: ${{ runner.temp }}/angel-upgrade-artifacts/
           if-no-files-found: warn
           retention-days: 7
 

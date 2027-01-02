@@ -47,6 +47,20 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_VERSION: "5.0"
         TEST_TARGET_NAME: AngelTouch
+  AngelTouchUpgradeUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UpgradeUITests
+      - path: AppUITests/SystemPickerSnapshot.swift
+    dependencies:
+      - target: AngelTouch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.triple6xseven.zxctouch.upgrade-uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        TEST_TARGET_NAME: AngelTouch
 schemes:
   AngelTouch:
     build:
@@ -65,3 +79,14 @@ schemes:
         - AngelTouchUITests
     run:
       config: Debug
+  AngelTouchUpgrade:
+    build:
+      targets:
+        AngelTouch: all
+        AngelTouchUpgradeUITests: [test]
+    test:
+      config: Release
+      targets:
+        - AngelTouchUpgradeUITests
+    run:
+      config: Release

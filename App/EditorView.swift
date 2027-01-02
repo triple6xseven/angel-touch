@@ -201,6 +201,10 @@ private final class CutDesk: ObservableObject {
     @Published var backupCheck: BackupCheckRequest?
     private var projectID = WorkspaceProjects.legacyID
 #if DEBUG
+    // Deterministic native regression seam: only this disposable desk can
+    // change the foreground admission after real preview preparation.
+    private var debugFirstImportForeground: Bool?
+    private var debugAfterPreviewBeforePersist: (() -> Void)?
     var pickerTestIdentity: String {
         guard ProcessInfo.processInfo.arguments.contains("--angel-picker-ui-test"),
               isProjectOpen, let clip = project.clips.first, let kind = asset(clip)?.kind,
@@ -614,7 +618,8 @@ private final class CutDesk: ObservableObject {
     }
 
     private func replace(_ value: Project, selecting id: UUID?, persist: Bool = true,
-                         preservingPlayhead: Int64? = nil, document: ProjectDocument? = nil) async throws {
+                         preservingPlayhead: Int64? = nil, document: ProjectDocument? = nil,
+                         beforePersist: (@MainActor () throws -> Void)? = nil) async throws {
         try value.validate()
         let nextCaptions = try CaptionTimeline.projected(project: value)
         // Caption metadata does not alter the native preview composition or
@@ -635,6 +640,14 @@ private final class CutDesk: ObservableObject {
         if persist {
             let target = try document ?? ProjectDocument(legacy: value)
             guard target.activeProject == value else { throw SequenceDocumentError.staleSequence }
+#if DEBUG
+            if beforePersist != nil {
+                let hook = debugAfterPreviewBeforePersist
+                debugAfterPreviewBeforePersist = nil
+                hook?()
+            }
+#endif
+            try beforePersist?()
             try WorkspaceProjects.saveEditingDocument(target, id: projectID, expected: persistedDocument)
             persistedDocument = target
             rememberCurrentProject()
@@ -668,13 +681,15 @@ private final class CutDesk: ObservableObject {
         }
     }
     private func commit(_ value: Project, selecting id: UUID?, preservingPlayhead: Int64? = nil,
-                        batch: ProjectDocumentHistory.BatchBookmark? = nil) async throws {
+                        batch: ProjectDocumentHistory.BatchBookmark? = nil,
+                        beforePersist: (@MainActor () throws -> Void)? = nil) async throws {
         guard value != project else { return }
         var next = try history ?? ProjectDocumentHistory(ProjectDocument(legacy: project), capacity: 30)
         let active = next.current.activeSequenceID
         try next.edit(batch:batch) { try $0.commitActive(value, expectedSequenceID: active) }
         try await replace(next.current.activeProject, selecting: id,
-                          preservingPlayhead: preservingPlayhead, document: next.current)
+                          preservingPlayhead: preservingPlayhead, document: next.current,
+                          beforePersist: beforePersist)
         setHistory(next)
     }
     private func setHistory(_ value: ProjectDocumentHistory) {
@@ -1072,10 +1087,14 @@ private final class CutDesk: ObservableObject {
     }
 
     private func permitsFirstImport(_ intent: FirstImportIntent, batchID: UUID) -> Bool {
-        isProjectOpen && workspaceEpoch == intent.epoch && project == intent.pristine &&
+        var foreground = UIApplication.shared.applicationState == .active
+#if DEBUG
+        foreground = debugFirstImportForeground ?? foreground
+#endif
+        return isProjectOpen && workspaceEpoch == intent.epoch && project == intent.pristine &&
         project.clips.isEmpty && project.assets.isEmpty && !canUndo && !canRedo &&
         pendingImport?.id == batchID && scanOperation == nil && !backgroundRenderActive &&
-        UIApplication.shared.applicationState == .active
+        foreground
     }
 
     /// The decoder lane owns the copies until preparation completes. Never
@@ -1155,7 +1174,14 @@ private final class CutDesk: ObservableObject {
             let current = selectedID
             let position = seekPending ? nil : playheadTick()
             try await commit(plan.project, selecting: current ?? plan.appended.last,
-                             preservingPlayhead: current == nil ? nil : position)
+                             preservingPlayhead: current == nil ? nil : position,
+                             beforePersist: {
+                // Preview preparation suspends; automatic admission must still
+                // be valid immediately before draft publication.
+                if let firstImport, !self.permitsFirstImport(firstImport, batchID: pending.id) {
+                    throw CancellationError() // Retain the prepared batch for explicit review.
+                }
+            })
             pendingImport = nil // Project now owns the source directories.
             note = "Media added to the timeline. Undo is available."
         }
@@ -2741,7 +2767,47 @@ private final class CutDesk: ObservableObject {
         await stale.applyPreparedImport(expectedID: pending.id)
         guard stale.pendingImport == nil, stale.project.clips.count == 1,
               stale.project.canvasWidth == 720, stale.player.currentItem != nil else { throw DeskError.selectionChanged }
-        return "FIRST_VIDEO_IMPORT_V1: generated video opens automatically in pristine Home workspace, exact source and one Undo; changed canvas retains review and explicit add."
+        // A real preview is prepared while the initial admission is valid.
+        // Force the foreground transition at its last synchronous boundary:
+        // before the fix this would incorrectly publish the draft and consume
+        // the staged media. The only simulated input is the foreground gate.
+        let suspended = CutDesk(recordsLastProject:false)
+        await suspended.newProject(persistEmpty:false)
+        guard let suspendedIntent = suspended.firstImportIntent() else {throw DeskError.empty}
+        let suspendedID = suspended.projectID
+        let suspendedDraft = try WorkspaceProjects.url(for:suspendedID)
+        var suspendedOwned: [MediaAsset] = []
+        defer {
+            suspended.closeProject()
+            do {
+                try WorkspaceProjects.remove(suspendedID)
+                for asset in suspendedOwned {try? MediaPipeline.discardUncommittedImport(asset)}
+            } catch {}
+        }
+        suspended.debugFirstImportForeground = true
+        var reachedBoundary = false
+        suspended.debugAfterPreviewBeforePersist = { [weak suspended] in
+            reachedBoundary = true
+            suspended?.debugFirstImportForeground = false
+        }
+        await suspended.prepareFiles([movie],firstImport:suspendedIntent)
+        suspendedOwned += suspended.pendingImport?.assets ?? suspended.project.assets
+        guard reachedBoundary, let held = suspended.pendingImport, held.assets == suspendedOwned,
+              suspended.project == suspendedIntent.pristine, !suspended.canUndo, !suspended.canRedo,
+              suspended.player.currentItem == nil, suspended.busy == nil,
+              !FileManager.default.fileExists(atPath:suspendedDraft.path),
+              let staged = suspendedOwned.first, try Data(contentsOf:MediaPipeline.mediaURL(for:staged)) == bytes else {
+            throw DeskError.selectionChanged
+        }
+        // Explicit approval still commits exactly once; automatic foreground
+        // admission is intentionally not required for this user-driven path.
+        suspended.debugFirstImportForeground = nil
+        await suspended.applyPreparedImport(expectedID:held.id)
+        guard suspended.pendingImport == nil, suspended.project.assets == suspendedOwned,
+              suspended.project.clips.count == 1, suspended.canUndo,
+              FileManager.default.fileExists(atPath:suspendedDraft.path),
+              try Data(contentsOf:MediaPipeline.mediaURL(for:staged)) == bytes else {throw DeskError.selectionChanged}
+        return "FIRST_IMPORT_FINAL_ADMISSION_V1: real prepared video deferred before draft write on lost foreground, staged bytes unchanged and explicit retry committed once. | FIRST_VIDEO_IMPORT_V1: generated video opens automatically in pristine Home workspace, exact source and one Undo; changed canvas retains review and explicit add."
     }
 
     func markEmptyLaunchIfNeeded() {
@@ -3171,16 +3237,16 @@ struct EditorView: View {
                 if !phoneLandscape { header }
                 if !phoneLandscape { Rectangle().fill(palette.hairline).frame(height: 1) }
                 if phoneLandscape {
-                    landscapeWorkspace.padding(.horizontal, 6).padding(.vertical, 4)
+                    AnyView(landscapeWorkspace).padding(.horizontal, 6).padding(.vertical, 4)
                 } else {
                 ScrollView {
                     if wide {
                         HStack(alignment: .top, spacing: 14) {
-                            previewWorkspace(height: wideHeight, compactTransport: false)
+                            AnyView(previewWorkspace(height: wideHeight, compactTransport: false))
                                 .frame(maxWidth: .infinity)
                             VStack(spacing: 12) {
-                                timelineCard
-                                if desk.selection != nil { toolShelf() }
+                                AnyView(timelineCard)
+                                if desk.selection != nil { AnyView(toolShelf()) }
                             }.frame(maxWidth: .infinity)
                         }
                         .frame(maxWidth: 1180)
@@ -3188,9 +3254,9 @@ struct EditorView: View {
                         .frame(maxWidth: .infinity)
                     } else {
                         VStack(spacing: 12) {
-                            previewWorkspace(height: portraitHeight, compactTransport: !typeSize.isAccessibilitySize, canResizePreview: multiLaneCompact)
-                            timelineCard
-                            if !pinned, desk.selection != nil { toolShelf() }
+                            AnyView(previewWorkspace(height: portraitHeight, compactTransport: !typeSize.isAccessibilitySize, canResizePreview: multiLaneCompact))
+                            AnyView(timelineCard)
+                            if !pinned, desk.selection != nil { AnyView(toolShelf()) }
                         }.frame(maxWidth: 700)
                             .padding(.horizontal, 12).padding(.vertical, 12)
                             .frame(maxWidth: .infinity)
@@ -3200,7 +3266,7 @@ struct EditorView: View {
                 }
                 if pinned && !phoneLandscape {
                     Rectangle().fill(palette.hairline).frame(height: 1)
-                    toolShelf(collapsible: true, compactRail: true).padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 5)
+                    AnyView(toolShelf(collapsible: true, compactRail: true)).padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 5)
                         .background(palette.ground)
                 }
             }
