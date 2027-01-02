@@ -127,6 +127,9 @@ struct FullScreenEditorPlayer: View {
     var retryPreview: (() -> Void)? = nil
     var playbackFailed = false
     var recoveringPreview = false
+    var play: (() -> Void)? = nil
+    var pause: (() -> Void)? = nil
+    var pendingPlay = false
     @Binding var zoom: PlayerViewportZoom
     var body: some View {
         ZStack {
@@ -149,7 +152,7 @@ struct FullScreenEditorPlayer: View {
                 Spacer(minLength: 4)
                 EditorTransport(player: player, durationTicks: duration, seekPending: seekPending,
                                 compact: true, playbackFailed: playbackFailed, recoveringPreview: recoveringPreview,
-                                seek: seek,retryPreview:retryPreview)
+                                seek: seek,retryPreview:retryPreview,play:play,pause:pause,pendingPlay:pendingPlay)
                     .padding(8)
             }
         }.preferredColorScheme(.dark)

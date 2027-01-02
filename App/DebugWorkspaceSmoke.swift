@@ -243,15 +243,20 @@ enum DebugWorkspaceSmoke {
         // Match the exact failed Release layout: 3 disjoint movie cuts,
         // a leading gap and an independent video lane. Verify an actual
         // private compatible movie, then decode its gap and both lanes.
-        let gapped = Project(assets: [video], clips: [
+        let gapped = Project(assets: [video, audio], clips: [
             Clip(assetID: video.id, sourceStartTicks: 300, sourceDurationTicks: 600, timelineStartTicks: 600),
             Clip(assetID: video.id, sourceDurationTicks: 600, timelineStartTicks: 1500),
-            Clip(assetID: video.id, sourceDurationTicks: 600, timelineStartTicks: 2400, track: 2)
+            Clip(assetID: video.id, sourceDurationTicks: 600, timelineStartTicks: 2400, track: 2),
+            Clip(assetID: audio.id, sourceDurationTicks: 3000, track: 1)
         ], canvasWidth: 320, canvasHeight: 180)
         let gappedGraph = try await MediaPipeline.prepare(gapped, debugGeneratedPlateRoot: plateRoot)
         guard MediaPipeline.canRenderCompatiblePreview(gappedGraph) else { throw Failure(detail: "Small compatible preview was not admitted.") }
         let compatible = try await MediaPipeline.renderCompatiblePreview(gappedGraph)
         let compatibleAsset = AVURLAsset(url: compatible.url)
+        let compatibleAudio = try await compatibleAsset.loadTracks(withMediaType:.audio)
+        guard gappedGraph.hasAudio, compatibleAudio.count == 1 else {
+            throw Failure(detail:"Compatible preview lost authored audio.")
+        }
         let compatibleGenerator = AVAssetImageGenerator(asset: compatibleAsset)
         compatibleGenerator.requestedTimeToleranceBefore = .zero
         compatibleGenerator.requestedTimeToleranceAfter = .zero
@@ -286,7 +291,7 @@ enum DebugWorkspaceSmoke {
                       videoThumb.width, videoThumb.height, portrait.width, portrait.height,
                       guide.timelineTicks.count, bpm,
                       zoom.x(forTick: p.timelineStartTicks) - zoom.x(forTick: endV), marks.count, thumbnailMS) +
-            " | PROJECT_COVER_V1: actual video cover \(videoCover.width)×\(videoCover.height), EXIF still \(portraitCover.width)×\(portraitCover.height), fine stripe pixels preserved and cheap timeline cache unchanged." + " | LEGACY_PHOTO_PROXY_V1: actual flat draft reopened with missing and corrupt preview; decoded red/blue frame, original/draft/proxy bytes unchanged. | SHARED_PLATE_RECOVERY_V1: actual zero-byte plate and invalid movie cache repaired, old photo and fresh video frame pixels verified, black gap and source bytes intact. | " + ruler + " | " + playerFailure + " | COMPATIBLE_PREVIEW_MEDIA_V1: actual 5-second three-clip, two-lane movie, exact decoded coverage, all three gap samples black, both sampled picture lanes retain the mint marker, original unchanged. Private file, not a user export."
+            " | PROJECT_COVER_V1: actual video cover \(videoCover.width)×\(videoCover.height), EXIF still \(portraitCover.width)×\(portraitCover.height), fine stripe pixels preserved and cheap timeline cache unchanged." + " | LEGACY_PHOTO_PROXY_V1: actual flat draft reopened with missing and corrupt preview; decoded red/blue frame, original/draft/proxy bytes unchanged. | SHARED_PLATE_RECOVERY_V1: actual zero-byte plate and invalid movie cache repaired, old photo and fresh video frame pixels verified, black gap and source bytes intact. | " + ruler + " | " + playerFailure + " | COMPATIBLE_PREVIEW_MEDIA_V1: actual 5-second three-cut, two-picture-lane movie with an independent audio bed, exact decoded video/audio coverage, all three gap samples black, both sampled picture lanes retain the mint marker, original unchanged. Private file, not a user export."
     }
 
     private struct RGB: Equatable { let r, g, b: Int }

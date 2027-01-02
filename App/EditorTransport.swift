@@ -231,11 +231,14 @@ struct EditorTransport: View {
     let recoveringPreview: Bool
     let seek: (Int64) -> Void
     let retryPreview: (() -> Void)?
+    let play: (() -> Void)?
+    let pause: (() -> Void)?
+    let pendingPlay: Bool
 
     init(player: AVPlayer, durationTicks: Int64, seekPending: Bool,
          compact: Bool = false, playbackFailed: Bool = false, recoveringPreview: Bool = false,
          seek: @escaping (Int64) -> Void,
-         retryPreview:(() -> Void)?=nil) {
+         retryPreview:(() -> Void)?=nil, play:(() -> Void)?=nil, pause:(() -> Void)?=nil, pendingPlay:Bool=false) {
         self.player = player
         self.durationTicks = durationTicks
         self.seekPending = seekPending
@@ -244,6 +247,7 @@ struct EditorTransport: View {
         self.recoveringPreview = recoveringPreview
         self.seek = seek
         self.retryPreview=retryPreview
+        self.play=play;self.pause=pause;self.pendingPlay=pendingPlay
     }
 
     @StateObject private var clock = TransportClock()
@@ -275,6 +279,10 @@ struct EditorTransport: View {
                     if recoveringPreview {
                         ProgressView("Preparing preview")
                             .accessibilityIdentifier("preview.recovering")
+                        if pendingPlay, let pause {
+                            Button("Keep preview paused",systemImage:"pause.fill",action:pause)
+                                .frame(minHeight:44).accessibilityIdentifier("preview.keepPaused")
+                        }
                     } else if let retryPreview {
                         Button("Retry preview",systemImage:"arrow.clockwise",action:retryPreview)
                             .buttonStyle(.bordered).frame(minHeight:44)
@@ -416,7 +424,7 @@ struct EditorTransport: View {
 
     private func beginDraftIfNeeded() {
         guard draftTick == nil else { return }
-        player.pause()
+        if let pause { pause() } else { player.pause() }
         clock.refresh()
         draftItem = clock.snapshot.itemID
         draftDuration = durationTicks
@@ -456,7 +464,7 @@ struct EditorTransport: View {
 
     private func move(to tick: Int64) {
         guard canSeek, let item = player.currentItem, item.status != .failed else { return }
-        player.pause()
+        if let pause { pause() } else { player.pause() }
         clock.refresh()
         let target = TransportTicks.clamp(tick, duration: durationTicks)
         if actual != target { seek(target) }
@@ -471,13 +479,13 @@ struct EditorTransport: View {
     private func togglePlay() {
         guard !controlsDisabled, let item = player.currentItem, item.status != .failed else { return }
         if player.timeControlStatus != .paused {
-            player.pause()
+            if let pause { pause() } else { player.pause() }
         } else if let tick = TransportTicks.fromPlayerTime(player.currentTime()), tick >= durationTicks {
             // Return to the start as an explicit action; do not queue an
             // automatic play behind an asynchronous project-controlled seek.
             move(to: 0)
         } else {
-            player.play()
+            if let play { play() } else { player.play() }
         }
         clock.refresh()
     }

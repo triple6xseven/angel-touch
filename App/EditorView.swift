@@ -254,7 +254,7 @@ private final class CutDesk: ObservableObject {
         guard foreground, operation == nil, scanOperation == nil, !backgroundRenderActive,
               !crops.running, !crops.saving, queue.ready, !queue.running, !queue.state.paused,
               queue.jobs.contains(where: { $0.status.queued }) else { return false }
-        player.pause()
+        pausePreview()
         let started = queue.resume { [weak self,weak crops] in
             self?.setBackgroundRenderActive(false)
             crops?.resumeIfForeground()
@@ -303,6 +303,17 @@ private final class CutDesk: ObservableObject {
     let player = AVPlayer()
     @Published private(set) var previewFailed = false
     @Published private(set) var recoveringPreview = false
+    @Published private(set) var previewPlayIntent: UUID?
+    func playPreview() {
+        guard isProjectOpen, !seekPending, let item = player.currentItem,
+              item.status != .failed, !previewFailed else { return }
+        previewPlayIntent = UUID()
+        player.play()
+    }
+    func pausePreview() {
+        previewPlayIntent = nil
+        player.pause()
+    }
     private var previewFailureObserver: PreviewPlaybackFailureObserver?
     private var previewFailurePosition: Int64?
     private var compatiblePreviewMovie: CompatiblePreviewMovie?
@@ -340,7 +351,7 @@ private final class CutDesk: ObservableObject {
     }
 
     private func releaseClosedProject() {
-        player.pause()
+        pausePreview()
         installPreviewItem(nil)
         prepared = nil
         project = Project()
@@ -372,13 +383,13 @@ private final class CutDesk: ObservableObject {
         timelineSession = TimelineEditSession()
         workspaceEpoch = UUID()
         isProjectOpen = false
-        player.pause()
+        pausePreview()
         operation?.cancel()
         scanOperation?.cancel()
         if operation == nil { releaseClosedProject() }
     }
 
-    func cancelOperation() { operation?.cancel() }
+    func cancelOperation() { pausePreview(); operation?.cancel() }
 
     func requestBackupCheck(_ draft: WorkspaceDraft) async {
         guard !isProjectOpen else { return }
@@ -498,11 +509,11 @@ private final class CutDesk: ObservableObject {
         }
     }
 
-    private func run(_ label: String, allowClosed: Bool = false,
+    private func run(_ label: String, allowClosed: Bool = false, preservingPlaybackIntent: Bool = false,
                      _ work: @escaping @MainActor () async throws -> Void) async {
         guard operation == nil, isProjectOpen || allowClosed else { return }
         busy = label
-        player.pause()
+        if preservingPlaybackIntent { player.pause() } else { pausePreview() }
         let task = Task { @MainActor in
             defer {
                 busy = nil
@@ -857,11 +868,12 @@ private final class CutDesk: ObservableObject {
     func choose(_ clip: Clip) {
         guard busy == nil, project.clips.contains(clip) else { return }
         refreshBeatGuide()
-        player.pause()
+        pausePreview()
         selectedID = clip.id
         seek(to: clip.timelineStartTicks)
     }
-    private func installPreviewItem(_ item: AVPlayerItem?, compatible: CompatiblePreviewMovie? = nil) {
+    private func installPreviewItem(_ item: AVPlayerItem?, compatible: CompatiblePreviewMovie? = nil, preservingPlaybackIntent: Bool = false) {
+        if !preservingPlaybackIntent { previewPlayIntent = nil }
         previewFailureObserver?.bind(item)
         player.replaceCurrentItem(with: item)
         compatiblePreviewMovie = compatible
@@ -900,8 +912,11 @@ private final class CutDesk: ObservableObject {
         let snapshot = project, epoch = workspaceEpoch
         let position = previewFailurePosition ?? playheadTick() ?? selection?.timelineStartTicks ?? 0
         recoveringPreview = true
-        defer { recoveringPreview = false }
-        await run("Preparing compatible preview") { [self] in
+        defer {
+            recoveringPreview = false
+            if previewFailed { previewPlayIntent = nil }
+        }
+        await run("Preparing compatible preview", preservingPlaybackIntent: true) { [self] in
             // Release the failing live decoder while the private movie is
             // encoded. Keep the error visible until a validated replacement
             // owns this exact editing session. No history or drafts change.
@@ -912,8 +927,9 @@ private final class CutDesk: ObservableObject {
             try Task.checkCancellation()
             guard isProjectOpen, workspaceEpoch == epoch, project == snapshot,
                   player.currentItem == nil else { throw CancellationError() }
-            installPreviewItem(AVPlayerItem(url: movie.url), compatible: movie)
-            seek(to: min(length, max(0, position)))
+            let intent = previewPlayIntent
+            installPreviewItem(AVPlayerItem(url: movie.url), compatible: movie, preservingPlaybackIntent: true)
+            seek(to: min(length, max(0, position)), resuming: intent)
         }
     }
 
@@ -934,7 +950,9 @@ private final class CutDesk: ObservableObject {
         }
     }
 
-    func seek(to ticks: Int64) {
+    func seek(to ticks: Int64, resuming intent: UUID? = nil) {
+        if intent == nil { previewPlayIntent = nil }
+        let item = player.currentItem, epoch = workspaceEpoch
         // The regular seek and Split here semantics stay unchanged. Beat
         // controls additionally wait for this precise seek to finish rather
         // than reading an old AVPlayer time while a requested jump is pending.
@@ -942,10 +960,19 @@ private final class CutDesk: ObservableObject {
         seekToken = token
         seekPending = true
         player.seek(to: CMTime(value: ticks, timescale: Project.timescale),
-                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             Task { @MainActor in
                 guard let self, self.seekToken == token else { return }
                 self.seekPending = false
+                if let intent, self.previewPlayIntent == intent {
+                    guard finished, self.isProjectOpen, self.workspaceEpoch == epoch,
+                          self.player.currentItem === item, item?.status != .failed,
+                          !self.previewFailed, UIApplication.shared.applicationState == .active else {
+                        self.previewPlayIntent = nil
+                        return
+                    }
+                    self.player.play()
+                }
             }
         }
     }
@@ -1000,7 +1027,7 @@ private final class CutDesk: ObservableObject {
         guard busy == nil, !seekPending else { return }
         refreshBeatGuide()
         guard let guide = beatGuide else { note = DeskError.staleBeatGuide.localizedDescription; return }
-        player.pause()
+        pausePreview()
         guard let tick = playheadTick() else { return }
         let marker = forward ? guide.next(after: tick) : guide.previous(before: tick)
         guard let marker else {
@@ -1520,7 +1547,7 @@ private final class CutDesk: ObservableObject {
 
     func studioRequest(for clip: Clip) -> StudioRequest? {
         guard let medium = asset(clip), selection == clip, medium.kind != .audio, !clip.reversed else { return nil }
-        player.pause()
+        pausePreview()
         do {
             let url = try MediaPipeline.mediaURL(for: medium)
             if medium.kind == .image { return StudioRequest(assetURL: url) }
@@ -2806,6 +2833,39 @@ private final class CutDesk: ObservableObject {
               try Data(contentsOf: movie) == bytes else {
             throw DeskError.selectionChanged
         }
+        // Native item/seek admission: simulate replacement after a user Play
+        // using the real local fixture. No synthetic clock or second Play tap.
+        // The separate Release upgrade exercises an actual composition failure.
+        let previewProject = first.project
+        let previewDraft = try Data(contentsOf: drafted)
+        first.installPreviewItem(AVPlayerItem(url:movie))
+        first.seek(to:0)
+        for _ in 0..<100 where first.seekPending {
+            try await Task.sleep(nanoseconds:50_000_000)
+        }
+        guard !first.seekPending else { throw DeskError.seekInProgress }
+        first.playPreview()
+        guard let playIntent=first.previewPlayIntent else {throw DeskError.selectionChanged}
+        first.player.pause() // internal decoder pause, not an explicit user Pause
+        first.installPreviewItem(AVPlayerItem(url:movie),preservingPlaybackIntent:true)
+        first.seek(to:600,resuming:playIntent)
+        for _ in 0..<100 {
+            if !first.seekPending, let tick=first.playheadTick(), tick>690 {break}
+            try await Task.sleep(nanoseconds:50_000_000)
+        }
+        guard !first.seekPending, let advanced=first.playheadTick(), advanced>690 else {throw DeskError.selectionChanged}
+        first.player.pause()
+        first.installPreviewItem(AVPlayerItem(url:movie),preservingPlaybackIntent:true)
+        first.seek(to:600,resuming:playIntent)
+        first.pausePreview() // explicit Pause must win over the queued callback
+        for _ in 0..<100 where first.seekPending {
+            try await Task.sleep(nanoseconds:50_000_000)
+        }
+        try await Task.sleep(nanoseconds:300_000_000)
+        guard !first.seekPending, first.previewPlayIntent==nil, first.player.rate==0,
+              let heldTick=first.playheadTick(), abs(heldTick-600)<=1,
+              first.project==previewProject, first.canUndo,
+              try Data(contentsOf:drafted)==previewDraft else {throw DeskError.selectionChanged}
         await first.undo(false)
         guard first.project == intent.pristine, first.canRedo else { throw DeskError.selectionChanged }
 
@@ -2875,7 +2935,7 @@ private final class CutDesk: ObservableObject {
               suspended.project.clips.count == 1, suspended.canUndo,
               FileManager.default.fileExists(atPath:suspendedDraft.path),
               try Data(contentsOf:MediaPipeline.mediaURL(for:staged)) == bytes else {throw DeskError.selectionChanged}
-        return "FIRST_IMPORT_FINAL_ADMISSION_V1: real prepared video deferred before draft write on lost foreground, staged bytes unchanged and explicit retry committed once. | FIRST_VIDEO_IMPORT_V1: generated video opens automatically in pristine Home workspace, exact source and one Undo; changed canvas retains review and explicit add."
+        return "PREVIEW_PLAY_INTENT_V1: actual replacement AVPlayerItem seeks, one explicit Play resumes clock, explicit Pause cancels queued resume, project and saved bytes unchanged. | FIRST_IMPORT_FINAL_ADMISSION_V1: real prepared video deferred before draft write on lost foreground, staged bytes unchanged and explicit retry committed once. | FIRST_VIDEO_IMPORT_V1: generated video opens automatically in pristine Home workspace, exact source and one Undo; changed canvas retains review and explicit add."
     }
 
     func markEmptyLaunchIfNeeded() {
@@ -3756,8 +3816,9 @@ struct EditorView: View {
             }
 #endif
         }
-        .onDisappear { desk.player.pause() }
+        .onDisappear { desk.pausePreview() }
         .onChange(of: scenePhase) { _, phase in
+            if phase != .active { desk.pausePreview() }
             if phase == .active {
                 desk.refreshBeatGuide(); desk.refreshMovieReceipts()
                 backgroundMovie.refresh()
@@ -3835,7 +3896,7 @@ struct EditorView: View {
                                    captions: showCaptions ? desk.captionTimeline : nil, style: captionStyle,
                                    seek: { seekTimeline($0) }, dismiss: { showFullscreenPreview = false },
                                    retryPreview:{Task{await desk.retryPreview()}}, playbackFailed: desk.previewFailed,
-                                   recoveringPreview: desk.recoveringPreview, zoom: $previewZoom)
+                                   recoveringPreview: desk.recoveringPreview, play: desk.playPreview, pause: desk.pausePreview, pendingPlay: desk.previewPlayIntent != nil, zoom: $previewZoom)
         }
         .onChange(of: desk.workspaceEpoch) { _, _ in
             showFullscreenPreview = false; showBeatWorkshop = false; previewZoom = .init()
@@ -4085,7 +4146,7 @@ struct EditorView: View {
 
     private var compactWorkspaceMenu: some View {
         Menu {
-            Button("Pause playback", systemImage: "pause.fill") { desk.player.pause() }
+            Button("Pause playback", systemImage: "pause.fill") { desk.pausePreview() }
             Button("Home", systemImage: "house") { openProjects(); returnHomeFromProjects() }
             Button("Projects", systemImage: "square.stack", action: openProjects)
             Button("Settings", systemImage: "gearshape") { showSettings = true }
@@ -4433,7 +4494,7 @@ struct EditorView: View {
               availableQuickTools(clip: clip, asset: asset).contains(item) else { return }
         switch item {
         case .trimDuration:
-            desk.player.pause()
+            desk.pausePreview()
             if asset.kind == .image { openInlineDuration(clip) }
             else { trimming = clip }
         case .split:
@@ -4444,13 +4505,13 @@ struct EditorView: View {
         case .framing:
             openFraming(clip,asset:asset)
         case .colorGrade:
-            desk.player.pause(); colorGradeRequest = ColorGradeRequest(clip: clip, asset: asset)
+            desk.pausePreview(); colorGradeRequest = ColorGradeRequest(clip: clip, asset: asset)
         case .videoEffects:
-            desk.player.pause(); timedEffectRequest = ColorGradeRequest(clip: clip, asset: asset)
+            desk.pausePreview(); timedEffectRequest = ColorGradeRequest(clip: clip, asset: asset)
         case .photoStudio:
             if asset.kind == .image || !desk.seekPending { studio = desk.studioRequest(for: clip) }
         case .audioMix:
-            desk.player.pause()
+            desk.pausePreview()
             inlineDurationPhoto = nil
             inlineVelocity = nil
             inlineAudioMix = AudioMixRequest(clip: clip, asset: asset)
@@ -4460,9 +4521,9 @@ struct EditorView: View {
         case .highlights: startAnalysis(.highlights)
         case .gameEvents: startAnalysis(.gameEvents)
         case .subjectCutout:
-            desk.player.pause();subjectRequest=VideoSubjectRequest(clip:clip,asset:asset)
+            desk.pausePreview();subjectRequest=VideoSubjectRequest(clip:clip,asset:asset)
         case .privacyMask:
-            desk.player.pause(); privacyMaskRequest = PrivacyMaskRequest(clip: clip, asset: asset)
+            desk.pausePreview(); privacyMaskRequest = PrivacyMaskRequest(clip: clip, asset: asset)
         }
     }
 
@@ -4480,7 +4541,7 @@ struct EditorView: View {
 
     private func openVelocity(_ clip: Clip, inline: Bool) {
         guard desk.selection == clip, velocityPlan(for: clip) != nil else { return }
-        desk.player.pause()
+        desk.pausePreview()
         if inline {
             inlineDurationPhoto = nil; inlineAudioMix = nil
             inlineVelocity = clip
@@ -5118,7 +5179,7 @@ struct EditorView: View {
             let captured=try desk.captureBackgroundMovie(style:style)
             // Pause playback, not the editor. The existing player and timeline
             // remain available for seeking/editing; the export owns a new graph.
-            desk.player.pause()
+            desk.pausePreview()
             let started=backgroundMovie.start(captured) {
                 desk.setBackgroundRenderActive(false)
                 fastCrop.resumeIfForeground()
@@ -5175,7 +5236,7 @@ struct EditorView: View {
                         .background(palette.mint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                 }.buttonStyle(.plain).accessibilityLabel("Add media from Photos, Files or Photo studio")
                 Button {
-                    desk.player.pause()
+                    desk.pausePreview()
                     studio = StudioRequest()
                 } label: {
                     Image(systemName: "camera.filters").foregroundStyle(palette.lavender)
@@ -5255,7 +5316,8 @@ struct EditorView: View {
                 EditorTransport(player: desk.player, durationTicks: desk.length,
                                 seekPending: desk.seekPending, compact: compactTransport,
                                 playbackFailed: desk.previewFailed, recoveringPreview: desk.recoveringPreview,
-                                seek: { seekTimeline($0) }, retryPreview: {Task{await desk.retryPreview()}})
+                                seek: { seekTimeline($0) }, retryPreview: {Task{await desk.retryPreview()}},
+                                play: desk.playPreview, pause: desk.pausePreview, pendingPlay: desk.previewPlayIntent != nil)
             }
             if showCaptionControls && !desk.captionTimeline.isEmpty { captionControls }
         }
@@ -5373,7 +5435,7 @@ struct EditorView: View {
             Button("Project media", systemImage: "film.stack") { mediaQuery = ""; showProjectMedia = true }
         }
         Button("Photo studio", systemImage: "camera.filters") {
-            desk.player.pause()
+            desk.pausePreview()
             studio = StudioRequest()
         }
     }
@@ -5478,7 +5540,7 @@ struct EditorView: View {
     }
 
     private func seekTimeline(_ ticks: Int64) {
-        desk.player.pause()
+        desk.pausePreview()
         desk.seek(to: ticks)
     }
 
@@ -5739,13 +5801,13 @@ struct EditorView: View {
             desk.note=DeskError.selectionChanged.localizedDescription
             return
         }
-        desk.player.pause()
+        desk.pausePreview()
         framing=FramingSheet(source:source)
     }
 
     private func openCropReview() {
         guard let review = desk.takeCropReview() else { return }
-        desk.player.pause()
+        desk.pausePreview()
         framing = FramingSheet(source:review.source,cropReview:review)
     }
 
@@ -5898,13 +5960,13 @@ struct EditorView: View {
         case .edit:
             if desk.asset(clip)?.kind == .image {
                 tool("Duration", icon: "timer") {
-                    desk.player.pause()
+                    desk.pausePreview()
                     if inlineControls { openInlineDuration(clip) }
                     else { durationPhoto = clip }
                 }
             } else {
                 tool("Trim", icon: "slider.horizontal.3") {
-                    desk.player.pause(); trimming = clip
+                    desk.pausePreview(); trimming = clip
                 }
             }
             if desk.asset(clip)?.kind != .image && !clip.reversed {
@@ -5992,25 +6054,25 @@ struct EditorView: View {
                 if desk.asset(clip)?.kind == .video {
                     tool("Subject cutout",icon:"person.crop.rectangle.badge.plus",accent:clip.subjectMatte == nil ? palette.lavender : palette.mint) {
                         if let asset=desk.asset(clip) {
-                            desk.player.pause();subjectRequest=VideoSubjectRequest(clip:clip,asset:asset)
+                            desk.pausePreview();subjectRequest=VideoSubjectRequest(clip:clip,asset:asset)
                         }
                     }.accessibilityHint("Select a foreground subject and replace its background with project media")
                     tool("Background repair", icon: "eraser", accent: clip.cleanPlate == nil ? palette.lavender : palette.mint) {
                         if let asset = desk.asset(clip) {
-                            desk.player.pause()
+                            desk.pausePreview()
                             cleanPlateRequest = PrivacyMaskRequest(clip: clip, asset: asset)
                         }
                     }.disabled(clip.subjectMatte != nil).accessibilityHint("Replace a static background region from a real clean source frame")
                 }
                 tool("Privacy mask", icon: "eye.slash", accent: clip.privacyMask == nil ? palette.lavender : palette.mint) {
                     if let asset = desk.asset(clip), asset.kind != .audio {
-                        desk.player.pause()
+                        desk.pausePreview()
                         privacyMaskRequest = PrivacyMaskRequest(clip: clip, asset: asset)
                     }
                 }.accessibilityHint("Blur, pixelate or cover a selected region; optionally track it locally")
                 tool("Green screen", icon: "person.crop.rectangle", accent: clip.chromaKey != nil ? palette.mint : palette.lavender) {
                     if let asset = desk.asset(clip), asset.kind != .audio {
-                        desk.player.pause()
+                        desk.pausePreview()
                         greenScreenRequest = GreenScreenRequest(clip: clip, asset: asset)
                     }
                 }.disabled(clip.hasPictureEffects || clip.subjectMatte != nil)
@@ -6021,7 +6083,7 @@ struct EditorView: View {
                 tool("Color grade", icon: "circle.lefthalf.filled",
                      accent: clip.colorGrade?.isNeutral == false ? palette.mint : palette.lavender) {
                     if let asset = desk.asset(clip), asset.kind != .audio {
-                        desk.player.pause()
+                        desk.pausePreview()
                         colorGradeRequest = ColorGradeRequest(clip: clip, asset: asset)
                     }
                 }.accessibilityHint("Review editable exposure, contrast, saturation, warmth and color looks")
@@ -6029,7 +6091,7 @@ struct EditorView: View {
                     tool("Video effects", icon: "sparkles",
                          accent: clip.hasPictureEffects ? palette.mint : palette.lavender) {
                         if let asset = desk.asset(clip), asset.kind != .audio {
-                            desk.player.pause()
+                            desk.pausePreview()
                             timedEffectRequest = ColorGradeRequest(clip: clip, asset: asset)
                         }
                     }.accessibilityHint("Source-timed glow, RGB split, camera shake and camera blur")
@@ -6053,7 +6115,7 @@ struct EditorView: View {
         case .ai:
             if let asset=desk.asset(clip),asset.kind == .video,!clip.reversed {
                 tool("Subject cutout",icon:"person.crop.rectangle.badge.plus",accent:palette.mint) {
-                    desk.player.pause();subjectRequest=VideoSubjectRequest(clip:clip,asset:asset)
+                    desk.pausePreview();subjectRequest=VideoSubjectRequest(clip:clip,asset:asset)
                 }
             }
             tool("Motion picks", icon: "film.stack", accent: palette.mint) {
@@ -6071,7 +6133,7 @@ struct EditorView: View {
         case .audio:
             tool("Mix", icon: "slider.horizontal.3", accent: palette.mint) {
                 if let asset = desk.asset(clip), asset.kind != .image, !clip.reversed {
-                    desk.player.pause()
+                    desk.pausePreview()
                     audioMixRequest = AudioMixRequest(clip: clip, asset: asset)
                 }
             }.accessibilityHint("Set volume, mute and clip-relative fades. Changes apply after review.")

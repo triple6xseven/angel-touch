@@ -57,10 +57,18 @@ final class FastCropReviewTests:XCTestCase {
         previous.tap()
         guard wait("Paired row not restored",{before.exists && after.exists && next.isEnabled && !previous.isEnabled}) else {return}
         guard wait("Excluded selection did not persist across review navigation",app:app,{include.exists && include.value as? String=="Excluded"}) else {return}
-        let done=app.navigationBars["Review crops"].buttons["Done"]
+        let done=app.buttons["fastcrop.review.close"]
         guard wait("Review close not reachable",app:app,{done.isHittable}) else {return}
         done.tap()
-        guard wait("Queue not restored after review",{review.exists && !before.exists}) else {return}
+        guard wait("Queue not restored after review",app:app,{review.exists && review.isHittable && !before.exists && !title.exists}) else {return}
+        // Repeat the same real presentation/dismissal without rebuilding the
+        // queue. The earlier failure left the review accessibility surface
+        // mounted after an actual Done tap.
+        review.tap()
+        guard wait("Second review did not mount",app:app,{done.isHittable && before.exists && after.exists}) else {return}
+        guard wait("Second review lost copy selection",app:app,{include.value as? String=="Excluded"}) else {return}
+        done.tap()
+        guard wait("Second review did not restore queue",app:app,{review.isHittable && !title.exists && !before.exists}) else {return}
         let save=app.buttons["fastcrop.save.selected"]
         guard wait("Excluded crop still offered for saving",{save.exists && !save.isEnabled}) else {return}
         for _ in 0..<4 where !row.isHittable { app.swipeUp() }
