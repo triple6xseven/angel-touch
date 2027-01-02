@@ -10,6 +10,7 @@ This directory records **measured comparisons**, not estimates of iPhone FPS. Ke
 | 2027-01-02 | `18df196` | Linux Release, 5 repeats, exact complete witness match | [Main vs performance core](records/20270102-release-main-vs-perf.json) |
 | 2027-01-02 | `35ad4b6` | Linux Release, 5 repeats, exact complete witness match; 737 Swift tests | [Backup validation and memory](records/20270102-release-backup.json) |
 | 2027-01-02 | `503913b` | Linux Release, 5 repeats, exact output and decoded PCM; 739 Swift tests | [Verified WAV file streaming](records/20270102-release-media-io.json) |
+| 2027-01-02 | `1e563fe` | Linux Release, 6 balanced pairs, all witnesses identical; 741 Swift tests | [Transition inspector](records/20270102-release-transition-inspector.json) |
 
 The historical first comparison was a one-shot, source-derived baseline inside a Swift host executable. The second performed five runs of each separately compiled revision. Do not mix Debug and Release timings or compare them to Simulator or physical-device performance. The log digests are receipts from those runs; the old logs are not included here.
 
@@ -26,6 +27,8 @@ Release medians from main to `18df196` (ms, same fixture/compiler):
 These are synthetic stress workloads, not general app speedups. The Jan 2 cloud environment observed Debian 13 (x86_64), AMD EPYC 9V74, nine available logical CPUs, no CPU pinning; shared-host contention is uncontrolled. Future records include non-identifying host attributes.
 
 Backup follow-up `18df196 → 35ad4b6` (Release, ms): manifest encoding 30.54 → 24.80, decoding 32.28 → 29.05; full synthetic preflight 53.99 → 55.84 (no measured speedup on this small fixture). Removing the eager flattened clip array avoids a **logical** 17,563,648-byte contiguous allocation at the 32,768-clip limit, based on the observed Linux Swift `MemoryLayout<Clip>.stride` of 536 bytes. This is not a measured RSS reduction or an iPhone memory figure. All metrics, including slowdowns/noise, are retained.
+
+Transition inspector follow-up `10e70a5 → 1e563fe` (Release, six balanced pairs, three inspector selections in the stress timeline): predecessor lookup 6.269 → 0.623 ms and maximum symmetric duration 134.257 → 4.496 ms. All output witnesses match; unrelated workload timing drift (including 58.90 → 62.97 ms backup preflight) is retained, not attributed to the inspector change.
 
 ## Reproduce a comparison
 
