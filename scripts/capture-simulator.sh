@@ -223,12 +223,17 @@ run_mounted_gestures() {
   grep -Ei 'testNativePinchTrimMoveAndUndo.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativeOptionalTaskDockKeepsEditorGeometryAndNotice.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   printf '%s\n' 'ACTIVITY_DOCK_UI_V1: actual XCTest opts in, checks stable add control geometry, hides and restores the unread notice, dismisses it, and opts out.' > "$OUT/Angel-native-activity-dock-tests.txt" || return 1
+  grep -Ei 'testNativeCommandPaletteTimecodeRecovery.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  printf '%s\n' 'COMMAND_PALETTE_RECOVERY_UI_V1: actual phone editor command search and keypad, invalid entry cancellation, settled valid seek, focus restoration/release and no edit history.' > "$OUT/Angel-native-command-palette-tests.txt" || return 1
   grep -Ei 'testNativeClipAdjustmentDetails.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   printf '%s\n' 'CLIP_ADJUSTMENT_UI_V1: actual XCTest opens exact edit count and details, closes without moving controls, and reaches clip actions. TIMELINE_FIND_UI_V1: actual Find command filters to the graded clip, displays the same active edits and reveals without creating history.' > "$OUT/Angel-native-adjustment-tests.txt" || return 1
   grep -Ei 'testNativeTransparentPhotoToolSwitches.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativeAdjustmentDragAcrossThemes.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativeCropCornerAndUndo.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativeMultiZoneSelectionReorderAndApply.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  grep -Ei 'testNativeFastPhotoMatteAndManualGuide.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  grep -Ei 'testNativeFastPhotoNoticePinAndExpiry.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
+  printf '%s\n' 'FAST_PHOTO_MATTE_UI_V1: actual visible manual crop, content guide snap, Undo and exact auto crop, direct notice scroll and landscape reachability. FAST_PHOTO_NOTICE_UI_V1: pinned notification survives the configured deadline and unpin expires without obstructing crop controls.' > "$OUT/Angel-native-fastphoto-matte-tests.txt" || return 1
   grep -Ei 'testNativeFastCropReviewNavigation.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativePlaylistFromFilteredSounds.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativeVideoEditorRealPhotoAndVideoImportReopen.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
@@ -238,7 +243,7 @@ run_mounted_gestures() {
   grep -Ei 'testNativePhotoPinchIsInspectionNotEditing.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativeExportStaysStableAndOpensOnFirstTapDuringPreview.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   printf '%s\n' 'PHOTO_PINCH_INSPECTION_UI_V1: actual Looks, Cutout Erase and Retouch pinch, pan and device rotation without creating edit history. PHOTO_EXPORT_STABLE_UI_V1: actual held preview, stable reachable Export and one tap opens result.' > "$OUT/Angel-native-photo-inspection-tests.txt" || return 1
-  printf '%s\n' 'REAL_PHOTOS_IMPORT_UI_V1: actual Photos picker selects photo and video, commits each and reopens after relaunch. FAST_CROP_START_UI_V1: real photo selected, no-border check remains mounted, completed queue discoverable after explicit close. PHOTO_PROJECT_SAVE_UI_V1: real Photo Studio from Projects saves rendered photo into new editable timeline. PHOTO_ROTATION_LAYOUT_UI_V1: real Rotate and Undo preserve inspector geometry and reachable controls.' > "$OUT/Angel-native-stabilization-tests.txt" || return 1
+  printf '%s\n' 'REAL_PHOTOS_IMPORT_UI_V1: actual Photos picker cancels twice without saving drafts, retries photo and video, commits exactly one draft per retry and reopens after relaunch. FAST_CROP_START_UI_V1: real photo selected, no-border check remains mounted, completed queue discoverable after explicit close. PHOTO_PROJECT_SAVE_UI_V1: real Photo Studio from Projects saves rendered photo into new editable timeline. PHOTO_ROTATION_LAYOUT_UI_V1: real Rotate and Undo preserve inspector geometry and reachable controls.' > "$OUT/Angel-native-stabilization-tests.txt" || return 1
   printf '%s\n' 'SOUND_PLAYLIST_BULK_UI_V1: actual XCTest filters an isolated three-sound library to two favorites, captures displayed sounds, creates a named playlist, clears favorite filter and verifies only the captured two remain.' > "$OUT/Angel-native-playlist-bulk-tests.txt" || return 1
   printf '%s\n' 'FAST_CROP_REVIEW_UI_V1: actual XCTest opens paired original/cropped previews, moves to original-only next row, skips missing input, returns to pair and closes without saving.' > "$OUT/Angel-native-fast-crop-review-tests.txt" || return 1
   printf '%s\n' 'MULTIZONE_GESTURE_UI_V1: actual XCTest selects four source windows, drags the fourth crop, reorders, removes, re-adds, applies and undoes once.' > "$OUT/Angel-native-multizone-tests.txt" || return 1
@@ -393,7 +398,7 @@ if not any("FAST_CROP_REVIEW_V1" in observation for observation in receipt.get("
     sys.exit("Fast crop actual before/after review fixture missing")
 if not any("FAST_CROP_COPY_SUBSET_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Fast crop exact selected-save receipt missing")
-for marker in ("CINEMATIC_LOOKS_V1", "MARKUP_PNG_V1", "MARKUP_CROP_V2", "PIXELSNAP_NESTED_V2", "QUICK_PHOTO_V1", "QUICK_PHOTO_TARGET_V1", "QUICK_PHOTO_COPY_QUEUE_V1", "CAMERA_PATH_V1", "BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "MULTIZONE_FOUR_V1", "MULTIZONE_REORDER_RENDER_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1", "PROJECT_SIZE_V1", "SEQUENCE_BACKUP_V1"):
+for marker in ("CINEMATIC_LOOKS_V1", "MARKUP_PNG_V1", "MARKUP_CROP_V2", "PIXELSNAP_NESTED_V2", "PIXELSNAP_DIM_HEADER_V1", "QUICK_PHOTO_V1", "QUICK_PHOTO_TARGET_V1", "QUICK_PHOTO_COPY_QUEUE_V1", "CAMERA_PATH_V1", "BACKGROUND_BLUR_V1", "PHOTO_STUDIO_SMART_CROP_V1", "MULTIZONE_FOUR_V1", "MULTIZONE_REORDER_RENDER_V1", "RETOUCH_V1", "MASK_REVEAL_V1", "FAST_CROP_REVERSIBLE_RENDER_V1", "PROJECT_SIZE_V1", "SEQUENCE_BACKUP_V1"):
     if not any(marker in observation for observation in receipt.get("observations", [])):
         sys.exit("Missing required photo integration proof: " + marker)
 print("Native render, retouch, background blur, Photo Studio crop and fast crop batch smoke receipts passed")
@@ -688,9 +693,11 @@ if not any("PRIVACY_DRAW_REGION_V1" in observation for observation in receipt.ge
     sys.exit("Direct raw privacy geometry proof missing")
 if not any("LONG_PRIVACY_TRACK_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Long privacy tracking proof missing")
+if not any("SOURCE_FRAME_PRIVACY_NOTICE_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Original-source privacy context proof missing")
 print("Native privacy smoke receipt passed")
 PYPRIVACY
-for name in Angel-privacy-before.png Angel-privacy-blur.png Angel-privacy-tracked-cover.png Angel-privacy-plate-source.png Angel-privacy-plate-cover.png Angel-privacy-anchor-before.png Angel-privacy-anchor-after.png Angel-privacy-drawn-cover.png Angel-privacy-long-tail.png; do
+for name in Angel-privacy-source-frame.png Angel-privacy-before.png Angel-privacy-blur.png Angel-privacy-tracked-cover.png Angel-privacy-plate-source.png Angel-privacy-plate-cover.png Angel-privacy-anchor-before.png Angel-privacy-anchor-after.png Angel-privacy-drawn-cover.png Angel-privacy-long-tail.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   file -b "$actual" | grep -q '^PNG image data,'

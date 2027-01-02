@@ -92,6 +92,9 @@ struct FastMarkup:View {
     @State private var sourceSize:EditingSize?
     @State private var viewports:[Int:MarkupViewport]=[:]
     @State private var manualCrop:PhotoEdit?
+    @State private var manualSnap:UnitRegion?
+    @State private var manualSnapToken=UUID()
+    @State private var manualSnapLoading=false
     @State private var manualIndex:Int?
     @State private var scanning=false
     @State private var scanProgress=""
@@ -125,6 +128,7 @@ struct FastMarkup:View {
     }
 
 #if DEBUG
+    init(qualificationCropSource:PickerOwnedFile) {items=[];localSources=[qualificationCropSource]}
     init(qualificationSources:[PickerOwnedFile],seed:MarkupDocument) {
         items=[];localSources=qualificationSources
         _activeTool=State(initialValue:.markup)
@@ -163,27 +167,40 @@ struct FastMarkup:View {
     }
 
     var body:some View {
-        VStack(spacing:6) {
-            header
-            GeometryReader { area in
-                if area.size.width>area.size.height && area.size.width>=560 {
-                    HStack(spacing:8) { statusPicture; ScrollView { controls }.frame(width:min(250,area.size.width*0.36)) }
-                } else {
-                    VStack(spacing:8) {
-                        statusPicture.frame(maxHeight:.infinity)
-                        ViewThatFits(in:.vertical) {
-                            controls.fixedSize(horizontal:false,vertical:true)
-                            ScrollView { controls }.frame(maxHeight:max(112,area.size.height*0.52))
+        GeometryReader { area in
+            if area.size.width>area.size.height && area.size.width>=680 {
+                // In landscape, let the photo use the entire available height.
+                // Keep all headers, tools and batch navigation in one reachable
+                // side panel instead of spending two full-width rows on chrome.
+                HStack(spacing:10) {
+                    AnyView(statusPicture).frame(maxWidth:.infinity,maxHeight:.infinity)
+                    VStack(spacing:6) {
+                        AnyView(header)
+                        ScrollView { AnyView(controls) }.frame(maxHeight:.infinity)
+                        AnyView(navigation)
+                    }.frame(width:min(350,max(280,area.size.width*0.42)))
+                }.padding(.horizontal,10)
+            } else {
+                VStack(spacing:6) {
+                    AnyView(header)
+                    GeometryReader { available in
+                        VStack(spacing:8) {
+                            AnyView(statusPicture).frame(maxHeight:.infinity)
+                            ViewThatFits(in:.vertical) {
+                                AnyView(controls).fixedSize(horizontal:false,vertical:true)
+                                ScrollView { AnyView(controls) }.frame(maxHeight:max(112,available.size.height*0.52))
+                            }
                         }
-                    }
+                    }.padding(.horizontal,10)
+                    AnyView(navigation)
                 }
-            }.padding(.horizontal,10)
-            navigation
+            }
         }.padding(.vertical,6)
             .foregroundStyle(.white).background(palette.ground.ignoresSafeArea())
             .tint(palette.mint).preferredColorScheme(.dark)
             .task(id:"\(index):\(retry)") { await openCurrent() }
             .task(id:requestedCutout) { await updateCutoutPreview() }
+            .task(id:manualSnapToken) { await scanManualGuide() }
             .onChange(of:loadedIndex) { _,_ in cutoutRetry += 1 }
             .onChange(of:doc.cutout) { _,style in
                 if let style { selectedCutout=style }
@@ -255,7 +272,7 @@ struct FastMarkup:View {
     @ViewBuilder private var picture:some View {
         if let preview,let sourceSize,!loading,loadedIndex==index {
             if let edit=manualCrop,manualIndex==index {
-                PhotoCropFrameCanvas(edit:edit,original:preview,sourceSize:sourceSize) { value in
+                PhotoCropFrameCanvas(edit:edit,original:preview,sourceSize:sourceSize,snapTarget:manualSnap) { value in
                     guard manualIndex==index else { return };manualCrop=value
                 }.id(index)
             } else if comparisonActive,let original=comparison.originalRecipe(for:loadingToken) {
@@ -324,10 +341,13 @@ struct FastMarkup:View {
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             } else if manualCrop != nil {
                 HStack(spacing:6) {
-                    Button("Cancel") {manualCrop=nil;manualIndex=nil}.frame(maxWidth:.infinity,minHeight:44)
+                    Button("Cancel") {manualCrop=nil;manualIndex=nil;manualSnapToken=UUID();manualSnap=nil;manualSnapLoading=false}.frame(maxWidth:.infinity,minHeight:44)
                     Button("Apply crop") {applyManualCrop()}.frame(maxWidth:.infinity,minHeight:44).foregroundStyle(palette.mint)
                 }.buttonStyle(.plain).font(.caption.bold())
                 Button("Reset frame") {var edit=PhotoEdit();edit.setUprightFreeCrop(.full);manualCrop=edit}.frame(minHeight:44)
+                Text(manualSnapLoading ? "Checking available border guides…" : manualSnap != nil ? "Drag any corner · snaps to detected borders" : "Drag any corner · snaps to image edges")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    .accessibilityIdentifier("fastphoto.manualGuide")
             } else {
                 HStack(spacing:4) {
                     ForEach(QuickPhotoTool.allCases,id:\.self) { mode in
@@ -375,10 +395,14 @@ struct FastMarkup:View {
     private var cropTools:some View {
         VStack(spacing:4) {
             HStack(spacing:6) {
-                Button {beginScan([index])} label:{Label("Auto crop",systemImage:"crop").frame(maxWidth:.infinity,minHeight:44)}.disabled(saving)
-                if count>1 { Button {beginScan(Array(0..<count))} label:{Label("Crop all",systemImage:"square.stack").frame(maxWidth:.infinity,minHeight:44)}.disabled(saving) }
-                Button {beginManualCrop()} label:{Image(systemName:"slider.horizontal.3").frame(width:44,height:44)}.accessibilityLabel("Adjust crop frame")
-            }.font(.caption.bold()).buttonStyle(.plain).disabled(scanning || originalEdited.contains(index))
+                Button {beginScan([index])} label:{Label("Auto crop",systemImage:"crop").frame(maxWidth:.infinity,minHeight:44)}.accessibilityIdentifier("fastphoto.autoCrop").disabled(saving)
+                Button {beginManualCrop()} label:{Label("Manual crop",systemImage:"crop").frame(maxWidth:.infinity,minHeight:44)}
+                    .accessibilityIdentifier("fastphoto.manualCrop").disabled(saving)
+            }.font(.caption.bold()).buttonStyle(.bordered).disabled(scanning || originalEdited.contains(index))
+            if count>1 {
+                Button {beginScan(Array(0..<count))} label:{Label("Crop all",systemImage:"square.stack").frame(maxWidth:.infinity,minHeight:44)}
+                    .buttonStyle(.bordered).disabled(saving || scanning || originalEdited.contains(index))
+            }
             HStack(spacing:6) {
                 Button {var d=doc;d.rotate(by:1);documents[index]=d;viewports[index]=MarkupViewport()} label:{Label("Rotate photo",systemImage:"rotate.right").frame(maxWidth:.infinity,minHeight:44)}
                 Button {if let turns=(viewports[index] ?? MarkupViewport()).snappedQuarterTurns {var d=doc;d.rotate(by:turns);documents[index]=d;viewports[index]=MarkupViewport()}} label:{Image(systemName:"checkmark.rectangle").frame(width:44,height:44)}.accessibilityLabel("Apply snapped rotation").disabled((viewports[index] ?? MarkupViewport()).snappedQuarterTurns == nil)
@@ -635,11 +659,25 @@ struct FastMarkup:View {
         guard !scanning,preview != nil else {return}
         var edit=PhotoEdit();edit.setUprightFreeCrop(doc.crop ?? .full)
         manualIndex=index;manualCrop=edit
+        manualSnap=nil;manualSnapLoading=true
+        manualSnapToken=UUID()
+    }
+    private func scanManualGuide() async {
+        guard let owner=manualIndex,manualCrop != nil else {return}
+        let token=manualSnapToken
+        defer {if manualSnapToken==token {manualSnapLoading=false}}
+        do {
+            let file=try await ownedFile(owner)
+            let guide=try await lab.border(file.url)
+            try Task.checkCancellation()
+            guard manualSnapToken==token,manualIndex==owner,index==owner else {return}
+            manualSnap=guide
+        } catch {}
     }
     private func applyManualCrop() {
         guard let edit=manualCrop,manualIndex==index else {return}
         var d=doc;d.setCrop(edit.freeCrop);documents[index]=d
-        manualIndex=nil;manualCrop=nil;viewports[index]=MarkupViewport()
+        manualIndex=nil;manualCrop=nil;manualSnapToken=UUID();manualSnap=nil;manualSnapLoading=false;viewports[index]=MarkupViewport()
     }
     private func beginScan(_ indices:[Int]) {
         guard !scanning,!saving,!loading,manualCrop==nil else {return}

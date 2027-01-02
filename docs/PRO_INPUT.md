@@ -2,7 +2,7 @@
 
 Open the timeline's ⌘ button for **Commands and shortcuts**. Type a command name or key into search. Tap the command to run it, or tap the key cap to change the binding. **Record from keyboard** listens for a chord only in the assignment sheet. The on-screen picker works without hardware. A conflict names the other command before reassignment. Removing a shortcut leaves the command accessible by touch. Restore one command or reset the complete layout. The app stores the map locally, separately from any draft or source.
 
-Connect a keyboard, mouse or trackpad through the operating system. There is no Bluetooth scanning, account or pairing permission inside the app. Tap the keyboard icon to the left of the ruler to focus timeline shortcuts. Escape releases timeline focus and discards buffered arrow steps. Text fields, shortcut recording and sheets handle Escape independently. Keyboard layouts, OS-reserved combinations, full keyboard access and pointer support vary by device. A physical acceptance pass is required before claiming wireless device compatibility.
+Pair a Bluetooth keyboard (or an iPad mouse or trackpad) in **Settings → Bluetooth**. On iPhone, follow [Apple’s AssistiveTouch pointer setup](https://support.apple.com/en-il/111775): enable AssistiveTouch in Accessibility settings and select your Bluetooth pointer in its Devices menu. Compatible wired devices can also be connected. Angel Touch uses the operating system’s keyboard and pointer input; there is no separate pairing menu or Bluetooth permission in the app. Tap the keyboard icon to the left of the ruler to focus timeline shortcuts. Escape releases timeline focus and discards buffered arrow steps. Text fields, shortcut recording and sheets handle Escape independently. Keyboard layouts, OS-reserved combinations, full keyboard access and pointer support vary by device. The same editing controls are available without external hardware. Individual peripheral and system gesture behavior can vary.
 
 | Action | Default shortcut |
 | --- | --- |
@@ -48,7 +48,7 @@ Choose **Editing**, **Markers**, **Audio**, **Review** or **My tools**. In **Cho
 
 **Hide tools** gives the current workspace more height by hiding the controls, the jog strip, the pinned panel and the hint. Tap the button in the ruler's left corner or use **⇧H** to restore them. The hide state is temporary. Neither hiding nor switching sets changes the selection, marker notes, work range or zoom. The optional compact track setting applies to regular layouts with standard text sizes. The timeline restores an offscreen selected clip when its interval moves with the same clip ID, including on Undo and Redo. Its playhead rounds to the same nearest 600 Hz tick as Split.
 
-The **iPad interaction fixture** exercises a 274-point pane, full width, a larger text setting, Russian controls, focus and restore, a moved clip at 64×, pointer clicks and keyboard control. Physical iPad, iPhone and the iPad app running on a Mac still need device checks. These changes do not create a native macOS target or change the project's window policy.
+The **iPad interaction fixture** exercises a 274-point pane, full width, a larger text setting, Russian controls, focus and restore, a moved clip at 64×, pointer clicks and keyboard control. Simulator keyboard and pointer events do not measure Bluetooth pairing, latency or compatibility across physical peripherals. These changes do not create a native macOS target or change the project's window policy.
 
 ## Work on a single highlighted clip
 

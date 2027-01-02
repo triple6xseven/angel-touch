@@ -170,3 +170,71 @@ extension PhotoEditTests {
         }
     }
 }
+
+extension PhotoEditTests {
+    func testManualBorderGuideSnapsOnlyDraggedEdgeAndCanRelease() throws {
+        let target=try XCTUnwrap(UnitRegion(x:0,y:0.25,width:1,height:0.75))
+        let drag=PhotoEdit.CropContactDelta(handle:.topLeft,dx:0,dy:0.24)
+        var edit=PhotoEdit()
+        edit.adjustCrop(contacts:[drag],width:400,height:800)
+        edit.snapCrop(contacts:[drag],width:400,height:800,detected:target,toleranceX:0.02,toleranceY:0.02)
+        XCTAssertEqual(edit.cropRect(width:400,height:800),PixelRect(x:0,y:200,width:400,height:600))
+        let far=PhotoEdit.CropContactDelta(handle:.topLeft,dx:0,dy:0.31)
+        edit=PhotoEdit();edit.adjustCrop(contacts:[far],width:400,height:800)
+        edit.snapCrop(contacts:[far],width:400,height:800,detected:target,toleranceX:0.02,toleranceY:0.02)
+        XCTAssertEqual(edit.cropRect(width:400,height:800)?.y,248)
+        let untouched=try XCTUnwrap(UnitRegion(x:0.015,y:0.24,width:0.96,height:0.7))
+        edit.setUprightFreeCrop(untouched)
+        edit.snapCrop(contacts:[drag],width:400,height:800,detected:target,toleranceX:0.02,toleranceY:0.02)
+        let snapped=try XCTUnwrap(edit.freeCrop)
+        XCTAssertEqual(snapped.x,untouched.x,accuracy:1e-12)
+        XCTAssertEqual(snapped.y,0.25,accuracy:1e-12)
+        XCTAssertEqual(snapped.x+snapped.width,untouched.x+untouched.width,accuracy:1e-12)
+        XCTAssertEqual(snapped.y+snapped.height,untouched.y+untouched.height,accuracy:1e-12)
+    }
+
+    func testManualBorderGuideIgnoresCancelledAndInvalidContacts() throws {
+        let target=try XCTUnwrap(UnitRegion(x:0,y:0.25,width:1,height:0.75))
+        var baseline=PhotoEdit()
+        baseline.setUprightFreeCrop(try XCTUnwrap(UnitRegion(x:0.2,y:0.24,width:0.6,height:0.66)))
+        let expected=baseline.cropRect(width:400,height:800)
+        let up=PhotoEdit.CropContactDelta(handle:.topLeft,dx:0,dy:-0.03)
+        let down=PhotoEdit.CropContactDelta(handle:.topRight,dx:0,dy:0.03)
+        let bad=PhotoEdit.CropContactDelta(handle:.topLeft,dx:.nan,dy:0.01)
+        for contacts in [[up,down],[down,up],[up,up],[bad]] {
+            var edit=baseline
+            edit.adjustCrop(contacts:contacts,width:400,height:800)
+            XCTAssertEqual(edit.cropRect(width:400,height:800),expected)
+            edit.snapCrop(contacts:contacts,width:400,height:800,detected:target,toleranceX:0.02,toleranceY:0.02)
+            XCTAssertEqual(edit.cropRect(width:400,height:800),expected)
+        }
+        // Both valid contacts moving the same edge still attract the guide.
+        let a=PhotoEdit.CropContactDelta(handle:.topLeft,dx:0,dy:0.005)
+        let b=PhotoEdit.CropContactDelta(handle:.topRight,dx:0,dy:0.005)
+        baseline.adjustCrop(contacts:[a,b],width:400,height:800)
+        baseline.snapCrop(contacts:[a,b],width:400,height:800,detected:target,toleranceX:0.02,toleranceY:0.02)
+        XCTAssertEqual(baseline.cropRect(width:400,height:800)?.y,200)
+    }
+
+    func testManualBorderGuideFollowsRotationAndMirror() throws {
+        let target=try XCTUnwrap(UnitRegion(x:0,y:0.25,width:1,height:0.75))
+        for turns in 0..<4 { for mirrored in [false,true] {
+            var edit=PhotoEdit(); edit.quarterTurns=turns;edit.mirrored=mirrored
+            var exact=edit;exact.setUprightFreeCrop(target)
+            let region=try XCTUnwrap(exact.cropRegion(width:400,height:800))
+            // Perturb exactly the interior guide edge, leave the other
+            // boundaries at the full image and choose corresponding contact.
+            let left=region.x>0,top=region.y>0
+            let right=region.x+region.width<0.999,bottom=region.y+region.height<0.999
+            let l=left ? region.x-0.01 : region.x
+            let t=top ? region.y-0.01 : region.y
+            let r=region.x+region.width+(right ? 0.01 : 0)
+            let b=region.y+region.height+(bottom ? 0.01 : 0)
+            edit.setFreeCrop(displayRegion:try XCTUnwrap(UnitRegion(x:l,y:t,width:r-l,height:b-t)))
+            let handle:PhotoEdit.CropHandle = right || bottom ? .bottomRight : .topLeft
+            let contact=PhotoEdit.CropContactDelta(handle:handle,dx:left || right ? 0.01 : 0,dy:top || bottom ? 0.01 : 0)
+            edit.snapCrop(contacts:[contact],width:400,height:800,detected:target,toleranceX:0.02,toleranceY:0.02)
+            XCTAssertEqual(edit.cropRect(width:400,height:800),exact.cropRect(width:400,height:800))
+        }}
+    }
+}

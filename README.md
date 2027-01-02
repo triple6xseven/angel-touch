@@ -2,11 +2,11 @@
 
 A native iPhone and iPad editor for local videos, photos and audio. Bring media into a project, keep the originals and choose which edits to apply. Editing works offline once your files are on the device. An iCloud or Files provider may need to download an original first.
 
-[Download latest release](https://github.com/triple6xseven/angel-touch/releases/latest) · [Verified build 292](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-292) · [Release verification](https://github.com/triple6xseven/angel-touch/actions/runs/53082112878) · [Roadmap](docs/ROADMAP.md)
+[Download latest release](https://github.com/triple6xseven/angel-touch/releases/latest) · [Verified build 306](https://github.com/triple6xseven/angel-touch/releases/tag/angel-build-306) · [Release verification](https://github.com/triple6xseven/angel-touch/actions/runs/53217821437) · [Roadmap](docs/ROADMAP.md)
 
 **In the editor.** Trim and retime clips, mask part of the picture, then export an MP4. For a still, select a subject, brush the edges and save a transparent PNG. The project keeps the originals. The landscape workspace has resizable panels, a compact preview and quick tools.
 
-**Verified reference release.** Angel Touch 0.3.29 (build 292) at [`08edfba`](https://github.com/triple6xseven/angel-touch/commit/08edfba2ce8afb64c227b37fd15dd9d6ac042595) passed [editing-core](https://github.com/triple6xseven/angel-touch/actions/runs/53082112878/job/164398987873), [native Simulator checks](https://github.com/triple6xseven/angel-touch/actions/runs/53082112878/job/164398985939), IPA round-trip integrity and publication. The run exercises 86 required markers, 11 passing media receipts and seven mounted UI tests. Examples: a 13.5-second variable-speed export retains its final audio; an independently decoded 41-frame picture prefix is repaired from the original edit graph to exactly 60 frames; four ruler/theme combinations support actual drag and Undo/Redo; four synchronized source regions are cropped, reordered, applied and undone on the mounted editor, with independent decoded MP4 and PNG color checks. These are controlled synthetic fixtures, not a physical-device performance benchmark.
+**Verified reference release.** Angel Touch 0.3.29 (build 306) at [`2f40e8f`](https://github.com/triple6xseven/angel-touch/commit/2f40e8f8f0d7ed829c2345583c4eea145e95993f) passed [editing-core](https://github.com/triple6xseven/angel-touch/actions/runs/53217821437/job/164801196595), [native Simulator checks](https://github.com/triple6xseven/angel-touch/actions/runs/53217821437/job/164801196446), IPA round-trip integrity and publication. The run exercises 112 required markers, 11 passing media receipts and 15 mounted UI tests. Examples: real Photos imports of video and stills, reopening a saved project after relaunch, photo pinch and pan, rotation, direct timeline trim and movement, and one-tap export during a pending preview. These controlled fixtures are not a physical-device performance benchmark or a guarantee for every old draft.
 
 ![Build 292 landscape editor with a floating tools panel and timeline](docs/evidence/build292-landscape-workspace.png)
 
@@ -22,10 +22,10 @@ A native iPhone and iPad editor for local videos, photos and audio. Bring media 
 
 ## Get the build
 
-Get the current unsigned IPA from [Releases](https://github.com/triple6xseven/angel-touch/releases/latest). For a reproducible installation example, the pinned [unsigned build 292 IPA](https://github.com/triple6xseven/angel-touch/releases/download/angel-build-292/Angel-Touch-unsigned.ipa) is for iOS 18+ arm64 and is 12,229,425 bytes. Compare that exact file with its [published checksum](https://github.com/triple6xseven/angel-touch/releases/download/angel-build-292/SHA256SUMS).
+Get the current unsigned IPA from [Releases](https://github.com/triple6xseven/angel-touch/releases/latest). For a reproducible installation example, the pinned [unsigned build 306 IPA](https://github.com/triple6xseven/angel-touch/releases/download/angel-build-306/Angel-Touch-unsigned.ipa) is for iOS 18+ arm64 and is 12,615,291 bytes. Compare that exact file with its [published checksum](https://github.com/triple6xseven/angel-touch/releases/download/angel-build-306/SHA256SUMS).
 
 ```text
-7142801070c71015f106f9c13cfb46611c92afcbb6427473156d2eadba3c2eef
+e282bf3d184f41fbf311d21bb0dc7c719cff01532ca76af65377c4daa38b683e
 ```
 
 Use local signing with your own Apple account. Keep the same signing identity and bundle ID (`io.github.triple6xseven.zxctouch`) when updating. An older installation using the separate `angeltouch` identifier has its own data container. Back up important drafts before removing any installation. The [release list](https://github.com/triple6xseven/angel-touch/releases) and [AltStore Classic source](https://github.com/triple6xseven/angel-touch/releases/latest/download/altstore-source.json) follow subsequent releases.
@@ -38,6 +38,8 @@ Use local signing with your own Apple account. Keep the same signing identity an
 4. Adjust gain, mute and fades per clip. Change forward playback with constant rates, stepped velocity sections or Smooth Join. A freeze frame inserts a still at a supported boundary and shifts all lanes to keep them aligned.
 5. Import local audio into the sound shelf from Files, audition it, favorite it or insert an independent copy into the active timeline. Audition is foreground-only.
 6. Export a clean or captioned MP4. For a separate soundtrack choose M4A. For a clean frame pause and export PNG, up to 1920 pixels on the longest edge. Share completed files to keep them.
+
+For touch, hardware keyboards, mice and trackpads (including Bluetooth devices paired in system Settings), see [Editing controls and shortcuts](docs/PRO_INPUT.md).
 
 ### Picture tools
 
