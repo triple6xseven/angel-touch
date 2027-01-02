@@ -54,6 +54,7 @@ final class BackgroundMovieQueue: ObservableObject {
     private var files: ExportMovieFiles?
     private var operation: Task<Void, Never>?
     private var onDrained: (() -> Void)?
+    private var previewDrain: Task<Void, Never>?
     private var background: UIBackgroundTaskIdentifier = .invalid
     private var cancellationReason: String?
 
@@ -155,7 +156,8 @@ final class BackgroundMovieQueue: ObservableObject {
     /// The editor owns the existing foreground-export / Fast Crop exclusion.
     /// Hold its callback across the entire batch, including pauses.
     @discardableResult
-    func start(_ snapshot: BackgroundExportSnapshot, onFinished: (() -> Void)? = nil) -> Bool {
+    func start(_ snapshot: BackgroundExportSnapshot, afterPreviewDrain drain: Task<Void, Never>? = nil,
+               onFinished: (() -> Void)? = nil) -> Bool {
         guard !running else { return false }
         guard !needsRecovery else {
             issue = "Open Background exports to recover the queue before submitting a movie."
@@ -173,6 +175,7 @@ final class BackgroundMovieQueue: ObservableObject {
             running = true
             cancellationReason = nil
             onDrained = onFinished
+            previewDrain = drain
             phase = .preparing
             active = snapshot
             operation = Task { [self] in
@@ -196,7 +199,7 @@ final class BackgroundMovieQueue: ObservableObject {
             return true
         }
         guard admitCapture(snapshot, identity: identity, presets: requested) else { return false }
-        return resume(onFinished: onFinished)
+        return resume(afterPreviewDrain: drain, onFinished: onFinished)
     }
 
     private func admitCapture(_ snapshot: BackgroundExportSnapshot, identity: Data,
@@ -214,9 +217,10 @@ final class BackgroundMovieQueue: ObservableObject {
     /// Host handoff for a previously staged batch. Called only after the
     /// editor has acquired the same resources as the standard Start action.
     @discardableResult
-    func resume(onFinished: (() -> Void)? = nil) -> Bool {
+    func resume(afterPreviewDrain drain: Task<Void, Never>? = nil, onFinished: (() -> Void)? = nil) -> Bool {
         guard !running, !state.paused, jobs.contains(where: { $0.status.queued }) else { return false }
         onDrained = onFinished
+        previewDrain = drain
         running = true
         schedule()
         return running
@@ -490,6 +494,13 @@ final class BackgroundMovieQueue: ObservableObject {
 #if DEBUG
             debugFailureDiagnostic = nil
             debugCompletedNativeDecodeRecovery = nil
+#endif
+            // Cancellation is only a request. Do not prepare a new graph while
+            // a previously cancelled private preview still owns media resources.
+            await previewDrain?.value
+            previewDrain = nil
+            try Task.checkCancellation()
+#if DEBUG
             if let debugSnapshot { await debugSnapshot(job.snapshot) }
 #endif
             try Task.checkCancellation()
@@ -565,6 +576,7 @@ final class BackgroundMovieQueue: ObservableObject {
 
     private func releaseLane() {
         running = false
+        previewDrain = nil
         let finished = onDrained
         onDrained = nil
         finished?()

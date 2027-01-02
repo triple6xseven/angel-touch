@@ -624,7 +624,7 @@ for marker in ("FRAMING_ADMISSION_V1","FRAMING_SNAPSHOT_V1","FRAMING_CANVAS_PRES
     if not any(marker in observation for observation in receipt.get("observations", [])):
         sys.exit("Framing admission and Undo proof missing: " + marker)
 if not all(any(marker in observation for observation in receipt.get("observations", []))
-           for marker in ("EXPORT_RESUME_HOST_V1", "FOREGROUND_EXPORT_PLAYHEAD_V1")):
+           for marker in ("EXPORT_RESUME_HOST_V1", "FOREGROUND_EXPORT_PLAYHEAD_V1", "BACKGROUND_EXPORT_PREVIEW_DRAIN_V1")):
     sys.exit("Explicit staged export host proof missing")
 if not any("BACKGROUND_MOVIE_SNAPSHOT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Background movie snapshot native fixture missing")

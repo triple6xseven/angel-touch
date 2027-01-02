@@ -258,7 +258,7 @@ private final class CutDesk: ObservableObject {
               !crops.running, !crops.saving, queue.ready, !queue.running, !queue.state.paused,
               queue.jobs.contains(where: { $0.status.queued }) else { return false }
         pausePreview()
-        let started = queue.resume { [weak self,weak crops] in
+        let started = queue.resume(afterPreviewDrain: compatibilityTask) { [weak self,weak crops] in
             self?.setBackgroundRenderActive(false)
             crops?.resumeIfForeground()
         }
@@ -266,6 +266,24 @@ private final class CutDesk: ObservableObject {
         return started
     }
 
+
+    @discardableResult
+    func startBackgroundMovie(_ queue: BackgroundMovieQueue, crops: FastCropController,
+                              style: CaptionBurnStyle?) throws -> Bool {
+        guard !queue.running, !crops.running, !crops.saving else {
+            throw BackgroundExportSnapshot.Issue.busy
+        }
+        let captured = try captureBackgroundMovie(style: style)
+        pausePreview()
+        let started = queue.start(captured, afterPreviewDrain: compatibilityTask) { [weak self, weak crops] in
+            self?.setBackgroundRenderActive(false)
+            crops?.resumeIfForeground()
+        }
+        // The queue claims its lane synchronously; its first graph waits for
+        // the captured private task to exit, without locking the editor UI.
+        if started { setBackgroundRenderActive(true) }
+        return started
+    }
 
     func captureBackgroundMovie(style:CaptionBurnStyle?=nil)throws -> BackgroundExportSnapshot {
         guard isProjectOpen else { throw BackgroundExportSnapshot.Issue.empty }
@@ -2691,19 +2709,59 @@ private final class CutDesk: ObservableObject {
         await test.setCanvas(width:320,height:180)
         guard let source=test.project.assets.first else { throw DeskError.empty }
         let url=try MediaPipeline.mediaURL(for:source),bytes=try Data(contentsOf:url)
-        let captured=try test.captureBackgroundMovie()
+        let expectedProject = test.project
+        var admitted: BackgroundExportSnapshot?
+        let crops = FastCropController()
+        var releaseRepair: CheckedContinuation<Void, Never>?
+        defer {
+            releaseRepair?.resume()
+            test.debugCompatibilityBarrier = nil
+        }
+        // Model a native renderer that must finish draining after cancellation.
+        // Keep the actual authored item and notification/recovery path.
+        func holdRepair() async throws -> AVPlayerItem {
+            test.cancelCompatiblePreview()
+            await test.compatibilityTask?.value
+            guard let graph = test.prepared, MediaPipeline.canRenderCompatiblePreview(graph)
+            else { throw DeskError.selectionChanged }
+            test.debugCompatibilityBarrier = {
+                await withCheckedContinuation { releaseRepair = $0 }
+            }
+            let item = graph.makePlayerItem()
+            test.installPreviewItem(item)
+            test.previewPlaybackFailed(item)
+            for _ in 0..<100 where releaseRepair == nil {
+                try await Task.sleep(nanoseconds:50_000_000)
+            }
+            guard releaseRepair != nil, test.recoveringPreview, test.busy == nil
+            else { throw DeskError.selectionChanged }
+            return item
+        }
+        var preparations = 0
         var edited=false
         queue.debugSnapshot = { snapshot in
-            guard queue.running,test.busy==nil,snapshot==captured else { return }
+            preparations += 1
+            guard queue.running,test.busy==nil,snapshot==admitted else { return }
             await test.setCanvas(width:360,height:200)
             edited=test.busy==nil && test.project.canvasWidth==360 && !test.matchesBackgroundMovie(snapshot)
         }
-        test.setBackgroundRenderActive(true)
-        queue.start(captured)
+        let failedStart = try await holdRepair()
+        guard try test.startBackgroundMovie(queue,crops:crops,style:nil),
+              test.backgroundRenderActive,queue.running,queue.phase == .preparing,
+              let captured = queue.active, captured.project == expectedProject,
+              test.compatibilityTask?.isCancelled == true else { throw DeskError.selectionChanged }
+        admitted = captured
+        // Give the worker a scheduling turn. Without the drain dependency it
+        // enters the actual pre-preparation hook while the old repair is held.
+        try await Task.sleep(nanoseconds:150_000_000)
+        guard preparations == 0,queue.running,test.busy == nil,
+              test.player.currentItem === failedStart, test.recoveringPreview,
+              test.project == captured.project else { throw DeskError.selectionChanged }
+        releaseRepair?.resume(); releaseRepair = nil
         await queue.waitForCurrent()
-        test.setBackgroundRenderActive(false)
-        queue.debugSnapshot=nil
-        guard edited,queue.issue==nil,queue.receipts.count==1,let receipt=queue.receipts.first,
+        test.debugCompatibilityBarrier = nil
+        guard preparations == 1,edited,!test.backgroundRenderActive,queue.issue==nil,
+              queue.receipts.count==1,let receipt=queue.receipts.first,
               receipt.snapshot==captured,test.project.canvasWidth==360,
               !test.matchesBackgroundMovie(receipt.snapshot),
               try Data(contentsOf:url)==bytes else {
@@ -2719,16 +2777,30 @@ private final class CutDesk: ObservableObject {
         let variant = try ExportPreset(name:"Small variant",width:320,height:320)
         guard queue.enqueue(captured,presets:[variant]), !queue.running,
               queue.jobs.filter({ $0.status.queued }).count == 1 else { throw DeskError.selectionChanged }
-        let crops = FastCropController()
         let staged = queue.jobs
+        queue.debugSnapshot = { _ in preparations += 1 }
+        let failedResume = try await holdRepair()
         guard !test.resumeStagedMovies(queue,crops:crops,foreground:false), queue.jobs == staged,
-              test.resumeStagedMovies(queue,crops:crops,foreground:true), test.backgroundRenderActive
+              test.resumeStagedMovies(queue,crops:crops,foreground:true), test.backgroundRenderActive,
+              test.compatibilityTask?.isCancelled == true,
+              !test.resumeStagedMovies(queue,crops:crops,foreground:true)
         else { throw DeskError.selectionChanged }
+        try await Task.sleep(nanoseconds:150_000_000)
+        guard preparations == 1,queue.running,queue.phase == .preparing,test.busy == nil,
+              test.player.currentItem === failedResume, test.recoveringPreview
+        else { throw DeskError.selectionChanged }
+        releaseRepair?.resume(); releaseRepair = nil
         await queue.waitForCurrent()
-        guard !queue.running,!test.backgroundRenderActive,queue.issue == nil,
+        test.debugCompatibilityBarrier = nil
+        queue.debugSnapshot=nil
+        guard preparations == 2,!queue.running,!test.backgroundRenderActive,queue.issue == nil,
+              !test.recoveringPreview,test.player.currentItem === failedResume,
               queue.receipts.count == 2,queue.receipts.allSatisfy({ $0.snapshot == captured }),
               test.project.canvasWidth == 360,try Data(contentsOf:url) == bytes
         else { throw NSError(domain:"Angel.BackgroundMovieSmoke",code:2,userInfo:[NSLocalizedDescriptionKey:queue.issue ?? "Staged export host failed."]) }
+        // Restore a usable preview through the ordinary retry path before
+        // exercising the independent foreground-export playhead contract.
+        await test.retryPreview()
         // A foreground export temporarily releases the decoder. Confirm a
         // real restored seek ends on the paused playhead without editing.
         let savedProject=test.project
@@ -2745,7 +2817,7 @@ private final class CutDesk: ObservableObject {
         }
         guard !test.seekPending,test.playheadTick()==tick,test.project==savedProject,
               test.movieExports.count==1,try Data(contentsOf:url)==bytes else {throw DeskError.seekInProgress}
-        return "FOREGROUND_EXPORT_PLAYHEAD_V1: actual small foreground movie restores paused tick 720 and keeps the project/source unchanged. | EXPORT_RESUME_HOST_V1: explicit staged job starts once with old sequence snapshot; unavailable foreground rejects without mutation; render lease released. | BACKGROUND_MOVIE_SNAPSHOT_V1: actual independent 320×180 MP4 rendered while a real editor canvas edit to 360×200 succeeded, earlier snapshot receipt classified correctly, source bytes unchanged. No preview item replaced by export."
+        return "BACKGROUND_EXPORT_PREVIEW_DRAIN_V1: actual new and staged queue jobs wait for cancelled item-scoped recovery to exit before media preparation; editor remains accessible, duplicate resume rejected, two verified outputs, no stale preview. | FOREGROUND_EXPORT_PLAYHEAD_V1: actual small foreground movie restores paused tick 720 and keeps the project/source unchanged. | EXPORT_RESUME_HOST_V1: explicit staged job starts once with old sequence snapshot; unavailable foreground rejects without mutation; render lease released. | BACKGROUND_MOVIE_SNAPSHOT_V1: actual independent 320×180 MP4 rendered while a real editor canvas edit to 360×200 succeeded, earlier snapshot receipt classified correctly, source bytes unchanged. No preview item replaced by export."
     }
 
     func debugBackgroundImport() async throws -> String {
@@ -5305,15 +5377,7 @@ struct EditorView: View {
             desk.note="Finish the current media job before starting another.";return
         }
         do {
-            let captured=try desk.captureBackgroundMovie(style:style)
-            // Pause playback, not the editor. The existing player and timeline
-            // remain available for seeking/editing; the export owns a new graph.
-            desk.pausePreview()
-            let started=backgroundMovie.start(captured) {
-                desk.setBackgroundRenderActive(false)
-                fastCrop.resumeIfForeground()
-            }
-            if started { desk.setBackgroundRenderActive(true) }
+            try desk.startBackgroundMovie(backgroundMovie, crops: fastCrop, style: style)
         } catch { desk.note=error.localizedDescription }
     }
 
