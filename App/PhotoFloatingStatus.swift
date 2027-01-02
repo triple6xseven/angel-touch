@@ -22,7 +22,11 @@ struct PhotoNoticeBubble: View {
     @AppStorage("angel.notice.autoHide") private var autoHide = true
     @AppStorage("angel.notice.seconds") private var seconds = 10
     @State private var pinned = false
-    @State private var reading = false
+    // SwiftUI resets gesture state on cancellation as well as a normal end.
+    @GestureState private var reading = false
+#if DEBUG
+    @State private var observedScrollOffset = 0
+#endif
     @State private var countdown = UUID()
     @State private var appeared = false
 
@@ -45,10 +49,18 @@ struct PhotoNoticeBubble: View {
                     Text(message).font(.caption.weight(.semibold))
                         .fixedSize(horizontal:true,vertical:false)
                         .accessibilityIdentifier("photo.notice.text")
+#if DEBUG
+                        .accessibilityValue(String(observedScrollOffset))
+#endif
                 }
+                .accessibilityIdentifier("photo.notice.scroll")
+#if DEBUG
+                .onScrollGeometryChange(for: Int.self) { geometry in
+                    Int(max(0, geometry.visibleRect.minX).rounded())
+                } action: { _, offset in observedScrollOffset = offset }
+#endif
                 .simultaneousGesture(DragGesture(minimumDistance:3)
-                    .onChanged { _ in if !reading { reading=true } }
-                    .onEnded { _ in reading=false;countdown=UUID() })
+                    .updating($reading) { _, flag, _ in flag = true })
                 .onTapGesture { pinned.toggle();countdown=UUID() }
                 .accessibilityHint("Swipe to read. Tap to keep the notification.")
                 Button { pinned.toggle();countdown=UUID() } label:{
@@ -75,7 +87,7 @@ struct PhotoNoticeBubble: View {
         .onAppear {
             withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.7)) { appeared = true }
         }
-        .onChange(of: message) { _, _ in pinned=false;reading=false;countdown=UUID() }
+        .onChange(of: message) { _, _ in pinned=false;countdown=UUID() }
         .task(id:TimerKey(message:message,autoHide:autoHide,seconds:seconds,paused:pinned||reading,countdown:countdown)) {
             guard autoHide,!pinned,!reading else {return}
             do {try await Task.sleep(nanoseconds:UInt64(max(3,min(120,seconds)))*1_000_000_000)}

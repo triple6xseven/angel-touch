@@ -35,9 +35,23 @@ final class FastPhotoMatteTests:XCTestCase {
         auto.tap()
         let notice=app.descendants(matching:.any)["photo.notice.text"]
         guard wait("Auto crop did not report an actual change",app:app,{notice.exists && notice.label.contains("1 changed")}) else {return}
-        // Direct scrolling must not open a second presentation.
-        notice.swipeLeft()
-        guard wait("Cropping controls lost reachability under notice",app:app,{manual.isHittable && auto.isHittable}) else {return}
+        // Real horizontal travel (not merely an accepted swipe), then return.
+        // Use the visible scroll viewport, not the oversized text's frame.
+        let scroll=app.scrollViews["photo.notice.scroll"]
+        guard wait("Notification scroll viewport missing",app:app,{
+            scroll.isHittable && Int(notice.value as? String ?? "") != nil
+        }),let initial=Int(notice.value as? String ?? "") else {return}
+        let left=scroll.coordinate(withNormalizedOffset:CGVector(dx:0.2,dy:0.5))
+        let right=scroll.coordinate(withNormalizedOffset:CGVector(dx:0.8,dy:0.5))
+        right.press(forDuration:0.05,thenDragTo:left)
+        guard wait("Notification did not actually scroll left",app:app,{
+            (Int(notice.value as? String ?? "") ?? initial) >= initial+12 && manual.isHittable && auto.isHittable
+        }) else {return}
+        let travelled=Int(notice.value as? String ?? "") ?? initial
+        left.press(forDuration:0.05,thenDragTo:right)
+        guard wait("Notification did not actually scroll back",app:app,{
+            (Int(notice.value as? String ?? "") ?? travelled) <= travelled-12 && manual.isHittable && auto.isHittable
+        }) else {return}
         app.buttons["Dismiss notification"].tap()
         manual.tap()
         guard wait("Automatic crop is not exact",app:app,{crop.value as? String=="0,136,300,374"}) else {return}
