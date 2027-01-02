@@ -1,0 +1,44 @@
+{
+  "base": "35ad4b66d5f48268423b6e52e8a1231a55978bf2",
+  "configuration": "release",
+  "copied_sha256": "bfadab9f1dcd3cfdeed254cafd43949807c43b7ec69eea8b39ead15598dad9d3",
+  "exact_output_match": true,
+  "exact_pcm_match": true,
+  "file_bytes": 67108910,
+  "fixture": "generated mono 48 kHz 16-bit PCM, no music",
+  "head": "503913b1f805ecab6308cd5d8981b4fc4c0ce547",
+  "host": [
+    "kernel_arch=Linux x86_64",
+    "logical_cpus=9",
+    "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"",
+    "model name\t: AMD EPYC 9V74 80-Core Processor",
+    "filesystem=overlayfs"
+  ],
+  "jobs": "4",
+  "metrics": {
+    "wave_tag_verified_copy": {
+      "base_median_ms": 90.466177,
+      "base_samples_ms": [
+        72.780045,
+        74.481088,
+        173.895324,
+        108.018007,
+        90.466177
+      ],
+      "head_median_ms": 46.582682,
+      "head_samples_ms": [
+        45.249328,
+        46.12632,
+        47.329072,
+        48.842979,
+        46.582682
+      ]
+    }
+  },
+  "pcm_sha256": "ff6d0123a7c6a339d59aa3e3adf61bf19862090124d144db3bdb911413a23d7e",
+  "repeats": "5",
+  "source_sha256": "6cf98b20f727345a76a0f52b413bea1df35cdf31daf9fb45f4c33e451744cfc2",
+  "source_unchanged": true,
+  "toolchain": "Swift version 6.2.4 (swift-6.2.4-RELEASE)\nTarget: x86_64-unknown-linux-gnu",
+  "unit": "milliseconds"
+}

@@ -27,6 +27,8 @@ record = {
                     "base_median_ms": statistics.median(a), "head_median_ms": statistics.median(right[k])}
                 for k, a in sorted(left.items())}
 }
+if (folder / "host.txt").is_file():
+    record["host"] = (folder / "host.txt").read_text().splitlines()
 with (folder / "result.json").open("x") as handle:
     json.dump(record, handle, indent=2, sort_keys=True)
     handle.write("\n")

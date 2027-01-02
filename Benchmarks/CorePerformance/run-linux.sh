@@ -20,6 +20,13 @@ cleanup() {
 }
 trap cleanup EXIT
 swift --version > "$output/toolchain.txt"
+# Record only performance-relevant host attributes, not hostnames or paths.
+{
+  printf 'kernel_arch='; uname -sm
+  printf 'logical_cpus='; nproc
+  if [[ -r /etc/os-release ]]; then grep '^PRETTY_NAME=' /etc/os-release || true; fi
+  if [[ -r /proc/cpuinfo ]]; then grep -m1 '^model name' /proc/cpuinfo || true; fi
+} > "$output/host.txt"
 printf 'base=%s\nhead=%s\nconfiguration=%s\nrepeats=%s\njobs=%s\n' "$base" "$head" "$config" "$repeats" "$jobs" > "$output/identity.txt"
 for label in base head; do
   commit="$base"; [[ "$label" == base ]] || commit="$head"
