@@ -1,0 +1,212 @@
+{
+  "base": "2f40e8f8f0d7ed829c2345583c4eea145e95993f",
+  "configuration": "release",
+  "exact_witness_match": true,
+  "fixture_sha256": "0367660be0174e41159a924c75072cf434535f4844438bcdaafef464d2b1953c",
+  "head": "18df1967f4a4ce438352ab0d8a34745649298cf9",
+  "jobs": "4",
+  "metrics": {
+    "backup_preflight": {
+      "base_median_ms": 1090.489451,
+      "base_samples_ms": [
+        1114.951717,
+        1037.294848,
+        1039.941407,
+        1130.81004,
+        1090.489451
+      ],
+      "head_median_ms": 66.925907,
+      "head_samples_ms": [
+        101.312304,
+        71.665981,
+        62.100589,
+        60.590423,
+        66.925907
+      ]
+    },
+    "beat_pulse": {
+      "base_median_ms": 6.300774,
+      "base_samples_ms": [
+        6.300774,
+        6.099109,
+        6.209185,
+        6.350969,
+        6.427045
+      ],
+      "head_median_ms": 5.918098,
+      "head_samples_ms": [
+        5.918098,
+        4.122222,
+        5.943415,
+        3.269896,
+        6.067432
+      ]
+    },
+    "beat_silence": {
+      "base_median_ms": 4.821054,
+      "base_samples_ms": [
+        4.942717,
+        4.821054,
+        4.609084,
+        4.607282,
+        5.091151
+      ],
+      "head_median_ms": 0.148423,
+      "head_samples_ms": [
+        0.207703,
+        0.131458,
+        0.131378,
+        0.148423,
+        0.166441
+      ]
+    },
+    "beat_tone": {
+      "base_median_ms": 5.330521,
+      "base_samples_ms": [
+        5.436541,
+        7.551459,
+        5.330521,
+        5.046784,
+        4.774003
+      ],
+      "head_median_ms": 0.135203,
+      "head_samples_ms": [
+        0.135594,
+        0.131208,
+        0.130827,
+        0.135203,
+        3.373743
+      ]
+    },
+    "document_decode": {
+      "base_median_ms": 347.670846,
+      "base_samples_ms": [
+        347.670846,
+        344.016982,
+        332.804088,
+        360.641131,
+        374.354093
+      ],
+      "head_median_ms": 28.154351,
+      "head_samples_ms": [
+        26.287448,
+        29.519207,
+        29.942055,
+        27.975792,
+        28.154351
+      ]
+    },
+    "document_encode": {
+      "base_median_ms": 364.723672,
+      "base_samples_ms": [
+        374.021782,
+        364.723672,
+        350.498429,
+        364.638705,
+        403.534446
+      ],
+      "head_median_ms": 25.281642,
+      "head_samples_ms": [
+        25.281642,
+        22.426581,
+        27.251801,
+        23.077191,
+        30.425493
+      ]
+    },
+    "document_validate": {
+      "base_median_ms": 169.705256,
+      "base_samples_ms": [
+        173.112775,
+        169.705256,
+        170.247859,
+        166.039022,
+        160.59
+      ],
+      "head_median_ms": 6.445642,
+      "head_samples_ms": [
+        6.445642,
+        6.582448,
+        6.697101,
+        5.02402,
+        4.977831
+      ]
+    },
+    "manifest_decode": {
+      "base_median_ms": 675.917129,
+      "base_samples_ms": [
+        670.533512,
+        675.917129,
+        681.813028,
+        647.225271,
+        679.075354
+      ],
+      "head_median_ms": 43.974597,
+      "head_samples_ms": [
+        76.111154,
+        43.974597,
+        39.963289,
+        35.084812,
+        57.802198
+      ]
+    },
+    "manifest_encode": {
+      "base_median_ms": 768.560291,
+      "base_samples_ms": [
+        676.352051,
+        707.00649,
+        780.260046,
+        788.8783,
+        768.560291
+      ],
+      "head_median_ms": 46.374855,
+      "head_samples_ms": [
+        68.59242,
+        46.374855,
+        46.249545,
+        58.650375,
+        37.198908
+      ]
+    },
+    "transition_prune": {
+      "base_median_ms": 1512.885837,
+      "base_samples_ms": [
+        1772.282181,
+        1464.070815,
+        1512.885837,
+        1543.270506,
+        1508.297571
+      ],
+      "head_median_ms": 1.677717,
+      "head_samples_ms": [
+        1.191615,
+        1.677717,
+        1.791489,
+        1.447661,
+        1.704508
+      ]
+    },
+    "velocity_guide": {
+      "base_median_ms": 0.575607,
+      "base_samples_ms": [
+        0.613234,
+        0.601556,
+        0.55789,
+        0.575607,
+        0.565663
+      ],
+      "head_median_ms": 0.005769,
+      "head_samples_ms": [
+        0.01317,
+        0.005818,
+        0.005769,
+        0.005758,
+        0.005758
+      ]
+    }
+  },
+  "repeats": "5",
+  "toolchain": "Swift version 6.2.4 (swift-6.2.4-RELEASE)\nTarget: x86_64-unknown-linux-gnu",
+  "unit": "milliseconds",
+  "witness_sha256": "0b7d82738202c2ac965547e43d23600fdef00a61eeb167ef5910b95d9d74b1b6"
+}

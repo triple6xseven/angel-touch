@@ -1,0 +1,52 @@
+{
+  "date_utc": "2027-01-02",
+  "environment": "x86_64 Linux cloud; Swift 6.2.4; Debug core objects",
+  "device_qualification": false,
+  "records": [
+    {
+      "base": "2f40e8f8f0d7ed829c2345583c4eea145e95993f",
+      "head": "ec28f098b2243671e87b312f5bb1aecfb7a23d42",
+      "method": "Single Swift host comparison, previous prune and guide algorithms reproduced against the same compiled value types; prefilter-free BeatAnalyzer source copied from base. Exact equality checked. Not a separately compiled baseline or statistical benchmark.",
+      "test_count_passed": 729,
+      "unit": "milliseconds",
+      "metrics": {
+        "transition_prune": {"base_ms": 18398.106882, "head_ms": 6.198419, "clips": 8192, "assets": 512, "transitions": 128},
+        "velocity_guide": {"base_ms": 102.417735, "head_ms": 0.480033, "pieces": 256, "markers": 1024},
+        "beat_silence": {"base_ms": 68.317052, "head_ms": 2.373166, "duration_seconds": 300},
+        "beat_tone": {"base_ms": 65.953872, "head_ms": 2.265874, "duration_seconds": 300},
+        "beat_pulse": {"base_ms": 116.785902, "head_ms": 57.181876, "markers": 599, "bpm": 120}
+      },
+      "test_log_sha256": "76c4bedfa19258a06cf419dc419ff178b4916c0fb0ece45e40d5b9441a9c2ff7",
+      "benchmark_log_sha256": "5d553026fde6d716da5e090bd86c737fd0dbdaf6d05cd26a67f1d1a627486af6"
+    },
+    {
+      "base": "ec28f098b2243671e87b312f5bb1aecfb7a23d42",
+      "head": "18df1967f4a4ce438352ab0d8a34745649298cf9",
+      "method": "Separate Swift builds on the same host, five runs per revision, shared synthetic 400388-byte fixture. Canonically sorted JSON byte-equality proved on every round trip.",
+      "test_count_passed": 735,
+      "fixture_sha256": "16d941e47d367b163793d0cafc09fe59345668cc54241e33ef40f6e6ee4f1c63",
+      "fixture": {"sequences": 32, "originals": 32, "caption_cues": 3840},
+      "unit": "milliseconds",
+      "metrics": {
+        "document_decode": {
+          "base_samples_ms": [583.075036, 560.077357, 586.591742, 556.854113, 540.523077],
+          "head_samples_ms": [27.158959, 27.979534, 28.773221, 27.770229, 43.423329],
+          "base_median_ms": 560.077357, "head_median_ms": 27.979534
+        },
+        "document_validate": {
+          "base_samples_ms": [267.509273, 286.052626, 268.331063, 260.733371, 290.435962],
+          "head_samples_ms": [8.807684, 8.514301, 8.540321, 8.151735, 12.407126],
+          "base_median_ms": 268.331063, "head_median_ms": 8.540321
+        },
+        "document_encode": {
+          "base_samples_ms": [577.641232, 552.456995, 571.840672, 523.503212, 598.806088],
+          "head_samples_ms": [26.511111, 27.426751, 24.63226, 26.576329, 23.885265],
+          "base_median_ms": 571.840672, "head_median_ms": 26.511111
+        }
+      },
+      "test_log_sha256": "68ecfac7960fbe42a08902b42e2fd08953a4c325cab1ae790547237e5d0d3a82",
+      "before_log_sha256": "15ef5337f41e0fed5b51dc3bcd3c032aa910bf1665dbb9d00aeb06f4773a7f1b",
+      "after_log_sha256": "b92ee5f862974c8c5726dabcec8df891ec3038855c510941fcb8e649d432b70e"
+    }
+  ]
+}
