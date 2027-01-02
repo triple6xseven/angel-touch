@@ -12,6 +12,7 @@ This directory records **measured comparisons**, not estimates of iPhone FPS. Ke
 | 2027-01-02 | `503913b` | Linux Release, 5 repeats, exact output and decoded PCM; 739 Swift tests | [Verified WAV file streaming](records/20270102-release-media-io.json) |
 | 2027-01-02 | `1e563fe` | Linux Release, 6 balanced pairs, all witnesses identical; 741 Swift tests | [Transition inspector](records/20270102-release-transition-inspector.json) |
 | 2027-01-02 | `f1ecdaf` | Linux Release, 6 balanced pairs, exact query order; 742 Swift tests | [Sound Shelf search](records/20270102-release-sound-shelf.json) |
+| 2027-01-02 | `56aa2d7` | Linux Release, 6 balanced pairs, exact rank and grayscale comparison witnesses; 744 Swift tests | [Moment rank](records/20270102-release-moment-rank.json), [Motion comparison](records/20270102-release-motion-compare.json) |
 
 The historical first comparison was a one-shot, source-derived baseline inside a Swift host executable. The second performed five runs of each separately compiled revision. Do not mix Debug and Release timings or compare them to Simulator or physical-device performance. The log digests are receipts from those runs; the old logs are not included here.
 
@@ -76,6 +77,17 @@ CONFIG=release Benchmarks/CorePerformance/run-sound-shelf-linux.sh BASE_SHA HEAD
 This runner separately compiles the two relevant exact source files from each revision with the same Swift compiler and generated 2,048-item metadata fixture. It measures index construction and 30 mixed filter/sort queries, with full ordered ID and tag witnesses across every pair; each measured query result also equals its same-process warm-up's full Item arrays. It does not open or decode sound files.
 
 Release medians `9a2c6dc → f1ecdaf`: 30 queries 91.36 → 26.54 ms; index construction 22.02 → 33.21 ms. Rebuilding the immutable catalogue costs more, while repeated search is cheaper. Four arrays of integer positions retain at most 65,536 logical bytes for 2,048 rows on the observed 64-bit platform (not RSS); no duplicate media or mutable shared cache. The existing app constructs its catalogue off the main actor. This workload amortizes the measured rebuild overhead across roughly 6 average queries; selective queries and frequent catalogue edits may have different tradeoffs.
+
+## Reproduce the moment analysis performance-only comparison
+
+```sh
+CONFIG=release Benchmarks/CorePerformance/run-moment-rank-linux.sh BASE_SHA HEAD_SHA /tmp/angel-rank-new 6
+CONFIG=release Benchmarks/CorePerformance/run-motion-compare-linux.sh BASE_SHA HEAD_SHA /tmp/angel-compare-new 6
+```
+
+The first runner compiles the complete exact HighlightRanker source per revision, with 3,600 simulated 0.25-second observations per 900-second trace (quiet, periodic two-channel bursts, deterministic mixed/missing observations). It compares ordered peak/start/end/score binary64 bits and evidence across all measurements in strict, sensitive and event-text profiles. The second extracts the exact bounded grayscale comparison function from each revision's VideoEvidence adapter and compiles it independently. It uses 512 generated 160×90 raster pairs per sample at 0%, 25% and 100% identical pairs, and checks all 2,352 geometry/noise/exposure/motion boundary cases with bitwise activity and broad-jump witnesses. This measures the scalar and raster algorithms, not AVFoundation or Vision decoding.
+
+Release `4d30b74 → 56aa2d7`: mixed strict rank 14.55 → 10.45 ms, bursts strict 6.14 → 4.31 ms; all nine ranking workloads and all raster witnesses match. Fully static comparison 19.12 → 9.56 ms; 25% static 41.04 → 37.18 ms; full-motion comparison 52.97 → 49.30 ms (shared-host variability). The native adapter also reuses prior exact-key motion-only measurements when a new full audio/motion scan is requested; in the 900 s 2 Hz path that can avoid 1,800 repeated frame requests. Native OCR still runs fresh; Apple-framework compile, decode timing and device quality await the existing integration qualification. No iPhone speed multiplier is claimed.
 
 ## Reading the results
 

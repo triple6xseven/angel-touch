@@ -1,0 +1,108 @@
+{
+  "base": "4d30b747475fca3592367b8c0a3bb1ead1365e29",
+  "cache_policy": "warm; fixture hashing and per-copy verification outside measured interval; no cache flush or host isolation",
+  "configuration": "release",
+  "exact_witness_match": true,
+  "fixture_sha256": "0cf4d7c7eea8ba4f8d715f1bbf7f1b4092426b50f395f31780f06d798f7d9516",
+  "head": "56aa2d75bf5fac2e0176c213d8d4b4318347e202",
+  "host": [
+    "kernel_arch=Linux x86_64",
+    "logical_cpus=9",
+    "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"",
+    "model name\t: AMD EPYC 9V74 80-Core Processor"
+  ],
+  "metrics": {
+    "static_0_percent": {
+      "base_median_ms": 52.9676395,
+      "base_samples_ms": [
+        66.494912,
+        42.098702,
+        42.250234,
+        55.044484,
+        50.890795,
+        134.897696
+      ],
+      "head_median_ms": 49.296780999999996,
+      "head_samples_ms": [
+        46.677563,
+        49.249699,
+        49.343863,
+        49.450595,
+        51.373943,
+        48.218728
+      ]
+    },
+    "static_100_percent": {
+      "base_median_ms": 19.1228335,
+      "base_samples_ms": [
+        18.819014,
+        18.167455,
+        34.619091,
+        17.283393,
+        19.613635,
+        19.426653
+      ],
+      "head_median_ms": 9.555358,
+      "head_samples_ms": [
+        19.82754,
+        6.988253,
+        12.750568,
+        10.244887,
+        6.621177,
+        8.865829
+      ]
+    },
+    "static_25_percent": {
+      "base_median_ms": 41.0431085,
+      "base_samples_ms": [
+        47.508785,
+        41.503576,
+        38.386783,
+        51.331649,
+        40.582641,
+        38.211799
+      ],
+      "head_median_ms": 37.1775275,
+      "head_samples_ms": [
+        36.841197,
+        34.212224,
+        71.291806,
+        37.513858,
+        36.195962,
+        44.621318
+      ]
+    }
+  },
+  "pair_order": [
+    [
+      "base",
+      "head"
+    ],
+    [
+      "head",
+      "base"
+    ],
+    [
+      "base",
+      "head"
+    ],
+    [
+      "head",
+      "base"
+    ],
+    [
+      "base",
+      "head"
+    ],
+    [
+      "head",
+      "base"
+    ]
+  ],
+  "repeats": "6",
+  "toolchain": "Swift version 6.2.4 (swift-6.2.4-RELEASE)\nTarget: x86_64-unknown-linux-gnu",
+  "unit": "milliseconds",
+  "warmup": "one untimed operation per metric per fresh invocation; WAV warm-up verifies internally",
+  "witness_scope": "complete witness from every independent invocation; each measurement checked against its warm-up",
+  "witness_sha256": "7f26e325e14b1f7b8caffa1ec20670123042f28ddbaf6d5d2b35aa43bb014585"
+}

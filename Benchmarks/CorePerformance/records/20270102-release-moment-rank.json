@@ -1,0 +1,228 @@
+{
+  "base": "4d30b747475fca3592367b8c0a3bb1ead1365e29",
+  "cache_policy": "warm; fixture hashing and per-copy verification outside measured interval; no cache flush or host isolation",
+  "configuration": "release",
+  "exact_witness_match": true,
+  "fixture_sha256": "2382a3c918618ccb18d153f4b1691064fc95364935eb29cfa8d2eb91285f5b9c",
+  "head": "56aa2d75bf5fac2e0176c213d8d4b4318347e202",
+  "host": [
+    "kernel_arch=Linux x86_64",
+    "logical_cpus=9",
+    "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"",
+    "model name\t: AMD EPYC 9V74 80-Core Processor"
+  ],
+  "metrics": {
+    "bursts_event": {
+      "base_median_ms": 6.726939,
+      "base_samples_ms": [
+        7.190757,
+        6.824426,
+        6.629452,
+        5.719621,
+        5.645649,
+        8.025733
+      ],
+      "head_median_ms": 4.129804,
+      "head_samples_ms": [
+        3.905186,
+        4.18687,
+        4.072738,
+        4.865383,
+        4.410989,
+        4.036414
+      ]
+    },
+    "bursts_sensitive": {
+      "base_median_ms": 6.258788,
+      "base_samples_ms": [
+        6.234507,
+        6.491594,
+        6.283069,
+        5.781203,
+        5.651047,
+        6.43732
+      ],
+      "head_median_ms": 4.162143,
+      "head_samples_ms": [
+        3.955071,
+        4.124757,
+        4.199529,
+        4.901547,
+        5.065735,
+        3.978747
+      ]
+    },
+    "bursts_strict": {
+      "base_median_ms": 6.138291000000001,
+      "base_samples_ms": [
+        6.09795,
+        6.231541,
+        6.178632,
+        5.784299,
+        5.839282,
+        6.768992
+      ],
+      "head_median_ms": 4.3078225,
+      "head_samples_ms": [
+        4.051727,
+        4.395475,
+        4.181062,
+        4.738111,
+        4.610849,
+        4.22017
+      ]
+    },
+    "mixed_event": {
+      "base_median_ms": 15.031842000000001,
+      "base_samples_ms": [
+        14.824614,
+        16.36155,
+        15.331948,
+        13.682782,
+        15.177384,
+        14.8863
+      ],
+      "head_median_ms": 10.5840925,
+      "head_samples_ms": [
+        9.679068,
+        10.527988,
+        9.783564,
+        10.844064,
+        10.640197,
+        12.498577
+      ]
+    },
+    "mixed_sensitive": {
+      "base_median_ms": 15.169101999999999,
+      "base_samples_ms": [
+        14.873406,
+        15.894796,
+        15.464798,
+        14.19214,
+        14.536849,
+        20.478827
+      ],
+      "head_median_ms": 10.56223,
+      "head_samples_ms": [
+        9.927873,
+        10.390831,
+        10.501548,
+        12.452319,
+        10.622912,
+        10.673798
+      ]
+    },
+    "mixed_strict": {
+      "base_median_ms": 14.545558,
+      "base_samples_ms": [
+        14.502759,
+        18.488286,
+        14.153231,
+        13.976365,
+        14.588357,
+        15.109116
+      ],
+      "head_median_ms": 10.4512575,
+      "head_samples_ms": [
+        9.53386,
+        10.052712,
+        9.873291,
+        10.849803,
+        11.705142,
+        24.527869
+      ]
+    },
+    "quiet_event": {
+      "base_median_ms": 5.962998000000001,
+      "base_samples_ms": [
+        5.936408,
+        5.867053,
+        5.989588,
+        7.826415,
+        5.483595,
+        9.432903
+      ],
+      "head_median_ms": 4.154251,
+      "head_samples_ms": [
+        3.767488,
+        3.787078,
+        3.959508,
+        4.348994,
+        5.151875,
+        4.509347
+      ]
+    },
+    "quiet_sensitive": {
+      "base_median_ms": 6.224812,
+      "base_samples_ms": [
+        5.97121,
+        5.629826,
+        6.478414,
+        6.598265,
+        5.299457,
+        11.222379
+      ],
+      "head_median_ms": 4.2793295,
+      "head_samples_ms": [
+        3.800178,
+        4.311999,
+        4.06739,
+        4.755408,
+        4.28007,
+        4.278589
+      ]
+    },
+    "quiet_strict": {
+      "base_median_ms": 5.5922385,
+      "base_samples_ms": [
+        5.624788,
+        5.439499,
+        6.332454,
+        5.559689,
+        5.352067,
+        17.080897
+      ],
+      "head_median_ms": 4.1888535000000005,
+      "head_samples_ms": [
+        4.229575,
+        4.093469,
+        4.03404,
+        4.162193,
+        4.416077,
+        4.215514
+      ]
+    }
+  },
+  "pair_order": [
+    [
+      "base",
+      "head"
+    ],
+    [
+      "head",
+      "base"
+    ],
+    [
+      "base",
+      "head"
+    ],
+    [
+      "head",
+      "base"
+    ],
+    [
+      "base",
+      "head"
+    ],
+    [
+      "head",
+      "base"
+    ]
+  ],
+  "repeats": "6",
+  "toolchain": "Swift version 6.2.4 (swift-6.2.4-RELEASE)\nTarget: x86_64-unknown-linux-gnu",
+  "unit": "milliseconds",
+  "warmup": "one untimed operation per metric per fresh invocation; WAV warm-up verifies internally",
+  "witness_scope": "complete witness from every independent invocation; each measurement checked against its warm-up",
+  "witness_sha256": "23d5b1ca67937ff8e125f4e1966852738d66f41c448506d861db2397297f7b33"
+}
