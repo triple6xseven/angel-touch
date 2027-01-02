@@ -193,3 +193,103 @@ final class HighlightRankerPerformanceTests: XCTestCase {
         }
     }
 }
+
+final class MomentSearchQualityTests: XCTestCase {
+    private func floor() -> [HighlightSample] {
+        (0..<17).map { .init(time:Double($0)*0.5,audioRMS:0,sceneActivity:0) }
+    }
+
+    func testIndependentChannelTimestampsAgainstHeldOutSweep() {
+        var beforeFP=0, beforeFN=0, afterFP=0, afterFN=0, positives=0, negatives=0
+        for gap in 24...60 {
+            for padding in 0...15 {
+                for padFirst in [false,true] {
+                    let t=10.0, d=Double(gap)/64, other=t+d
+                    let pad=(padFirst ? t : other)-Double(padding)/64
+                    let rows=floor()+[.init(time:t,audioRMS:1), .init(time:other,sceneActivity:1),
+                                      .init(time:pad,audioRMS:0,sceneActivity:0)]
+                    let expected=d<=0.65
+                    if expected { positives+=1 } else { negatives+=1 }
+                    let old=ReferenceHighlightRanker.suggestions(from:rows,duration:20)
+                    let new=HighlightRanker.suggestions(from:rows,duration:20)
+                    if expected && old.isEmpty {beforeFN+=1}
+                    if !expected && !old.isEmpty {beforeFP+=1}
+                    if expected && new.isEmpty {afterFN+=1}
+                    if !expected && !new.isEmpty {afterFP+=1}
+                    if let hit=new.first {
+                        XCTAssertTrue(hit.peakTime==t || hit.peakTime==other)
+                        XCTAssertEqual(hit.evidence,[.audio,.motion])
+                        XCTAssertEqual(new.count,1)
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(positives+negatives,1184)
+        XCTAssertEqual(beforeFP,120)
+        XCTAssertEqual(beforeFN,120)
+        XCTAssertEqual(afterFP,0)
+        XCTAssertEqual(afterFN,0)
+        XCTAssertTrue(HighlightRanker.suggestions(from:floor()+[.init(time:10,audioRMS:1),
+            .init(time:9.875,sceneActivity:0)],duration:20).isEmpty)
+        XCTAssertTrue(HighlightRanker.suggestions(from:floor()+[.init(time:10,sceneActivity:1),
+            .init(time:9.875,audioRMS:0)],duration:20).isEmpty)
+        print("MOMENT_ALIGNMENT_V1: cases=1184 positive=\(positives) negative=\(negatives) baselineFP=\(beforeFP) baselineFN=\(beforeFN) candidateFP=\(afterFP) candidateFN=\(afterFN)")
+    }
+
+    func testModerateMomentDoesNotDisappearWhenStrongMomentExists() {
+        let steady=(0..<120).map { HighlightSample(time:Double($0)*0.5,audioRMS:0.04,sceneActivity:0.08) }
+        let strong=HighlightSample(time:15,audioRMS:1,sceneActivity:1)
+        let moderate=HighlightSample(time:41,audioRMS:0.10,sceneActivity:0.20)
+        let rows=steady+[strong,moderate]
+        let strict=HighlightRanker.suggestions(from:rows,duration:60,limit:16)
+        XCTAssertEqual(strict.map(\.peakTime),[15])
+        let combined=HighlightRanker.reviewSuggestions(from:rows,duration:60)
+        XCTAssertEqual(combined.suggestions.map(\.peakTime),[15,41])
+        XCTAssertEqual(combined.suggestions.first,strict.first)
+        XCTAssertTrue(combined.usedSensitive)
+        let full=HighlightRanker.reviewSuggestions(from:rows,duration:60,limit:1)
+        XCTAssertEqual(full.suggestions,strict)
+        XCTAssertFalse(full.usedSensitive)
+        for negative in [HighlightSample(time:41,audioRMS:0.10),.init(time:41,sceneActivity:0.20)] {
+            let only=HighlightRanker.reviewSuggestions(from:steady+[strong,negative],duration:60)
+            XCTAssertEqual(only.suggestions,strict)
+            XCTAssertFalse(only.usedSensitive)
+        }
+        XCTAssertTrue(HighlightRanker.reviewSuggestions(from:steady,duration:60).suggestions.isEmpty)
+    }
+
+    func testFractionalMotionTailHasActualSupportNotAnEntireBin() {
+        let observed=[HighlightSample(time:0.1,sceneActivity:0.4),.init(time:0.6,sceneActivity:0.4),
+                      .init(time:1.1,sceneActivity:0)]
+        let exact=MotionRanker.suggestions(from:observed,duration:2)
+        XCTAssertEqual(exact.count,1)
+        XCTAssertEqual(exact.first?.score ?? 0,0.275,accuracy:1e-12)
+        let extended=MotionRanker.suggestions(from:observed,duration:1201.0/600)
+        XCTAssertEqual(extended.count,1)
+        XCTAssertEqual(extended.first?.peakTime,0.1)
+        XCTAssertEqual(extended.first?.score ?? 0,0.275*4/(1201.0/300),accuracy:1e-12)
+        let sparse=observed+[.init(time:2.5005,sceneActivity:0.4)]
+        XCTAssertTrue(MotionRanker.suggestions(from:sparse,duration:1501.0/600).isEmpty)
+        XCTAssertTrue(MotionRanker.suggestions(from:[],duration:1501.0/600).isEmpty)
+    }
+
+    func testOCRConfirmationGapIsInvariantAtExactSourceClockBoundary() {
+        var falseRejects=0, lateAccepted=0
+        for tick in 0..<178_320 {
+            let origin=Double(tick)/600
+            if !GameEventEvidence.withinGap(Double(tick+840)/600,after:origin) {falseRejects+=1}
+            if GameEventEvidence.withinGap(Double(tick+841)/600,after:origin) {lateAccepted+=1}
+        }
+        XCTAssertEqual(falseRejects,0)
+        XCTAssertEqual(lateAccepted,0)
+        let hit=GameEventHit(kind:.headshot,confidence:0.9)
+        let frames=[GameEventFrame(time:10,hits:[]),.init(time:6840.0/600,hits:[hit]),
+                    .init(time:7680.0/600,hits:[hit])]
+        let evidence=GameEventEvidence.samples(from:frames,duration:20)
+        XCTAssertEqual(evidence.filter { ($0.textEvidence ?? 0)>0 }.map(\.time),[11.4])
+        let late=[GameEventFrame(time:10,hits:[]),.init(time:6841.0/600,hits:[hit]),
+                  .init(time:7681.0/600,hits:[hit])]
+        XCTAssertFalse(GameEventEvidence.samples(from:late,duration:20).contains { ($0.textEvidence ?? 0)>0 })
+        print("OCR_GAP_V1: 178320 exact positives, 178320 one-tick-late negatives, no errors")
+    }
+}

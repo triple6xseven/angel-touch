@@ -149,13 +149,13 @@ public enum GameEventEvidence {
             case .unarmed, .latched:
                 break
             case let .armed(previous):
-                state = time - previous <= maximumGap
+                state = withinGap(time, after: previous)
                     ? .pending(index: i, time: time, hits: hits) : .unarmed
             case let .pending(index, onset, initial):
                 let shared = initial.compactMap { kind, confidence in
                     hits[kind].map { min(confidence, $0) }
                 }
-                if time - onset <= maximumGap, let confidence = shared.max() {
+                if withinGap(time, after: onset), let confidence = shared.max() {
                     evidence[index] = confidence
                     state = .latched
                 } else {
@@ -168,6 +168,13 @@ public enum GameEventEvidence {
         return observations.enumerated().map { i, frame in
             HighlightSample(time: frame.time, textEvidence: evidence[i])
         }
+    }
+
+    /// Independently represented 600 Hz samples on an exact 1.4 s gap can
+    /// differ by one binary64 ulp after addition. Admit that rounding error,
+    /// not a whole extra source tick (or any configurable timing slack).
+    static func withinGap(_ time: Double, after previous: Double) -> Bool {
+        time <= (previous + maximumGap).nextUp
     }
 
     private static func eligible(_ confidence: Double) -> Bool {

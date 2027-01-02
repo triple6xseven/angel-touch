@@ -44,6 +44,9 @@ public enum HighlightRanker {
     private struct Bucket {
         var time: Double
         var values: [Double?]
+        // Each retained channel maximum belongs to its measured timestamp,
+        // not to the unrelated first observation that opened the bucket.
+        var times: [Double]
     }
     private struct Baseline {
         var center: Double
@@ -63,6 +66,26 @@ public enum HighlightRanker {
     public static func suggestions(from samples: [HighlightSample], duration: Double,
                                    limit: Int = 5, requiredEvidence: HighlightEvidence? = nil,
                                    sensitive: Bool = false) -> [HighlightSuggestion] {
+        rank(from: samples, duration: duration, limit: limit,
+             requiredEvidence: requiredEvidence, sensitive: sensitive, protecting: [])
+    }
+
+    /// Keep strict candidates first; when there is room, supplement them with
+    /// the already-defined sensitive dual-cue profile, never evicting strict
+    /// cuts. The caller must disclose the sensitive review policy.
+    public static func reviewSuggestions(from samples: [HighlightSample], duration: Double,
+                                         limit: Int = 16) -> (suggestions: [HighlightSuggestion], usedSensitive: Bool) {
+        let strict = suggestions(from: samples, duration: duration, limit: limit)
+        let remaining = min(64, limit) - strict.count
+        guard remaining > 0 else { return (strict, false) }
+        let extra = rank(from: samples, duration: duration, limit: remaining,
+                         requiredEvidence: nil, sensitive: true, protecting: strict)
+        return (strict + extra, !extra.isEmpty)
+    }
+
+    private static func rank(from samples: [HighlightSample], duration: Double, limit: Int,
+                             requiredEvidence: HighlightEvidence?, sensitive: Bool,
+                             protecting protected: [HighlightSuggestion]) -> [HighlightSuggestion] {
         guard duration.isFinite, duration > 0, limit > 0 else { return [] }
         let buckets = coalesce(samples, duration: duration)
         guard !buckets.isEmpty else { return [] }
@@ -126,24 +149,42 @@ public enum HighlightRanker {
         var candidates: [HighlightSuggestion] = []
         var left = 0, right = 0
         for (i, bucket) in buckets.enumerated() {
-            guard strengths[i].contains(where: { $0 >= 0.45 }) else { continue }
-            while left < i && bucket.time - buckets[left].time > 0.65 { left += 1 }
-            right = max(right, i + 1)
-            while right < buckets.count && buckets[right].time - bucket.time <= 0.65 { right += 1 }
-            var aligned = strengths[i]
-            for j in left..<right where j != i {
-                let weight = 1 - 0.5 * abs(buckets[j].time - bucket.time) / 0.65
-                for c in 0..<3 { aligned[c] = max(aligned[c], weight * strengths[j][c]) }
+            // Multiple channel maxima in a pooled bucket may have different
+            // PTS. Try each distinct qualifying anchor in chronological order.
+            var anchors: [Double] = []
+            for c in 0..<3 where strengths[i][c] >= 0.45 {
+                let t = bucket.times[c]
+                if !anchors.contains(t) { anchors.append(t) }
             }
-            let cues = (0..<3).filter { aligned[$0] >= 0.45 }.map { channels[$0] }
-            guard cues.count >= 2 else { continue }
-            if let requiredEvidence, !cues.contains(requiredEvidence) { continue }
-            let ordered = aligned.sorted(by: >)
-            let score = 0.5 * ordered[0] + 0.4 * ordered[1] + 0.1 * ordered[2]
-            let start = max(0, bucket.time - 3), end = min(duration, bucket.time + 2)
-            guard end > start else { continue }
-            candidates.append(.init(start: start, end: end, peakTime: bucket.time,
-                                    score: score, evidence: cues))
+            for anchor in anchors.sorted() {
+                // A bucket member follows its first observation by <.25 s.
+                // Keep a conservative bucket envelope, then use actual PTS
+                // for every channel distance, including the anchor's bucket.
+                while left < i && anchor - buckets[left].time > 1 { left += 1 }
+                right = max(right, i + 1)
+                while right < buckets.count && buckets[right].time - anchor <= 0.65 { right += 1 }
+                var aligned = [Double](repeating: 0, count: 3)
+                for j in left..<right {
+                    for c in 0..<3 where strengths[j][c] > 0 {
+                        let distance = abs(buckets[j].times[c] - anchor)
+                        guard distance <= 0.65 else { continue }
+                        let weight = 1 - 0.5 * distance / 0.65
+                        aligned[c] = max(aligned[c], weight * strengths[j][c])
+                    }
+                }
+                let cues = (0..<3).filter { aligned[$0] >= 0.45 }.map { channels[$0] }
+                guard cues.count >= 2 else { continue }
+                if let requiredEvidence, !cues.contains(requiredEvidence) { continue }
+                let ordered = aligned.sorted(by: >)
+                let score = 0.5 * ordered[0] + 0.4 * ordered[1] + 0.1 * ordered[2]
+                let start = max(0, anchor - 3), end = min(duration, anchor + 2)
+                guard end > start else { continue }
+                // Refuse overlaps with strict cuts before sensitive candidate
+                // suppression, so a rejected overlap cannot hide a valid extra.
+                guard !protected.contains(where: { $0.start < end && start < $0.end }) else { continue }
+                candidates.append(.init(start: start, end: end, peakTime: anchor,
+                                        score: score, evidence: cues))
+            }
         }
         candidates.sort { a, b in a.score == b.score ? a.peakTime < b.peakTime : a.score > b.score }
         var accepted: [HighlightSuggestion] = []
@@ -167,10 +208,14 @@ public enum HighlightRanker {
             guard values.contains(where: { $0 != nil }) else { continue }
             if let last = result.indices.last, sample.time - result[last].time < 0.25 {
                 for c in 0..<3 {
-                    if let v = values[c] { result[last].values[c] = max(result[last].values[c] ?? v, v) }
+                    if let v = values[c], result[last].values[c].map({ v > $0 }) ?? true {
+                        result[last].values[c] = v
+                        result[last].times[c] = sample.time
+                    }
                 }
             } else {
-                result.append(.init(time: sample.time, values: values))
+                result.append(.init(time: sample.time, values: values,
+                                    times: [Double](repeating: sample.time, count: 3)))
             }
         }
         return result

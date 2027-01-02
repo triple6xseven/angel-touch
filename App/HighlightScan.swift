@@ -234,11 +234,9 @@ enum HighlightScan {
         var sensitiveFallback = false
         switch profile {
         case .highlights:
-            let strict = HighlightRanker.suggestions(from: observations, duration: tape.duration, limit: 16)
-            if strict.isEmpty {
-                suggestions = HighlightRanker.suggestions(from: observations, duration: tape.duration, limit: 16, sensitive: true)
-                sensitiveFallback = !suggestions.isEmpty
-            } else { suggestions = strict }
+            let review = HighlightRanker.reviewSuggestions(from: observations, duration: tape.duration, limit: 16)
+            suggestions = review.suggestions
+            sensitiveFallback = review.usedSensitive
         case .motionPicks:
             suggestions = MotionRanker.suggestions(from: observations, duration: tape.duration, limit: 16)
         case .removeSilence:

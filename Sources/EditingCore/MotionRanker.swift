@@ -35,20 +35,31 @@ public enum MotionRanker {
             let start = Double(first) / 2
             let end = min(duration, Double(last) / 2)
             guard end - start >= 2 else { continue }
-            let observed = bins[first..<last].compactMap { $0 }
-            let expected = last - first
-            let active = observed.filter { $0.value >= 0.045 }
-            guard observed.count >= max(3, Int(ceil(0.65 * Double(expected)))),
-                  active.count >= max(2, Int(ceil(0.4 * Double(expected)))) else { continue }
+            // The final bin may cover only a fraction of half a second.
+            // Weight expected/observed/active support by its actual extent;
+            // otherwise even one extra project tick changes both quotas.
+            var expected = 0.0, observed = 0.0, active = 0.0, sum = 0.0
+            var peak: Bin?
+            for i in first..<last {
+                let weight = min(1, max(0, (end - Double(i) / 2) * 2))
+                expected += weight
+                guard let bin = bins[i] else { continue }
+                observed += weight
+                sum += bin.value * weight
+                if bin.value >= 0.045 {
+                    active += weight
+                    if peak.map({ bin.value > $0.value || (bin.value == $0.value && bin.time < $0.time) }) ?? true {
+                        peak = bin
+                    }
+                }
+            }
+            guard observed >= max(3, 0.65 * expected),
+                  active >= max(2, 0.4 * expected) else { continue }
             // Prefer repeated activity to an isolated high peak. Divide by
-            // all expected bins so sparse evidence cannot score as complete.
-            let mean = observed.reduce(0.0) { $0 + $1.value } / Double(expected)
-            guard mean >= 0.025,
-                  let peak = active.max(by: { a, b in
-                      a.value == b.value ? a.time > b.time : a.value < b.value
-                  })
-            else { continue }
-            let coverage = Double(active.count) / Double(expected)
+            // expected duration so missing bins cannot count as full support.
+            let mean = sum / expected
+            guard mean >= 0.025, let peak else { continue }
+            let coverage = active / expected
             let score = min(1, 0.75 * mean + 0.25 * coverage)
             candidates.append(.init(start: start, end: end, peakTime: peak.time,
                                     score: score, evidence: [.motion]))
