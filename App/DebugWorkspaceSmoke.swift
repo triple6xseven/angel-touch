@@ -254,7 +254,8 @@ enum DebugWorkspaceSmoke {
         let compatible = try await MediaPipeline.renderCompatiblePreview(gappedGraph)
         let compatibleAsset = AVURLAsset(url: compatible.url)
         let compatibleAudio = try await compatibleAsset.loadTracks(withMediaType:.audio)
-        guard gappedGraph.hasAudio, compatibleAudio.count == 1 else {
+        let preparedAudio = try await gappedGraph.makePlayerItem().asset.loadTracks(withMediaType: .audio)
+        guard !preparedAudio.isEmpty, compatibleAudio.count == 1 else {
             throw Failure(detail:"Compatible preview lost authored audio.")
         }
         let compatibleGenerator = AVAssetImageGenerator(asset: compatibleAsset)
