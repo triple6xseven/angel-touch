@@ -148,6 +148,37 @@ PYSCREEN
   [[ "$size" -le 16000000 ]] || { echo 'Screenshot exceeds the 16 MB limit' >&2; rm -f "$path"; return 1; }
 }
 
+# The mounted suites share the seeded disposable Photos library, but must
+# not share a long-running SpringBoard/AX service after native render stress.
+# Restarting this exact CI-created simulator preserves its app and Photos data.
+reboot_for_mounted_suite() {
+  local suite="$1"
+  printf '%s\n' "Restarting disposable simulator before $suite"
+  xcrun simctl shutdown "$DEVICE" || return 1
+  xcrun simctl boot "$DEVICE" || return 1
+  xcrun simctl bootstatus "$DEVICE" -b || return 1
+}
+
+retain_mounted_failure() {
+  local suite="$1" status="$2"
+  [[ "$status" -ne 0 ]] || return 0
+  # Capture the current suite's failure state before any reboot. The
+  # diagnostic command has a hard time/size bound and cannot change verdict.
+  python3 - "$DEVICE" "$OUT" "$suite" <<'PYMOUNTED' || true
+import pathlib, subprocess, sys
+device, output, suite = sys.argv[1:]
+out = pathlib.Path(output)
+try:
+    log = subprocess.run(["xcrun", "simctl", "spawn", device, "log", "show",
+                          "--last", "5m", "--style", "compact", "--predicate",
+                          'process == "AngelTouch" OR process == "SpringBoard" OR process CONTAINS[c] "PhotosUI" OR process CONTAINS[c] "accessibility"'],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30, check=False)
+    (out / ("Angel-mounted-" + suite + "-failure.log")).write_bytes(log.stdout[-250_000:])
+except (OSError, subprocess.TimeoutExpired):
+    pass
+PYMOUNTED
+}
+
 run_mounted_gestures() {
   # Exercise real XCUIAutomation gestures on the same disposable simulator;
   # retain the native test result and fail rather than treating a screen capture
@@ -156,6 +187,7 @@ run_mounted_gestures() {
   # Separate the remote Photos picker and playlist from the long gesture
   # process. Their retained results remain mandatory; no rerun masks a failure.
   local picker_status=0 gestures_status=0 playlist_status=0
+  reboot_for_mounted_suite picker || return 1
   xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouchGestures \
     -configuration Debug -destination "id=$DEVICE" \
     -derivedDataPath "$UI_DERIVED_DATA" \
@@ -163,7 +195,8 @@ run_mounted_gestures() {
     -only-testing:AngelTouchUITests/PickerStabilizationTests \
     -resultBundlePath "$OUT/Angel-native-picker-tests.xcresult" \
     CODE_SIGNING_ALLOWED=NO test 2>&1 | tee "$OUT/Angel-native-gesture-tests.log" || picker_status=$?
-  xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" >/dev/null 2>&1 || true
+  retain_mounted_failure picker "$picker_status"
+  reboot_for_mounted_suite playlist || return 1
   xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouchGestures \
     -configuration Debug -destination "id=$DEVICE" \
     -derivedDataPath "$UI_DERIVED_DATA" \
@@ -171,7 +204,8 @@ run_mounted_gestures() {
     -only-testing:AngelTouchUITests/PlaylistBulkTests \
     -resultBundlePath "$OUT/Angel-native-playlist-tests.xcresult" \
     CODE_SIGNING_ALLOWED=NO test 2>&1 | tee -a "$OUT/Angel-native-gesture-tests.log" || playlist_status=$?
-  xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" >/dev/null 2>&1 || true
+  retain_mounted_failure playlist "$playlist_status"
+  reboot_for_mounted_suite gestures || return 1
   xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouchGestures \
     -configuration Debug -destination "id=$DEVICE" \
     -derivedDataPath "$UI_DERIVED_DATA" \
@@ -180,6 +214,7 @@ run_mounted_gestures() {
     -skip-testing:AngelTouchUITests/PlaylistBulkTests \
     -resultBundlePath "$OUT/Angel-native-gesture-tests.xcresult" \
     CODE_SIGNING_ALLOWED=NO test 2>&1 | tee -a "$OUT/Angel-native-gesture-tests.log" || gestures_status=$?
+  retain_mounted_failure gestures "$gestures_status"
   [[ "$picker_status" -eq 0 && "$playlist_status" -eq 0 && "$gestures_status" -eq 0 ]] || {
     echo "Mounted suite status: picker=$picker_status playlist=$playlist_status gestures=$gestures_status" >&2
     return 1
@@ -238,7 +273,7 @@ python3 - "$OUT/Angel-export-studio-receipt.json" <<'PYEXPORT'
 import json,sys
 receipt=json.load(open(sys.argv[1]))
 if receipt.get("ok") is not True or not all(any(marker in item for item in receipt.get("observations", []))
-                                        for marker in ("EXPORT_STUDIO_V1", "EXPORT_PAUSED_PRESENTATION_V1", "DECODED_EXPORT_COVERAGE_V1", "DECODED_PTS_WITNESS_V1", "DECODED_PCM_COVERAGE_V1", "QUEUED_VIDEO_RETRY_V1", "QUEUED_SUFFIX_41_V1", "QUEUED_CAPTION_SUFFIX_V1")):
+                                        for marker in ("EXPORT_STUDIO_V1", "QUEUED_NATIVE_DECODE_RETRY_V1", "EXPORT_PAUSED_PRESENTATION_V1", "DECODED_EXPORT_COVERAGE_V1", "DECODED_PTS_WITNESS_V1", "DECODED_PCM_COVERAGE_V1", "QUEUED_VIDEO_RETRY_V1", "QUEUED_SUFFIX_41_V1", "QUEUED_CAPTION_SUFFIX_V1")):
     sys.exit("Native Export Studio qualification failed: " + repr(receipt))
 PYEXPORT
 assert_alive
@@ -246,6 +281,19 @@ assert_alive
 
 )
 EXPORT_STUDIO_STATUS=$?
+# Keep the failing export process evidence before launching another smoke.
+if [[ "$EXPORT_STUDIO_STATUS" != 0 ]]; then
+  python3 - "$DEVICE" "$OUT/Angel-export-studio-failure.log" <<'PYEXPORTLOG' || true
+import pathlib, subprocess, sys
+try:
+    log = subprocess.run(["xcrun", "simctl", "spawn", sys.argv[1], "log", "show", "--last", "4m",
+                          "--style", "compact", "--predicate", 'process == "AngelTouch"'],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20, check=False)
+    pathlib.Path(sys.argv[2]).write_bytes(log.stdout[-1_000_000:])
+except (OSError, subprocess.TimeoutExpired):
+    pass
+PYEXPORTLOG
+fi
 (
   set -e
 # Constant-rate composition, independently decoded picture/audio clock.
@@ -388,6 +436,9 @@ if not any("SHARED_PLATE_RECOVERY_V1" in observation for observation in receipt.
     sys.exit("Native shared generated plate recovery proof missing")
 if not any("PREVIEW_ITEM_STATUS_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native failed player item recovery proof missing")
+for marker in ("PREVIEW_END_FAILURE_NOTICE_V1", "COMPATIBLE_PREVIEW_MEDIA_V1"):
+    if not any(marker in observation for observation in receipt.get("observations", [])):
+        sys.exit("Native playback recovery proof missing: " + marker)
 print("Native highlight smoke receipt passed")
 PYTEST
 # This PNG is a decoded frame of the real captioned MP4, not a UI
@@ -595,6 +646,12 @@ if not any("CREATOR_BATCH_HOST_V1" in observation for observation in receipt.get
 if not all(any(marker in observation for observation in receipt.get("observations", []))
            for marker in ("BACKGROUND_IMPORT_V1", "IMPORT_DRAIN_UI_STATE_V1")):
     sys.exit("Background import qualification is missing")
+if not any("PREVIEW_NONBLOCKING_RECOVERY_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Passive preview repair blocked workspace or failed cancellation qualification")
+if not any("PREVIEW_PLAY_INTENT_V1" in observation for observation in receipt.get("observations", [])):
+    raise SystemExit("Native playback intent qualification missing")
+if not any("FIRST_IMPORT_FINAL_ADMISSION_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("First import final admission witness missing")
 if not any("FIRST_VIDEO_IMPORT_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("First video import qualification missing")
 if not any("BACKUP_PREFLIGHT_HOST_V1" in observation for observation in receipt.get("observations", [])):

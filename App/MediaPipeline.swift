@@ -183,6 +183,18 @@ struct PreparedMedia {
     }
 }
 
+/// An internal movie is not an export or a project asset. Its lease owns
+/// exactly one disposable directory; keep it alive as long as AVPlayer uses it.
+final class CompatiblePreviewMovie: Sendable {
+    let url: URL
+    private let directory: URL
+    init(directory: URL) {
+        self.directory = directory
+        url = directory.appendingPathComponent("Preview.mp4")
+    }
+    deinit { try? FileManager.default.removeItem(at: directory) }
+}
+
 @MainActor
 enum MediaPipeline {
     static func mediaURL(for asset: MediaAsset) throws -> URL {
@@ -1149,6 +1161,34 @@ enum MediaPipeline {
         return ticks.value
     }
 
+    /// Only small timelines may automatically spend work on a compatible
+    /// preview. Longer/larger projects keep the explicit retry affordance.
+    static func canRenderCompatiblePreview(_ prepared: PreparedMedia) -> Bool {
+        guard let ticks = exactProjectTicks(prepared.duration) else { return false }
+        let size = prepared.visuals.renderSize
+        guard let width = Int(exactly: size.width), let height = Int(exactly: size.height) else { return false }
+        return PreviewCompatibilityBudget.permits(durationTicks: ticks, width: width, height: height)
+    }
+
+    /// The normal offline renderer uses the same authored composition, mix
+    /// and exact clock, but the result no longer needs live compositing in
+    /// AVPlayer. Never substitute originals, blank media or an unchecked
+    /// partial render. The lease is private, not an export receipt.
+    static func renderCompatiblePreview(_ prepared: PreparedMedia) async throws -> CompatiblePreviewMovie {
+        guard canRenderCompatiblePreview(prepared), let ticks = exactProjectTicks(prepared.duration) else {
+            throw PipelineIssue.cannotRender
+        }
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Angel-Compatible-Preview-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let result = CompatiblePreviewMovie(directory: root)
+        try await export(prepared, to: result.url)
+        try await ExportTrackCoverageCheck.verify(original: prepared.composition, output: result.url,
+            expectedTicks: ticks, forceDecodedVideo: true, forceDecodedAudio: true)
+        try Task.checkCancellation()
+        return result
+    }
+
     /// The duration of a muxed file can be correct while one track has
     /// ended much earlier. Compare each observed extent to the actual
     /// authored graph, not the last opaque native export callback.
@@ -1236,7 +1276,8 @@ enum MediaPipeline {
     static func export(_ prepared: PreparedMedia, to destination: URL,
                        captionPlan: CaptionBurnPlan? = nil, queuedCoverageRecovery: Bool = false,
                        debugCaptionPicturePrefix: URL? = nil,
-                       debugNativeDecodeFailure: Bool = false) async throws {
+                       debugNativeDecodeFailure: Bool = false,
+                       debugNativeDecodeRecovery: ((Bool) -> Void)? = nil) async throws {
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4" else {
             throw PipelineIssue.unsupported("Choose a local MP4 export destination.")
         }
@@ -1245,7 +1286,8 @@ enum MediaPipeline {
             throw PipelineIssue.cannotRender
         }
 #else
-        guard debugCaptionPicturePrefix == nil, !debugNativeDecodeFailure else { throw PipelineIssue.cannotRender }
+        guard debugCaptionPicturePrefix == nil, !debugNativeDecodeFailure, debugNativeDecodeRecovery == nil
+        else { throw PipelineIssue.cannotRender }
 #endif
         let fm = FileManager.default
         guard !fm.fileExists(atPath: destination.path) else { throw PipelineIssue.alreadyExists }
@@ -1271,6 +1313,7 @@ enum MediaPipeline {
         }
         try Task.checkCancellation()
         var nativeCandidate = false
+        var recoveredDecodeFailure = false
         if let plan = captionPlan {
             let overlay = try captionOverlayForExport(prepared, plan: plan)
             // Captioned MP4s use the streaming frame reader/writer. There is
@@ -1319,7 +1362,6 @@ enum MediaPipeline {
             // source sample. The decoded output is still validated below.
             session.timeRange = CMTimeRange(start: .zero, duration: prepared.duration)
             session.shouldOptimizeForNetworkUse = true
-            var recoveredDecodeFailure = false
             do {
 #if DEBUG
                 if debugNativeDecodeFailure {
@@ -1337,14 +1379,17 @@ enum MediaPipeline {
                       RetimedExportCoverage.permitsDecodeRecovery(domain: nativeError.domain,
                         code: nativeError.code, durationTicks: ticks,
                         hasScaledPicture: prepared.hasScaledPicture, hasAudio: prepared.hasAudio,
-                        withinUHD: !resolution.exceedsUHD) else { throw error }
+                        withinUHD: !resolution.exceedsUHD) ||
+                      ExportTrackCoverage.permitsQueuedDecodeRetry(domain:nativeError.domain,
+                        code:nativeError.code,durationTicks:ticks,withinUHD:!resolution.exceedsUHD,
+                        queued:queuedCoverageRecovery) else { throw error }
                 if fm.fileExists(atPath: scratch.path) { try fm.removeItem(at: scratch) }
                 let overlay = CaptionFrameOverlay.clean(width: width, height: height, durationTicks: ticks)
                 try await CaptionBurnExport.export(composition: prepared.composition, visuals: prepared.visuals,
                     audioMix: prepared.audioMix, duration: prepared.duration, overlay: overlay,
                     blackOnly: !prepared.hasPicture, to: scratch, boundedQueuedSuffixRecovery: true)
                 guard try await hasRetimedCoverage(scratch, prepared: prepared, durationTicks: ticks)
-                else { throw PipelineIssue.unsupported("The retimed export lost picture or audio coverage. No incomplete file was published.") }
+                else { throw PipelineIssue.unsupported("The alternate export lost picture or audio coverage. No incomplete file was published.") }
                 try await ExportTrackCoverageCheck.verify(original: prepared.composition, output: scratch,
                     expectedTicks: ticks, forceDecodedVideo: true, forceDecodedAudio: true)
                 recoveredDecodeFailure = true
@@ -1413,5 +1458,8 @@ enum MediaPipeline {
         try Task.checkCancellation()
         guard !fm.fileExists(atPath: destination.path) else { throw PipelineIssue.alreadyExists }
         try fm.moveItem(at: scratch, to: destination)
+#if DEBUG
+        debugNativeDecodeRecovery?(recoveredDecodeFailure)
+#endif
     }
 }

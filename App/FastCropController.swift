@@ -512,7 +512,10 @@ struct FastCropPanel: View {
                 } }
         }
         .fullScreenCover(item:$reviewRequest) { request in
-            FastCropReviewPanel(queue:queue,request:request)
+            FastCropReviewPanel(queue:queue,request:request,close:{
+                guard reviewRequest?.id == request.id else { return }
+                reviewRequest=nil
+            })
         }
         .confirmationDialog("Edit selected originals in Photos?",isPresented:$confirmEdit,titleVisibility:.visible) {
             Button("Edit \(confirmedEditIDs.count) screenshots") { queue.editOriginals(confirmed:confirmedEditIDs) }

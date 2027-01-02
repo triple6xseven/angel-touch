@@ -32,6 +32,15 @@ public struct ExportTrackCoverage: Sendable {
             (1...Int64(Project.timescale) * 60).contains(durationTicks)
     }
 
+    /// One alternate source render for an exact native decoder failure on a
+    /// bounded queued MP4. Do not retry arbitrary I/O, cancellation or encoder
+    /// failures, and never publish an unverified replacement.
+    public static func permitsQueuedDecodeRetry(domain: String, code: Int, durationTicks: Int64,
+                                                withinUHD: Bool, queued: Bool) -> Bool {
+        domain == "AVFoundationErrorDomain" && code == -11821 && queued && withinUHD &&
+            (1...Int64(Project.timescale) * 60).contains(durationTicks)
+    }
+
     /// CoreMedia can emit buffer-only control events without samples.
     /// Observed untimed and presentation-boundary events contribute no coverage. The native caller
     /// must corroborate the compressed interval proof with decoded pictures

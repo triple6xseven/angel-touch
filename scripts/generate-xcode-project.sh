@@ -23,8 +23,26 @@ fi
 scratch=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/angel-xcodegen.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 archive="$scratch/xcodegen.zip"
-curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 120 \
-  "https://github.com/yonaskolb/XcodeGen/releases/download/$version/xcodegen.zip" -o "$archive"
+# One verified download per acquired CI runner. The pinned baseline and
+# optimized test product reuse precisely these bytes, not a mutable tool.
+cache=""
+if [[ -n "${RUNNER_TEMP:-}" ]]; then
+  cache="$RUNNER_TEMP/angel-xcodegen-$version-$digest.zip"
+fi
+if [[ -n "$cache" && ( -e "$cache" || -L "$cache" ) ]]; then
+  [[ -f "$cache" && ! -L "$cache" ]] || { echo "Invalid XcodeGen cache." >&2; exit 1; }
+  verify_archive "$cache"
+  cp "$cache" "$archive"
+else
+  curl -fsSL --http1.1 --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 120 \
+    "https://github.com/yonaskolb/XcodeGen/releases/download/$version/xcodegen.zip" -o "$archive"
+  verify_archive "$archive"
+  if [[ -n "$cache" ]]; then
+    cp "$archive" "$scratch/verified.zip"
+    mv "$scratch/verified.zip" "$cache"
+  fi
+fi
+# Verify the exact copy that will be extracted, including cache hits.
 verify_archive "$archive"
 unzip -q "$archive" -d "$scratch"
 binary="$scratch/xcodegen/bin/xcodegen"

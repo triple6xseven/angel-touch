@@ -22,7 +22,7 @@ enum DebugExportStudioSmoke {
     private static func describe(_ queue: BackgroundMovieQueue) -> String {
         let states = queue.jobs.map { $0.status.rawValue }.joined(separator: ",")
         return "jobs=[\(states)] receipts=\(queue.receipts.count) running=\(queue.running) " +
-            "paused=\(queue.state.paused) issue=\(queue.issue ?? "none")"
+            "paused=\(queue.state.paused) issue=\(queue.issue ?? "none") diagnostic=\(queue.debugFailureDiagnostic ?? "none")"
     }
 
     private static func atStage(_ name: String, _ operation: () async throws -> Void) async throws {
@@ -72,6 +72,9 @@ enum DebugExportStudioSmoke {
               queue.activityStatus.phase == .paused, queue.activityStatus.waiting == 1 else {
             throw Failure("batch.pausedPresentation", describe(queue))
         }
+        guard let firstRecovery = queue.debugCompletedNativeDecodeRecovery else {
+            throw Failure("batch.firstRecoveryObservation", describe(queue))
+        }
         // Exercise the real widget item projection and its existing open route.
         // No mount/physical gesture claim is made by this fixture.
         var openedExports = 0
@@ -113,6 +116,9 @@ enum DebugExportStudioSmoke {
               queue.activityStatus.phase == .ready, !queue.activityStatus.isWorking, !queue.activityStatus.heldPause,
               Set(queue.receipts.map(\.url)).count == 2 else {
             throw Failure("batch.complete", "releases=\(finished) unique=\(Set(queue.receipts.map(\.url)).count) · \(describe(queue))")
+        }
+        guard let secondRecovery = queue.debugCompletedNativeDecodeRecovery else {
+            throw Failure("batch.secondRecoveryObservation", describe(queue))
         }
         for (index, receipt) in queue.receipts.enumerated() {
             let stage = "batch[\(index)]"
@@ -213,7 +219,29 @@ enum DebugExportStudioSmoke {
         try await atStage("sourceSwap") { try await checkChangedSource(source, root: root, pictureURL: originals[0]) }
         try checkOriginals("final.SHA256")
         if !captionFailures.isEmpty { throw Failure("caption", captionFailures.joined(separator: " | ")) }
-        return "EXPORT_PAUSED_PRESENTATION_V1: actual paused batch holds the lease with one waiting job; static status and real widget item/open route, staged title, resumed job and final drain distinguished. | DECODED_EXPORT_COVERAGE_V1: compressed and independently decoded video coverage, delayed audio control. | DECODED_PTS_WITNESS_V1: actual decoded picture with duration metadata omitted, exact packet timestamp extent, duplicate refused. | DECODED_PCM_COVERAGE_V1: actual independent PCM bytes and exact output interval verification with delayed sound. | QUEUED_VIDEO_RETRY_V1: actual truncated picture rejected, alternate render with exact original graph checked by decoded terminal picture and PCM. | QUEUED_SUFFIX_41_V1: genuine independent 41-frame video-only prefix, 19 missing ticks generated from original graph, independently decoded 60/60 exact picture ticks and dimensions. | QUEUED_CAPTION_SUFFIX_V1: actual static caption queue with independent 41-frame picture prefix, decoded 60/60, active caption at recovered tick 880 and absent at 900, PCM and original bytes preserved. | EXPORT_STUDIO_V1 verified serial 320×180 and 320×320 MP4s, fit borders, decoded colors, timed captions on static and moving photos (60/60 each) and PCM, original SHA-256, delayed sound, truncated audio rejection, edit-bound receipts, paused reorder, failed write, targeted cancel, stale tap, source labels, expiry, interrupted retry, competing editor, swapped file and recovered movie."
+        // Run the injected proof after all ordinary queue checks so it cannot
+        // warm the native codec or change their first-use sequence.
+        // A separate short ordinary photo+audio graph receives the exact
+        // known native error identity, not a forged successful result. Its
+        // alternate export must independently decode picture and audio.
+        try await atStage("batch.nativeDecodeRetry") {
+            let render=try await MediaPipeline.prepare(project,fullResolutionStills:true)
+            let output=root.appendingPathComponent("native-decode-retry.mp4")
+            var injectedRecovery: Bool?
+            try await MediaPipeline.export(render,to:output,queuedCoverageRecovery:true,debugNativeDecodeFailure:true,
+                                           debugNativeDecodeRecovery: { injectedRecovery = $0 })
+            guard injectedRecovery == true else {throw Failure("batch.nativeDecodeRetry.route","Verified alternate route not observed")}
+            let decoder=AVAssetImageGenerator(asset:AVURLAsset(url:output))
+            let frame=try await decoder.image(at:CMTime(value:300,timescale:600)).image
+            guard frame.width==320,frame.height==180,
+                  try pixel(frame,80,90)[0]>135,try pixel(frame,240,90)[1]>135 else {
+                throw Failure("batch.nativeDecodeRetry.picture","Incorrect decoded picture")
+            }
+            let early=try await DebugAudioMixSmoke.rms(output,start:0.25)
+            let later=try await DebugAudioMixSmoke.rms(output,start:1.25)
+            guard early>0.01,later>early*2 else {throw Failure("batch.nativeDecodeRetry.audio","Incorrect decoded PCM")}
+        }
+        return "QUEUED_NATIVE_DECODE_RETRY_V1: ordinary first=\(firstRecovery ? "recovered" : "no-decode-retry"), second=\(secondRecovery ? "recovered" : "no-decode-retry"); injected exact native error in ordinary photo/audio export; actual replacement decoded both colors and PCM. | EXPORT_PAUSED_PRESENTATION_V1: actual paused batch holds the lease with one waiting job; static status and real widget item/open route, staged title, resumed job and final drain distinguished. | DECODED_EXPORT_COVERAGE_V1: compressed and independently decoded video coverage, delayed audio control. | DECODED_PTS_WITNESS_V1: actual decoded picture with duration metadata omitted, exact packet timestamp extent, duplicate refused. | DECODED_PCM_COVERAGE_V1: actual independent PCM bytes and exact output interval verification with delayed sound. | QUEUED_VIDEO_RETRY_V1: actual truncated picture rejected, alternate render with exact original graph checked by decoded terminal picture and PCM. | QUEUED_SUFFIX_41_V1: genuine independent 41-frame video-only prefix, 19 missing ticks generated from original graph, independently decoded 60/60 exact picture ticks and dimensions. | QUEUED_CAPTION_SUFFIX_V1: actual static caption queue with independent 41-frame picture prefix, decoded 60/60, active caption at recovered tick 880 and absent at 900, PCM and original bytes preserved. | EXPORT_STUDIO_V1 verified serial 320×180 and 320×320 MP4s, fit borders, decoded colors, timed captions on static and moving photos (60/60 each) and PCM, original SHA-256, delayed sound, truncated audio rejection, edit-bound receipts, paused reorder, failed write, targeted cancel, stale tap, source labels, expiry, interrupted retry, competing editor, swapped file and recovered movie."
     }
 
     /// Keep a same-size replacement distinct from a verified receipt.

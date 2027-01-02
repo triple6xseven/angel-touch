@@ -15,6 +15,7 @@ struct SoundPlaylistPanel: View {
     @Environment(\.soundPlaylistDefaults) private var defaults
     @State private var focused: UUID?
     @State private var newName = ""
+    @FocusState private var naming: Bool
     @State private var name = ""
     @State private var search = ""
     @State private var failure: String?
@@ -56,6 +57,14 @@ struct SoundPlaylistPanel: View {
                 }
                 if focused != nil {
                     ToolbarItem(placement: .primaryAction) { EditButton().disabled(savingAddition) }
+                } else if let book {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(soundText("Create")) { createPlaylist(book) }
+                            .frame(minWidth: 44, minHeight: 44)
+                            .disabled(!canCreate(book))
+                            .accessibilityLabel(soundText("Create playlist"))
+                            .accessibilityIdentifier("sound.playlists.create")
+                    }
                 }
             }
             .confirmationDialog(soundText("Delete playlist?"), isPresented: Binding(
@@ -80,20 +89,10 @@ struct SoundPlaylistPanel: View {
     @ViewBuilder private func overview(_ book: SoundPlaylists) -> some View {
         Section {
             TextField(soundText("Playlist name"), text: $newName).textFieldStyle(.roundedBorder)
+                .focused($naming)
+                .submitLabel(.done)
+                .onSubmit { naming = false }
                 .accessibilityIdentifier("sound.playlists.name")
-            Button(soundText("Create playlist"), systemImage: "plus.circle") {
-                let id=UUID()
-                let title=newName
-                if let seed, !seed.isEmpty {
-                    mutateAdding({ _=try $0.create(name:title,id:id,members:seed) }) {
-                        newName=""
-                        if seed.count>1 { selected=id;dismiss() }
-                    }
-                } else if mutate({ _=try $0.create(name:title,id:id) }) { newName="" }
-            }
-            .frame(minHeight: 44)
-            .disabled((try? SoundShelf.title(newName)) == nil || book.playlists.count >= SoundPlaylists.maximumPlaylists)
-            .accessibilityIdentifier("sound.playlists.create")
         } footer: { Text(soundText("Playlists reference local sounds without duplicating files.")) }
         if let seed {
             let lookup=soundByID
@@ -136,6 +135,26 @@ struct SoundPlaylistPanel: View {
                 .disabled(seed.map { ids in Set(ids).isSubset(of:Set(list.members)) } ?? false)
                 .accessibilityIdentifier("sound.playlists.open." + list.id.uuidString)
             }
+        }
+    }
+
+    private func canCreate(_ book: SoundPlaylists) -> Bool {
+        !savingAddition && (try? SoundShelf.title(newName)) != nil &&
+            book.playlists.count < SoundPlaylists.maximumPlaylists
+    }
+
+    private func createPlaylist(_ book: SoundPlaylists) {
+        guard canCreate(book) else { return }
+        naming = false
+        let id = UUID()
+        let title = newName
+        if let seed, !seed.isEmpty {
+            mutateAdding({ _ = try $0.create(name: title, id: id, members: seed) }) {
+                newName = ""
+                if seed.count > 1 { selected = id; dismiss() }
+            }
+        } else if mutate({ _ = try $0.create(name: title, id: id) }) {
+            newName = ""
         }
     }
 

@@ -31,7 +31,12 @@ final class PlaylistBulkTests:XCTestCase {
         XCTAssertFalse(app.staticTexts["Voice note"].exists)
         let capture=XCTAttachment(screenshot:app.screenshot());capture.name="Create playlist from filtered sounds";capture.lifetime = .keepAlways;add(capture)
         name.tap();name.typeText("Quick kicks")
-        guard wait("Create playlist not reachable",{create.isHittable && create.isEnabled}) else {return}
+        guard wait("Typed playlist name was not delivered",app:app,{name.value as? String == "Quick kicks"}) else {return}
+        // The toolbar action must stay accessible even with the keyboard
+        // showing; do not scroll, dismiss it or retry by relaunching.
+        guard wait("Create playlist not reachable",app:app,{create.isHittable && create.isEnabled}) else {return}
+        let keyboard=XCTAttachment(screenshot:app.screenshot())
+        keyboard.name="Playlist name entered · Create reachable";keyboard.lifetime = .keepAlways;add(keyboard)
         create.tap()
         let filter=app.buttons["sound.playlist.filter"]
         guard wait("New playlist did not select",{filter.exists && filter.label.contains("Quick kicks") && favorite.isHittable}) else {return}

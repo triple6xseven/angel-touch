@@ -4,24 +4,24 @@ import EditingCore
 struct FastCropReviewRequest: Identifiable {
     let batch:FastCropBatch
     let start:UUID
-    var id:UUID { start }
+    let id=UUID()
 }
 
 /// The comparison is read-only and owns just one bounded pair at a time.
 /// No additional provider requests or automatic saving occur in this review.
 struct FastCropReviewPanel: View {
     @Environment(\.editorPalette) private var palette
-    @Environment(\.dismiss) private var dismiss
     @ObservedObject var queue:FastCropController
     let request:FastCropReviewRequest
+    let close:()->Void
     @State private var selected:UUID
     @State private var preview:FastCropReviewFrame?
     @State private var failed:UUID?
     @State private var mode:Display = .comparison
     private enum Display:String,CaseIterable { case before="Original",after="Cropped",comparison="Compare" }
 
-    init(queue:FastCropController,request:FastCropReviewRequest) {
-        self.queue=queue;self.request=request
+    init(queue:FastCropController,request:FastCropReviewRequest,close:@escaping ()->Void) {
+        self.queue=queue;self.request=request;self.close=close
         _selected=State(initialValue:request.start)
     }
 
@@ -112,11 +112,11 @@ struct FastCropReviewPanel: View {
             }.padding(12)
                 .background(palette.ground.ignoresSafeArea())
                 .navigationTitle("Review crops").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done") { dismiss() } } }
+                .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done",action:close).accessibilityIdentifier("fastcrop.review.close") } }
         }
         .task(id:selected) { await load(selected) }
-        .onChange(of:queue.batch) { _,value in if value != request.batch { dismiss() } }
-        .onChange(of:queue.canReview) { _,value in if !value { dismiss() } }
+        .onChange(of:queue.batch) { _,value in if value != request.batch { close() } }
+        .onChange(of:queue.canReview) { _,value in if !value { close() } }
     }
 
     private func picture(_ image:CGImage,title:LocalizedStringKey,id:String)->some View {

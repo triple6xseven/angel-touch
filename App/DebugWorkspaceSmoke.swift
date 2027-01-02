@@ -240,6 +240,43 @@ enum DebugWorkspaceSmoke {
             throw Failure(detail:"A damaged shared plate blocked fresh video or changed its decoded pixels.")
         }
 
+        // Match the exact failed Release layout: 3 disjoint movie cuts,
+        // a leading gap and an independent video lane. Verify an actual
+        // private compatible movie, then decode its gap and both lanes.
+        let gapped = Project(assets: [video, audio], clips: [
+            Clip(assetID: video.id, sourceStartTicks: 300, sourceDurationTicks: 600, timelineStartTicks: 600),
+            Clip(assetID: video.id, sourceDurationTicks: 600, timelineStartTicks: 1500),
+            Clip(assetID: video.id, sourceDurationTicks: 600, timelineStartTicks: 2400, track: 2),
+            Clip(assetID: audio.id, sourceDurationTicks: 3000, track: 1)
+        ], canvasWidth: 320, canvasHeight: 180)
+        let gappedGraph = try await MediaPipeline.prepare(gapped, debugGeneratedPlateRoot: plateRoot)
+        guard MediaPipeline.canRenderCompatiblePreview(gappedGraph) else { throw Failure(detail: "Small compatible preview was not admitted.") }
+        let compatible = try await MediaPipeline.renderCompatiblePreview(gappedGraph)
+        let compatibleAsset = AVURLAsset(url: compatible.url)
+        let compatibleAudio = try await compatibleAsset.loadTracks(withMediaType:.audio)
+        let preparedAudio = try await gappedGraph.makePlayerItem().asset.loadTracks(withMediaType: .audio)
+        guard !preparedAudio.isEmpty, compatibleAudio.count == 1 else {
+            throw Failure(detail:"Compatible preview lost authored audio.")
+        }
+        let compatibleGenerator = AVAssetImageGenerator(asset: compatibleAsset)
+        compatibleGenerator.requestedTimeToleranceBefore = .zero
+        compatibleGenerator.requestedTimeToleranceAfter = .zero
+        for time in [300, 1350, 2250, 2700, 900] {
+            let frame = try await compatibleGenerator.image(at: CMTime(value: Int64(time), timescale: 600)).image
+            guard frame.width == 320, frame.height == 180 else { throw Failure(detail: "Compatible preview canvas changed.") }
+            if [300, 1350, 2250].contains(time) {
+                let color = try pixel(frame, x: 160, y: 90)
+                guard max(color.r, color.g, color.b) < 30 else { throw Failure(detail: "Compatible preview filled an authored gap with picture.") }
+            } else {
+                let color = try pixel(frame, x: 303, y: 163)
+                guard color.g > 130, color.g > color.r + 35, color.b > color.r + 25 else {
+                    throw Failure(detail: "Compatible preview lost actual picture on a timeline lane.")
+                }
+            }
+        }
+        guard try Data(contentsOf: MediaPipeline.mediaURL(for: video)) == originals[0] else {
+            throw Failure(detail: "Compatible preview mutated the original source.")
+        }
         let playerFailure=try await TransportFailureQualification.run(validURL:MediaPipeline.mediaURL(for:video))
         // Remove only the generated uncommitted fixture and show that its
         // previous thumbnail cannot bypass a fresh source identity check.
@@ -255,7 +292,7 @@ enum DebugWorkspaceSmoke {
                       videoThumb.width, videoThumb.height, portrait.width, portrait.height,
                       guide.timelineTicks.count, bpm,
                       zoom.x(forTick: p.timelineStartTicks) - zoom.x(forTick: endV), marks.count, thumbnailMS) +
-            " | PROJECT_COVER_V1: actual video cover \(videoCover.width)×\(videoCover.height), EXIF still \(portraitCover.width)×\(portraitCover.height), fine stripe pixels preserved and cheap timeline cache unchanged." + " | LEGACY_PHOTO_PROXY_V1: actual flat draft reopened with missing and corrupt preview; decoded red/blue frame, original/draft/proxy bytes unchanged. | SHARED_PLATE_RECOVERY_V1: actual zero-byte plate and invalid movie cache repaired, old photo and fresh video frame pixels verified, black gap and source bytes intact. | " + ruler + " | " + playerFailure
+            " | PROJECT_COVER_V1: actual video cover \(videoCover.width)×\(videoCover.height), EXIF still \(portraitCover.width)×\(portraitCover.height), fine stripe pixels preserved and cheap timeline cache unchanged." + " | LEGACY_PHOTO_PROXY_V1: actual flat draft reopened with missing and corrupt preview; decoded red/blue frame, original/draft/proxy bytes unchanged. | SHARED_PLATE_RECOVERY_V1: actual zero-byte plate and invalid movie cache repaired, old photo and fresh video frame pixels verified, black gap and source bytes intact. | " + ruler + " | " + playerFailure + " | COMPATIBLE_PREVIEW_MEDIA_V1: actual 5-second three-cut, two-picture-lane movie with an independent audio bed, exact decoded video/audio coverage, all three gap samples black, both sampled picture lanes retain the mint marker, original unchanged. Private file, not a user export."
     }
 
     private struct RGB: Equatable { let r, g, b: Int }

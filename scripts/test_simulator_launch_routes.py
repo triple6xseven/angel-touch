@@ -70,5 +70,44 @@ xcrun() {
         self.assertEqual(script.count("launch --angel-speed-smoke"), 1)
 
 
+    def test_mounted_suites_restart_disposable_simulator_without_erasing_state(self):
+        script = Path(__file__).with_name("capture-simulator.sh").read_text()
+        helper = script[script.index("reboot_for_mounted_suite() {"):script.index("run_mounted_gestures() {")]
+        with tempfile.TemporaryDirectory() as directory:
+            trace = Path(directory) / "trace"
+            shell = """
+set -euo pipefail
+DEVICE=disposable
+xcrun() { printf '%s\n' "$*" >> "$TRACE"; }
+""" + helper + '\nreboot_for_mounted_suite picker'
+            subprocess.run(["bash", "-c", shell], env={**os.environ,"TRACE":str(trace)},
+                           capture_output=True, check=True)
+            self.assertEqual(trace.read_text().splitlines(),
+                             ["simctl shutdown disposable", "simctl boot disposable",
+                              "simctl bootstatus disposable -b"])
+            trace.unlink()
+            fail_boot = shell.replace("xcrun() {", "xcrun() { [[ \"$2\" != boot ]] || { echo \"$*\" >> \"$TRACE\"; return 1; };")
+            self.assertNotEqual(fail_boot, shell)
+            result = subprocess.run(["bash", "-c", fail_boot],
+                                    env={**os.environ,"TRACE":str(trace)},
+                                    capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(trace.read_text().splitlines(),
+                             ["simctl shutdown disposable", "simctl boot disposable"])
+        # Boot readiness is mandatory for every target, with no silent fallback.
+        for suite in ["picker","playlist","gestures"]:
+            self.assertIn(f"reboot_for_mounted_suite {suite} || return 1", script)
+
+    def test_release_upgrade_and_debug_capture_are_independent_hard_gates(self):
+        workflow = Path(__file__).resolve().parents[1].joinpath(".github/workflows/ios.yml").read_text()
+        release = workflow.index("- name: Qualify in-place upgrade on optimized Release Simulator")
+        capture = workflow.index("- name: Capture actual Simulator screens and render smoke receipt")
+        self.assertLess(release, capture)
+        self.assertIn("id: debug_simulator_build", workflow)
+        self.assertIn("if: ${{ !cancelled() && steps.debug_simulator_build.outcome == 'success' }}",
+                      workflow[capture:capture+320])
+        self.assertNotIn("continue-on-error:", workflow[release:capture+300])
+
+
 if __name__ == "__main__":
     unittest.main()
