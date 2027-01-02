@@ -90,6 +90,17 @@ final class ExportTrackCoverageTests: XCTestCase {
                                                              nativeCandidate: true, videoGap: true))
     }
 
+    func testQueuedDecodeRetryAdmissionIsExactAndBounded() {
+        func allowed(_ domain:String="AVFoundationErrorDomain",_ code:Int = -11821,
+                     _ ticks:Int64=1200,_ withinUHD:Bool=true,_ queued:Bool=true)->Bool {
+            ExportTrackCoverage.permitsQueuedDecodeRetry(domain:domain,code:code,durationTicks:ticks,withinUHD:withinUHD,queued:queued)
+        }
+        XCTAssertTrue(allowed());XCTAssertTrue(allowed("AVFoundationErrorDomain",-11821,36_000))
+        XCTAssertFalse(allowed("AVFoundationErrorDomain",-11800));XCTAssertFalse(allowed("Other",-11821))
+        XCTAssertFalse(allowed("AVFoundationErrorDomain",-11821,0));XCTAssertFalse(allowed("AVFoundationErrorDomain",-11821,36_001))
+        XCTAssertFalse(allowed("AVFoundationErrorDomain",-11821,1200,false));XCTAssertFalse(allowed("AVFoundationErrorDomain",-11821,1200,true,false))
+    }
+
     func testPrimingPaddingAndLongContiguousStreams() throws {
         var stream = try proof()
         let stride = second / 48_000

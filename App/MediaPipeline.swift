@@ -1377,14 +1377,17 @@ enum MediaPipeline {
                       RetimedExportCoverage.permitsDecodeRecovery(domain: nativeError.domain,
                         code: nativeError.code, durationTicks: ticks,
                         hasScaledPicture: prepared.hasScaledPicture, hasAudio: prepared.hasAudio,
-                        withinUHD: !resolution.exceedsUHD) else { throw error }
+                        withinUHD: !resolution.exceedsUHD) ||
+                      ExportTrackCoverage.permitsQueuedDecodeRetry(domain:nativeError.domain,
+                        code:nativeError.code,durationTicks:ticks,withinUHD:!resolution.exceedsUHD,
+                        queued:queuedCoverageRecovery) else { throw error }
                 if fm.fileExists(atPath: scratch.path) { try fm.removeItem(at: scratch) }
                 let overlay = CaptionFrameOverlay.clean(width: width, height: height, durationTicks: ticks)
                 try await CaptionBurnExport.export(composition: prepared.composition, visuals: prepared.visuals,
                     audioMix: prepared.audioMix, duration: prepared.duration, overlay: overlay,
                     blackOnly: !prepared.hasPicture, to: scratch, boundedQueuedSuffixRecovery: true)
                 guard try await hasRetimedCoverage(scratch, prepared: prepared, durationTicks: ticks)
-                else { throw PipelineIssue.unsupported("The retimed export lost picture or audio coverage. No incomplete file was published.") }
+                else { throw PipelineIssue.unsupported("The alternate export lost picture or audio coverage. No incomplete file was published.") }
                 try await ExportTrackCoverageCheck.verify(original: prepared.composition, output: scratch,
                     expectedTicks: ticks, forceDecodedVideo: true, forceDecodedAudio: true)
                 recoveredDecodeFailure = true

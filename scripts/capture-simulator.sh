@@ -273,7 +273,7 @@ python3 - "$OUT/Angel-export-studio-receipt.json" <<'PYEXPORT'
 import json,sys
 receipt=json.load(open(sys.argv[1]))
 if receipt.get("ok") is not True or not all(any(marker in item for item in receipt.get("observations", []))
-                                        for marker in ("EXPORT_STUDIO_V1", "EXPORT_PAUSED_PRESENTATION_V1", "DECODED_EXPORT_COVERAGE_V1", "DECODED_PTS_WITNESS_V1", "DECODED_PCM_COVERAGE_V1", "QUEUED_VIDEO_RETRY_V1", "QUEUED_SUFFIX_41_V1", "QUEUED_CAPTION_SUFFIX_V1")):
+                                        for marker in ("EXPORT_STUDIO_V1", "QUEUED_NATIVE_DECODE_RETRY_V1", "EXPORT_PAUSED_PRESENTATION_V1", "DECODED_EXPORT_COVERAGE_V1", "DECODED_PTS_WITNESS_V1", "DECODED_PCM_COVERAGE_V1", "QUEUED_VIDEO_RETRY_V1", "QUEUED_SUFFIX_41_V1", "QUEUED_CAPTION_SUFFIX_V1")):
     sys.exit("Native Export Studio qualification failed: " + repr(receipt))
 PYEXPORT
 assert_alive
@@ -281,6 +281,19 @@ assert_alive
 
 )
 EXPORT_STUDIO_STATUS=$?
+# Keep the failing export process evidence before launching another smoke.
+if [[ "$EXPORT_STUDIO_STATUS" != 0 ]]; then
+  python3 - "$DEVICE" "$OUT/Angel-export-studio-failure.log" <<'PYEXPORTLOG' || true
+import pathlib, subprocess, sys
+try:
+    log = subprocess.run(["xcrun", "simctl", "spawn", sys.argv[1], "log", "show", "--last", "4m",
+                          "--style", "compact", "--predicate", 'process == "AngelTouch"'],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20, check=False)
+    pathlib.Path(sys.argv[2]).write_bytes(log.stdout[-1_000_000:])
+except (OSError, subprocess.TimeoutExpired):
+    pass
+PYEXPORTLOG
+fi
 (
   set -e
 # Constant-rate composition, independently decoded picture/audio clock.

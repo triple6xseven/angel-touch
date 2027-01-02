@@ -59,6 +59,7 @@ final class BackgroundMovieQueue: ObservableObject {
 
 #if DEBUG
     private var usesDefaultDirectory = false
+    private(set) var debugFailureDiagnostic: String?
     var debugCaptionPicturePrefix: URL?
     var debugBeforePublication: (() throws -> Void)?
     func debugStorage() throws -> ExportMovieFiles {
@@ -486,6 +487,7 @@ final class BackgroundMovieQueue: ObservableObject {
         }
         do {
 #if DEBUG
+            debugFailureDiagnostic = nil
             if let debugSnapshot { await debugSnapshot(job.snapshot) }
 #endif
             try Task.checkCancellation()
@@ -536,6 +538,11 @@ final class BackgroundMovieQueue: ObservableObject {
             state = candidate
             published = true
         } catch {
+#if DEBUG
+            let native = error as NSError
+            let underlying = native.userInfo[NSUnderlyingErrorKey] as? NSError
+            debugFailureDiagnostic = "phase=\(String(describing:phase)) domain=\(native.domain) code=\(native.code) underlying=\(underlying.map { "\($0.domain) \($0.code)" } ?? "none")"
+#endif
             let cancelled = Task.isCancelled || error is CancellationError
             let reason = cancelled ? cancellationReason : error.localizedDescription
             if let reason { issue = reason }
