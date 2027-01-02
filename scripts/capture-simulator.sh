@@ -153,12 +153,37 @@ run_mounted_gestures() {
   # retain the native test result and fail rather than treating a screen capture
   # or a pure model call as evidence of touch arbitration.
   UI_DERIVED_DATA=$(cd "$(dirname "$APP")/../../.." && pwd) || return 1
+  # Separate the remote Photos picker and playlist from the long gesture
+  # process. Their retained results remain mandatory; no rerun masks a failure.
+  local picker_status=0 gestures_status=0 playlist_status=0
   xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouchGestures \
     -configuration Debug -destination "id=$DEVICE" \
     -derivedDataPath "$UI_DERIVED_DATA" \
     -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
+    -only-testing:AngelTouchUITests/PickerStabilizationTests \
+    -resultBundlePath "$OUT/Angel-native-picker-tests.xcresult" \
+    CODE_SIGNING_ALLOWED=NO test 2>&1 | tee "$OUT/Angel-native-gesture-tests.log" || picker_status=$?
+  xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" >/dev/null 2>&1 || true
+  xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouchGestures \
+    -configuration Debug -destination "id=$DEVICE" \
+    -derivedDataPath "$UI_DERIVED_DATA" \
+    -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
+    -only-testing:AngelTouchUITests/PlaylistBulkTests \
+    -resultBundlePath "$OUT/Angel-native-playlist-tests.xcresult" \
+    CODE_SIGNING_ALLOWED=NO test 2>&1 | tee -a "$OUT/Angel-native-gesture-tests.log" || playlist_status=$?
+  xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" >/dev/null 2>&1 || true
+  xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouchGestures \
+    -configuration Debug -destination "id=$DEVICE" \
+    -derivedDataPath "$UI_DERIVED_DATA" \
+    -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
+    -skip-testing:AngelTouchUITests/PickerStabilizationTests \
+    -skip-testing:AngelTouchUITests/PlaylistBulkTests \
     -resultBundlePath "$OUT/Angel-native-gesture-tests.xcresult" \
-    CODE_SIGNING_ALLOWED=NO test 2>&1 | tee "$OUT/Angel-native-gesture-tests.log" || return 1
+    CODE_SIGNING_ALLOWED=NO test 2>&1 | tee -a "$OUT/Angel-native-gesture-tests.log" || gestures_status=$?
+  [[ "$picker_status" -eq 0 && "$playlist_status" -eq 0 && "$gestures_status" -eq 0 ]] || {
+    echo "Mounted suite status: picker=$picker_status playlist=$playlist_status gestures=$gestures_status" >&2
+    return 1
+  }
   # A zero-test scheme is not proof. Require the exact named test to have run.
   grep -Ei 'testNativePinchTrimMoveAndUndo.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1
   grep -Ei 'testNativeOptionalTaskDockKeepsEditorGeometryAndNotice.*passed' "$OUT/Angel-native-gesture-tests.log" || return 1

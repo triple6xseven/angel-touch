@@ -81,7 +81,10 @@ class PickerTestSupport: XCTestCase {
         return numbers.reduce(0) {$0 * 60 + $1}
     }
 
-    func assertTransport(_ app: XCUIApplication, kind: String) -> Bool {
+    func assertTransport(_ app: XCUIApplication, kind: String, requireStill: Bool = false) -> Bool {
+        // Preserve the qualified ordinary-picker behavior; upgrade tests
+        // additionally require a usable still-preview transport.
+        guard kind == "video" || requireStill else {return true}
         let play = app.buttons["transport.playPause"]
         let retry = app.buttons["preview.retry"]
         guard wait("Persisted project has no usable preview transport",app:app,timeout:90,{

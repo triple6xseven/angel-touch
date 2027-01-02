@@ -37,7 +37,7 @@ class UpgradeFixtureTests(unittest.TestCase):
         return doc, original
 
     def native_log(self, fresh_id):
-        return "\n".join(["testNativeInPlaceUpgradeOldProjectsAndFreshImport passed",
+        return "\n".join(["Test Case '-[AngelTouchUpgradeUITests.UpgradePlaybackTests testNativeInPlaceUpgradeOldProjectsAndFreshImport]' passed (31.200 seconds).",
                           *["ANGEL_UPGRADE_OPENED|" + d["projectID"] + "|" + d["kind"] for d in self.before["drafts"]],
                           "ANGEL_UPGRADE_FRESH_IMPORT|" + fresh_id])
 
@@ -54,6 +54,21 @@ class UpgradeFixtureTests(unittest.TestCase):
             qualification_receipt(self.root, self.before, self.native_log(self.before["drafts"][0]["projectID"]))
         fresh.unlink()
         with self.assertRaisesRegex(ValueError, "Missing or empty fixture"):
+            qualification_receipt(self.root, self.before, log)
+
+    def test_receipt_rejects_failure_and_extra_project(self):
+        fresh, _ = self.fixture("video", clips=1)
+        fresh_id = fresh.stem.removeprefix("draft-")
+        log = self.native_log(fresh_id)
+        self.assertTrue(qualification_receipt(self.root, self.before, log)["ok"])
+        with self.assertRaisesRegex(ValueError, "did not pass"):
+            qualification_receipt(self.root, self.before, log.replace("passed (", "not passed ("))
+        with self.assertRaisesRegex(ValueError, "did not pass"):
+            qualification_receipt(self.root, self.before, log + "\n" + log.splitlines()[0].replace("passed", "failed"))
+        with self.assertRaisesRegex(ValueError, "do not match baseline"):
+            qualification_receipt(self.root, self.before, log + "\n" + log.splitlines()[1])
+        self.fixture("image", clips=1)
+        with self.assertRaisesRegex(ValueError, "Unexpected additional project"):
             qualification_receipt(self.root, self.before, log)
 
     def test_product_rejects_other_target_and_duplicate_specs(self):

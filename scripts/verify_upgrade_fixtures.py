@@ -91,16 +91,25 @@ def verify(root, before):
 def qualification_receipt(root, before, log):
     root = root.resolve(strict=True)
     verify(root, before)
-    require(re.search(r"testNativeInPlaceUpgradeOldProjectsAndFreshImport.*passed", log) is not None
-            and "** TEST FAILED **" not in log, "Native upgrade test did not pass")
-    opened = set(re.findall(r"ANGEL_UPGRADE_OPENED\|([A-F0-9-]{36})\|(image|video)", log))
-    require(opened == {(d["projectID"], d["kind"]) for d in before["drafts"]},
+    # Match the actual XCTest result line, not arbitrary text containing
+    # "passed", and reject repeated or contradictory terminal outcomes.
+    outcomes = re.findall(r"^Test Case '-\[AngelTouchUpgradeUITests\.UpgradePlaybackTests "
+                          r"testNativeInPlaceUpgradeOldProjectsAndFreshImport\]' (passed|failed) "
+                          r"\([0-9.]+ seconds\)\.\s*$", log, re.MULTILINE)
+    require(outcomes == ["passed"] and "** TEST FAILED **" not in log,
+            "Native upgrade test did not pass exactly once")
+    opened = re.findall(r"^ANGEL_UPGRADE_OPENED\|([A-F0-9-]{36})\|(image|video)\s*$", log, re.MULTILINE)
+    require(len(opened) == 2 and set(opened) == {(d["projectID"], d["kind"]) for d in before["drafts"]},
             "Actual reopened project IDs do not match baseline")
-    fresh = set(re.findall(r"ANGEL_UPGRADE_FRESH_IMPORT\|([A-F0-9-]{36})", log))
-    require(len(fresh) == 1 and not fresh & {d["projectID"] for d in before["drafts"]},
+    fresh = re.findall(r"^ANGEL_UPGRADE_FRESH_IMPORT\|([A-F0-9-]{36})\s*$", log, re.MULTILINE)
+    require(len(fresh) == 1 and fresh[0] not in {d["projectID"] for d in before["drafts"]},
             "Missing distinct fresh import")
-    fresh_id = fresh.pop()
+    fresh_id = fresh[0]
     require(read_draft(root, fresh_id, expected_clips=1)["kind"] == "video", "Fresh import is not a saved video")
+    actual_ids = {p.stem.removeprefix("draft-") for p in
+                  (root / "Library" / "Application Support" / "ZXCWorkspace").glob("draft-*.json")}
+    require(actual_ids == {d["projectID"] for d in before["drafts"]} | {fresh_id},
+            "Unexpected additional project after upgrade")
     return {"ok": True, "witness": "REBUILT_BASELINE_UPGRADE_V1", "opened": sorted(opened),
             "freshImportID": fresh_id, "oldBytesUnchanged": True}
 

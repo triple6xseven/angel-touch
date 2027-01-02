@@ -32,7 +32,7 @@ final class UpgradePlaybackTests: PickerTestSupport {
                   ["image","video"].contains(parts[2]), kinds.insert(parts[2]).inserted else {
                 XCTFail("Wrong reopened project identity or source type");return
             }
-            guard assertTransport(app,kind:parts[2]) else{return}
+            guard assertTransport(app,kind:parts[2],requireStill:true) else{return}
             let previewEvidence = XCTAttachment(screenshot:app.screenshot())
             previewEvidence.name = "Reopened baseline " + parts[2]
             previewEvidence.lifetime = .keepAlways; add(previewEvidence)
