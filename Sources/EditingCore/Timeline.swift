@@ -187,12 +187,14 @@ public struct Project: Codable, Equatable, Sendable {
     }
 
     public init(from decoder: Decoder) throws {
-        try self.init(from: decoder, sharedAssets: nil)
+        var catalog: CatalogValidation? = nil
+        try self.init(from: decoder, sharedCatalog: &catalog)
     }
 
     /// Sequence documents reuse the exact existing version and validation
-    /// rules while keeping their asset catalog outside every timeline.
-    init(from decoder: Decoder, sharedAssets: [MediaAsset]?) throws {
+    /// rules while keeping their asset catalog outside every timeline. The
+    /// context belongs only to this decode, and owns the shared asset value.
+    init(from decoder: Decoder, sharedCatalog: inout CatalogValidation?) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let version = try c.decode(Int.self, forKey: .version)
         guard [Self.formatVersion, Self.transitionFormatVersion, Self.extendedPhotoFormatVersion,
@@ -207,9 +209,9 @@ public struct Project: Codable, Equatable, Sendable {
             guard !c.contains(.transitions) else { throw TimelineError.unsupportedFormat }
             transitions = []
         }
-        if let sharedAssets {
+        if let sharedCatalog {
             guard !c.contains(.assets) else { throw TimelineError.unsupportedFormat }
-            assets = sharedAssets
+            assets = sharedCatalog.assets
             var values = try c.nestedUnkeyedContainer(forKey: .clips)
             if let count = values.count, count > ProjectDocument.maximumClips {
                 throw SequenceDocumentError.capacity
@@ -239,7 +241,13 @@ public struct Project: Codable, Equatable, Sendable {
         canvasHeight = try c.decode(Int.self, forKey: .canvasHeight)
         guard [Self.motionFormatVersion, Self.privacyFormatVersion, Self.cleanPlateFormatVersion, Self.speedFormatVersion, Self.velocityFormatVersion, Self.pictureEffectFormatVersion, Self.pictureEffectStackFormatVersion, Self.subjectMatteFormatVersion, Self.creativeTransitionFormatVersion, Self.multiZoneFormatVersion].contains(version) || (version == Self.extendedPhotoFormatVersion) == isExtendedPhotoProject
         else { throw TimelineError.unsupportedFormat }
-        try validate()
+        if var catalog = sharedCatalog {
+            try catalog.validateTimeline(clips: clips, canvasWidth: canvasWidth,
+                                         canvasHeight: canvasHeight, transitions: transitions)
+            sharedCatalog = catalog
+        } else {
+            try validate()
+        }
     }
 
     private var isExtendedPhotoProject: Bool {
@@ -247,11 +255,11 @@ public struct Project: Codable, Equatable, Sendable {
     }
 
     public func encode(to encoder: Encoder) throws {
-        try encode(to: encoder, includeAssets: true)
+        try validate()
+        try encodeFields(to: encoder, includeAssets: true)
     }
 
-    func encode(to encoder: Encoder, includeAssets: Bool) throws {
-        try validate()
+    private func encodeFields(to encoder: Encoder, includeAssets: Bool) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         let version: Int
         if clips.contains(where: { !($0.visualLayout?.extraWindows.isEmpty ?? true) }) { version = Self.multiZoneFormatVersion }
@@ -275,10 +283,46 @@ public struct Project: Codable, Equatable, Sendable {
         if !transitions.isEmpty { try c.encode(transitions, forKey: .transitions) }
     }
 
+    /// One immutable asset snapshot per validation, decode, or encode
+    /// operation. No shared or persistent cache; callers supply timeline
+    /// fields rather than a Project with a potentially different catalog.
+    struct CatalogValidation {
+        let assets: [MediaAsset]
+        private var validatedIndex: [UUID: MediaAsset]?
+
+        init(assets: [MediaAsset]) { self.assets = assets }
+
+        mutating func validateTimeline(clips: [Clip], canvasWidth: Int,
+                                       canvasHeight: Int, transitions: [ClipTransition]) throws {
+            guard canvasWidth > 0, canvasHeight > 0 else { throw TimelineError.invalidCanvas }
+            if validatedIndex == nil {
+                validatedIndex = try Project.validatedAssetIndex(assets)
+            }
+            guard let index = validatedIndex else { throw TimelineError.invalidAsset }
+            let snapshot = Project(assets: assets, clips: clips, canvasWidth: canvasWidth,
+                                   canvasHeight: canvasHeight, transitions: transitions)
+            try snapshot.validateTimeline(assetsByID: index)
+        }
+
+        mutating func encodeTimeline(to encoder: Encoder, clips: [Clip], canvasWidth: Int,
+                                     canvasHeight: Int, transitions: [ClipTransition]) throws {
+            try validateTimeline(clips: clips, canvasWidth: canvasWidth,
+                                 canvasHeight: canvasHeight, transitions: transitions)
+            let snapshot = Project(assets: assets, clips: clips, canvasWidth: canvasWidth,
+                                   canvasHeight: canvasHeight, transitions: transitions)
+            try snapshot.encodeFields(to: encoder, includeAssets: false)
+        }
+    }
+
     /// The clip array is not a timeline ordering contract. Adjacent clips on a track
     /// are legal. Simultaneous clips on different tracks are legal.
     public func validate() throws {
-        guard canvasWidth > 0, canvasHeight > 0 else { throw TimelineError.invalidCanvas }
+        var catalog = CatalogValidation(assets: assets)
+        try catalog.validateTimeline(clips: clips, canvasWidth: canvasWidth,
+                                     canvasHeight: canvasHeight, transitions: transitions)
+    }
+
+    private static func validatedAssetIndex(_ assets: [MediaAsset]) throws -> [UUID: MediaAsset] {
         var assetsByID: [UUID: MediaAsset] = [:]
         var captionIDs = Set<UUID>()
         for asset in assets {
@@ -293,6 +337,10 @@ public struct Project: Codable, Equatable, Sendable {
                 try CaptionCue.validate(cues, start: 0, end: asset.durationTicks, seen: &captionIDs)
             }
         }
+        return assetsByID
+    }
+
+    private func validateTimeline(assetsByID: [UUID: MediaAsset]) throws {
         var seen = Set<UUID>()
         var endsByTrack: [Int: Int64] = [:]
         let ordered = clips.sorted {

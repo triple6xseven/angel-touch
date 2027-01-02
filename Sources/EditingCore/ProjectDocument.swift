@@ -69,6 +69,11 @@ public struct ProjectDocument: Codable, Equatable, Sendable {
     }
 
     public func validate() throws {
+        var catalog = Project.CatalogValidation(assets: assets)
+        try validate(reusing: &catalog)
+    }
+
+    private func validate(reusing catalog: inout Project.CatalogValidation) throws {
         guard !sequences.isEmpty, sequences.count <= Self.maximumSequences,
               assets.count <= Self.maximumAssets else { throw SequenceDocumentError.capacity }
         var sequenceIDs = Set<UUID>(), clipIDs = Set<UUID>()
@@ -79,7 +84,8 @@ public struct ProjectDocument: Codable, Equatable, Sendable {
             for clip in sequence.clips {
                 guard clipIDs.insert(clip.id).inserted else { throw SequenceDocumentError.duplicateClip }
             }
-            try sequence.snapshot(assets: assets).validate()
+            try catalog.validateTimeline(clips: sequence.clips, canvasWidth: sequence.canvasWidth,
+                                         canvasHeight: sequence.canvasHeight, transitions: sequence.transitions)
         }
         guard sequenceIDs.contains(activeSequenceID) else { throw SequenceDocumentError.missingSequence }
     }
@@ -218,6 +224,9 @@ public struct ProjectDocument: Codable, Equatable, Sendable {
             guard catalog.count < Self.maximumAssets else { throw SequenceDocumentError.capacity }
             catalog.append(try media.decode(MediaAsset.self))
         }
+        // The catalog is validated lazily after each timeline's format and
+        // canvas checks, preserving which malformed field is reported first.
+        var validation: Project.CatalogValidation? = .init(assets: catalog)
         var records = try c.nestedUnkeyedContainer(forKey: .sequences)
         if let count = records.count, count > Self.maximumSequences { throw SequenceDocumentError.capacity }
         var timelines: [TimelineSequence] = [], clipCount = 0
@@ -226,13 +235,19 @@ public struct ProjectDocument: Codable, Equatable, Sendable {
             let record = try records.nestedContainer(keyedBy: SequenceKeys.self)
             let id = try record.decode(UUID.self, forKey: .id)
             let title = try record.decode(String.self, forKey: .title)
-            let timeline = try Project(from: record.superDecoder(forKey: .timeline), sharedAssets: catalog)
+            let timeline = try Project(from: record.superDecoder(forKey: .timeline), sharedCatalog: &validation)
             guard timeline.clips.count <= Self.maximumClips - clipCount else { throw SequenceDocumentError.capacity }
             clipCount += timeline.clips.count
             timelines.append(.init(id: id, title: title, snapshot: timeline))
         }
         self.init(catalog: catalog, sequences: timelines, active: try c.decode(UUID.self, forKey: .activeSequenceID))
-        try validate()
+        // Recheck all document-wide identities and every sequence, but do
+        // not scan the already-validated shared caption catalog again.
+        if var checked = validation {
+            try validate(reusing: &checked)
+        } else {
+            try validate()
+        }
     }
 
     private init(catalog: [MediaAsset], sequences: [TimelineSequence], active: UUID) {
@@ -240,7 +255,8 @@ public struct ProjectDocument: Codable, Equatable, Sendable {
     }
 
     public func encode(to encoder: Encoder) throws {
-        try validate()
+        var catalog = Project.CatalogValidation(assets: assets)
+        try validate(reusing: &catalog)
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(Self.documentVersion, forKey: .documentVersion)
         try c.encode(assets, forKey: .assets)
@@ -250,7 +266,9 @@ public struct ProjectDocument: Codable, Equatable, Sendable {
             var record = list.nestedContainer(keyedBy: SequenceKeys.self)
             try record.encode(sequence.id, forKey: .id)
             try record.encode(sequence.title, forKey: .title)
-            try sequence.snapshot(assets: assets).encode(to: record.superEncoder(forKey: .timeline), includeAssets: false)
+            try catalog.encodeTimeline(to: record.superEncoder(forKey: .timeline), clips: sequence.clips,
+                                       canvasWidth: sequence.canvasWidth, canvasHeight: sequence.canvasHeight,
+                                       transitions: sequence.transitions)
         }
     }
 }
