@@ -193,6 +193,29 @@ extension PhotoEditTests {
         XCTAssertEqual(snapped.y+snapped.height,untouched.y+untouched.height,accuracy:1e-12)
     }
 
+    func testManualBorderGuideIgnoresCancelledAndInvalidContacts() throws {
+        let target=try XCTUnwrap(UnitRegion(x:0,y:0.25,width:1,height:0.75))
+        var baseline=PhotoEdit()
+        baseline.setUprightFreeCrop(try XCTUnwrap(UnitRegion(x:0.2,y:0.24,width:0.6,height:0.66)))
+        let expected=baseline.cropRect(width:400,height:800)
+        let up=PhotoEdit.CropContactDelta(handle:.topLeft,dx:0,dy:-0.03)
+        let down=PhotoEdit.CropContactDelta(handle:.topRight,dx:0,dy:0.03)
+        let bad=PhotoEdit.CropContactDelta(handle:.topLeft,dx:.nan,dy:0.01)
+        for contacts in [[up,down],[down,up],[up,up],[bad]] {
+            var edit=baseline
+            edit.adjustCrop(contacts:contacts,width:400,height:800)
+            XCTAssertEqual(edit.cropRect(width:400,height:800),expected)
+            edit.snapCrop(contacts:contacts,width:400,height:800,detected:target,toleranceX:0.02,toleranceY:0.02)
+            XCTAssertEqual(edit.cropRect(width:400,height:800),expected)
+        }
+        // Both valid contacts moving the same edge still attract the guide.
+        let a=PhotoEdit.CropContactDelta(handle:.topLeft,dx:0,dy:0.005)
+        let b=PhotoEdit.CropContactDelta(handle:.topRight,dx:0,dy:0.005)
+        baseline.adjustCrop(contacts:[a,b],width:400,height:800)
+        baseline.snapCrop(contacts:[a,b],width:400,height:800,detected:target,toleranceX:0.02,toleranceY:0.02)
+        XCTAssertEqual(baseline.cropRect(width:400,height:800)?.y,200)
+    }
+
     func testManualBorderGuideFollowsRotationAndMirror() throws {
         let target=try XCTUnwrap(UnitRegion(x:0,y:0.25,width:1,height:0.75))
         for turns in 0..<4 { for mirrored in [false,true] {

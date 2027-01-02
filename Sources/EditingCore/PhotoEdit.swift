@@ -230,13 +230,21 @@ public struct PhotoEdit: Equatable, Sendable {
     /// supplied by the caller, independent of source pixel density.
     public mutating func snapCrop(contacts: [CropContactDelta], width: Int, height: Int,
                                   detected: UnitRegion?, toleranceX: Double, toleranceY: Double) {
-        guard !contacts.contains(where: { $0.handle == .move }),
+        guard !contacts.isEmpty, contacts.count <= 4,
+              contacts.allSatisfy({ $0.dx.isFinite && $0.dy.isFinite }),
+              CropHandle.allCases.allSatisfy({ handle in contacts.filter { $0.handle == handle }.count <= 1 }),
+              !contacts.contains(where: { $0.handle == .move }),
               let (w,h,_) = geometry(width,height),
               let region=cropRegion(width:width,height:height),
               toleranceX.isFinite,toleranceY.isFinite,toleranceX>=0,toleranceY>=0 else {return}
         let target=detected.map(oriented)
         func moved(_ handles: [CropHandle], horizontal: Bool) -> Bool {
-            contacts.contains { handles.contains($0.handle) && (horizontal ? $0.dx : $0.dy) != 0 }
+            // Match adjustCrop's shared-edge average in canonical order.
+            // Equal opposing fingers must not magnetize a stationary edge.
+            let values = handles.compactMap { handle in contacts.first { $0.handle == handle } }
+                .map { horizontal ? $0.dx : $0.dy }
+            guard !values.isEmpty else { return false }
+            return values.reduce(0) { $0 + $1 / Double(values.count) } != 0
         }
         func snap(_ value:Double,_ targets:[Double],_ tolerance:Double,_ active:Bool)->Double {
             guard active,let nearest=targets.min(by:{abs($0-value)<abs($1-value)}),
