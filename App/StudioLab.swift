@@ -54,7 +54,14 @@ struct StudioResult: Identifiable {
     let url: URL
     let width: Int
     let height: Int
+    /// Describes the actual source used to encode this immutable output.
+    /// This is not a claim that arbitrary photos are anonymized.
+    let omitsTimelinePrivacyMask: Bool
     var id: URL { url }
+    init(url: URL, width: Int, height: Int, omitsTimelinePrivacyMask: Bool = false) {
+        self.url = url; self.width = width; self.height = height
+        self.omitsTimelinePrivacyMask = omitsTimelinePrivacyMask
+    }
 }
 
 /// One serial renderer per session. A slider queue can be cancelled before it
@@ -68,6 +75,7 @@ actor StudioLab {
     private var ownedFile: PickerOwnedFile?
     private var sourceURL: URL?
     private var sourceGeneration = UUID()
+    private var omitsTimelinePrivacyMask = false
     private var vision = MaskInference<MagneticCutout>()
     private var lastSelection: [CGPoint]?
     private var lastMask: CIImage?
@@ -82,7 +90,7 @@ actor StudioLab {
         return image
     }
 
-    func open(url: URL, owner: PickerOwnedFile?) throws -> (CGImage, CGSize) {
+    func open(url: URL, owner: PickerOwnedFile?, omitsTimelinePrivacyMask: Bool = false) throws -> (CGImage, CGSize) {
         try Task.checkCancellation()
         let input = try renderer.load(url, maxPixelSize: 1600)
         try Task.checkCancellation()
@@ -95,6 +103,7 @@ actor StudioLab {
         correctedMask = nil; backgroundPreview = nil; retouchDetail = nil
         ownedFile = owner
         sourceURL = url
+        self.omitsTimelinePrivacyMask = omitsTimelinePrivacyMask
         preview = input
         let dimensions = renderer.uprightDimensions(url) ?? CGSize(width: input.width, height: input.height)
         return (input, dimensions)
@@ -231,8 +240,11 @@ actor StudioLab {
     }
 
     func export(_ recipe: StudioRecipe) async throws -> StudioResult {
+        let generation = sourceGeneration
+        let sourceOmitsMask = omitsTimelinePrivacyMask
         let image = try await render(recipe, export: true).0
         try Task.checkCancellation()
+        guard sourceGeneration == generation else { throw CancellationError() }
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent("Angel-Photo-" + UUID().uuidString,
                                                                   isDirectory: true)
@@ -241,7 +253,8 @@ actor StudioLab {
         do {
             try renderer.writePNG(image, to: url)
             try Task.checkCancellation()
-            return StudioResult(url: url, width: image.width, height: image.height)
+            return StudioResult(url: url, width: image.width, height: image.height,
+                                omitsTimelinePrivacyMask: sourceOmitsMask)
         } catch {
             try? fm.removeItem(at: folder)
             throw error
