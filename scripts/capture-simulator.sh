@@ -670,9 +670,11 @@ if not any("PRIVACY_DRAW_REGION_V1" in observation for observation in receipt.ge
     sys.exit("Direct raw privacy geometry proof missing")
 if not any("LONG_PRIVACY_TRACK_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Long privacy tracking proof missing")
+if not any("SOURCE_FRAME_PRIVACY_NOTICE_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Original-source privacy context proof missing")
 print("Native privacy smoke receipt passed")
 PYPRIVACY
-for name in Angel-privacy-before.png Angel-privacy-blur.png Angel-privacy-tracked-cover.png Angel-privacy-plate-source.png Angel-privacy-plate-cover.png Angel-privacy-anchor-before.png Angel-privacy-anchor-after.png Angel-privacy-drawn-cover.png Angel-privacy-long-tail.png; do
+for name in Angel-privacy-source-frame.png Angel-privacy-before.png Angel-privacy-blur.png Angel-privacy-tracked-cover.png Angel-privacy-plate-source.png Angel-privacy-plate-cover.png Angel-privacy-anchor-before.png Angel-privacy-anchor-after.png Angel-privacy-drawn-cover.png Angel-privacy-long-tail.png; do
   actual="$DATA/Documents/$name"
   wait_file "$actual" 30
   file -b "$actual" | grep -q '^PNG image data,'
