@@ -153,6 +153,108 @@ final class EditorGestureTests: XCTestCase {
         undo.tap()
         guard wait("Undo did not restore the original lane and time", { first.label == oldLabel }) else { return }
     }
+    /// Paired control: a mostly vertical thumb swipe over the ordinary
+    /// clip must scroll the real landscape inspector before we challenge
+    /// the identical gesture on its inline trim edge. No model edit is
+    /// permitted, and a deliberate horizontal trim must still work.
+    func testNativeVerticalSwipeOnTrimEdgeDoesNotEdit() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.launchArguments = ["--angel-gesture-ui-test", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let fullscreen = app.buttons["preview.fullscreen"]
+        guard wait("Gesture fixture unavailable", timeout:100, {
+            fullscreen.exists && fullscreen.value as? String == "gesture-fixture"
+        }) else { return }
+        XCUIDevice.shared.orientation = .landscapeRight
+        let tab = app.buttons["workspace.tab.timeline"]
+        guard wait("Landscape timeline tab unavailable", {tab.isHittable}) else {return}
+        tab.tap()
+        let first = app.buttons[firstID]
+        let edge = app.descendants(matching:.any)["timeline.trim.trailing"]
+        let undo = app.buttons["workspace.undo"]
+        // Use the real inspector, not a guessed absolute screen coordinate.
+        let inspector = app.scrollViews.containing(.button,identifier:firstID).allElementsBoundByIndex
+            .filter { $0.frame.width > 132 && $0.frame.height > 100 }
+            .max { $0.frame.height < $1.frame.height }
+        guard let inspector else { XCTFail("No mounted vertical inspector containing the clip"); return }
+        for _ in 0..<4 where !first.isHittable { inspector.swipeUp() }
+        guard wait("Selected clip must be visible", {first.isHittable}) else {return}
+        // Focus the existing selected clip so the 44pt handle is inside
+        // the lane, not the narrow-clip tools rail.
+        let focus = app.buttons["timeline.focus"]
+        if focus.isHittable && focus.isEnabled { focus.tap() }
+        else { first.pinch(withScale:3,velocity:1) }
+        guard wait("An actual inline trim handle must be visible", {
+            first.isHittable && edge.isHittable && first.frame.width >= 132 &&
+            first.frame.contains(CGPoint(x:edge.frame.midX,y:edge.frame.midY))
+        }) else { return }
+        guard let initialEnd = readTick(edge) else {XCTFail("Missing source boundary");return}
+        let initialLabel = first.label
+        XCTAssertFalse(undo.isEnabled)
+        let origin = first.frame.midY
+        func observedScroll(from y: CGFloat, by dy: CGFloat, timeout: TimeInterval = 10) -> Bool {
+            let expectation = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
+                first.exists && abs(first.frame.midY-y)>12 && (first.frame.midY-y)*dy>0
+            },object:nil)
+            return XCTWaiter.wait(for:[expectation],timeout:timeout) == .completed
+        }
+        // Choose a direction that has actual scroll travel and safe screen
+        // space. Neither a clamped boundary nor an unscrollable fixture is
+        // allowed to masquerade as an edge gesture failure.
+        var admittedDirection: CGFloat?
+        for dy: CGFloat in [-76,76] {
+            guard first.isHittable,
+                  first.frame.midY + dy >= inspector.frame.minY + 2,
+                  first.frame.midY + dy <= inspector.frame.maxY - 2 else {continue}
+            let plain=first.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+            let y=first.frame.midY
+            plain.press(forDuration:0.05,thenDragTo:plain.withOffset(CGVector(dx:-8,dy:dy)))
+            if observedScroll(from:y,by:dy) {admittedDirection=dy;break}
+        }
+        guard let dy=admittedDirection else {
+            XCTFail("Paired control setup failed: plain clip did not scroll the inspector");return
+        }
+        XCTAssertEqual(first.label,initialLabel)
+        XCTAssertFalse(undo.isEnabled)
+        // The inverse plain swipe returns us to a comparable geometry.
+        guard first.isHittable else {XCTFail("Control swipe scrolled its source out of reach");return}
+        let restore = first.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        restore.press(forDuration:0.05,thenDragTo:restore.withOffset(CGVector(dx:8,dy:-dy)))
+        guard wait("Could not restore the paired swipe start geometry", {
+            first.isHittable && edge.isHittable && abs(first.frame.midY-origin)<15
+        }) else {return}
+        guard let before = readTick(edge),abs(before-initialEnd)<0.001 else {XCTFail("Control swipe altered trim");return}
+        let pairedY = first.frame.midY
+        let start = edge.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        start.press(forDuration:0.05,thenDragTo:start.withOffset(CGVector(dx:-8,dy:dy)))
+        let moved = observedScroll(from:pairedY,by:dy)
+        let evidence = XCTAttachment(screenshot:app.screenshot())
+        evidence.name="Paired trim-edge swipe";evidence.lifetime = .keepAlways;add(evidence)
+        let result = XCTAttachment(string:"control dy=\(dy); edge y before=\(pairedY); after=\(first.frame.midY); source before=\(initialEnd); after=\(String(describing:readTick(edge))); Undo enabled=\(undo.isEnabled)")
+        result.name="Paired swipe geometry and edit state";result.lifetime = .keepAlways;add(result)
+        XCTAssertEqual(first.label,initialLabel,"Vertical navigation changed the source duration")
+        XCTAssertFalse(undo.isEnabled,"Vertical navigation created edit history")
+        XCTAssertTrue(moved,"Mostly vertical swipe on the trim edge did not scroll the inspector")
+        guard moved, first.isHittable else {return}
+        let returnSwipe = first.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        returnSwipe.press(forDuration:0.05,thenDragTo:returnSwipe.withOffset(CGVector(dx:8,dy:-dy)))
+        guard wait("Trim handle not reachable after returning the inspector", {edge.isHittable}) else {return}
+        guard let end = readTick(edge) else {XCTFail("Missing source boundary after paired swipe");return}
+        XCTAssertEqual(end,initialEnd,accuracy:0.001)
+        let deliberate = edge.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        deliberate.press(forDuration:0.05,thenDragTo:deliberate.withOffset(CGVector(dx:-24,dy:0)))
+        guard wait("Intentional horizontal trim no longer works", {
+            (self.readTick(edge) ?? initialEnd) < initialEnd-0.001 && undo.isEnabled
+        }) else {return}
+        undo.tap()
+        XCTAssertTrue(wait("Undo did not restore the original trim", {
+            abs((self.readTick(edge) ?? -1)-initialEnd)<0.001 && !undo.isEnabled
+        }))
+    }
+
     func testNativeClipAdjustmentDetails() {
         continueAfterFailure=false
         XCUIDevice.shared.orientation = .portrait
