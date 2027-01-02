@@ -5,6 +5,7 @@ import Foundation
 struct SystemPickerSnapshot {
     let window: CGRect
     let choice: CGRect?
+    let cancellation: CGRect?
     let confirmation: CGRect?
 
     init?(_ snapshot: String, kind: String) {
@@ -27,6 +28,12 @@ struct SystemPickerSnapshot {
             guard line.contains("Image,"), line.contains("identifier: 'PXGGridLayout-Info'"),
                   line.contains("label: '\(kind),"), let rect = Self.frame(line),
                   grid.contains(CGPoint(x: rect.midX, y: rect.midY)),
+                  window.contains(CGPoint(x: rect.midX, y: rect.midY)) else { return nil }
+            return rect
+        }.first
+        cancellation = barChildren.compactMap { line -> CGRect? in
+            guard line.contains("Button,"), !line.contains("Disabled"),
+                  line.contains("identifier: 'Cancel'"), let rect = Self.frame(line),
                   window.contains(CGPoint(x: rect.midX, y: rect.midY)) else { return nil }
             return rect
         }.first

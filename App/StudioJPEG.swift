@@ -114,6 +114,9 @@ struct StudioJPEGSection: View {
                 }
                 .onDisappear { job.cancel() }
             } else if let output {
+                if result.omitsTimelinePrivacyMask {
+                    StudioOriginalFrameNotice(identifier: "photo.export.jpegPrivacyNotice")
+                }
                 ShareLink(item: output.url) {
                     VStack(alignment: .leading, spacing: 5) {
                         Label("Share JPEG", systemImage: "square.and.arrow.up")

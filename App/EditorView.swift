@@ -1523,13 +1523,15 @@ private final class CutDesk: ObservableObject {
         player.pause()
         do {
             let url = try MediaPipeline.mediaURL(for: medium)
-            if medium.kind == .image { return StudioRequest(assetURL: url) }
+            if medium.kind == .image {
+                return .timelineSource(clip, url: url)
+            }
             guard !seekPending, let tick = playheadTick(),
                   let sourceTick = clip.timeMap?.sourceSample(atTimelineTick: tick) else {
                 note = "Move the playhead inside the selected video to edit a source frame."
                 return nil
             }
-            return StudioRequest(assetURL: url, frameTime: Double(sourceTick) / Double(Project.timescale))
+            return .timelineSource(clip, url: url, frameTime: Double(sourceTick) / Double(Project.timescale))
         } catch { note = error.localizedDescription; return nil }
     }
 
