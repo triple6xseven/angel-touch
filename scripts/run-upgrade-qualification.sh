@@ -35,7 +35,21 @@ mkdir "$SCRATCH/baseline"
 git -C "$ROOT" archive "$BASELINE" | tar -xf - -C "$SCRATCH/baseline"
 (
   cd "$SCRATCH/baseline"
-  bash scripts/generate-xcode-project.sh
+  # Reuse the already verified archive on this runner, but independently
+  # enforce the archived baseline generator's own pinned digest.
+  if [[ -n "${RUNNER_TEMP:-}" ]]; then
+    baseline_pin=$(sed -n 's/^digest=//p' scripts/generate-xcode-project.sh)
+    candidate_pin=$(sed -n 's/^digest=//p' "$ROOT/scripts/generate-xcode-project.sh")
+    baseline_version=$(sed -n 's/^version=//p' scripts/generate-xcode-project.sh)
+    candidate_version=$(sed -n 's/^version=//p' "$ROOT/scripts/generate-xcode-project.sh")
+    [[ "$baseline_pin" =~ ^[0-9a-f]{64}$ && "$baseline_pin" == "$candidate_pin" &&
+       "$baseline_version" == "$candidate_version" ]]
+    archive="$RUNNER_TEMP/angel-xcodegen-$baseline_version-$baseline_pin.zip"
+    bash "$ROOT/scripts/generate-xcode-project.sh"
+    bash scripts/generate-xcode-project.sh --verify-only "$archive"
+  else
+    bash scripts/generate-xcode-project.sh
+  fi
   xcodebuild -project AngelTouch.xcodeproj -scheme AngelTouch -configuration Debug \
     -destination 'generic/platform=iOS Simulator' -derivedDataPath "$SCRATCH/old-build" \
     CURRENT_PROJECT_VERSION=297 ENABLE_DEBUG_DYLIB=NO CODE_SIGNING_ALLOWED=NO build
