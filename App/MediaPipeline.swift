@@ -183,6 +183,18 @@ struct PreparedMedia {
     }
 }
 
+/// An internal movie is not an export or a project asset. Its lease owns
+/// exactly one disposable directory; keep it alive as long as AVPlayer uses it.
+final class CompatiblePreviewMovie: Sendable {
+    let url: URL
+    private let directory: URL
+    init(directory: URL) {
+        self.directory = directory
+        url = directory.appendingPathComponent("Preview.mp4")
+    }
+    deinit { try? FileManager.default.removeItem(at: directory) }
+}
+
 @MainActor
 enum MediaPipeline {
     static func mediaURL(for asset: MediaAsset) throws -> URL {
@@ -1147,6 +1159,34 @@ enum MediaPipeline {
         let ticks = CMTimeConvertScale(time, timescale: Project.timescale, method: .roundHalfAwayFromZero)
         guard ticks.isNumeric, CMTimeCompare(ticks, time) == 0 else { return nil }
         return ticks.value
+    }
+
+    /// Only small timelines may automatically spend work on a compatible
+    /// preview. Longer/larger projects keep the explicit retry affordance.
+    static func canRenderCompatiblePreview(_ prepared: PreparedMedia) -> Bool {
+        guard let ticks = exactProjectTicks(prepared.duration) else { return false }
+        let size = prepared.visuals.renderSize
+        guard let width = Int(exactly: size.width), let height = Int(exactly: size.height) else { return false }
+        return PreviewCompatibilityBudget.permits(durationTicks: ticks, width: width, height: height)
+    }
+
+    /// The normal offline renderer uses the same authored composition, mix
+    /// and exact clock, but the result no longer needs live compositing in
+    /// AVPlayer. Never substitute originals, blank media or an unchecked
+    /// partial render. The lease is private, not an export receipt.
+    static func renderCompatiblePreview(_ prepared: PreparedMedia) async throws -> CompatiblePreviewMovie {
+        guard canRenderCompatiblePreview(prepared), let ticks = exactProjectTicks(prepared.duration) else {
+            throw PipelineIssue.cannotRender
+        }
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Angel-Compatible-Preview-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let result = CompatiblePreviewMovie(directory: root)
+        try await export(prepared, to: result.url)
+        try await ExportTrackCoverageCheck.verify(original: prepared.composition, output: result.url,
+            expectedTicks: ticks, forceDecodedVideo: true, forceDecodedAudio: true)
+        try Task.checkCancellation()
+        return result
     }
 
     /// The duration of a muxed file can be correct while one track has

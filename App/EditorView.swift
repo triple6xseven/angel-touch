@@ -220,7 +220,12 @@ private final class CutDesk: ObservableObject {
         guard recordsLastProject, let url = openingJournal else { return nil }
         return ProjectOpenAttempt.read(at: url)?.projectID
     }
-    init(recordsLastProject: Bool = true) { self.recordsLastProject = recordsLastProject }
+    init(recordsLastProject: Bool = true) {
+        self.recordsLastProject = recordsLastProject
+        previewFailureObserver = PreviewPlaybackFailureObserver(player: player) { [weak self] item in
+            self?.previewPlaybackFailed(item)
+        }
+    }
     private func rememberCurrentProject() {
         if recordsLastProject { WorkspaceStartup.remember(projectID) }
     }
@@ -296,6 +301,11 @@ private final class CutDesk: ObservableObject {
     var beatGuide: BeatGuide? { beatResult?.guide }
     private var seekToken = UUID()
     let player = AVPlayer()
+    @Published private(set) var previewFailed = false
+    @Published private(set) var recoveringPreview = false
+    private var previewFailureObserver: PreviewPlaybackFailureObserver?
+    private var previewFailurePosition: Int64?
+    private var compatiblePreviewMovie: CompatiblePreviewMovie?
     private var prepared: PreparedMedia?
     private var history: ProjectDocumentHistory?
     private var persistedDocument: ProjectDocument?
@@ -331,7 +341,7 @@ private final class CutDesk: ObservableObject {
 
     private func releaseClosedProject() {
         player.pause()
-        player.replaceCurrentItem(with: nil)
+        installPreviewItem(nil)
         prepared = nil
         project = Project()
         selectedID = nil
@@ -669,7 +679,7 @@ private final class CutDesk: ObservableObject {
         if mediaChanged {
             seekToken = UUID()
             seekPending = false
-            player.replaceCurrentItem(with: next?.makePlayerItem())
+            installPreviewItem(next?.makePlayerItem())
         }
         let focus = value.clips.first { $0.id == id } ?? ordered.first
         selectedID = focus?.id
@@ -851,17 +861,75 @@ private final class CutDesk: ObservableObject {
         selectedID = clip.id
         seek(to: clip.timelineStartTicks)
     }
+    private func installPreviewItem(_ item: AVPlayerItem?, compatible: CompatiblePreviewMovie? = nil) {
+        previewFailureObserver?.bind(item)
+        player.replaceCurrentItem(with: item)
+        compatiblePreviewMovie = compatible
+        previewFailed = false
+        previewFailurePosition = nil
+    }
+
+    private func previewPlaybackFailed(_ failed: AVPlayerItem) {
+        guard player.currentItem === failed, !previewFailed else { return }
+        previewFailed = true
+        previewFailurePosition = playheadTick() ?? selection?.timelineStartTicks ?? 0
+        // For a small authored composition, try one verified offline preview.
+        // Notification delivery is independent of item.status and may occur
+        // while the first project-open operation is finishing. A newer item,
+        // user navigation or a closed project cancels admission immediately.
+        guard failed.videoComposition != nil else { return }
+        Task { @MainActor [weak self, weak failed] in
+            for _ in 0..<50 {
+                guard let self, let failed, self.player.currentItem === failed,
+                      self.previewFailed else { return }
+                if self.isProjectOpen, self.operation == nil {
+                    guard !self.backgroundRenderActive, let prepared = self.prepared,
+                          MediaPipeline.canRenderCompatiblePreview(prepared) else { return }
+                    await self.recoverCompatiblePreview(from: failed)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+        }
+    }
+
+    private func recoverCompatiblePreview(from failed: AVPlayerItem) async {
+        guard player.currentItem === failed, previewFailed, let graph = prepared,
+              MediaPipeline.canRenderCompatiblePreview(graph), operation == nil,
+              isProjectOpen, !backgroundRenderActive else { return }
+        let snapshot = project, epoch = workspaceEpoch
+        let position = previewFailurePosition ?? playheadTick() ?? selection?.timelineStartTicks ?? 0
+        recoveringPreview = true
+        defer { recoveringPreview = false }
+        await run("Preparing compatible preview") { [self] in
+            // Release the failing live decoder while the private movie is
+            // encoded. Keep the error visible until a validated replacement
+            // owns this exact editing session. No history or drafts change.
+            seekToken = UUID(); seekPending = false
+            previewFailureObserver?.bind(nil)
+            player.replaceCurrentItem(with: nil)
+            let movie = try await MediaPipeline.renderCompatiblePreview(graph)
+            try Task.checkCancellation()
+            guard isProjectOpen, workspaceEpoch == epoch, project == snapshot,
+                  player.currentItem == nil else { throw CancellationError() }
+            installPreviewItem(AVPlayerItem(url: movie.url), compatible: movie)
+            seek(to: min(length, max(0, position)))
+        }
+    }
+
     func retryPreview() async {
         guard isProjectOpen,operation==nil,!project.clips.isEmpty else {return}
         guard !backgroundRenderActive else {note="Finish or cancel the background export first.";return}
+        recoveringPreview = true
+        defer { recoveringPreview = false }
         await run("Retrying preview") { [self] in
             let snapshot=project,epoch=workspaceEpoch
-            let position=playheadTick() ?? selection?.timelineStartTicks ?? 0
+            let position=previewFailurePosition ?? playheadTick() ?? selection?.timelineStartTicks ?? 0
             let next=try await MediaPipeline.prepare(snapshot)
             try Task.checkCancellation()
             guard isProjectOpen,workspaceEpoch==epoch,project==snapshot else {throw CancellationError()}
             prepared=next;seekToken=UUID();seekPending=false
-            player.replaceCurrentItem(with:next.makePlayerItem())
+            installPreviewItem(next.makePlayerItem())
             seek(to:min(length,max(0,position)))
         }
     }
@@ -2917,11 +2985,14 @@ private final class CutDesk: ObservableObject {
             let epoch = workspaceEpoch
             let at = playheadTick() ?? 0
             // Release the preview decoder before full-resolution rendering.
+            let compatible = compatiblePreviewMovie
             seekToken=UUID();seekPending=false
-            player.replaceCurrentItem(with: nil)
+            installPreviewItem(nil)
             defer {
                 if isProjectOpen, workspaceEpoch == epoch {
-                    player.replaceCurrentItem(with: preview.makePlayerItem())
+                    if let compatible {
+                        installPreviewItem(AVPlayerItem(url: compatible.url), compatible: compatible)
+                    } else { installPreviewItem(preview.makePlayerItem()) }
                     seek(to:min(length,max(0,at)))
                 }
             }
@@ -3763,7 +3834,8 @@ struct EditorView: View {
                                    seekPending: desk.seekPending,
                                    captions: showCaptions ? desk.captionTimeline : nil, style: captionStyle,
                                    seek: { seekTimeline($0) }, dismiss: { showFullscreenPreview = false },
-                                   retryPreview:{Task{await desk.retryPreview()}}, zoom: $previewZoom)
+                                   retryPreview:{Task{await desk.retryPreview()}}, playbackFailed: desk.previewFailed,
+                                   recoveringPreview: desk.recoveringPreview, zoom: $previewZoom)
         }
         .onChange(of: desk.workspaceEpoch) { _, _ in
             showFullscreenPreview = false; showBeatWorkshop = false; previewZoom = .init()
@@ -5182,6 +5254,7 @@ struct EditorView: View {
             if count > 0 {
                 EditorTransport(player: desk.player, durationTicks: desk.length,
                                 seekPending: desk.seekPending, compact: compactTransport,
+                                playbackFailed: desk.previewFailed, recoveringPreview: desk.recoveringPreview,
                                 seek: { seekTimeline($0) }, retryPreview: {Task{await desk.retryPreview()}})
             }
             if showCaptionControls && !desk.captionTimeline.isEmpty { captionControls }

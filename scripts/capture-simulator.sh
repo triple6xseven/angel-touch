@@ -423,6 +423,9 @@ if not any("SHARED_PLATE_RECOVERY_V1" in observation for observation in receipt.
     sys.exit("Native shared generated plate recovery proof missing")
 if not any("PREVIEW_ITEM_STATUS_V1" in observation for observation in receipt.get("observations", [])):
     sys.exit("Native failed player item recovery proof missing")
+for marker in ("PREVIEW_END_FAILURE_NOTICE_V1", "COMPATIBLE_PREVIEW_MEDIA_V1"):
+    if not any(marker in observation for observation in receipt.get("observations", [])):
+        sys.exit("Native playback recovery proof missing: " + marker)
 print("Native highlight smoke receipt passed")
 PYTEST
 # This PNG is a decoded frame of the real captioned MP4, not a UI

@@ -54,6 +54,41 @@ enum TransportTicks {
     }
 }
 
+/// A playback failure is independent of AVPlayerItem.status. A ready item
+/// can fail during compositor preroll or playback. Filter by the actual
+/// current item after hopping to the main actor, never by stale URL or ID.
+@MainActor
+final class PreviewPlaybackFailureObserver {
+    private weak var player: AVPlayer?
+    private let onFailure: @MainActor @Sendable (AVPlayerItem) -> Void
+    private var subscription: AnyCancellable?
+    private var generation = UUID()
+
+    init(player: AVPlayer, onFailure: @escaping @MainActor @Sendable (AVPlayerItem) -> Void) {
+        self.player = player
+        self.onFailure = onFailure
+        bind(player.currentItem)
+    }
+
+    /// Register on the incoming exact item before installing it on the player.
+    /// A notification posted for an unrelated future item must not become
+    /// valid just because the main-actor callback happens after replacement.
+    func bind(_ item: AVPlayerItem?) {
+        subscription = nil
+        let token = UUID()
+        generation = token
+        guard let item else { return }
+        subscription = NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
+            .sink { @Sendable [weak self, weak item] _ in
+                Task { @MainActor [weak self, weak item] in
+                    guard let self, let item, self.generation == token,
+                          self.player?.currentItem === item else { return }
+                    self.onFailure(item)
+                }
+            }
+    }
+}
+
 /// One registration owns one AVPlayer observer token. Destroying it removes
 /// the periodic observer and KVO registrations exactly once. Callbacks do not
 /// own the view or its clock, so disappearing/replacing the transport cannot
@@ -192,16 +227,21 @@ struct EditorTransport: View {
     let durationTicks: Int64
     let seekPending: Bool
     let compact: Bool
+    let playbackFailed: Bool
+    let recoveringPreview: Bool
     let seek: (Int64) -> Void
     let retryPreview: (() -> Void)?
 
     init(player: AVPlayer, durationTicks: Int64, seekPending: Bool,
-         compact: Bool = false, seek: @escaping (Int64) -> Void,
+         compact: Bool = false, playbackFailed: Bool = false, recoveringPreview: Bool = false,
+         seek: @escaping (Int64) -> Void,
          retryPreview:(() -> Void)?=nil) {
         self.player = player
         self.durationTicks = durationTicks
         self.seekPending = seekPending
         self.compact = compact
+        self.playbackFailed = playbackFailed
+        self.recoveringPreview = recoveringPreview
         self.seek = seek
         self.retryPreview=retryPreview
     }
@@ -220,7 +260,7 @@ struct EditorTransport: View {
         clock.snapshot.tick.map { TransportTicks.clamp($0, duration: durationTicks) }
     }
     private var shown: Int64? { draftTick ?? actual }
-    private var available: Bool { durationTicks > 0 && clock.snapshot.canPlay && clock.snapshot.itemID != nil }
+    private var available: Bool { durationTicks > 0 && !playbackFailed && clock.snapshot.canPlay && clock.snapshot.itemID != nil }
     private var canSeek: Bool { available && !seekPending }
     private var interacting: Bool { dragging || draftTick != nil }
     private var controlsDisabled: Bool { !canSeek || interacting }
@@ -228,11 +268,14 @@ struct EditorTransport: View {
 
     var body: some View {
         Group {
-            if clock.snapshot.failed {
+            if clock.snapshot.failed || playbackFailed {
                 VStack(alignment:.leading,spacing:4) {
                     Label("Video preview unavailable. Your project is saved.",systemImage:"exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.secondary)
-                    if let retryPreview {
+                    if recoveringPreview {
+                        ProgressView("Preparing preview")
+                            .accessibilityIdentifier("preview.recovering")
+                    } else if let retryPreview {
                         Button("Retry preview",systemImage:"arrow.clockwise",action:retryPreview)
                             .buttonStyle(.bordered).frame(minHeight:44)
                             .accessibilityIdentifier("preview.retry")
@@ -501,7 +544,26 @@ enum TransportFailureQualification {
         guard player.currentItem?.status == .readyToPlay,clock.snapshot.itemID != failedID,!clock.snapshot.failed,clock.snapshot.canPlay else {
             throw NSError(domain:"Angel.TransportFailure",code:2,userInfo:[NSLocalizedDescriptionKey:"New item did not clear failed status"])
         }
-        return "PREVIEW_ITEM_STATUS_V1: actual failed AVPlayerItem arrives asynchronously; new ready item clears failure and stale callbacks cannot own it."
+        // The actual Release failure notification was delivered while the
+        // current item's status still allowed Play. Drive the documented
+        // notification separately here, including a queued stale item and
+        // an unrelated item. This is a deterministic notification test,
+        // not an injected native compositor failure.
+        guard let current = player.currentItem else { throw NSError(domain:"Angel.TransportFailure",code:3) }
+        var received = 0
+        let observer = PreviewPlaybackFailureObserver(player: player) { _ in received += 1 }
+        let unrelated = AVPlayerItem(url: validURL)
+        NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification, object: unrelated)
+        NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification, object: current)
+        observer.bind(unrelated)
+        player.replaceCurrentItem(with: unrelated)
+        try await Task.sleep(for:.milliseconds(150))
+        guard received == 0 else { throw NSError(domain:"Angel.TransportFailure",code:4,userInfo:[NSLocalizedDescriptionKey:"A stale playback notice owned the current item."]) }
+        NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification, object: unrelated)
+        for _ in 0..<50 where received == 0 { try await Task.sleep(for:.milliseconds(20)) }
+        guard received == 1 else { throw NSError(domain:"Angel.TransportFailure",code:5,userInfo:[NSLocalizedDescriptionKey:"Current playback-to-end notification was not delivered exactly once."]) }
+        withExtendedLifetime(observer) {}
+        return "PREVIEW_ITEM_STATUS_V1: actual failed AVPlayerItem arrives asynchronously; new ready item clears failure and stale callbacks cannot own it. | PREVIEW_END_FAILURE_NOTICE_V1: deterministic current/stale/unrelated AVPlayerItem failed-to-play-to-end notification delivery; ready status alone is not a recovery verdict."
     }
 }
 #endif
