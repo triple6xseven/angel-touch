@@ -123,12 +123,58 @@ final class PickerStabilizationTests: XCTestCase {
         return assertTransport(app,kind:kind)
     }
 
+    private func savedProjectCount(_ app: XCUIApplication) -> Int? {
+        let projects = app.buttons["Projects"]
+        guard wait("Home Projects unavailable", app:app, { projects.isHittable }) else { return nil }
+        projects.tap()
+        let count = app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH 'Saved projects: '")).firstMatch
+        guard wait("Saved project count unavailable", app:app, { count.exists }) else { return nil }
+        guard let value = Int(count.label.dropFirst("Saved projects: ".count)), value >= 0 else {
+            XCTFail("Project count is not a nonnegative integer: " + count.label)
+            return nil
+        }
+        return value
+    }
+
+    private func cancelHomePicker(_ app: XCUIApplication) -> Bool {
+        let entry = app.buttons["home.videoEditor"]
+        guard wait("Home Video Editor cannot open picker", app:app, { entry.isHittable && entry.isEnabled }) else { return false }
+        entry.tap()
+        var observed: SystemPickerSnapshot?
+        // The real remote picker uses coordinate geometry when XCUI elements
+        // themselves are not hittable. Never assume a fixed Cancel position.
+        guard wait("System Photos Cancel is unavailable", app:app, timeout:90, {
+            observed = SystemPickerSnapshot(app.debugDescription, kind:"Video")
+            return observed?.cancellation != nil
+        }) else { return false }
+        guard let snapshot = observed, let action = snapshot.cancellation else {
+            XCTFail("Observed Cancel geometry vanished")
+            return false
+        }
+        app.coordinate(withNormalizedOffset:CGVector(
+            dx:(action.midX-snapshot.window.minX)/snapshot.window.width,
+            dy:(action.midY-snapshot.window.minY)/snapshot.window.height)).tap()
+        return wait("Cancelling Photos left Home blocked or opened an unwanted draft", app:app, timeout:60, {
+            entry.isHittable && entry.isEnabled &&
+            !app.buttons["preview.fullscreen"].exists &&
+            !app.buttons["home.import.commit"].exists &&
+            SystemPickerSnapshot(app.debugDescription, kind:"Video") == nil
+        })
+    }
+
     func testNativeVideoEditorRealPhotoAndVideoImportReopen() {
         continueAfterFailure=false
         XCUIDevice.shared.orientation = .portrait
         let app=app()
         app.launch()
         for (pickerKind, assetKind) in [("Photo","image"),("Video","video")] {
+            // Cancel before importing each media kind. Compare the actual
+            // persisted library count before/after, then retry from Home.
+            guard let before = savedProjectCount(app), home(app),
+                  cancelHomePicker(app),
+                  let after = savedProjectCount(app) else {return}
+            XCTAssertEqual(after,before,"Cancelling a real picker must not save an empty project.")
+            guard home(app) else {return}
             let entry=app.buttons["home.videoEditor"]
             guard wait("Home Video Editor missing",app:app,{entry.isHittable}) else{return}
             entry.tap()
@@ -145,6 +191,8 @@ final class PickerStabilizationTests: XCTestCase {
             guard projectIdentity(app,kind:assetKind)==id else {XCTFail("Wrong reopened draft");return}
             guard assertTransport(app,kind:assetKind) else{return}
             app.buttons["Back to Projects"].tap()
+            guard home(app), let saved = savedProjectCount(app) else{return}
+            XCTAssertEqual(saved,before + 1,"Exactly one new project must be saved after retry.")
             guard home(app) else{return}
         }
     }
