@@ -41,6 +41,23 @@ enum MarkupQualification {
         return owner
     }
 
+    static func darkHeaderSource() throws -> PickerOwnedFile {
+        let fm=FileManager.default, folder=fm.temporaryDirectory.appendingPathComponent("Angel-Header-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:folder,withIntermediateDirectories:false)
+        let url=folder.appendingPathComponent("Header-fixture.png"),owner=PickerOwnedFile(url:url,directory:folder)
+        guard let ctx=CGContext(data:nil,width:300,height:510,bitsPerComponent:8,bytesPerRow:1200,
+            space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
+        else {throw Failure(errorDescription:"Cannot create matte fixture")}
+        ctx.setFillColor(red:0,green:0,blue:0,alpha:1);ctx.fill(CGRect(x:0,y:0,width:300,height:510))
+        ctx.setFillColor(red:34.0/255,green:30.0/255,blue:28.0/255,alpha:1)
+        ctx.fill(CGRect(x:0,y:0,width:190,height:374))
+        ctx.setFillColor(red:8.0/255,green:8.0/255,blue:8.0/255,alpha:1)
+        ctx.fill(CGRect(x:190,y:0,width:110,height:374))
+        guard let image=ctx.makeImage() else {throw Failure(errorDescription:"Cannot render matte fixture")}
+        try PhotoRenderer().writePNG(image,to:url)
+        return owner
+    }
+
     static func qualify()async throws->String {
         let input=try source(),document=document(),before=try Data(contentsOf: input.url)
         let lab=MarkupLab()
@@ -114,8 +131,19 @@ enum MarkupQualification {
             let path=docs.appendingPathComponent(name)
             try? FileManager.default.removeItem(at:path);try FileManager.default.copyItem(at:src,to:path)
         }
+        let header=try darkHeaderSource(),headerBytes=try Data(contentsOf:header.url)
+        guard let headerCrop=try await lab.border(header.url) else {throw Failure(errorDescription:"Dark header missed")}
+        var headerDoc=MarkupDocument();headerDoc.setCrop(headerCrop)
+        guard headerDoc.cropRect(width:300,height:510)==PixelRect(x:0,y:136,width:300,height:374) else {
+            throw Failure(errorDescription:"Dark header did not preserve the dim content")
+        }
+        let headerOutput=try await lab.export(header.url,document:headerDoc)
+        defer {try? FileManager.default.removeItem(at:headerOutput.deletingLastPathComponent())}
+        guard let reader=CGImageSourceCreateWithURL(headerOutput as CFURL,nil),
+              let croppedHeader=CGImageSourceCreateImageAtIndex(reader,0,nil),croppedHeader.width==300,croppedHeader.height==374,
+              try Data(contentsOf:header.url)==headerBytes else {throw Failure(errorDescription:"Dark header export failed")}
         let quickPhoto=try await QuickPhotoQualification.qualify()
-        return "MARKUP_PNG_V1: actual 240×120 source and PNG, line/arrow/rectangle/ellipse pixel witnesses, clear corner, empty shape center, original bytes intact. MARKUP_CROP_V2: exact 220×96 crop, 96×220 rotated PNG, source-space ink and original bytes retained. PIXELSNAP_NESTED_V2: actual 160×120 mixed-tone source, 140×102 output, source corner pixel and source bytes verified." + " | " + quickPhoto
+        return "PIXELSNAP_DIM_HEADER_V1: actual 300×510 PNG with 136px black header, dim content and full-width 300×374 output, original bytes retained. | " + "MARKUP_PNG_V1: actual 240×120 source and PNG, line/arrow/rectangle/ellipse pixel witnesses, clear corner, empty shape center, original bytes intact. MARKUP_CROP_V2: exact 220×96 crop, 96×220 rotated PNG, source-space ink and original bytes retained. PIXELSNAP_NESTED_V2: actual 160×120 mixed-tone source, 140×102 output, source corner pixel and source bytes verified." + " | " + quickPhoto
     }
 }
 #endif

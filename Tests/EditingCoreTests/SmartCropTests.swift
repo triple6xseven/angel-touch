@@ -180,3 +180,43 @@ extension SmartCropTests {
         XCTAssertFalse(SmartCrop.detect(rgba:p,width:256,height:32).didCrop)
     }
 }
+
+extension SmartCropTests {
+    /// A large top screenshot matte can be almost pure black while the
+    /// adjacent photo is dim, not high contrast. Model narrow JPEG ringing
+    /// and a sharp broad transition without using a private source photo.
+    func testThickDarkScreenshotHeaderWithDimContent() {
+        let w=300,h=510,depth=136
+        let pixels=image(w,h) {x,y in
+            if y<depth {
+                if y==0 && x<10 {return (17,15,12,255)}
+                return (UInt8((x+y)%5),0,0,255)
+            }
+            if y==depth {return x<15 ? (29,25,24,255) : (14,12,11,255)}
+            return x<190 ? (34,30,28,255) : (8,8,8,255)
+        }
+        let r=SmartCrop.detect(rgba:pixels,width:w,height:h,allowColoredBorders:true)
+        XCTAssertEqual(r.rect,PixelRect(x:0,y:depth,width:w,height:h-depth))
+        // Preserve the first hard deviation, even if a real bright object
+        // intrudes into the matte before the broad boundary.
+        let protected=image(w,h) {x,y in
+            if y==depth-12 && x==40 {return white}
+            if y<depth {return black}
+            return x<190 ? (34,30,28,255) : (8,8,8,255)
+        }
+        XCTAssertFalse(SmartCrop.detect(rgba:protected,width:w,height:h,allowColoredBorders:true).didCrop)
+    }
+
+    func testLowContrastMatteFallbackRejectsGradualFadeAndSparseEdge() {
+        let w=300,h=510
+        let fade=image(w,h) {_,y in
+            let v=UInt8(min(80,max(0,y-135)/2))
+            return (v,v,v,255)
+        }
+        XCTAssertFalse(SmartCrop.detect(rgba:fade,width:w,height:h,allowColoredBorders:true).didCrop)
+        let sparse=image(w,h) {x,y in
+            y>=136 && x>290 ? (36,32,28,255) : black
+        }
+        XCTAssertFalse(SmartCrop.detect(rgba:sparse,width:w,height:h,allowColoredBorders:true).didCrop)
+    }
+}

@@ -105,7 +105,7 @@ public enum SmartCrop {
             // Only reuse a fully verified adjacent line if every byte matches.
             // Horizontal rows are contiguous even with padding between rows.
             // No sampled acceptance: non-identical lines take the full validator.
-            func isBorder(_ line: Int) -> Bool {
+            func isBorder(_ line: Int, softBudget: Int) -> Bool {
                 if contiguous, line > 0 {
                     let current = offset(line, 0), previous = offset(line-1, 0)
                     let identical = rgba.withUnsafeBytes { bytes in
@@ -125,23 +125,56 @@ public enum SmartCrop {
                     case 0: break
                     case 1:
                         soft += 1
-                        if soft > permittedSoftPixels { return false }
+                        if soft > softBudget { return false }
                     default: return false
                     }
                 }
                 return true
             }
-            var depth = 0
-            while depth <= cap && depth < axisLength && isBorder(depth) { depth += 1 }
-            guard depth > 0, depth <= cap, depth < axisLength else { return .none }
-            var changed = 0
-            for pos in 0..<span where strongChange(offset(depth, pos), from: tone) { changed += 1 }
-            let strength = Double(changed) / Double(span)
-            // A slow fade or one bright HUD pixel isn't a hard matte/content boundary.
-            let required: Double
-            if case .color = tone { required = 0.75 } else { required = 0.30 }
-            guard strength >= required else { return .none }
-            return Band(depth: depth, strength: strength)
+            func extent(softBudget: Int) -> Int {
+                var depth = 0
+                while depth <= cap && depth < axisLength && isBorder(depth, softBudget: softBudget) { depth += 1 }
+                return depth
+            }
+            let depth = extent(softBudget: permittedSoftPixels)
+            if depth > 0, depth <= cap, depth < axisLength {
+                var changed = 0
+                for pos in 0..<span where strongChange(offset(depth, pos), from: tone) { changed += 1 }
+                let strength = Double(changed) / Double(span)
+                // A slow fade or one bright HUD pixel isn't a hard matte/content boundary.
+                let required: Double
+                if case .color = tone { required = 0.75 } else { required = 0.30 }
+                if strength >= required { return Band(depth: depth, strength: strength) }
+            }
+            // Thick neutral screenshot mattes can border a dim photo whose
+            // actual transition is broad but never reaches the high-contrast
+            // threshold. Admit only bounded soft JPEG deviations, never a
+            // single hard pixel, and demand a sharp persistent broad change
+            // in the first few *retained* rows. Do not chase a later boundary.
+            guard tone == .black || tone == .white else { return .none }
+            let relaxed = extent(softBudget: max(permittedSoftPixels, span / 25))
+            guard relaxed >= max(8, axisLength / 20), relaxed <= cap,
+                  relaxed + 3 < axisLength else { return .none }
+            // The interior of a genuine neutral matte must be nearly pure,
+            // not merely a dark or pale part of the photograph. Inspect
+            // complete interior lines, not sparse acceptance samples.
+            for line in [relaxed / 4, relaxed / 2, relaxed * 3 / 4] {
+                var pure = 0
+                for pos in 0..<span {
+                    let i = offset(line, pos)
+                    let r=rgba[i], g=rgba[i+1], b=rgba[i+2]
+                    if tone == .black ? max(r,max(g,b)) <= 4 : min(r,min(g,b)) >= 251 { pure += 1 }
+                }
+                guard Double(pure) / Double(span) >= 0.96 else { return .none }
+            }
+            func hardCount(_ row: Int) -> Int {
+                (0..<span).reduce(0) { count, pos in count + (match(offset(row, pos), tone) == 2 ? 1 : 0) }
+            }
+            guard hardCount(relaxed) >= max(1, span / 32) else { return .none }
+            let persistent = (1...3).map { Double(hardCount(relaxed + $0)) / Double(span) }.min() ?? 0
+            guard persistent >= 0.60 else { return .none }
+            return Band(depth: relaxed, strength: persistent * 0.8)
+
         }
 
         // A nested matte can have different colors at the corners. The

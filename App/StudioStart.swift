@@ -100,13 +100,17 @@ struct StudioStart<TaskControl: View>: View {
         }.modifier(FastMarkupLauncher(choosing:$choosingMarkup))
 #if DEBUG
             .onAppear {
-                if ProcessInfo.processInfo.arguments.contains("--angel-markup-demo"),debugMarkup.isEmpty,
+                if ProcessInfo.processInfo.arguments.contains("--angel-fastphoto-matte-ui-test"),debugMarkup.isEmpty,
+                   let source=try? MarkupQualification.darkHeaderSource() {
+                    debugMarkup=[source];debugMarkupOpen=true
+                } else if ProcessInfo.processInfo.arguments.contains("--angel-markup-demo"),debugMarkup.isEmpty,
                    let sources=try? (0..<4).map({ _ in try MarkupQualification.source() }) {
                     debugMarkup=sources;debugMarkupOpen=true
                 }
             }
             .fullScreenCover(isPresented:$debugMarkupOpen) {
                 if debugMarkup.count==4 {FastMarkup(qualificationSources:debugMarkup,seed:MarkupQualification.document())}
+                else if let source=debugMarkup.first {FastMarkup(qualificationCropSource:source)}
             }
 #endif
     }

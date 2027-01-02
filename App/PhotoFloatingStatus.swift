@@ -19,43 +19,46 @@ struct PhotoNoticeBubble: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let message: String
     let dismiss: () -> Void
-    @State private var details = false
+    @AppStorage("angel.notice.autoHide") private var autoHide = true
+    @AppStorage("angel.notice.seconds") private var seconds = 10
+    @State private var pinned = false
+    @State private var reading = false
+    @State private var countdown = UUID()
     @State private var appeared = false
 
+    private struct TimerKey:Equatable {
+        let message:String
+        let autoHide:Bool
+        let seconds:Int
+        let paused:Bool
+        let countdown:UUID
+    }
+
     var body: some View {
-        HStack(spacing: 0) {
-            Button { details = true } label: {
-                HStack(spacing: 7) {
-                    PixelAngelMark(palette: palette)
-                        .frame(width: 28, height: 24)
-                        .scaleEffect(appeared || reduceMotion ? 1 : 0.75)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(message)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Text("Show details")
-                            .font(.caption2)
-                            .foregroundStyle(palette.mint)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 7) {
+            PixelAngelMark(palette: palette)
+                .frame(width: 28, height: 24)
+                .scaleEffect(appeared || reduceMotion ? 1 : 0.75)
+                .accessibilityHidden(true)
+            VStack(alignment:.leading,spacing:2) {
+                ScrollView(.horizontal,showsIndicators:false) {
+                    Text(message).font(.caption.weight(.semibold))
+                        .fixedSize(horizontal:true,vertical:false)
+                        .accessibilityIdentifier("photo.notice.text")
                 }
-                .padding(.leading, 7)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text(message))
-            .accessibilityHint(Text("Show details"))
-            .popover(isPresented: $details) {
-                ScrollView {
-                    Text(message).font(.body)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(16)
-                }
-                .frame(idealWidth: 280, maxWidth: 360, idealHeight: 130, maxHeight: 240)
-                .presentationCompactAdaptation(.popover)
-            }
+                .simultaneousGesture(DragGesture(minimumDistance:3)
+                    .onChanged { _ in if !reading { reading=true } }
+                    .onEnded { _ in reading=false;countdown=UUID() })
+                .onTapGesture { pinned.toggle();countdown=UUID() }
+                .accessibilityHint("Swipe to read. Tap to keep the notification.")
+                Button { pinned.toggle();countdown=UUID() } label:{
+                    Text(pinned ? "Pinned · tap to unpin" : "Swipe to read · tap to pin")
+                        .font(.caption2).foregroundStyle(palette.mint)
+                        .lineLimit(1)
+                }.buttonStyle(.plain)
+                 .accessibilityIdentifier("photo.notice.pin")
+            }.frame(maxWidth:.infinity,alignment:.leading)
+                .frame(minHeight:44)
             Button(action: dismiss) {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
@@ -65,15 +68,21 @@ struct PhotoNoticeBubble: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Dismiss notification")
         }
-        .padding(.vertical, 3)
+        .padding(.leading,7).padding(.vertical,3)
         .modifier(EditorGlass(radius: 22))
+        .accessibilityElement(children:.contain)
         .accessibilityIdentifier("photo-floating-notice")
         .onAppear {
-            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.7)) {
-                appeared = true
-            }
+            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.7)) { appeared = true }
         }
-        .onChange(of: message) { _, _ in details = false }
+        .onChange(of: message) { _, _ in pinned=false;reading=false;countdown=UUID() }
+        .task(id:TimerKey(message:message,autoHide:autoHide,seconds:seconds,paused:pinned||reading,countdown:countdown)) {
+            guard autoHide,!pinned,!reading else {return}
+            do {try await Task.sleep(nanoseconds:UInt64(max(3,min(120,seconds)))*1_000_000_000)}
+            catch {return}
+            guard !Task.isCancelled,!pinned,!reading else {return}
+            dismiss()
+        }
     }
 }
 
