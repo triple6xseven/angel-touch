@@ -13,6 +13,7 @@ This directory records **measured comparisons**, not estimates of iPhone FPS. Ke
 | 2027-01-02 | `1e563fe` | Linux Release, 6 balanced pairs, all witnesses identical; 741 Swift tests | [Transition inspector](records/20270102-release-transition-inspector.json) |
 | 2027-01-02 | `f1ecdaf` | Linux Release, 6 balanced pairs, exact query order; 742 Swift tests | [Sound Shelf search](records/20270102-release-sound-shelf.json) |
 | 2027-01-02 | `56aa2d7` | Linux Release, 6 balanced pairs, exact rank and grayscale comparison witnesses; 744 Swift tests | [Moment rank](records/20270102-release-moment-rank.json), [Motion comparison](records/20270102-release-motion-compare.json) |
+| 2027-01-02 | `7530f90` | Linux Release, 6 balanced pairs, intentional policy correction; 748 Swift tests | [Moment review quality and speed](records/20270102-release-moment-review-quality.json) |
 
 The historical first comparison was a one-shot, source-derived baseline inside a Swift host executable. The second performed five runs of each separately compiled revision. Do not mix Debug and Release timings or compare them to Simulator or physical-device performance. The log digests are receipts from those runs; the old logs are not included here.
 
@@ -88,6 +89,16 @@ CONFIG=release Benchmarks/CorePerformance/run-motion-compare-linux.sh BASE_SHA H
 The first runner compiles the complete exact HighlightRanker source per revision, with 3,600 simulated 0.25-second observations per 900-second trace (quiet, periodic two-channel bursts, deterministic mixed/missing observations). It compares ordered peak/start/end/score binary64 bits and evidence across all measurements in strict, sensitive and event-text profiles. The second extracts the exact bounded grayscale comparison function from each revision's VideoEvidence adapter and compiles it independently. It uses 512 generated 160×90 raster pairs per sample at 0%, 25% and 100% identical pairs, and checks all 2,352 geometry/noise/exposure/motion boundary cases with bitwise activity and broad-jump witnesses. This measures the scalar and raster algorithms, not AVFoundation or Vision decoding.
 
 Release `4d30b74 → 56aa2d7`: mixed strict rank 14.55 → 10.45 ms, bursts strict 6.14 → 4.31 ms; all nine ranking workloads and all raster witnesses match. Fully static comparison 19.12 → 9.56 ms; 25% static 41.04 → 37.18 ms; full-motion comparison 52.97 → 49.30 ms (shared-host variability). The native adapter also reuses prior exact-key motion-only measurements when a new full audio/motion scan is requested; in the 900 s 2 Hz path that can avoid 1,800 repeated frame requests. Native OCR still runs fresh; Apple-framework compile, decode timing and device quality await the existing integration qualification. No iPhone speed multiplier is claimed.
+
+## Reproduce the corrected review policy
+
+```sh
+CONFIG=release Benchmarks/CorePerformance/run-moment-review-linux.sh BASE_SHA HEAD_SHA /tmp/angel-review-new 6
+```
+
+This comparison intentionally permits different outputs across revisions, but every revision's full witness stays identical across all six balanced pairs. The former strict-or-sensitive fallback is tested against the corrected strict-plus-nonoverlapping-sensitive review. Ground truth here is only synthetic: 1,184 pairs of two known measured channel peaks with independently placed quiet observations. The former bucket timestamp gave 456 true positives, 488 true negatives, 120 false positives and 120 misses. The corrected actual measured-peak alignment gives 576 true positives and 608 true negatives, no false positives or misses **on these defined cases only**. A separate mixed-strength case retains the 15 s strict candidate and supplements the 41 s measured moderate candidate; the single-channel control still returns only the 15 s candidate. The existing threshold, cue requirement and strict priority remain.
+
+Release `4d30b74 → 7530f90`, end-to-end rank policy only, 3,600 observations: quiet 12.60 → 9.22 ms, bursts 7.27 → 5.15 ms, mixed 32.70 → 24.03 ms. The mixed-intensity workload costs 6.83 → 10.17 ms because it now performs the supplemental sensitive search when strict candidates leave room. The extra work is disclosed rather than advertised as universal acceleration. Additional actual Swift regressions check partial-bin motion support in both directions and all 178,320 valid exact 840-tick OCR gaps versus 178,320 one-tick-late negatives. The latter boundary check permits only one binary64 rounding ulp. No subjective highlight precision or recall, codec throughput, or physical-device performance is established. Native staged-media correctness remains pending.
 
 ## Reading the results
 

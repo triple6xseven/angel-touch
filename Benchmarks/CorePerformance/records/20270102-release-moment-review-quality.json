@@ -1,0 +1,178 @@
+{
+  "base": "4d30b747475fca3592367b8c0a3bb1ead1365e29",
+  "configuration": "release",
+  "exact_witness_match": false,
+  "fixture_sha256": "ae8e75c5ff90dc51c9baa38e874c5a58da1def179e156e8f6148f8e9309324a0",
+  "head": "7530f901fba0ecb9f45aa1b8f5b6b40efe14fe25",
+  "host": [
+    "kernel_arch=Linux x86_64",
+    "logical_cpus=9",
+    "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"",
+    "model name\t: AMD EPYC 9V74 80-Core Processor"
+  ],
+  "intentional_policy_change": true,
+  "metrics": {
+    "bursts": {
+      "base_median_ms": 7.2657855,
+      "base_samples_ms": [
+        6.809142,
+        6.646828,
+        18.161763,
+        7.722429,
+        6.578585,
+        7.924403
+      ],
+      "head_median_ms": 5.151084,
+      "head_samples_ms": [
+        5.187349,
+        5.252627,
+        5.091864,
+        5.114819,
+        5.955687,
+        4.919814
+      ]
+    },
+    "intensity": {
+      "base_median_ms": 6.8309655,
+      "base_samples_ms": [
+        6.17021,
+        6.51524,
+        6.59491,
+        7.831393,
+        7.48429,
+        7.067021
+      ],
+      "head_median_ms": 10.166417500000001,
+      "head_samples_ms": [
+        9.589243,
+        10.300415,
+        9.706319,
+        10.09176,
+        13.594921,
+        10.241075
+      ]
+    },
+    "mixed": {
+      "base_median_ms": 32.7015465,
+      "base_samples_ms": [
+        33.766111,
+        32.269335,
+        31.368837,
+        33.051544,
+        32.351549,
+        35.48396
+      ],
+      "head_median_ms": 24.025190000000002,
+      "head_samples_ms": [
+        26.542603,
+        23.098574,
+        22.869878,
+        23.964778,
+        38.62285,
+        24.085602
+      ]
+    },
+    "quiet": {
+      "base_median_ms": 12.598904000000001,
+      "base_samples_ms": [
+        12.34784,
+        11.939615,
+        12.671148,
+        12.52666,
+        14.793456,
+        12.871339
+      ],
+      "head_median_ms": 9.2179425,
+      "head_samples_ms": [
+        10.659175,
+        9.012875,
+        9.135588,
+        9.300297,
+        12.202832,
+        8.900024
+      ]
+    }
+  },
+  "pair_order": [
+    [
+      "base",
+      "head"
+    ],
+    [
+      "head",
+      "base"
+    ],
+    [
+      "base",
+      "head"
+    ],
+    [
+      "head",
+      "base"
+    ],
+    [
+      "base",
+      "head"
+    ],
+    [
+      "head",
+      "base"
+    ]
+  ],
+  "portable_regression_suite": {
+    "fixture_results": {
+      "fractional_motion_tail": [
+        "1201/600s observation retained",
+        "1501/600s insufficient support rejected"
+      ],
+      "motion_to_full_reuse": "portable tape admission and unknown preservation; native path pending",
+      "ocr_candidate_boundary_errors": 0,
+      "ocr_exact_840_tick_gaps": 178320,
+      "ocr_one_tick_late_negatives": 178320
+    },
+    "log_sha256": "a912bb267f710ea8a5e93f18e9cebcf12ad1c642db6733b7541d88a0b446608d",
+    "sha": "7530f901fba0ecb9f45aa1b8f5b6b40efe14fe25",
+    "tests_failed": 0,
+    "tests_passed": 748
+  },
+  "quality": {
+    "base": {
+      "alignment": {
+        "FN": 120,
+        "FP": 120,
+        "TN": 488,
+        "TP": 456
+      },
+      "mixed_moments": [
+        15
+      ],
+      "single_cue_control": [
+        15
+      ]
+    },
+    "head": {
+      "alignment": {
+        "FN": 0,
+        "FP": 0,
+        "TN": 608,
+        "TP": 576
+      },
+      "mixed_moments": [
+        15,
+        41
+      ],
+      "single_cue_control": [
+        15
+      ]
+    }
+  },
+  "repeats": "6",
+  "source_unchanged": true,
+  "toolchain": "Swift version 6.2.4 (swift-6.2.4-RELEASE)\nTarget: x86_64-unknown-linux-gnu",
+  "unit": "milliseconds",
+  "witness_scope": "all per-revision outputs stable; alignment synthetic ground-truth labels; mixed and single-cue controls",
+  "witnesses": {
+    "base": "3aa2195ed07194e7876aa1c7158ff8cad35a39fa34ad572aeee6d4d40bfd3bf5",
+    "head": "7b5a3d6122ba98959efc7c4b7ad17d8d046e9380a5ca03b7160a69ead984aced"
+  }
+}
