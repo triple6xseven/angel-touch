@@ -126,11 +126,43 @@ xcrun simctl terminate "$DEVICE" "$BUNDLE"
 xcrun simctl launch "$DEVICE" "$BUNDLE" --angel-gesture-ui-test
 wait_count 2
 xcrun simctl terminate "$DEVICE" "$BUNDLE"
+# The OS may assign a different physical container directory when updating.
+# Stamp the already-populated old container exactly once. No part of the
+# harness copies this random marker or any project data to the new path.
+python3 - "$DATA" <<'PYMARKER'
+import pathlib, secrets, sys
+marker = pathlib.Path(sys.argv[1]) / "Library" / "Application Support" / "AngelUpgradeContinuity.bin"
+with marker.open("xb") as stream:
+    stream.write(secrets.token_bytes(32))
+PYMARKER
 python3 "$ROOT/scripts/verify_upgrade_fixtures.py" capture "$DATA" "$OUT/upgrade-before.json"
 # This is the actual installation boundary: no uninstall, erase or container copy.
 xcrun simctl install "$DEVICE" "$APP"
 verify_installed candidate-installed "$CANDIDATE_HASH"
-[[ "$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE" data)" == "$DATA" ]]
+# Resolve the authoritative app container again; get_app_container can
+# briefly return a path removed during installation. A changed UUID alone
+# is not evidence of data loss. Require continuity of the pre-install
+# random marker AND exact old draft/source bytes on the same Simulator.
+resolve_current_data() {
+  local current prior="" attempt
+  for ((attempt=0; attempt<90; attempt++)); do
+    current=$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE" data 2>/dev/null) || current=""
+    if [[ -n "$current" && -d "$current" && -f "$current/Library/Application Support/AngelUpgradeContinuity.bin" ]]; then
+      if [[ "$current" == "$prior" ]]; then printf '%s\n' "$current"; return 0; fi
+      prior="$current"
+    else
+      prior=""
+    fi
+    sleep 1
+  done
+  echo "Current app container did not retain the pre-install continuity marker." >&2
+  return 1
+}
+# Normal launch prompts CoreSimulator to finish any pending container
+# migration. It uses no test or debug arguments; bytes are checked after it.
+xcrun simctl launch "$DEVICE" "$BUNDLE"
+DATA=$(resolve_current_data)
+xcrun simctl terminate "$DEVICE" "$BUNDLE"
 python3 "$ROOT/scripts/verify_upgrade_fixtures.py" verify "$DATA" "$OUT/upgrade-before.json" > "$OUT/upgrade-after-install.json"
 verify_installed candidate-before-tests "$CANDIDATE_HASH"
 xcodebuild -xctestrun "$XCTESTRUN" \
@@ -141,7 +173,7 @@ xcodebuild -xctestrun "$XCTESTRUN" \
   test-without-building 2>&1 | tee "$OUT/Angel-native-upgrade.log"
 verify_installed candidate-after-tests "$CANDIDATE_HASH"
 grep -E 'testNativeInPlaceUpgradeOldProjectsAndFreshImport.*passed' "$OUT/Angel-native-upgrade.log"
-[[ "$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE" data)" == "$DATA" ]]
+DATA=$(resolve_current_data)
 python3 "$ROOT/scripts/verify_upgrade_fixtures.py" verify "$DATA" "$OUT/upgrade-before.json" > "$OUT/upgrade-after-open.json"
 python3 "$ROOT/scripts/verify_upgrade_fixtures.py" receipt "$DATA" "$OUT/upgrade-before.json" \
   --log "$OUT/Angel-native-upgrade.log" --identity "$OUT/upgrade-build-identity.txt" > "$OUT/upgrade-receipt.json"

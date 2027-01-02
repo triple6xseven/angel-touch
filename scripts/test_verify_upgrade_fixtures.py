@@ -1,5 +1,7 @@
 import json
+import os
 import plistlib
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -19,6 +21,8 @@ class UpgradeFixtureTests(unittest.TestCase):
         self.docs.mkdir(parents=True)
         self.photo = self.fixture("image")
         self.movie = self.fixture("video")
+        self.lineage = self.support / "AngelUpgradeContinuity.bin"
+        self.lineage.write_bytes(uuid.uuid4().bytes + uuid.uuid4().bytes)
         self.before = capture(self.root)
 
     @staticmethod
@@ -130,11 +134,66 @@ class UpgradeFixtureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Old draft/source changed"):
             verify(self.root, self.before)
 
-    def test_recreated_container_rejected_even_with_same_bytes(self):
+    def test_relocated_container_preserves_exact_lineage_and_bytes(self):
         target = self.root.with_name(self.uid())
         self.root.rename(target)
-        with self.assertRaisesRegex(ValueError, "container changed"):
+        self.assertFalse(self.root.exists())
+        result = verify(target, self.before)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["containerID"], target.name)
+        self.assertEqual(result["baselineContainerID"], self.root.name)
+        self.assertEqual(result["lineage"], self.before["lineage"])
+        self.assertTrue(result["containerRelocated"])
+
+    def test_recreated_container_rejected_even_with_same_draft_bytes(self):
+        target = self.root.with_name(self.uid())
+        self.root.rename(target)
+        witness = target / "Library" / "Application Support" / self.lineage.name
+        witness.write_bytes(b"X" * 32)
+        with self.assertRaisesRegex(ValueError, "lineage changed"):
             verify(target, self.before)
+        witness.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing or empty fixture"):
+            verify(target, self.before)
+
+    def test_resolver_requeries_after_stale_path_then_uses_live_container(self):
+        target = self.root.with_name(self.uid())
+        missing = self.root
+        self.root.rename(target)
+        empty = self.root.with_name(self.uid())
+        empty.mkdir()
+        counter = Path(self.tmp.name) / "attempts"
+        counter.write_text("0")
+        script = Path(__file__).with_name("run-upgrade-qualification.sh").read_text()
+        start = script.index("resolve_current_data() {")
+        end = script.index("\n# Normal launch", start)
+        fixture = r'''
+xcrun() {
+  local n
+  n=$(cat "$COUNTER")
+  n=$((n+1)); printf '%s' "$n" > "$COUNTER"
+  case "$n" in
+    1) printf '%s\n' "$MISSING";;
+    2) printf '%s\n' "$EMPTY";;
+    *) printf '%s\n' "$LIVE";;
+  esac
+}
+sleep() { :; }
+DEVICE=fixture
+BUNDLE=fixture
+'''
+        env = os.environ | {"COUNTER": str(counter), "MISSING": str(missing), "EMPTY": str(empty), "LIVE": str(target)}
+        result = subprocess.run(["bash", "-c", fixture + script[start:end] + "\nresolve_current_data"], env=env, text=True, capture_output=True, check=True)
+        self.assertEqual(result.stdout.strip(), str(target))
+        self.assertEqual(counter.read_text(), "4")
+        self.assertTrue(verify(Path(result.stdout.strip()), self.before)["ok"])
+
+    def test_lineage_symlink_rejected_even_if_bytes_match(self):
+        other = self.root / "other-marker"
+        self.lineage.rename(other)
+        self.lineage.symlink_to(other)
+        with self.assertRaisesRegex(ValueError, "Symlink"):
+            verify(self.root, self.before)
 
     def test_missing_original_is_not_a_usable_old_draft(self):
         self.movie[1].unlink()

@@ -67,6 +67,14 @@ def read_draft(root, project_id, expected_clips=3):
             "clipIDs": sorted(clip_ids), "document": digest(doc), "original": digest(original)}
 
 
+def lineage(root):
+    # CoreSimulator can relocate the application data directory on update.
+    # This random, pre-install witness is never copied by the test harness.
+    marker = regular(root / "Library" / "Application Support" / "AngelUpgradeContinuity.bin", root)
+    require(marker.stat().st_size == 32, "Invalid lineage marker size")
+    return digest(marker)
+
+
 def capture(root):
     root = root.resolve(strict=True)
     folder = root / "Library" / "Application Support" / "ZXCWorkspace"
@@ -74,23 +82,24 @@ def capture(root):
     require(len(ids) == 2, "Expected exactly two old app fixtures on fresh Simulator")
     drafts = [read_draft(root, item) for item in ids]
     require({d["kind"] for d in drafts} == {"image", "video"}, "Expected one photo and one video fixture")
-    return {"containerID": root.name, "drafts": drafts}
+    return {"containerID": root.name, "lineage": lineage(root), "drafts": drafts}
 
 
 def verify(root, before):
     root = root.resolve(strict=True)
-    require(root.name == before["containerID"], "App data container changed; not an in-place upgrade")
+    require(lineage(root) == before["lineage"], "App data lineage changed; not an in-place upgrade")
     drafts = before["drafts"]
     require(len(drafts) == 2 and {d["kind"] for d in drafts} == {"image", "video"}, "Invalid baseline manifest")
     require(len({d["projectID"] for d in drafts}) == 2, "Duplicate baseline ID")
     for old in drafts:
         require(read_draft(root, old["projectID"]) == old, "Old draft/source changed: " + old["projectID"])
-    return {"ok": True, "containerID": root.name, "drafts": drafts}
+    return {"ok": True, "containerID": root.name, "baselineContainerID": before["containerID"],
+            "containerRelocated": root.name != before["containerID"], "lineage": before["lineage"], "drafts": drafts}
 
 
 def qualification_receipt(root, before, log):
     root = root.resolve(strict=True)
-    verify(root, before)
+    verified = verify(root, before)
     # Match the actual XCTest result line, not arbitrary text containing
     # "passed", and reject repeated or contradictory terminal outcomes.
     outcomes = re.findall(r"^Test Case '-\[AngelTouchUpgradeUITests\.UpgradePlaybackTests "
@@ -111,7 +120,8 @@ def qualification_receipt(root, before, log):
     require(actual_ids == {d["projectID"] for d in before["drafts"]} | {fresh_id},
             "Unexpected additional project after upgrade")
     return {"ok": True, "witness": "REBUILT_BASELINE_UPGRADE_V1", "opened": sorted(opened),
-            "freshImportID": fresh_id, "oldBytesUnchanged": True}
+            "freshImportID": fresh_id, "oldBytesUnchanged": True,
+            "dataContinuity": {k: verified[k] for k in ("containerID", "baselineContainerID", "containerRelocated", "lineage")}}
 
 
 def test_product(products, app):
