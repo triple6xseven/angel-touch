@@ -1,0 +1,88 @@
+{
+  "base": "9a2c6dc30fe6608df88bd978a091ea053c9db68b",
+  "cache_policy": "warm; fixture hashing and per-copy verification outside measured interval; no cache flush or host isolation",
+  "configuration": "release",
+  "exact_witness_match": true,
+  "fixture_sha256": "70d64039fc7ac5abee0ab72ef4563196851ccb177a6d9f3ddc6c1e0336b2b89e",
+  "head": "f1ecdaf8aa5fe46c9ae781181a747f80aeef8f35",
+  "host": [
+    "kernel_arch=Linux x86_64",
+    "logical_cpus=9",
+    "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"",
+    "model name\t: AMD EPYC 9V74 80-Core Processor"
+  ],
+  "metrics": {
+    "sound_shelf_30_queries": {
+      "base_median_ms": 91.3606015,
+      "base_samples_ms": [
+        95.472562,
+        107.089125,
+        90.304645,
+        83.317397,
+        92.416558,
+        88.943885
+      ],
+      "head_median_ms": 26.535417000000002,
+      "head_samples_ms": [
+        27.584252,
+        26.5208,
+        34.621275,
+        26.550034,
+        23.868754,
+        24.431092
+      ]
+    },
+    "sound_shelf_rebuild": {
+      "base_median_ms": 22.015191,
+      "base_samples_ms": [
+        23.32873,
+        21.145891,
+        21.130078,
+        21.776862,
+        22.25352,
+        22.28677
+      ],
+      "head_median_ms": 33.206478,
+      "head_samples_ms": [
+        33.260915,
+        33.152041,
+        40.422456,
+        33.984396,
+        32.138254,
+        30.48308
+      ]
+    }
+  },
+  "pair_order": [
+    [
+      "base",
+      "head"
+    ],
+    [
+      "head",
+      "base"
+    ],
+    [
+      "base",
+      "head"
+    ],
+    [
+      "head",
+      "base"
+    ],
+    [
+      "base",
+      "head"
+    ],
+    [
+      "head",
+      "base"
+    ]
+  ],
+  "repeats": "6",
+  "toolchain": "Swift version 6.2.4 (swift-6.2.4-RELEASE)\nTarget: x86_64-unknown-linux-gnu",
+  "unit": "milliseconds",
+  "warmup": "one untimed operation per metric per fresh invocation; WAV warm-up verifies internally",
+  "witness_scope": "complete witness from every independent invocation; each measurement checked against its warm-up",
+  "witness_sha256": "957de1da134335640211e281375cb4fea38bf537393628927cfed94370c04581"
+}

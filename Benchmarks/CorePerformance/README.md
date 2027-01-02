@@ -11,6 +11,7 @@ This directory records **measured comparisons**, not estimates of iPhone FPS. Ke
 | 2027-01-02 | `35ad4b6` | Linux Release, 5 repeats, exact complete witness match; 737 Swift tests | [Backup validation and memory](records/20270102-release-backup.json) |
 | 2027-01-02 | `503913b` | Linux Release, 5 repeats, exact output and decoded PCM; 739 Swift tests | [Verified WAV file streaming](records/20270102-release-media-io.json) |
 | 2027-01-02 | `1e563fe` | Linux Release, 6 balanced pairs, all witnesses identical; 741 Swift tests | [Transition inspector](records/20270102-release-transition-inspector.json) |
+| 2027-01-02 | `f1ecdaf` | Linux Release, 6 balanced pairs, exact query order; 742 Swift tests | [Sound Shelf search](records/20270102-release-sound-shelf.json) |
 
 The historical first comparison was a one-shot, source-derived baseline inside a Swift host executable. The second performed five runs of each separately compiled revision. Do not mix Debug and Release timings or compare them to Simulator or physical-device performance. The log digests are receipts from those runs; the old logs are not included here.
 
@@ -65,6 +66,16 @@ Orchestration regression checks (no Swift required):
 cd Benchmarks/CorePerformance
 python3 -m unittest -v test_paired.py
 ```
+
+## Reproduce the Sound Shelf search comparison
+
+```sh
+CONFIG=release Benchmarks/CorePerformance/run-sound-shelf-linux.sh BASE_SHA HEAD_SHA /tmp/angel-sound-shelf-new 6
+```
+
+This runner separately compiles the two relevant exact source files from each revision with the same Swift compiler and generated 2,048-item metadata fixture. It measures index construction and 30 mixed filter/sort queries, with full ordered ID and tag witnesses across every pair; each measured query result also equals its same-process warm-up's full Item arrays. It does not open or decode sound files.
+
+Release medians `9a2c6dc → f1ecdaf`: 30 queries 91.36 → 26.54 ms; index construction 22.02 → 33.21 ms. Rebuilding the immutable catalogue costs more, while repeated search is cheaper. Four arrays of integer positions retain at most 65,536 logical bytes for 2,048 rows on the observed 64-bit platform (not RSS); no duplicate media or mutable shared cache. The existing app constructs its catalogue off the main actor. This workload amortizes the measured rebuild overhead across roughly 6 average queries; selective queries and frequent catalogue edits may have different tradeoffs.
 
 ## Reading the results
 
