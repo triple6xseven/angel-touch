@@ -93,7 +93,8 @@ public struct PortableDraftManifest: Codable, Equatable, Sendable {
     }
 
     public func encoded() throws -> Data {
-        try validate()
+        // Codable.encode(to:) already validates the exact immutable manifest.
+        // Keep the byte cap here; don't validate the entire graph twice.
         let bytes = try JSONEncoder().encode(self)
         guard bytes.count <= Self.maximumManifestBytes else { throw Issue.tooLarge }
         return bytes
@@ -101,9 +102,8 @@ public struct PortableDraftManifest: Codable, Equatable, Sendable {
 
     public static func decode(_ bytes: Data) throws -> Self {
         guard !bytes.isEmpty, bytes.count <= maximumManifestBytes else { throw Issue.tooLarge }
-        let manifest = try JSONDecoder().decode(Self.self, from: bytes)
-        try manifest.validate()
-        return manifest
+        // Codable.init(from:) validates before an instance is returned.
+        return try JSONDecoder().decode(Self.self, from: bytes)
     }
 
     /// Header, bounded manifest and digest, followed by each original and

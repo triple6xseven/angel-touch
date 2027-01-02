@@ -138,7 +138,9 @@ public struct BackupPreflight: Sendable, Equatable {
     /// Match the exact archive writer's legacy-versus-document decision.
     public static func evaluate(document:ProjectDocument,title:String,
                                 measure:(MediaAsset)throws->Original)throws->Self {
-        try evaluate(assets:document.assets,clips:document.sequences.flatMap(\.clips),
+        // Walk the shared document's immutable sequence arrays in place.
+        // Do not allocate a second contiguous array of every clip.
+        try evaluate(assets:document.assets,clips:document.sequences.lazy.flatMap(\.clips),
                      valid:(try? document.validate()) != nil,title:title,
                      manifest:{entries in
                          if usesLegacyManifest(document){return try PortableDraftManifest(title:title,project:document.activeProject,originals:entries)}
@@ -146,9 +148,11 @@ public struct BackupPreflight: Sendable, Equatable {
                      },measure:measure)
     }
 
-    private static func evaluate(assets:[MediaAsset],clips:[Clip],valid:Bool,title:String,
+    // Collection (not a single-pass Sequence): the same immutable view is
+    // visited once for counts and again for the exact manifest size guard.
+    private static func evaluate<Clips: Collection>(assets:[MediaAsset],clips:Clips,valid:Bool,title:String,
                                  manifest:([PortableDraftManifest.Original])throws->PortableDraftManifest,
-                                 measure:(MediaAsset)throws->Original)throws->Self {
+                                 measure:(MediaAsset)throws->Original)throws->Self where Clips.Element == Clip {
         try Task.checkCancellation()
         var report=Self(originalCount:assets.count)
         guard valid,assets.allSatisfy({isBasename($0.filename)}) else{
@@ -158,7 +162,8 @@ public struct BackupPreflight: Sendable, Equatable {
         }
         try Task.checkCancellation()
         var clipCounts: [UUID: Int] = [:]
-        for clip in clips {
+        for (index, clip) in clips.enumerated() {
+            if index.isMultiple(of: 256) { try Task.checkCancellation() }
             clipCounts[clip.assetID,default:0]+=1
             if let matte=clip.subjectMatte{clipCounts[matte.assetID,default:0]+=1}
         }
