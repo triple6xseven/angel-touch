@@ -40,22 +40,24 @@ class UpgradeFixtureTests(unittest.TestCase):
                                   "clips": [{"id": self.uid(), "assetID": asset} for _ in range(clips)]}))
         return doc, original
 
-    def native_log(self, fresh_id):
+    def native_log(self, fresh_id, photo_id=None):
         return "\n".join(["Test Case '-[AngelTouchUpgradeUITests.UpgradePlaybackTests testNativeInPlaceUpgradeOldProjectsAndFreshImport]' passed (31.200 seconds).",
                           *["ANGEL_UPGRADE_OPENED|" + d["projectID"] + "|" + d["kind"] for d in self.before["drafts"]],
-                          "ANGEL_UPGRADE_FRESH_IMPORT|" + fresh_id])
+                          "ANGEL_UPGRADE_FRESH_IMPORT|" + fresh_id] + (["ANGEL_UPGRADE_FRESH_PHOTO_STUDIO|" + photo_id] if photo_id else []))
 
     def test_receipt_requires_actual_opened_ids_and_distinct_saved_video(self):
         fresh, _ = self.fixture("video", clips=1)
         fresh_id = fresh.stem.removeprefix("draft-")
-        log = self.native_log(fresh_id)
+        photo, _ = self.fixture("image", clips=1)
+        photo_id = photo.stem.removeprefix("draft-")
+        log = self.native_log(fresh_id, photo_id)
         self.assertTrue(qualification_receipt(self.root, self.before, log)["ok"])
         with self.assertRaisesRegex(ValueError, "do not match baseline"):
             qualification_receipt(self.root, self.before, log.replace(self.before["drafts"][0]["projectID"], self.uid()))
         with self.assertRaisesRegex(ValueError, "did not pass"):
             qualification_receipt(self.root, self.before, log.replace("passed", "failed"))
         with self.assertRaisesRegex(ValueError, "distinct fresh import"):
-            qualification_receipt(self.root, self.before, self.native_log(self.before["drafts"][0]["projectID"]))
+            qualification_receipt(self.root, self.before, self.native_log(self.before["drafts"][0]["projectID"], photo_id))
         fresh.unlink()
         with self.assertRaisesRegex(ValueError, "Missing or empty fixture"):
             qualification_receipt(self.root, self.before, log)
@@ -63,7 +65,9 @@ class UpgradeFixtureTests(unittest.TestCase):
     def test_receipt_rejects_failure_and_extra_project(self):
         fresh, _ = self.fixture("video", clips=1)
         fresh_id = fresh.stem.removeprefix("draft-")
-        log = self.native_log(fresh_id)
+        photo, _ = self.fixture("image", clips=1)
+        photo_id = photo.stem.removeprefix("draft-")
+        log = self.native_log(fresh_id, photo_id)
         self.assertTrue(qualification_receipt(self.root, self.before, log)["ok"])
         with self.assertRaisesRegex(ValueError, "did not pass"):
             qualification_receipt(self.root, self.before, log.replace("passed (", "not passed ("))
@@ -73,6 +77,23 @@ class UpgradeFixtureTests(unittest.TestCase):
             qualification_receipt(self.root, self.before, log + "\n" + log.splitlines()[1])
         self.fixture("image", clips=1)
         with self.assertRaisesRegex(ValueError, "Unexpected additional project"):
+            qualification_receipt(self.root, self.before, log)
+
+    def test_receipt_requires_distinct_saved_photo_studio_and_relaunch(self):
+        fresh, _ = self.fixture("video", clips=1)
+        fresh_id = fresh.stem.removeprefix("draft-")
+        photo, _ = self.fixture("image", clips=1)
+        photo_id = photo.stem.removeprefix("draft-")
+        log = self.native_log(fresh_id, photo_id)
+        result = qualification_receipt(self.root, self.before, log)
+        self.assertEqual(result["freshPhotoStudioID"], photo_id)
+        for bad in (log.replace("ANGEL_UPGRADE_FRESH_PHOTO_STUDIO|" + photo_id, ""),
+                    log.replace(photo_id, fresh_id),
+                    log + "\nANGEL_UPGRADE_FRESH_PHOTO_STUDIO|" + photo_id):
+            with self.assertRaisesRegex(ValueError, "distinct fresh Photo Studio"):
+                qualification_receipt(self.root, self.before, bad)
+        photo.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing or empty fixture"):
             qualification_receipt(self.root, self.before, log)
 
     def test_product_rejects_other_target_and_duplicate_specs(self):

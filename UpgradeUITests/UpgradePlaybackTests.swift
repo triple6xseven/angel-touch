@@ -72,5 +72,43 @@ final class UpgradePlaybackTests: PickerTestSupport {
         guard wait("Fresh draft preview did not reopen",app:app,timeout:120,{preview.exists}),
               assertTransport(app,kind:"video") else{return}
         print("ANGEL_UPGRADE_FRESH_IMPORT|\(id.dropFirst("project.open.".count))")
+
+        // The Home Photo Studio route creates a pristine workspace before
+        // presenting Studio. Exercise this exact portrait path in Release,
+        // without the Debug-only project identity accessibility value.
+        guard wait("Cannot exit reopened movie",app:app,{back.isHittable}) else{return}
+        back.tap()
+        guard wait("Fresh movie missing from library",app:app,{rows.count == 3}),home(app) else{return}
+        let studio=app.buttons["Photo studio"]
+        for _ in 0..<4 where !studio.isHittable { app.swipeUp() }
+        guard wait("Home Photo Studio missing",app:app,{studio.isHittable}) else{return}
+        studio.tap()
+        let choosePhoto=app.buttons["Choose from Photos"]
+        guard wait("Home Photo Studio did not open",app:app,timeout:120,{choosePhoto.isHittable}) else{return}
+        choosePhoto.tap()
+        guard choose("Photo",multiple:false,app:app) else{return}
+        let export=app.buttons["Export photo"]
+        guard wait("Imported photo did not reach Studio",app:app,timeout:120,{export.isHittable && export.isEnabled}) else{return}
+        export.tap()
+        let save=app.buttons["photo.export.project"]
+        guard wait("Save a photo project missing",app:app,timeout:120,{save.isHittable && save.isEnabled}) else{return}
+        save.tap()
+        guard wait("Photo Studio did not mount a saved editor",app:app,timeout:120,{preview.isHittable && back.isHittable}),
+              assertTransport(app,kind:"image",requireStill:true) else{return}
+        let photoEvidence=XCTAttachment(screenshot:app.screenshot())
+        photoEvidence.name="New photo project from Home Photo Studio";photoEvidence.lifetime = .keepAlways;add(photoEvidence)
+        back.tap()
+        guard wait("Photo Studio did not save exactly one distinct project",app:app,{rows.count == 4}) else{return}
+        let newPhoto=Set(rows.allElementsBoundByIndex.map(\.identifier)).subtracting(identifiers+[id])
+        guard newPhoto.count == 1,let photoID=newPhoto.first else {XCTFail("Missing distinct Photo Studio draft");return}
+        app.terminate();app.launch()
+        guard wait("Projects missing after Studio relaunch",app:app,{projects.isHittable}) else{return}
+        projects.tap()
+        let photoRow=app.buttons[photoID]
+        guard wait("Photo Studio draft lost after relaunch",app:app,{photoRow.isHittable}) else{return}
+        photoRow.tap()
+        guard wait("Photo Studio draft could not reopen",app:app,timeout:120,{preview.exists}),
+              assertTransport(app,kind:"image",requireStill:true) else{return}
+        print("ANGEL_UPGRADE_FRESH_PHOTO_STUDIO|\(photoID.dropFirst("project.open.".count))")
     }
 }
