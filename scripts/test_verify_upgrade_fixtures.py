@@ -81,7 +81,11 @@ class UpgradeFixtureTests(unittest.TestCase):
         with spec.open("wb") as f:
             plistlib.dump({"TestConfigurations": [{"TestTargets": [{"UITargetAppPath":
                 "__TESTROOT__/Debug-iphonesimulator/AngelTouch.app"}]}]}, f)
-        self.assertEqual(test_product(products, app), spec)
+        self.assertEqual(test_product(products, app), spec.resolve(strict=True))
+        # macOS temp roots can appear under /var and /private/var.
+        alias = self.root / "products-alias"
+        alias.symlink_to(products, target_is_directory=True)
+        self.assertEqual(test_product(alias, alias / "Debug-iphonesimulator" / "AngelTouch.app"), (alias / spec.name).resolve(strict=True))
         with self.assertRaisesRegex(ValueError, "another app"):
             test_product(products, other)
         (products / "Duplicate.xctestrun").write_bytes(spec.read_bytes())
