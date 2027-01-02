@@ -27,6 +27,8 @@ record = {
                     "base_median_ms": statistics.median(a), "head_median_ms": statistics.median(right[k])}
                 for k, a in sorted(left.items())}
 }
+if (folder / "paired-method.json").is_file():
+    record.update(json.loads((folder / "paired-method.json").read_text()))
 if (folder / "host.txt").is_file():
     record["host"] = (folder / "host.txt").read_text().splitlines()
 with (folder / "result.json").open("x") as handle:

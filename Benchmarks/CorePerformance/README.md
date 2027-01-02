@@ -29,7 +29,7 @@ Backup follow-up `18df196 → 35ad4b6` (Release, ms): manifest encoding 30.54 �
 
 ## Reproduce a comparison
 
-From a clean, owned Linux checkout with Swift 6.2.x, Python 3 and Git, fetch the two revisions if they are not already available locally. Run:
+From a clean, owned Linux checkout with Swift 6.2.x, Python 3.11 or newer and Git, fetch the two revisions if they are not already available locally. Run:
 
 ```sh
 CONFIG=release JOBS=4 Benchmarks/CorePerformance/run-linux.sh BASE_SHA HEAD_SHA /tmp/angel-benchmark-new 5
@@ -39,13 +39,13 @@ The output path must not exist. The script creates disposable detached worktrees
 
 The workload includes:
 
-- 8,192 clips, 512 assets, 128 adjacent transitions near the end of the timeline.
+- 8,192 clips, 512 assets, 128 adjacent transitions near the end of the timeline; transition pruning, predecessor lookup and maximum symmetric duration in the inspector.
 - 1,024 observed rhythm markers in a 256-piece alternating Velocity plan near the integer clock boundary.
 - Five minutes of silence, constant tone and synthetic RMS pulse evidence (not music).
 - 32 sequences, 32 assets, 3,840 shared caption cues, validation / canonical document encode / decode.
 - Portable manifest encode/decode and backup preflight using measured synthetic file lengths; no actual file throughput is claimed.
 
-Each timed operation runs a warm-up (except manifest encode, whose baseline was already initialized), compares repeated outputs with a semantic witness, and records individual milliseconds. The runner compares the full before/after witness byte-for-byte, including exact timing/marker bits and sorted-key project JSON. It refuses to summarize mismatches. Manifest semantics, not unordered JSON keys, are the contract. The output directory retains builds/logs, raw timings, fixture and witnesses; only the compact verified result belongs in this ledger.
+New comparisons alternate base/head and head/base in independent one-measurement invocations, after each invocation's own warm-up (manifest encode is already initialized). Each timed result is checked against its semantic witness. Every invocation's complete witness must match byte-for-byte, including exact timing/marker bits and sorted-key project JSON. The runner refuses to summarize mismatches or nonfinite measurements and records paired execution order and all samples. This is warm-cache testing without host isolation, not a cold-disk measurement. Historical records retain their original grouped execution order. Manifest semantics, not unordered JSON keys, are the contract. The output directory retains builds/logs, raw timings, fixture and witnesses; only the compact verified result belongs in this ledger.
 
 ## Reproduce verified file streaming
 
@@ -53,9 +53,15 @@ Each timed operation runs a warm-up (except manifest encode, whose baseline was 
 CONFIG=release JOBS=4 Benchmarks/CorePerformance/run-media-io-linux.sh BASE_SHA HEAD_SHA /tmp/angel-media-io-new 5
 ```
 
-This separate runner generates an actual 64 MiB PCM WAV file (67,108,910 bytes, 48 kHz mono 16-bit, deterministic diagnostic bytes, no music). It times `WaveInfoTags.copy`, which writes a separate tagged file, synchronizes it and independently verifies every preserved byte. Untimed checks compare the complete output SHA-256 between revisions, decode PCM with Python's WAV reader, check exact format/PCM and confirm the source SHA is unchanged. The recorded Jan 2 run was additionally verified with FFmpeg decoded PCM on all three files; the hash matches the ledger.
+This separate runner generates an actual 64 MiB PCM WAV file (67,108,910 bytes, 48 kHz mono 16-bit, deterministic diagnostic bytes, no music). It times `WaveInfoTags.copy`, which writes a separate tagged file, synchronizes it and independently verifies every preserved byte. For new comparisons, alternating paired invocations independently hash every measured output, decode its PCM with Python's WAV reader, compare exact format/PCM, and verify the source SHA after every invocation. Only the final measured file from each revision is retained. The historical Jan 2 grouped-order comparison independently checked the last retained output from each revision; internal copy verification ran on every output. The recorded Jan 2 run was additionally verified with FFmpeg decoded PCM on all three files; the hash matches the ledger.
 
 Release median: **90.47 → 46.58 ms** for the measured Linux overlay filesystem (five runs, one warm-up; caches and host scheduling uncontrolled). This measures the verified WAV metadata-copy operation, not general import, transcoding, disk bandwidth or physical iPhone performance. The source and outputs are generated test files, not committed assets.
+
+Orchestration regression checks (no Swift required):
+```sh
+cd Benchmarks/CorePerformance
+python3 -m unittest -v test_paired.py
+```
 
 ## Reading the results
 

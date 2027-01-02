@@ -37,9 +37,7 @@ for label in base head; do
   swiftc "${opt[@]}" -I "$bin/Modules" "$here/main.swift" "$bin"/EditingCore.build/*.swift.o -o "$scratch/run-$label"
 done
 "$scratch/run-base" make "$output/fixture.json"
-for label in base head; do
-  "$scratch/run-$label" check "$output/fixture.json" "$output/timings-$label.json" "$output/witness-$label.json" "$repeats"
-done
+python3 "$here/paired.py" core "$output" "$scratch/run-base" "$scratch/run-head" "$repeats"
 cmp "$output/witness-base.json" "$output/witness-head.json"
 sha256sum "$output/fixture.json" "$output/witness-base.json" "$output/witness-head.json" > "$output/checksums.txt"
 python3 "$here/summarize.py" "$output"

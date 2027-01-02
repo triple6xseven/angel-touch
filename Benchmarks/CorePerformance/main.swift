@@ -80,6 +80,19 @@ if arguments[1] == "make" {
     let accepted = measure("transition_prune") { var q = p; q.pruneTransitions(); return q.transitions }
     precondition(accepted == cuts)
     witness["transition_prune"] = try JSONSerialization.jsonObject(with: encoder.encode(accepted))
+    // Inspector calls in the last section: exact adjacency and neighboring
+    // transition limits, including a cut without its own transition.
+    let inspectorIDs = [clips[8063].id, clips[8100].id, clips[8191].id]
+    let predecessors = measure("transition_predecessor") {
+        inspectorIDs.map { p.previousPicture(before: $0)?.id }
+    }
+    precondition(predecessors == [clips[8062].id, clips[8099].id, clips[8190].id])
+    let limits = measure("transition_maximum") {
+        inspectorIDs.map { p.maximumTransitionDuration(into: $0) }
+    }
+    precondition(limits == [840, 840, 840])
+    witness["transition_predecessor"] = predecessors.map { $0!.uuidString }
+    witness["transition_maximum"] = limits.map { $0! }
 
     let plan = VelocityPlan(pieces: (0..<256).map {
         VelocityPiece(sourceTicks: 600, timelineTicks: $0 % 2 == 0 ? 300 : 1200)!

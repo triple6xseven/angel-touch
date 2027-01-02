@@ -46,46 +46,5 @@ with wave.open(sys.argv[1], "wb") as w:
         w.writeframesraw(block)
     w.writeframesraw(b"\x03\x07")  # final partial block, deliberate nonzero bytes
 PY
-before="$(sha256sum "$output/source.wav" | awk '{print $1}')"
-for label in base head; do
-  "$scratch/run-$label" "$output/source.wav" "$output/$label" "$output/timings-$label.json" "$repeats"
-done
-after="$(sha256sum "$output/source.wav" | awk '{print $1}')"
-[[ "$before" == "$after" ]]
-python3 - "$output" "$repeats" <<'PY'
-import hashlib, json, statistics, sys, wave
-from pathlib import Path
-p = Path(sys.argv[1])
-n = int(sys.argv[2])
-def digest(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for b in iter(lambda: f.read(1024*1024), b""):
-            h.update(b)
-    return h.hexdigest()
-def pcm(path):
-    h = hashlib.sha256()
-    with wave.open(str(path), "rb") as w:
-        params = w.getparams()
-        for b in iter(lambda: w.readframes(262144), b""):
-            h.update(b)
-    return (params[:4], h.hexdigest())
-src = p/"source.wav"
-base, head = [p/k/f"copy-{n:02d}.wav" for k in ("base", "head")]
-assert digest(base) == digest(head)
-assert pcm(src) == pcm(base) == pcm(head)
-a, b = [json.loads((p/f"timings-{k}.json").read_text()) for k in ("base", "head")]
-assert len(a) == len(b) == n and min(a+b) > 0
-record = dict(line.split("=", 1) for line in (p/"identity.txt").read_text().splitlines())
-record.update(toolchain=(p/"toolchain.txt").read_text().strip(), host=(p/"host.txt").read_text().splitlines(),
-              unit="milliseconds", fixture="generated mono 48 kHz 16-bit PCM, no music",
-              file_bytes=src.stat().st_size, source_sha256=digest(src),
-              copied_sha256=digest(base), pcm_sha256=pcm(src)[1],
-              source_unchanged=True, exact_output_match=True, exact_pcm_match=True,
-              metrics={"wave_tag_verified_copy": {"base_samples_ms": a, "head_samples_ms": b,
-                  "base_median_ms": statistics.median(a), "head_median_ms": statistics.median(b)}})
-with (p/"result.json").open("x") as f:
-    json.dump(record,f,indent=2,sort_keys=True)
-    f.write("\n")
-print(json.dumps(record,indent=2,sort_keys=True))
-PY
+python3 "$here/paired.py" wav "$output" "$scratch/run-base" "$scratch/run-head" "$repeats"
+cat "$output/result.json"

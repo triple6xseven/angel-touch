@@ -169,10 +169,13 @@ public extension Project {
               !clip.reversed, assets.first(where: { $0.id == clip.assetID })?.kind != .audio
         else { return nil }
         return clips.first { a in
-            guard a.id != clipID, a.track == 0, !a.reversed,
-                  let asset = assets.first(where: { $0.id == a.assetID }), asset.kind != .audio else { return false }
+            guard a.id != clipID, a.track == 0, !a.reversed else { return false }
             let (end, overflow) = a.timelineStartTicks.addingReportingOverflow(a.timelineDurationTicks)
-            return !overflow && end == clip.timelineStartTicks
+            // Resolve media only for a genuine adjacent candidate. Keep the
+            // original first-match order even for an unvalidated project.
+            guard !overflow, end == clip.timelineStartTicks,
+                  let asset = assets.first(where: { $0.id == a.assetID }) else { return false }
+            return asset.kind != .audio
         }
     }
 
@@ -199,8 +202,12 @@ public extension Project {
         guard let next=clips.first(where:{$0.id==id}),let previous=previousPicture(before:id) else {return nil}
         let cut=next.timelineStartTicks
         var half=min(600,min(previous.timelineDurationTicks,next.timelineDurationTicks))
+        let lookup = transitions.count > 1 ? TransitionLookup(self) : nil
         for transition in transitions where transition.toClipID != id {
-            guard let window=dipWindow(transition) else {return nil}
+            let resolved: DipWindow?
+            if let lookup { resolved = lookup.window(transition) }
+            else { resolved = dipWindow(transition) }
+            guard let window = resolved else { return nil }
             if window.end<=cut {half=min(half,cut-window.end)}
             else if window.start>=cut {half=min(half,window.start-cut)}
             else {return nil}
