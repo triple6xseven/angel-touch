@@ -117,9 +117,15 @@ public struct BeatGuide: Equatable, Sendable {
     /// The rhythm strip is on the output clock, including constant and
     /// variable speed. Never use the original source duration as denominator.
     public func fraction(of marker: Int64) -> Double? {
-        guard let map = sourceClip.timeMap, marker >= map.timelineStart,
-              marker < map.timelineEnd, map.timelineEnd > map.timelineStart else { return nil }
-        return Double(marker-map.timelineStart)/Double(map.timelineEnd-map.timelineStart)
+        // The immutable source clip's exact map was validated in init.
+        // Its duration is already known; rebuilding Velocity knots for
+        // every marker during a redraw adds no new evidence.
+        let start = sourceClip.timelineStartTicks
+        guard marker >= start else { return nil }
+        let offset = marker - start
+        let duration = sourceClip.timelineDurationTicks
+        guard offset < duration else { return nil }
+        return Double(offset) / Double(duration)
     }
 
     public func previous(before tick: Int64) -> Int64? {

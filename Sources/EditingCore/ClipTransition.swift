@@ -58,31 +58,102 @@ public struct DipWindow: Equatable, Sendable {
     }
 }
 
+// All lookups are first-match, including malformed standalone Projects.
+// A single lookup stays cheap; batch callers index only referenced endpoints.
+private func resolveDip(_ transition: ClipTransition,
+                        clip: (UUID) -> Clip?, asset: (UUID) -> MediaAsset?) -> DipWindow? {
+    guard transition.fromClipID != transition.toClipID,
+          (80...1200).contains(transition.durationTicks), transition.durationTicks.isMultiple(of: 2),
+          let a = clip(transition.fromClipID), let b = clip(transition.toClipID),
+          a.track == 0, b.track == 0, !a.reversed, !b.reversed,
+          let sourceA = asset(a.assetID), sourceA.kind != .audio,
+          let sourceB = asset(b.assetID), sourceB.kind != .audio
+    else { return nil }
+    let h = transition.durationTicks / 2
+    let (cut, overflow) = a.timelineStartTicks.addingReportingOverflow(a.timelineDurationTicks)
+    let (end, endOverflow) = cut.addingReportingOverflow(h)
+    guard !overflow, !endOverflow, cut == b.timelineStartTicks,
+          cut >= h, a.timelineDurationTicks >= h, b.timelineDurationTicks >= h else { return nil }
+    return DipWindow(start: cut - h, cut: cut, end: end, style: transition.style)
+}
+
+private struct TransitionLookup {
+    let clips: [Clip]
+    let assets: [MediaAsset]
+    let clipPositions: [UUID: Int]
+    let assetPositions: [UUID: Int]
+
+    init(_ project: Project) {
+        clips = project.clips
+        assets = project.assets
+        var wanted = Set<UUID>()
+        for t in project.transitions {
+            wanted.insert(t.fromClipID)
+            wanted.insert(t.toClipID)
+        }
+        var c: [UUID: Int] = [:]
+        var neededAssets = Set<UUID>()
+        for (i, clip) in project.clips.enumerated() {
+            if wanted.remove(clip.id) != nil {
+                c[clip.id] = i
+                neededAssets.insert(clip.assetID)
+                if wanted.isEmpty { break }
+            }
+        }
+        var a: [UUID: Int] = [:]
+        for (i, asset) in project.assets.enumerated() {
+            if neededAssets.isEmpty { break }
+            if neededAssets.remove(asset.id) != nil {
+                a[asset.id] = i
+            }
+        }
+        clipPositions = c
+        assetPositions = a
+    }
+
+    func window(_ transition: ClipTransition) -> DipWindow? {
+        resolveDip(transition, clip: { id in clipPositions[id].map { clips[$0] } },
+                   asset: { id in assetPositions[id].map { assets[$0] } })
+    }
+}
+
+/// Keep precisely the original greedy order; a refused candidate must not
+/// reserve its destination. Previously accepted windows are immutable.
+func prunedTransitions(_ input: [ClipTransition],
+                       resolve: (ClipTransition) -> DipWindow?) -> [ClipTransition] {
+    var valid: [ClipTransition] = []
+    var windows: [DipWindow] = []
+    var destinations = Set<UUID>()
+    for transition in input {
+        guard !destinations.contains(transition.toClipID), let w = resolve(transition),
+              windows.allSatisfy({ $0.end <= w.start || w.end <= $0.start })
+        else { continue }
+        valid.append(transition)
+        windows.append(w)
+        destinations.insert(transition.toClipID)
+    }
+    return valid
+}
+
 public extension Project {
     func dipWindow(_ transition: ClipTransition) -> DipWindow? {
-        guard transition.fromClipID != transition.toClipID,
-              (80...1200).contains(transition.durationTicks), transition.durationTicks.isMultiple(of: 2),
-              let a = clips.first(where: { $0.id == transition.fromClipID }),
-              let b = clips.first(where: { $0.id == transition.toClipID }),
-              a.track == 0, b.track == 0, !a.reversed, !b.reversed,
-              let sourceA = assets.first(where: { $0.id == a.assetID }), sourceA.kind != .audio,
-              let sourceB = assets.first(where: { $0.id == b.assetID }), sourceB.kind != .audio
-        else { return nil }
-        let h = transition.durationTicks / 2
-        let (cut, overflow) = a.timelineStartTicks.addingReportingOverflow(a.timelineDurationTicks)
-        let (end, endOverflow) = cut.addingReportingOverflow(h)
-        guard !overflow, !endOverflow, cut == b.timelineStartTicks,
-              cut >= h, a.timelineDurationTicks >= h, b.timelineDurationTicks >= h else { return nil }
-        return DipWindow(start: cut - h, cut: cut, end: end, style:transition.style)
+        resolveDip(transition, clip: { id in clips.first { $0.id == id } },
+                   asset: { id in assets.first { $0.id == id } })
     }
 
     /// The main timeline is unchanged. At most one transition is active per instant.
     func transitionWindows() throws -> [DipWindow] {
         guard transitions.count <= 128 else { throw TimelineError.invalidTransition }
+        guard !transitions.isEmpty else { return [] }
+        if transitions.count == 1 {
+            guard let window = dipWindow(transitions[0]) else { throw TimelineError.invalidTransition }
+            return [window]
+        }
+        let lookup = TransitionLookup(self)
         var incoming = Set<UUID>()
         var windows: [DipWindow] = []
         for t in transitions {
-            guard incoming.insert(t.toClipID).inserted, let w = dipWindow(t)
+            guard incoming.insert(t.toClipID).inserted, let w = lookup.window(t)
             else { throw TimelineError.invalidTransition }
             windows.append(w)
         }
@@ -140,15 +211,12 @@ public extension Project {
     /// A trim/delete/split can invalidate a previously legal cut. Preserve
     /// unaffected pairs and remove invalid ones deterministically.
     mutating func pruneTransitions() {
-        let old = transitions
-        var valid: [ClipTransition] = []
-        for transition in old {
-            guard let w = dipWindow(transition), valid.allSatisfy({ existing in
-                guard let e = dipWindow(existing) else { return false }
-                return existing.toClipID != transition.toClipID && (e.end <= w.start || w.end <= e.start)
-            }) else { continue }
-            valid.append(transition)
+        guard !transitions.isEmpty else { return }
+        if transitions.count == 1 {
+            if dipWindow(transitions[0]) == nil { transitions.removeAll() }
+            return
         }
-        transitions = valid
+        let lookup = TransitionLookup(self)
+        transitions = prunedTransitions(transitions, resolve: lookup.window)
     }
 }

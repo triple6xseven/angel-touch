@@ -146,11 +146,15 @@ public enum BeatAnalyzer {
             }
             guard i - runStart >= 6, let previous = bins[i - 1] else { continue }
             if let lastAttackTime, current.time - lastAttackTime < refractory { continue }
+            // Every admitted level (and thus the median) is nonnegative.
+            // These are necessary, not sufficient, absolute thresholds.
+            // Skip allocating/sorting history only for impossible attacks.
+            let rise = current.level - previous.level
+            guard rise >= 0.012, current.level >= 0.025 else { continue }
             let left = max(runStart, i - 16) // up to 320ms of measured prehistory
             let history = bins[left..<i].compactMap { $0?.level }.sorted()
             guard history.count == i - left else { continue }
             let base = median(history)
-            let rise = current.level - previous.level
             let prominence = current.level - base
             // Both a rising edge and local prominence are needed. Relative
             // terms follow changing loudness; absolute floors suppress tiny
