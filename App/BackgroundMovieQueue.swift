@@ -60,6 +60,7 @@ final class BackgroundMovieQueue: ObservableObject {
 #if DEBUG
     private var usesDefaultDirectory = false
     private(set) var debugFailureDiagnostic: String?
+    private(set) var debugCompletedNativeDecodeRecovery: Bool?
     var debugCaptionPicturePrefix: URL?
     var debugBeforePublication: (() throws -> Void)?
     func debugStorage() throws -> ExportMovieFiles {
@@ -488,6 +489,7 @@ final class BackgroundMovieQueue: ObservableObject {
         do {
 #if DEBUG
             debugFailureDiagnostic = nil
+            debugCompletedNativeDecodeRecovery = nil
             if let debugSnapshot { await debugSnapshot(job.snapshot) }
 #endif
             try Task.checkCancellation()
@@ -511,8 +513,10 @@ final class BackgroundMovieQueue: ObservableObject {
 #if DEBUG
             let prefix = debugCaptionPicturePrefix
             debugCaptionPicturePrefix = nil
+            var usedDecodeRecovery: Bool?
             try await MediaPipeline.export(render, to: url, captionPlan: caption, queuedCoverageRecovery: true,
-                                           debugCaptionPicturePrefix: prefix)
+                                           debugCaptionPicturePrefix: prefix,
+                                           debugNativeDecodeRecovery: { usedDecodeRecovery = $0 })
 #else
             try await MediaPipeline.export(render, to: url, captionPlan: caption, queuedCoverageRecovery: true)
 #endif
@@ -537,6 +541,9 @@ final class BackgroundMovieQueue: ObservableObject {
             try files.save(candidate)
             state = candidate
             published = true
+#if DEBUG
+            debugCompletedNativeDecodeRecovery = usedDecodeRecovery
+#endif
         } catch {
 #if DEBUG
             let native = error as NSError

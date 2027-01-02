@@ -646,6 +646,8 @@ if not any("CREATOR_BATCH_HOST_V1" in observation for observation in receipt.get
 if not all(any(marker in observation for observation in receipt.get("observations", []))
            for marker in ("BACKGROUND_IMPORT_V1", "IMPORT_DRAIN_UI_STATE_V1")):
     sys.exit("Background import qualification is missing")
+if not any("PREVIEW_NONBLOCKING_RECOVERY_V1" in observation for observation in receipt.get("observations", [])):
+    sys.exit("Passive preview repair blocked workspace or failed cancellation qualification")
 if not any("PREVIEW_PLAY_INTENT_V1" in observation for observation in receipt.get("observations", [])):
     raise SystemExit("Native playback intent qualification missing")
 if not any("FIRST_IMPORT_FINAL_ADMISSION_V1" in observation for observation in receipt.get("observations", [])):

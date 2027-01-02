@@ -231,6 +231,7 @@ struct EditorTransport: View {
     let recoveringPreview: Bool
     let seek: (Int64) -> Void
     let retryPreview: (() -> Void)?
+    let cancelRecovery: (() -> Void)?
     let play: (() -> Void)?
     let pause: (() -> Void)?
     let pendingPlay: Bool
@@ -238,7 +239,7 @@ struct EditorTransport: View {
     init(player: AVPlayer, durationTicks: Int64, seekPending: Bool,
          compact: Bool = false, playbackFailed: Bool = false, recoveringPreview: Bool = false,
          seek: @escaping (Int64) -> Void,
-         retryPreview:(() -> Void)?=nil, play:(() -> Void)?=nil, pause:(() -> Void)?=nil, pendingPlay:Bool=false) {
+         retryPreview:(() -> Void)?=nil, cancelRecovery:(() -> Void)?=nil, play:(() -> Void)?=nil, pause:(() -> Void)?=nil, pendingPlay:Bool=false) {
         self.player = player
         self.durationTicks = durationTicks
         self.seekPending = seekPending
@@ -246,7 +247,7 @@ struct EditorTransport: View {
         self.playbackFailed = playbackFailed
         self.recoveringPreview = recoveringPreview
         self.seek = seek
-        self.retryPreview=retryPreview
+        self.retryPreview=retryPreview; self.cancelRecovery=cancelRecovery
         self.play=play;self.pause=pause;self.pendingPlay=pendingPlay
     }
 
@@ -279,6 +280,10 @@ struct EditorTransport: View {
                     if recoveringPreview {
                         ProgressView("Preparing preview")
                             .accessibilityIdentifier("preview.recovering")
+                        if let cancelRecovery {
+                            Button("Cancel preview repair",systemImage:"xmark",action:cancelRecovery)
+                                .frame(minHeight:44).accessibilityIdentifier("preview.cancelRecovery")
+                        }
                         if pendingPlay, let pause {
                             Button("Keep preview paused",systemImage:"pause.fill",action:pause)
                                 .frame(minHeight:44).accessibilityIdentifier("preview.keepPaused")

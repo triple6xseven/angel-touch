@@ -1276,7 +1276,8 @@ enum MediaPipeline {
     static func export(_ prepared: PreparedMedia, to destination: URL,
                        captionPlan: CaptionBurnPlan? = nil, queuedCoverageRecovery: Bool = false,
                        debugCaptionPicturePrefix: URL? = nil,
-                       debugNativeDecodeFailure: Bool = false) async throws {
+                       debugNativeDecodeFailure: Bool = false,
+                       debugNativeDecodeRecovery: ((Bool) -> Void)? = nil) async throws {
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4" else {
             throw PipelineIssue.unsupported("Choose a local MP4 export destination.")
         }
@@ -1285,7 +1286,8 @@ enum MediaPipeline {
             throw PipelineIssue.cannotRender
         }
 #else
-        guard debugCaptionPicturePrefix == nil, !debugNativeDecodeFailure else { throw PipelineIssue.cannotRender }
+        guard debugCaptionPicturePrefix == nil, !debugNativeDecodeFailure, debugNativeDecodeRecovery == nil
+        else { throw PipelineIssue.cannotRender }
 #endif
         let fm = FileManager.default
         guard !fm.fileExists(atPath: destination.path) else { throw PipelineIssue.alreadyExists }
@@ -1311,6 +1313,7 @@ enum MediaPipeline {
         }
         try Task.checkCancellation()
         var nativeCandidate = false
+        var recoveredDecodeFailure = false
         if let plan = captionPlan {
             let overlay = try captionOverlayForExport(prepared, plan: plan)
             // Captioned MP4s use the streaming frame reader/writer. There is
@@ -1359,7 +1362,6 @@ enum MediaPipeline {
             // source sample. The decoded output is still validated below.
             session.timeRange = CMTimeRange(start: .zero, duration: prepared.duration)
             session.shouldOptimizeForNetworkUse = true
-            var recoveredDecodeFailure = false
             do {
 #if DEBUG
                 if debugNativeDecodeFailure {
@@ -1456,5 +1458,8 @@ enum MediaPipeline {
         try Task.checkCancellation()
         guard !fm.fileExists(atPath: destination.path) else { throw PipelineIssue.alreadyExists }
         try fm.moveItem(at: scratch, to: destination)
+#if DEBUG
+        debugNativeDecodeRecovery?(recoveredDecodeFailure)
+#endif
     }
 }

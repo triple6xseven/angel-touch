@@ -125,6 +125,7 @@ struct FullScreenEditorPlayer: View {
     let seek: (Int64) -> Void
     let dismiss: () -> Void
     var retryPreview: (() -> Void)? = nil
+    var cancelRecovery: (() -> Void)? = nil
     var playbackFailed = false
     var recoveringPreview = false
     var play: (() -> Void)? = nil
@@ -152,7 +153,7 @@ struct FullScreenEditorPlayer: View {
                 Spacer(minLength: 4)
                 EditorTransport(player: player, durationTicks: duration, seekPending: seekPending,
                                 compact: true, playbackFailed: playbackFailed, recoveringPreview: recoveringPreview,
-                                seek: seek,retryPreview:retryPreview,play:play,pause:pause,pendingPlay:pendingPlay)
+                                seek: seek,retryPreview:retryPreview,cancelRecovery:cancelRecovery,play:play,pause:pause,pendingPlay:pendingPlay)
                     .padding(8)
             }
         }.preferredColorScheme(.dark)

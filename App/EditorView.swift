@@ -243,7 +243,10 @@ private final class CutDesk: ObservableObject {
     @Published private(set) var backgroundRenderActive = false
     var canPrepareImport: Bool { scanOperation == nil && operation == nil && pendingImport == nil && !backgroundRenderActive }
 
-    func setBackgroundRenderActive(_ value:Bool) { backgroundRenderActive=value }
+    func setBackgroundRenderActive(_ value:Bool) {
+        backgroundRenderActive=value
+        if value { compatibilityTask?.cancel() }
+    }
 
     /// Explicitly resume an already staged job without creating a redundant
     /// export of the currently displayed sequence. The queue retains its own
@@ -317,6 +320,11 @@ private final class CutDesk: ObservableObject {
     private var previewFailureObserver: PreviewPlaybackFailureObserver?
     private var previewFailurePosition: Int64?
     private var compatiblePreviewMovie: CompatiblePreviewMovie?
+    private var compatibilityTask: Task<Void, Never>?
+    private var compatibilityToken: UUID?
+#if DEBUG
+    private var debugCompatibilityBarrier: (() async -> Void)?
+#endif
     private var prepared: PreparedMedia?
     private var history: ProjectDocumentHistory?
     private var persistedDocument: ProjectDocument?
@@ -385,6 +393,7 @@ private final class CutDesk: ObservableObject {
         isProjectOpen = false
         pausePreview()
         operation?.cancel()
+        compatibilityTask?.cancel()
         scanOperation?.cancel()
         if operation == nil { releaseClosedProject() }
     }
@@ -512,6 +521,10 @@ private final class CutDesk: ObservableObject {
     private func run(_ label: String, allowClosed: Bool = false, preservingPlaybackIntent: Bool = false,
                      _ work: @escaping @MainActor () async throws -> Void) async {
         guard operation == nil, isProjectOpen || allowClosed else { return }
+        // A foreground edit owns admission immediately. Drain the cancelled
+        // private preview renderer before preparing or changing its graph.
+        let previewDrain = compatibilityTask
+        previewDrain?.cancel()
         busy = label
         if preservingPlaybackIntent { player.pause() } else { pausePreview() }
         let task = Task { @MainActor in
@@ -520,7 +533,10 @@ private final class CutDesk: ObservableObject {
                 operation = nil
                 if !isProjectOpen { releaseClosedProject() }
             }
-            do { try Task.checkCancellation(); try await work() }
+            do {
+                await previewDrain?.value
+                try Task.checkCancellation(); try await work()
+            }
             catch is CancellationError { }
             catch { if !Task.isCancelled { note = error.localizedDescription } }
         }
@@ -908,29 +924,50 @@ private final class CutDesk: ObservableObject {
     private func recoverCompatiblePreview(from failed: AVPlayerItem) async {
         guard player.currentItem === failed, previewFailed, let graph = prepared,
               MediaPipeline.canRenderCompatiblePreview(graph), operation == nil,
-              isProjectOpen, !backgroundRenderActive else { return }
-        let snapshot = project, epoch = workspaceEpoch
-        let position = previewFailurePosition ?? playheadTick() ?? selection?.timelineStartTicks ?? 0
+              compatibilityTask == nil, isProjectOpen, !backgroundRenderActive else { return }
+        let snapshot = project, epoch = workspaceEpoch, token = UUID()
+        compatibilityToken = token
         recoveringPreview = true
-        defer {
-            recoveringPreview = false
-            if previewFailed { previewPlayIntent = nil }
+        // A failed preroll is not a user-initiated edit. Keep the mounted
+        // workspace and its navigation usable while rendering private media.
+        // Leave the failed item paused until the replacement is verified.
+        player.pause()
+        let task = Task { @MainActor [self] in
+            defer {
+                if compatibilityToken == token {
+                    compatibilityTask = nil; compatibilityToken = nil
+                    recoveringPreview = false
+                    if player.currentItem === failed, previewFailed { previewPlayIntent = nil }
+                }
+            }
+            do {
+#if DEBUG
+                if let debugCompatibilityBarrier { await debugCompatibilityBarrier() }
+#endif
+                try Task.checkCancellation()
+                let movie = try await MediaPipeline.renderCompatiblePreview(graph)
+                try Task.checkCancellation()
+                guard compatibilityToken == token, isProjectOpen, workspaceEpoch == epoch,
+                      project == snapshot, player.currentItem === failed, previewFailed,
+                      operation == nil, !backgroundRenderActive else { throw CancellationError() }
+                let position = previewFailurePosition ?? playheadTick() ?? selection?.timelineStartTicks ?? 0
+                let intent = previewPlayIntent
+                seekToken = UUID(); seekPending = false
+                installPreviewItem(AVPlayerItem(url: movie.url), compatible: movie, preservingPlaybackIntent: true)
+                seek(to: min(length, max(0, position)), resuming: intent)
+            } catch is CancellationError {} catch {
+                if !Task.isCancelled, isProjectOpen, workspaceEpoch == epoch,
+                   player.currentItem === failed { note = error.localizedDescription }
+            }
         }
-        await run("Preparing compatible preview", preservingPlaybackIntent: true) { [self] in
-            // Release the failing live decoder while the private movie is
-            // encoded. Keep the error visible until a validated replacement
-            // owns this exact editing session. No history or drafts change.
-            seekToken = UUID(); seekPending = false
-            previewFailureObserver?.bind(nil)
-            player.replaceCurrentItem(with: nil)
-            let movie = try await MediaPipeline.renderCompatiblePreview(graph)
-            try Task.checkCancellation()
-            guard isProjectOpen, workspaceEpoch == epoch, project == snapshot,
-                  player.currentItem == nil else { throw CancellationError() }
-            let intent = previewPlayIntent
-            installPreviewItem(AVPlayerItem(url: movie.url), compatible: movie, preservingPlaybackIntent: true)
-            seek(to: min(length, max(0, position)), resuming: intent)
-        }
+        compatibilityTask = task
+        await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
+    }
+
+    func cancelCompatiblePreview() {
+        pausePreview()
+        if let compatibilityTask { compatibilityTask.cancel() }
+        else if recoveringPreview { operation?.cancel() }
     }
 
     func retryPreview() async {
@@ -952,6 +989,11 @@ private final class CutDesk: ObservableObject {
 
     func seek(to ticks: Int64, resuming intent: UUID? = nil) {
         if intent == nil { previewPlayIntent = nil }
+        if previewFailed {
+            previewFailurePosition = min(length, max(0, ticks))
+            seekToken = UUID(); seekPending = false
+            return
+        }
         let item = player.currentItem, epoch = workspaceEpoch
         // The regular seek and Split here semantics stay unchanged. Beat
         // controls additionally wait for this precise seek to finish rather
@@ -2866,6 +2908,71 @@ private final class CutDesk: ObservableObject {
               let heldTick=first.playheadTick(), abs(heldTick-600)<=1,
               first.project==previewProject, first.canUndo,
               try Data(contentsOf:drafted)==previewDraft else {throw DeskError.selectionChanged}
+        // Force delivery on a real authored AVPlayerItem, then suspend
+        // before any private rendering. The historical global operation
+        // would set busy while passive preroll recovery was outstanding.
+        await first.setCanvas(width:320,height:180)
+        let smallProject = first.project
+        let smallDraft = try Data(contentsOf: drafted)
+        guard smallProject.canvasWidth == 320, smallProject.canvasHeight == 180,
+              let graph = first.prepared, MediaPipeline.canRenderCompatiblePreview(graph) else {
+            throw DeskError.selectionChanged
+        }
+        first.cancelCompatiblePreview()
+        await first.compatibilityTask?.value
+        var releaseRecovery: CheckedContinuation<Void, Never>?
+        defer {
+            releaseRecovery?.resume()
+            first.debugCompatibilityBarrier = nil
+        }
+        first.debugCompatibilityBarrier = {
+            await withCheckedContinuation { releaseRecovery = $0 }
+        }
+        let failed = graph.makePlayerItem()
+        first.installPreviewItem(failed)
+        first.previewPlaybackFailed(failed)
+        for _ in 0..<100 where releaseRecovery == nil {
+            try await Task.sleep(nanoseconds:50_000_000)
+        }
+        guard releaseRecovery != nil, first.recoveringPreview, first.busy == nil,
+              first.operation == nil, first.player.currentItem === failed,
+              first.project == smallProject, first.canUndo,
+              try Data(contentsOf:drafted) == smallDraft else { throw DeskError.selectionChanged }
+        first.seek(to:600)
+        guard !first.seekPending, first.previewFailurePosition == 600 else { throw DeskError.seekInProgress }
+        first.cancelCompatiblePreview()
+        let cancelled = first.compatibilityTask
+        guard cancelled?.isCancelled == true else { throw DeskError.selectionChanged }
+        releaseRecovery?.resume(); releaseRecovery = nil
+        await cancelled?.value
+        guard !first.recoveringPreview, first.busy == nil, first.player.currentItem === failed,
+              first.previewFailed, first.project == smallProject else { throw DeskError.selectionChanged }
+
+        // A foreground edit claims the project, interrupts the new private
+        // render and waits for its real cancellation before committing.
+        let secondFailure = graph.makePlayerItem()
+        first.installPreviewItem(secondFailure)
+        first.previewPlaybackFailed(secondFailure)
+        for _ in 0..<100 where releaseRecovery == nil {
+            try await Task.sleep(nanoseconds:50_000_000)
+        }
+        guard releaseRecovery != nil, first.recoveringPreview, first.busy == nil else {
+            throw DeskError.selectionChanged
+        }
+        let edit = Task { @MainActor in await first.undo(false) }
+        for _ in 0..<100 where first.busy == nil {
+            try await Task.sleep(nanoseconds:50_000_000)
+        }
+        guard first.busy != nil, first.compatibilityTask?.isCancelled == true,
+              first.project == smallProject else { throw DeskError.selectionChanged }
+        releaseRecovery?.resume(); releaseRecovery = nil
+        await edit.value
+        first.debugCompatibilityBarrier = nil
+        guard first.project == previewProject, first.canUndo, first.canRedo, !first.recoveringPreview,
+              first.compatibilityTask == nil, first.player.currentItem !== secondFailure else {
+            throw DeskError.selectionChanged
+        }
+
         await first.undo(false)
         guard first.project == intent.pristine, first.canRedo else { throw DeskError.selectionChanged }
 
@@ -2935,7 +3042,7 @@ private final class CutDesk: ObservableObject {
               suspended.project.clips.count == 1, suspended.canUndo,
               FileManager.default.fileExists(atPath:suspendedDraft.path),
               try Data(contentsOf:MediaPipeline.mediaURL(for:staged)) == bytes else {throw DeskError.selectionChanged}
-        return "PREVIEW_PLAY_INTENT_V1: actual replacement AVPlayerItem seeks, one explicit Play resumes clock, explicit Pause cancels queued resume, project and saved bytes unchanged. | FIRST_IMPORT_FINAL_ADMISSION_V1: real prepared video deferred before draft write on lost foreground, staged bytes unchanged and explicit retry committed once. | FIRST_VIDEO_IMPORT_V1: generated video opens automatically in pristine Home workspace, exact source and one Undo; changed canvas retains review and explicit add."
+        return "PREVIEW_NONBLOCKING_RECOVERY_V1: actual failed-item recovery held without workspace lock, seek intent retained, explicit cancel preserves draft, foreground Undo cancels and drains private work. | PREVIEW_PLAY_INTENT_V1: actual replacement AVPlayerItem seeks, one explicit Play resumes clock, explicit Pause cancels queued resume, project and saved bytes unchanged. | FIRST_IMPORT_FINAL_ADMISSION_V1: real prepared video deferred before draft write on lost foreground, staged bytes unchanged and explicit retry committed once. | FIRST_VIDEO_IMPORT_V1: generated video opens automatically in pristine Home workspace, exact source and one Undo; changed canvas retains review and explicit add."
     }
 
     func markEmptyLaunchIfNeeded() {
@@ -3895,7 +4002,7 @@ struct EditorView: View {
                                    seekPending: desk.seekPending,
                                    captions: showCaptions ? desk.captionTimeline : nil, style: captionStyle,
                                    seek: { seekTimeline($0) }, dismiss: { showFullscreenPreview = false },
-                                   retryPreview:{Task{await desk.retryPreview()}}, playbackFailed: desk.previewFailed,
+                                   retryPreview:{Task{await desk.retryPreview()}}, cancelRecovery:desk.cancelCompatiblePreview, playbackFailed: desk.previewFailed,
                                    recoveringPreview: desk.recoveringPreview, play: desk.playPreview, pause: desk.pausePreview, pendingPlay: desk.previewPlayIntent != nil, zoom: $previewZoom)
         }
         .onChange(of: desk.workspaceEpoch) { _, _ in
@@ -5316,7 +5423,7 @@ struct EditorView: View {
                 EditorTransport(player: desk.player, durationTicks: desk.length,
                                 seekPending: desk.seekPending, compact: compactTransport,
                                 playbackFailed: desk.previewFailed, recoveringPreview: desk.recoveringPreview,
-                                seek: { seekTimeline($0) }, retryPreview: {Task{await desk.retryPreview()}},
+                                seek: { seekTimeline($0) }, retryPreview: {Task{await desk.retryPreview()}}, cancelRecovery: desk.cancelCompatiblePreview,
                                 play: desk.playPreview, pause: desk.pausePreview, pendingPlay: desk.previewPlayIntent != nil)
             }
             if showCaptionControls && !desk.captionTimeline.isEmpty { captionControls }
