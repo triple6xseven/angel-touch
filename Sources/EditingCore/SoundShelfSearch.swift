@@ -13,7 +13,10 @@ public struct SoundShelfSearch: Sendable {
         let terms: String
         let labels: [String]
     }
+    // The canonical recent order is the secondary ordering of every sort.
+    // Other orders retain only integer positions in the immutable catalogue.
     private let entries: [Entry]
+    private let orderedPositions: [Sort: [Int]]
     private let tagNames: [String: String]
     public let tags: [String]
     public let bytes: Int64
@@ -22,7 +25,7 @@ public struct SoundShelfSearch: Sendable {
     public init(_ items: [SoundShelf.Item]) {
         var unique: [String: String] = [:]
         var total: Int64 = 0
-        entries = items.map { item in
+        let prepared = items.map { item in
             let key = Self.fold(item.title)
             let ext = item.filename.split(separator: ".").last.map(String.init) ?? ""
             let labels = item.tags.map { tag in
@@ -33,6 +36,32 @@ public struct SoundShelfSearch: Sendable {
             total += min(Int64.max - total, item.bytes)
             return Entry(item: item, key: key, terms: ([key, ext] + labels).joined(separator: "\n"), labels: labels)
         }
+        let recent = prepared.sorted {
+            if $0.item.added != $1.item.added { return $0.item.added > $1.item.added }
+            return $0.item.id.uuidString < $1.item.id.uuidString
+        }
+        entries = recent
+        var orders: [Sort: [Int]] = [:]
+        for sort in Sort.allCases where sort != .recent {
+            orders[sort] = recent.indices.sorted { lhs, rhs in
+                let a = recent[lhs], b = recent[rhs]
+                switch sort {
+                case .recent: break
+                case .title:
+                    if a.key != b.key { return a.key < b.key }
+                case .shortest:
+                    if a.item.duration != b.item.duration { return a.item.duration < b.item.duration }
+                case .longest:
+                    if a.item.duration != b.item.duration { return a.item.duration > b.item.duration }
+                case .largest:
+                    if a.item.bytes != b.item.bytes { return a.item.bytes > b.item.bytes }
+                }
+                // Earlier position is precisely the original date/UUID tie
+                // break, including stable order for identical standalone rows.
+                return lhs < rhs
+            }
+        }
+        orderedPositions = orders
         tagNames = unique
         tags = unique.sorted { $0.key < $1.key }.map(\.value)
         bytes = total
@@ -47,26 +76,18 @@ public struct SoundShelfSearch: Sendable {
     public func results(query: String, favorites: Bool, tag: String? = nil, sort: Sort) -> [SoundShelf.Item] {
         let words = Self.fold(String(query.prefix(240))).split(whereSeparator: \.isWhitespace).map(String.init)
         let chosen = tag.map(Self.fold)
-        let matches = entries.filter { entry in
+        func accepts(_ entry: Entry) -> Bool {
             if favorites && !entry.item.favorite { return false }
             if let chosen, !entry.labels.contains(chosen) { return false }
             return words.allSatisfy { entry.terms.contains($0) }
         }
-        return matches.sorted { lhs, rhs in
-            switch sort {
-            case .recent: break
-            case .title:
-                if lhs.key != rhs.key { return lhs.key < rhs.key }
-            case .shortest:
-                if lhs.item.duration != rhs.item.duration { return lhs.item.duration < rhs.item.duration }
-            case .longest:
-                if lhs.item.duration != rhs.item.duration { return lhs.item.duration > rhs.item.duration }
-            case .largest:
-                if lhs.item.bytes != rhs.item.bytes { return lhs.item.bytes > rhs.item.bytes }
-            }
-            if lhs.item.added != rhs.item.added { return lhs.item.added > rhs.item.added }
-            return lhs.item.id.uuidString < rhs.item.id.uuidString
-        }.map(\.item)
+        if sort == .recent {
+            return entries.compactMap { accepts($0) ? $0.item : nil }
+        }
+        return (orderedPositions[sort] ?? []).compactMap { position in
+            let entry = entries[position]
+            return accepts(entry) ? entry.item : nil
+        }
     }
 
     private static func fold(_ value: String) -> String {
