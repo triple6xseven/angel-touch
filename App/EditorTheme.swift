@@ -135,6 +135,8 @@ struct EditorSettings: View {
         AdjustmentRulerPreference.defaultEnabled
     @AppStorage(AdjustmentRuler.hapticsKey) private var tactileFeedback = true
     @AppStorage(WorkspaceStartup.resumeKey) private var resumeLastProject = false
+    @AppStorage("angel.notice.autoHide") private var noticeAutoHide = true
+    @AppStorage("angel.notice.seconds") private var noticeSeconds = 10
     @AppStorage(FastCropOutputMode.storageKey) private var fastCropMode = FastCropOutputMode.copies.rawValue
     @AppStorage(MarkupOutputMode.storageKey) private var markupMode = MarkupOutputMode.copies.rawValue
 
@@ -160,6 +162,17 @@ struct EditorSettings: View {
                         .padding(12).background(palette.raised, in: RoundedRectangle(cornerRadius: 12))
                         .accessibilityIdentifier("settings.adjustmentHaptics")
                     Text("Feel major ruler divisions while adjusting. Turn off to stop custom vibration.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("Notifications").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Toggle("Automatically hide photo notifications",isOn:$noticeAutoHide)
+                        .padding(12).background(palette.raised,in:RoundedRectangle(cornerRadius:12))
+                        .accessibilityIdentifier("settings.noticeAutoHide")
+                    if noticeAutoHide {
+                        Stepper("Hide after \(noticeSeconds) seconds",value:$noticeSeconds,in:3...120,step:1)
+                            .padding(12).background(palette.raised,in:RoundedRectangle(cornerRadius:12))
+                            .accessibilityIdentifier("settings.noticeSeconds")
+                    }
+                    Text("Swipe within a photo notification to read. Tap to keep it on screen. Progress and actions are never automatically dismissed.")
                         .font(.caption).foregroundStyle(.secondary)
                     Text("Privacy & startup").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                     Toggle("Resume last project on launch", isOn: $resumeLastProject)

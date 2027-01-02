@@ -225,6 +225,44 @@ public struct PhotoEdit: Equatable, Sendable {
         setFreeCrop(displayRegion: next)
     }
 
+    /// Snap only actively dragged boundaries near a verified upright matte
+    /// edge or original image boundary. Distance is a display-space budget
+    /// supplied by the caller, independent of source pixel density.
+    public mutating func snapCrop(contacts: [CropContactDelta], width: Int, height: Int,
+                                  detected: UnitRegion?, toleranceX: Double, toleranceY: Double) {
+        guard !contacts.isEmpty, contacts.count <= 4,
+              contacts.allSatisfy({ $0.dx.isFinite && $0.dy.isFinite }),
+              CropHandle.allCases.allSatisfy({ handle in contacts.filter { $0.handle == handle }.count <= 1 }),
+              !contacts.contains(where: { $0.handle == .move }),
+              let (w,h,_) = geometry(width,height),
+              let region=cropRegion(width:width,height:height),
+              toleranceX.isFinite,toleranceY.isFinite,toleranceX>=0,toleranceY>=0 else {return}
+        let target=detected.map(oriented)
+        func moved(_ handles: [CropHandle], horizontal: Bool) -> Bool {
+            // Match adjustCrop's shared-edge average in canonical order.
+            // Equal opposing fingers must not magnetize a stationary edge.
+            let values = handles.compactMap { handle in contacts.first { $0.handle == handle } }
+                .map { horizontal ? $0.dx : $0.dy }
+            guard !values.isEmpty else { return false }
+            return values.reduce(0) { $0 + $1 / Double(values.count) } != 0
+        }
+        func snap(_ value:Double,_ targets:[Double],_ tolerance:Double,_ active:Bool)->Double {
+            guard active,let nearest=targets.min(by:{abs($0-value)<abs($1-value)}),
+                  abs(nearest-value)<=min(0.04,tolerance) else {return value}
+            return nearest
+        }
+        let left=region.x, right=left+region.width, top=region.y,bottom=top+region.height
+        var l=snap(left,[0,target?.x ?? 0],toleranceX,moved([.topLeft,.bottomLeft],horizontal:true))
+        var r=snap(right,[1,target.map{$0.x+$0.width} ?? 1],toleranceX,moved([.topRight,.bottomRight],horizontal:true))
+        var t=snap(top,[0,target?.y ?? 0],toleranceY,moved([.topLeft,.topRight],horizontal:false))
+        var b=snap(bottom,[1,target.map{$0.y+$0.height} ?? 1],toleranceY,moved([.bottomLeft,.bottomRight],horizontal:false))
+        // Two opposing contacts may both approach one guide. Never cross or
+        // narrow the existing legal selection below one real source pixel.
+        if r-l < min(region.width,1/Double(w)) {l=left;r=right}
+        if b-t < min(region.height,1/Double(h)) {t=top;b=bottom}
+        if let next=UnitRegion(x:l,y:t,width:r-l,height:b-t),next != region {setFreeCrop(displayRegion:next)}
+    }
+
     /// A detector measures the upright original, not the current crop or
     /// display orientation. Preserve that exact source rectangle through
     /// every rotation/mirror without applying the inverse transform twice.

@@ -1592,13 +1592,15 @@ private final class CutDesk: ObservableObject {
         pausePreview()
         do {
             let url = try MediaPipeline.mediaURL(for: medium)
-            if medium.kind == .image { return StudioRequest(assetURL: url) }
+            if medium.kind == .image {
+                return .timelineSource(clip, url: url)
+            }
             guard !seekPending, let tick = playheadTick(),
                   let sourceTick = clip.timeMap?.sourceSample(atTimelineTick: tick) else {
                 note = "Move the playhead inside the selected video to edit a source frame."
                 return nil
             }
-            return StudioRequest(assetURL: url, frameTime: Double(sourceTick) / Double(Project.timescale))
+            return .timelineSource(clip, url: url, frameTime: Double(sourceTick) / Double(Project.timescale))
         } catch { note = error.localizedDescription; return nil }
     }
 
@@ -2039,6 +2041,23 @@ private final class CutDesk: ObservableObject {
         try await replace(base, selecting: a.id)
         setHistory(try ProjectDocumentHistory(ProjectDocument(legacy: base), capacity: 30))
         keepAsset = true
+    }
+
+    /// Hold the actual shipping recovery task for a mounted regression.
+    /// The authored item, notification path and cancellation remain real;
+    /// only the private render's start is delayed in this disposable fixture.
+    func debugHoldPreviewRepairForUITest() async throws {
+        cancelCompatiblePreview()
+        await compatibilityTask?.value
+        guard let prepared, MediaPipeline.canRenderCompatiblePreview(prepared),
+              isProjectOpen, operation == nil else { throw DeskError.selectionChanged }
+        debugCompatibilityBarrier = {
+            try? await Task.sleep(nanoseconds: 300_000_000_000)
+        }
+        let item = prepared.makePlayerItem()
+        installPreviewItem(item)
+        // Exercise the unchanged item-scoped native notification observer.
+        NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
     }
 
     func debugDirectTimeline() async throws -> String {
@@ -3563,6 +3582,9 @@ struct EditorView: View {
                     try await desk.debugInstallGestureFixture(usePhoto:true)
                     guard desk.isProjectOpen, !desk.project.clips.isEmpty else { throw DeskError.empty }
                     desk.note = "Workspace update"
+                    if startupTest.contains("--angel-held-preview-repair-ui-test") {
+                        try await desk.debugHoldPreviewRepairForUITest()
+                    }
                     NSLog("Angel activity dock fixture ready")
                 } catch {
                     desk.note = "Activity dock fixture failed: " + error.localizedDescription

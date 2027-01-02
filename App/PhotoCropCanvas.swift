@@ -10,7 +10,7 @@ struct PhotoCropCanvas: View {
     @ObservedObject var session: StudioSession
     let original: CGImage
     var body: some View {
-        PhotoCropFrameCanvas(edit: session.edit, original: original) { value in
+        PhotoCropFrameCanvas(edit: session.edit, original: original, snapTarget:session.borderCandidate) { value in
             session.change { $0.edit = value }
         }
     }
@@ -22,6 +22,7 @@ struct PhotoCropFrameCanvas: View {
     let edit: PhotoEdit
     let original: CGImage
     var sourceSize: EditingSize? = nil
+    var snapTarget: UnitRegion? = nil
     let onCommit: (PhotoEdit) -> Void
     @State private var draft: PhotoEdit?
     private let corners: [PhotoEdit.CropHandle] = [.topLeft, .topRight, .bottomLeft, .bottomRight]
@@ -72,14 +73,14 @@ struct PhotoCropFrameCanvas: View {
         ZStack {
             photo(edit: edit, size: size, frame: frame, rotated: rotated)
             Canvas { context, _ in
-                drawGuides(context: context, frame: frame, box: box)
+                drawGuides(context: context, frame: frame, box: box, edit:edit)
             }.allowsHitTesting(false)
         }
         .frame(width: available.width, height: available.height)
         .overlay {
             CropTouchLayer(edit: self.edit, source: ObjectIdentifier(original), frame: frame,
                            sourceWidth: sourceSize?.width ?? original.width,
-                           sourceHeight: sourceSize?.height ?? original.height,
+                           sourceHeight: sourceSize?.height ?? original.height, snapTarget:snapTarget,
                            preview: { draft = $0 }, commit: { value in
                                draft = nil
                                if value != self.edit { onCommit(value) }
@@ -141,7 +142,7 @@ struct PhotoCropFrameCanvas: View {
 
     // Keep the immediate-mode drawing outside the SwiftUI result-builder.
     // Explicit scalar and shading types also bound overload resolution in Xcode.
-    private func drawGuides(context: GraphicsContext, frame: CGRect, box: CGRect) {
+    private func drawGuides(context: GraphicsContext, frame: CGRect, box: CGRect, edit:PhotoEdit) {
         var shade = Path()
         shade.addRect(frame)
         shade.addRect(box)
@@ -161,6 +162,22 @@ struct PhotoCropFrameCanvas: View {
             guides.addLine(to: CGPoint(x: box.maxX, y: y))
         }
         context.stroke(guides, with: grid, lineWidth: 0.75)
+        if let snapTarget {
+            var target=edit
+            target.setUprightFreeCrop(snapTarget)
+            if let guide=target.cropRegion(width:sourceSize?.width ?? original.width,height:sourceSize?.height ?? original.height) {
+                var marks=Path()
+                for x in [guide.x,guide.x+guide.width] where x>0.001 && x<0.999 {
+                    let p=frame.minX+CGFloat(x)*frame.width
+                    marks.move(to:CGPoint(x:p,y:frame.minY));marks.addLine(to:CGPoint(x:p,y:frame.maxY))
+                }
+                for y in [guide.y,guide.y+guide.height] where y>0.001 && y<0.999 {
+                    let p=frame.minY+CGFloat(y)*frame.height
+                    marks.move(to:CGPoint(x:frame.minX,y:p));marks.addLine(to:CGPoint(x:frame.maxX,y:p))
+                }
+                context.stroke(marks,with:.color(.mint),style:StrokeStyle(lineWidth:1,dash:[4,4]))
+            }
+        }
         context.stroke(Path(box), with: outline, lineWidth: 1.5)
 
         let length: CGFloat = min(19, max(4, min(box.width, box.height) / 3))
@@ -205,13 +222,14 @@ private struct CropTouchLayer: UIViewRepresentable {
     let frame: CGRect
     let sourceWidth: Int
     let sourceHeight: Int
+    let snapTarget: UnitRegion?
     let preview: (PhotoEdit?) -> Void
     let commit: (PhotoEdit) -> Void
 
     func makeUIView(context: Context) -> CropTouchView { CropTouchView(frame: .zero) }
     func updateUIView(_ uiView: CropTouchView, context: Context) {
         uiView.configure(edit: edit, source: source, frame: frame, width: sourceWidth,
-                         height: sourceHeight, preview: preview, commit: commit)
+                         height: sourceHeight, snapTarget:snapTarget, preview: preview, commit: commit)
     }
     static func dismantleUIView(_ uiView: CropTouchView, coordinator: ()) {
         uiView.cancelSilently()
@@ -228,6 +246,7 @@ private final class CropTouchView: UIView {
     private var geometry: Geometry?
     private var committed = PhotoEdit()
     private var pending: PhotoEdit?
+    private(set) var snapTarget: UnitRegion?
     private var preview: (PhotoEdit?) -> Void = { _ in }
     private var commit: (PhotoEdit) -> Void = { _ in }
     private lazy var interaction = CropContactRecognizer(surface: self)
@@ -243,7 +262,7 @@ private final class CropTouchView: UIView {
     required init?(coder: NSCoder) { return nil }
 
     func configure(edit: PhotoEdit, source: ObjectIdentifier, frame: CGRect, width: Int, height: Int,
-                   preview: @escaping (PhotoEdit?) -> Void, commit: @escaping (PhotoEdit) -> Void) {
+                   snapTarget:UnitRegion?, preview: @escaping (PhotoEdit?) -> Void, commit: @escaping (PhotoEdit) -> Void) {
         let next = Geometry(source: source, frame: frame, width: width, height: height)
         let invalid = geometry != next || committed != edit
         if invalid {
@@ -258,7 +277,7 @@ private final class CropTouchView: UIView {
                 }
             }
         }
-        geometry = next; committed = edit
+        geometry = next; committed = edit; self.snapTarget=snapTarget
         self.preview = preview; self.commit = commit
     }
 
@@ -325,6 +344,7 @@ private final class CropContactRecognizer: UIGestureRecognizer {
     private weak var surface: CropTouchView?
     private var contacts: [ObjectIdentifier: Contact] = [:]
     private var baseline: PhotoEdit?
+    private var snapTarget:UnitRegion?
 
     init(surface: CropTouchView) {
         self.surface = surface
@@ -335,6 +355,7 @@ private final class CropContactRecognizer: UIGestureRecognizer {
     }
     private func rebase() {
         baseline = surface?.current
+        snapTarget = surface?.snapTarget
         for key in Array(contacts.keys) {
             if var contact = contacts[key] {
                 contact.start = contact.current
@@ -382,6 +403,9 @@ private final class CropContactRecognizer: UIGestureRecognizer {
         }
         var next = baseline
         next.adjustCrop(contacts: deltas, width: w, height: h)
+        next.snapCrop(contacts:deltas,width:w,height:h,detected:snapTarget,
+                      toleranceX:Double(9/surface.displayFrame.width),
+                      toleranceY:Double(9/surface.displayFrame.height))
         surface.update(next)
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {

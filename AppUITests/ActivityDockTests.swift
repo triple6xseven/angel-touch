@@ -1,6 +1,68 @@
 import XCTest
 
 final class ActivityDockTests: XCTestCase {
+    func testNativePassivePreviewRecoveryDoesNotBlockWorkspace() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--angel-activity-dock-ui-test", "--angel-held-preview-repair-ui-test",
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        defer { app.terminate() }
+        func wait(_ message: String, _ predicate: @escaping () -> Bool) -> Bool {
+            let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)], timeout: 60)
+            if result != .completed {
+                let hierarchy = XCTAttachment(string: app.debugDescription)
+                hierarchy.name = message + " accessibility hierarchy"
+                hierarchy.lifetime = .keepAlways; add(hierarchy)
+                let screen = XCTAttachment(screenshot:app.screenshot())
+                screen.name = message; screen.lifetime = .keepAlways; add(screen)
+                XCTFail(message)
+            }
+            return result == .completed
+        }
+
+        let recovery = app.descendants(matching: .any)["preview.recovering"].firstMatch
+        let tray = app.buttons["workspace.tasks"]
+        let addMedia = app.buttons["workspace.add.persistent"]
+        let fullscreen = app.buttons["preview.fullscreen"]
+        let undo = app.buttons["workspace.undo"]
+        guard wait("Held real preview repair must leave the editor reachable", {
+            recovery.exists && addMedia.isHittable && tray.isHittable && tray.isEnabled &&
+                fullscreen.isHittable && fullscreen.isEnabled && !undo.isEnabled
+        }) else { return }
+        let original = addMedia.frame
+        tray.tap()
+        let toggle = app.buttons["workspace.activity.toggle"]
+        guard wait("One tray tap while repair is held must present the actual task panel", {
+            toggle.exists && toggle.isHittable && toggle.isEnabled
+        }) else { return }
+        app.buttons["Done"].tap()
+        guard wait("Closing task panel must preserve the pending repair and editor geometry", {
+            !toggle.exists && recovery.exists && addMedia.isHittable && addMedia.frame == original &&
+                fullscreen.isHittable && !undo.isEnabled
+        }) else { return }
+        fullscreen.tap()
+        let close = app.buttons["preview.fullscreen.close"]
+        let cancel = app.buttons["preview.cancelRecovery"].firstMatch
+        guard wait("One fullscreen tap while repair is held must present the actual player and Cancel", {
+            close.exists && close.isHittable && recovery.exists && cancel.isHittable && cancel.isEnabled
+        }) else { return }
+        let mounted = XCTAttachment(screenshot:app.screenshot())
+        mounted.name = "Fullscreen while passive preview repair is held"
+        mounted.lifetime = .keepAlways; add(mounted)
+        cancel.tap()
+        let retry = app.buttons["preview.retry"].firstMatch
+        guard wait("Cancel must drain repair and expose retry without leaving fullscreen", {
+            close.isHittable && !recovery.exists && retry.isHittable
+        }) else { return }
+        close.tap()
+        guard wait("Close must restore the same editor without an edit or layout change", {
+            !close.exists && addMedia.isHittable && addMedia.frame == original &&
+                fullscreen.isHittable && !undo.isEnabled
+        }) else { return }
+    }
+
     func testNativeOptionalTaskDockKeepsEditorGeometryAndNotice() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait

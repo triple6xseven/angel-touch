@@ -115,12 +115,18 @@ def qualification_receipt(root, before, log):
             "Missing distinct fresh import")
     fresh_id = fresh[0]
     require(read_draft(root, fresh_id, expected_clips=1)["kind"] == "video", "Fresh import is not a saved video")
+    baseline_ids = {d["projectID"] for d in before["drafts"]}
+    fresh_photo = re.findall(r"^ANGEL_UPGRADE_FRESH_PHOTO_STUDIO\|([A-F0-9-]{36})\s*$", log, re.MULTILINE)
+    require(len(fresh_photo) == 1 and fresh_photo[0] not in baseline_ids | {fresh_id},
+            "Missing distinct fresh Photo Studio draft")
+    photo_id = fresh_photo[0]
+    require(read_draft(root, photo_id, expected_clips=1)["kind"] == "image", "Fresh Photo Studio draft is not a saved photo")
     actual_ids = {p.stem.removeprefix("draft-") for p in
                   (root / "Library" / "Application Support" / "ZXCWorkspace").glob("draft-*.json")}
-    require(actual_ids == {d["projectID"] for d in before["drafts"]} | {fresh_id},
+    require(actual_ids == baseline_ids | {fresh_id, photo_id},
             "Unexpected additional project after upgrade")
     return {"ok": True, "witness": "REBUILT_BASELINE_UPGRADE_V1", "opened": sorted(opened),
-            "freshImportID": fresh_id, "oldBytesUnchanged": True,
+            "freshImportID": fresh_id, "freshPhotoStudioID": photo_id, "oldBytesUnchanged": True,
             "dataContinuity": {k: verified[k] for k in ("containerID", "baselineContainerID", "containerRelocated", "lineage")}}
 
 
@@ -202,7 +208,7 @@ def main():
         result = qualification_receipt(args.container, json.loads(args.manifest.read_text()),
                                        args.log.read_text(errors="replace"))
         result["binaryIdentity"] = binary_identity(args.identity.read_text())
-        result["scope"] = "Two flat, single-source, three-clip drafts from a rebuilt Build297 Debug Simulator app, reopened by optimized Release Simulator candidate"
+        result["scope"] = "Two flat, single-source, three-clip drafts from a rebuilt Build297 Debug Simulator app, reopened by optimized Release Simulator candidate; fresh Video Editor and Home Photo Studio drafts persisted and reopened"
         print(json.dumps(result, sort_keys=True))
 
 

@@ -405,6 +405,17 @@ struct PhotoStudio: View {
     }
 }
 
+/// Kept beside the output action, not in the editing layout or a transient toast.
+struct StudioOriginalFrameNotice: View {
+    var identifier = "photo.export.originalPrivacyNotice"
+    var body: some View {
+        Label("Original source — timeline privacy masks are not applied.", systemImage: "eye.slash")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.orange)
+            .accessibilityIdentifier(identifier)
+    }
+}
+
 private struct StudioShare: View {
     let result: StudioResult
     let append: ((URL) async throws -> Void)?
@@ -420,6 +431,7 @@ private struct StudioShare: View {
         NavigationStack {
             List {
                 Section {
+                    if result.omitsTimelinePrivacyMask { StudioOriginalFrameNotice() }
                     Button {
                         saving = true
                         Task {
